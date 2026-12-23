@@ -39,6 +39,16 @@ it('leads a line to an unloaded parent off the bottom', () => {
   expect(countLanes(feed)).toBe(4); // lines count, not only commits
 });
 
+it('gives a line without commits the colour of the line it leads to', () => {
+  const rows = ['merge', 'tip', 'old', 'root'].map(oid => ({ oid, lane: oid === 'merge' ? 0 : 1 }));
+  const edge = (to_oid: string, from_oid: string, to_lane: number, lane: number, from_lane = 1) => ({ to_oid, from_oid, to_lane, lane, from_lane });
+  const hues = (...edges: object[]) => segmentsBetween(bucketEdges({ rows, edges } as never), 0, 9).map(({ hue }) => hue);
+  // `merge` takes in `old`, going round `tip`, which came later.
+  expect(hues(edge('merge', 'old', 0, 2), edge('tip', 'old', 1, 1))).toEqual([1, 1]);
+  // With a commit of its own in the lane, or running off the bottom, it keeps its colour.
+  expect(hues(edge('merge', 'old', 0, 2), edge('side', 'old', 2, 2), edge('tip', 'gone', 1, 3, 3))).toEqual([2, 3]);
+});
+
 describe('lanes', () => {
   it('get narrower instead of being cut off', () => {
     for (const lanes of [1, 4, 9, 15, 26]) {

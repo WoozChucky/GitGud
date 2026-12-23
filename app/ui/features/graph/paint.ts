@@ -52,19 +52,18 @@ export function paintGraph({ canvas, width, height, top, pan, scale, feed, bucke
   };
   const first = Math.floor(top / ROW_H) - offset - 1, last = Math.ceil((top + height) / ROW_H) - offset + 1;
 
-  // Each line has the colour of the lane it runs in. The main line is drawn
-  // last, on top of the branches that cross into it.
+  // The main line is drawn last, on top of the branches that cross into it.
   ctx.lineWidth = 1.5;
   ctx.lineJoin = 'round';
   const segments = segmentsBetween(buckets, first, last).sort((a, b) => b.edge.lane - a.edge.lane);
-  for (const { edge, from, to } of segments) {
+  for (const { edge, from, to, hue } of segments) {
     const parentX = x(edge.from_lane), childX = x(edge.to_lane), laneAt = x(edge.lane);
     const childY = y(to), parentY = y(from);
     const curve = (x1: number, y1: number, x2: number, y2: number) => {
       const middle = (y1 + y2) / 2;
       ctx.bezierCurveTo(x1, middle, x2, middle, x2, y2);
     };
-    ctx.strokeStyle = color(edge.lane);
+    ctx.strokeStyle = color(hue);
     ctx.beginPath();
     ctx.moveTo(childX, childY);
     if (from - to === 1) curve(childX, childY, parentX, parentY);

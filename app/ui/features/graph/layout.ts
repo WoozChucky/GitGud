@@ -30,17 +30,23 @@ export function fitLanes(lanes: number, band: number): Scale {
 export const graphWidth = (lanes: number, pitch: number) => 2 * PAD + lanes * pitch;
 export const laneX = (lane: number, pitch: number) => PAD + (lane + 0.5) * pitch;
 
-export type Segment = { edge: GraphEdge; from: number; to: number };
+/** `hue` is the lane whose colour the line has. */
+export type Segment = { edge: GraphEdge; from: number; to: number; hue: number };
 
 /** Edges as row indexes, bucketed by block. A parent that is not loaded counts
  * as the row after the last, so its line runs off the bottom. */
 export function bucketEdges(feed: GraphFeed): Map<number, Segment[]> {
   const index = new Map(feed.rows.map((row, i) => [row.oid, i]));
   const buckets = new Map<number, Segment[]>();
+  // A merge of an older commit runs past newer ones in a lane without commits.
+  // In a colour of its own it would look like a branch, so it takes the one of
+  // the line it leads to.
+  const lineOf = (edge: GraphEdge) => edge.from_oid + ' ' + edge.lane;
+  const inhabited = new Set(feed.edges.filter(edge => edge.lane === edge.to_lane || edge.lane === edge.from_lane).map(lineOf));
   for (const edge of feed.edges) {
     const from = index.get(edge.from_oid) ?? feed.rows.length, to = index.get(edge.to_oid);
     if (to === undefined) continue;
-    const segment = { edge, from, to };
+    const segment = { edge, from, to, hue: inhabited.has(lineOf(edge)) ? edge.lane : edge.from_lane };
     for (let block = Math.floor(Math.min(from, to) / BLOCK_ROWS); block <= Math.floor(Math.max(from, to) / BLOCK_ROWS); block++) {
       const list = buckets.get(block);
       if (list) list.push(segment);
