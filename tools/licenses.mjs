@@ -1,5 +1,5 @@
-// Checks that every dependency shipped with GitGud has a licence that allows
-// it. With a file name, also writes all licence texts there for the installer.
+// Checks that every dependency shipped with GitGud has a license that allows
+// it. With a file name, also writes all license texts there for the installer.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -51,10 +51,10 @@ packages.push({ name: 'monaco-editor', version: '0.58.0', license: 'MIT', texts:
 
 const refused = packages.filter(({ license }) => !license || !allowed(license));
 if (refused.length) {
-  console.error('Licences that need a decision:\n' + refused.map(({ name, version, license }) => `  ${name} ${version}: ${license}`).join('\n'));
+  console.error('Licenses that need a decision:\n' + refused.map(({ name, version, license }) => `  ${name} ${version}: ${license}`).join('\n'));
   process.exit(1);
 }
-console.log(`${packages.length} dependencies, all with an accepted licence`);
+console.log(`${packages.length} dependencies, all with an accepted license`);
 
 if (process.argv[2]) {
   const byText = new Map();

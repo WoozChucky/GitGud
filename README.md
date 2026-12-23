@@ -10,7 +10,7 @@ Free and open source, with your pull requests, issues and AI provider built in.
 [![CI](https://github.com/WoozChucky/GitGud/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/WoozChucky/GitGud/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/WoozChucky/GitGud)](https://github.com/WoozChucky/GitGud/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/WoozChucky/GitGud/total)](https://github.com/WoozChucky/GitGud/releases)
-[![Licence: MIT](https://img.shields.io/badge/licence-MIT-45c4b0)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-45c4b0)](LICENSE)
 
 [Website](https://woozchucky.github.io/GitGud/) · [Download](#download) · [Features](#features) · [Command line](#command-line) · [Build it](#build-it) · [Contributing](CONTRIBUTING.md)
 
@@ -116,8 +116,8 @@ and in TypeScript with React.
 Found a bug, or missing something?
 [Open an issue](https://github.com/WoozChucky/GitGud/issues/new/choose).
 
-## Licence
+## License
 
-[MIT](LICENSE). The licences of everything GitGud contains are installed next to
+[MIT](LICENSE). The licenses of everything GitGud contains are installed next to
 the app, in `THIRD_PARTY_LICENSES.txt`. Git for Windows, which the installer
 offers, is a separate program under the GPL.

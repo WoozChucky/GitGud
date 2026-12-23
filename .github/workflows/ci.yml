@@ -18,7 +18,7 @@ env:
 
 jobs:
   frontend:
-    name: Frontend and licences
+    name: Frontend and licenses
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -33,7 +33,7 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt
           cargo fmt --all -- --check
-      - name: Licences of dependencies
+      - name: Licenses of dependencies
         run: node tools/licenses.mjs
       - name: Core crates must not depend on Tauri
         run: |
