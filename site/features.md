@@ -70,4 +70,4 @@ GitGud by itself.
 
 - [AI](./ai) for commit messages, pull request texts and explanations, if you want it.
 - The [`gud` command](./command-line).
-- English and Spanish.
+- English, Spanish and European Portuguese.

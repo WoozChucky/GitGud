@@ -7,6 +7,9 @@ Notable changes to GitGud. Versions follow [Semantic Versioning](https://semver.
 - Azure DevOps can be connected with a token made for one organization, which
   was always refused. The form and `gud azure connect` now ask for the
   organization, and "Create a token…" opens its token page.
+- Bitbucket can be connected again, now with an API token. Atlassian has removed
+  the app passwords that were needed before.
+- GitGud speaks European Portuguese.
 - The border between unstaged and staged files can be moved, and stays there.
   Both lists scroll by themselves.
 

@@ -35,8 +35,8 @@ cargo test --workspace
 CI runs the same. Please also try the change in the real app, and add a test for
 what you fixed or added.
 
-- Texts live in `app/ui/i18n/en.json` and `es.json`. Both need every key; if you
-  do not speak the other language, say so in the pull request.
+- Texts live in `app/ui/i18n`, one file per language. Each needs every key; if
+  you do not speak one of the languages, say so in the pull request.
 - Tests must not use real accounts or tokens. The hosts are simulated in
   `crates/gud-integrations/tests`, the backend in `app/ui/app/fake-backend.ts`.
 - One topic per pull request, with a commit message that says why.

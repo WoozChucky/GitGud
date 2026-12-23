@@ -62,7 +62,7 @@ branch from an issue.
 - **News without asking**: remotes, pull requests and issues are looked up in the
   background.
 - **A terminal** in every repository.
-- English and Spanish.
+- English, Spanish and European Portuguese.
 
 ### Supported hosts
 

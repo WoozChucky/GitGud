@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useApp, useAppState } from '../../app/context';
+import { LANGUAGES } from '../../app/i18n';
 import { Icon } from '../../shared/Icon';
 import { useAsync } from '../../shared/useAsync';
 import { Check, Row, Section, TextSetting } from './parts';
@@ -19,7 +20,7 @@ export function GeneralSettings() {
     <Section title={t('settings.general.language')}>
       <Row label={t('settings.general.language')} hint={t('settings.general.languageHint')}>
         <select value={ui.locale ?? ''} onChange={event => void app.updateUi(next => { next.locale = event.target.value || null; })}>
-          <option value="">{t('settings.general.languageAuto')}</option><option value="en">English</option><option value="es">Español</option>
+          <option value="">{t('settings.general.languageAuto')}</option>{Object.entries(LANGUAGES).map(([code, name]) => <option key={code} value={code} lang={code}>{name}</option>)}
         </select>
       </Row>
     </Section>
