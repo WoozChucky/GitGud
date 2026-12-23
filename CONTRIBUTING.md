@@ -39,7 +39,8 @@ what you fixed or added.
   you do not speak one of the languages, say so in the pull request.
 - Tests must not use real accounts or tokens. The hosts are simulated in
   `crates/gud-integrations/tests`, the backend in `app/ui/app/fake-backend.ts`.
-- One topic per pull request, with a commit message that says why.
+- One topic per pull request, with a commit message that says why. Its first line
+  ends up in the release notes, so let it say what changes for users.
 
 ## Where things are
 
@@ -71,11 +72,13 @@ The result is in `target/release/bundle/nsis`.
 
 ## Releasing (maintainers)
 
-1. Set the version in `Cargo.toml` under `[workspace.package]`, run
-   `cargo check` to update `Cargo.lock`, and add a section to `CHANGELOG.md`.
+1. Set the version in `Cargo.toml` under `[workspace.package]` and run
+   `cargo check` to update `Cargo.lock`.
 2. Commit, then push the tag: `git tag v1.2.3` and `git push origin v1.2.3`.
 3. The release workflow builds, signs and tests the installer and makes a
-   **draft** release. Try its installer, then publish the draft. Installed copies
+   **draft** release, with the commits since the last one as its notes
+   (`node tools/release.mjs notes` shows them beforehand). Try its installer,
+   edit the notes if needed, then publish the draft. Installed copies
    offer the update from that moment on.
 
 Updates are signed with the key in the repository secrets
