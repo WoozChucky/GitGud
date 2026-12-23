@@ -978,3 +978,45 @@ describe('about', () => {
     expect([$('#about'), app.store.get().settingsTab]).toEqual([null, 'general']);
   });
 });
+
+describe('connecting Azure DevOps', () => {
+  const input = (name: string) => $<HTMLInputElement>(`[role="dialog"] input[name="${name}"]`);
+  const start = async (status: unknown) => {
+    fake.handlers.integrations_status = () => status;
+    fake.handlers.bitbucket_token_status = fake.handlers.azure_token_status = () => false;
+    fake.handlers.hosting_servers = fake.handlers.oauth_client_ids = () => ({ github: null, gitlab: null });
+    fake.handlers.jira_status = () => ({ site_url: null, email: null });
+    fake.handlers.trello_status = () => ({ api_key: null });
+    await boot();
+    await open('/src/alpha');
+    act(() => app.store.set({ settingsTab: 'integrations' }));
+    await settle();
+    const card = [...document.querySelectorAll('.set-card')].find(node => node.querySelector('strong')?.textContent === 'Azure DevOps')!;
+    await click(card.querySelector('.btn-primary')!);
+    await settle();
+  };
+
+  it('asks for the organization, known from the open repository', async () => {
+    fake.handlers.azure_connect = () => 'Ann';
+    await start({ provider: 'azure-devops', repo: { owner: 'contoso/My Project', name: 'app' }, has_token: false });
+    expect(input('organization').value).toBe('contoso');
+    await type(input('token'), ' secret ');
+    await click($('[role="dialog"] [type="submit"]'));
+    await settle();
+    expect(fake.calls('azure_connect')).toEqual([{ organization: 'contoso', token: 'secret' }]);
+    expect($('[role="dialog"]')).toBeNull();
+  });
+
+  it('needs one typed for any other repository, and keeps the form when refused', async () => {
+    fake.handlers.azure_connect = () => { throw 'not accepted'; };
+    await start({ provider: 'github', repo: { owner: 'o', name: 'r' }, has_token: false });
+    expect(input('organization').value).toBe('');
+    await type(input('token'), 'secret');
+    expect($<HTMLButtonElement>('[role="dialog"] [type="submit"]').disabled).toBe(true);
+    await type(input('organization'), 'contoso');
+    await click($('[role="dialog"] [type="submit"]'));
+    await settle();
+    expect($('[role="dialog"] [role="alert"]').textContent).toBe('not accepted');
+    await press(input('token'), 'Escape');
+  });
+});

@@ -36,10 +36,9 @@ use crate::models::{
 /// `/{org}/{project}/_apis/git/...` and carries `api-version=7.1`.
 const DEFAULT_BASE: &str = "https://dev.azure.com";
 
-/// Account-scoped identity host for the classic who-am-I
-/// (`/_apis/connectionData`). Production splits this from the repo API;
-/// the mock-test seam (`with_base_url`) points both at the mock server.
-const IDENTITY_BASE: &str = "https://app.vssps.visualstudio.com";
+/// Who Azure says is asking when it ignores a token: organizations with public
+/// projects answer anybody instead of refusing.
+const ANONYMOUS: &str = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
 
 /// Basic-auth username is the EMPTY string; the PAT is the password
 /// (Azure DevOps convention — unlike Bitbucket's literal `x-token-auth`).
@@ -70,9 +69,32 @@ fn qv(s: &str) -> String {
     out
 }
 
+/// `contoso` from `contoso`, `https://dev.azure.com/contoso/project` or
+/// `https://contoso.visualstudio.com`.
+fn organization_name(given: &str) -> Option<String> {
+    let given = given.trim();
+    let rest = given.split_once("://").map_or(given, |(_, rest)| rest);
+    let rest = rest.rsplit_once('@').map_or(rest, |(_, rest)| rest);
+    let mut parts = rest.split(['/', '?', '#']);
+    let first = parts.next()?;
+    let host = first.to_ascii_lowercase();
+    let name = if host == "dev.azure.com" {
+        parts.next()?
+    } else if let Some(name) = host.strip_suffix(".visualstudio.com") {
+        &first[..name.len()]
+    } else if rest.trim_end_matches('/') == first {
+        first
+    } else {
+        return None;
+    };
+    let valid = !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '-');
+    valid.then(|| name.to_string())
+}
+
 pub struct AzureDevOpsAdapter {
     base_url: String,
-    identity_base: String,
+    /// Needed to check a token, as a token belongs to one organization.
+    organization: Option<String>,
     token: String,
     client: reqwest::Client,
 }
@@ -81,28 +103,17 @@ impl AzureDevOpsAdapter {
     /// Adapter for Azure DevOps Services (dev.azure.com) with the given
     /// PAT.
     pub fn new(token: impl Into<String>) -> Result<Self, IntegrationsError> {
-        Self::build(DEFAULT_BASE, IDENTITY_BASE, token)
+        Self::with_base_url(DEFAULT_BASE, token)
     }
 
     /// Adapter for an arbitrary API root. Cloud-only provider: this is
     /// the hermetic mock-server test seam, NOT Azure DevOps Server
-    /// support. Both the repo API and the identity
-    /// API are pointed at `base_url` so a mock intercepts every request.
-    /// Trailing slash optional.
+    /// support. Trailing slash optional.
     pub fn with_base_url(
         base_url: impl Into<String>,
         token: impl Into<String>,
     ) -> Result<Self, IntegrationsError> {
-        let base = base_url.into();
-        Self::build(&base, &base, token)
-    }
-
-    fn build(
-        base_url: &str,
-        identity_base: &str,
-        token: impl Into<String>,
-    ) -> Result<Self, IntegrationsError> {
-        let token = token.into();
+        let (base_url, token) = (base_url.into(), token.into());
         if base_url.trim().is_empty() {
             return Err(IntegrationsError::Config("base_url is empty".into()));
         }
@@ -110,7 +121,20 @@ impl AzureDevOpsAdapter {
             return Err(IntegrationsError::Config("Azure DevOps PAT is empty".into()));
         }
         let client = reqwest::Client::builder().timeout(TIMEOUT).build()?;
-        Ok(Self { base_url: base_url.to_string(), identity_base: identity_base.to_string(), token, client })
+        Ok(Self { base_url, organization: None, token, client })
+    }
+
+    /// Names the organization the token was made for, as its name or as any
+    /// address inside it.
+    pub fn for_organization(mut self, given: &str) -> Result<Self, IntegrationsError> {
+        let organization = organization_name(given).ok_or_else(|| {
+            IntegrationsError::Config(format!(
+                "\"{}\" is not an Azure DevOps organization. Use its name, or its address such as https://dev.azure.com/my-organization",
+                given.trim()
+            ))
+        })?;
+        self.organization = Some(organization);
+        Ok(self)
     }
 
     /// Split the folded owner (`org/project`) back into its segments.
@@ -612,14 +636,29 @@ impl HostingAdapter for AzureDevOpsAdapter {
     }
 
     async fn whoami(&self) -> Result<UserRef, IntegrationsError> {
-        // Classic account-scoped who-am-I; the endpoint shape is a
-        // live-verification item — a 401 here still
-        // validates the PAT, and the name degrades across candidates.
-        let url = format!("{}/_apis/connectionData", self.identity_base.trim_end_matches('/'));
+        let Some(organization) = &self.organization else {
+            return Err(IntegrationsError::Config(
+                "Azure DevOps needs the name of the organization the token was made for".into(),
+            ));
+        };
+        let refused = || {
+            IntegrationsError::Config(format!(
+                "Azure DevOps did not accept this token for the organization \"{organization}\". Check the name, and that the token was made for this organization and has not expired"
+            ))
+        };
+        let url =
+            format!("{}/{}/_apis/connectionData", self.base_url.trim_end_matches('/'), qv(organization));
         let resp = self.dispatch(reqwest::Method::GET, url, None).await?;
-        let text = read_text(resp, "user").await?;
+        let what = format!("Azure DevOps organization \"{organization}\"");
+        let text = read_text(resp, &what).await.map_err(|error| match error {
+            IntegrationsError::Auth { .. } => refused(),
+            other => other,
+        })?;
         let v: Value = serde_json::from_str(&text)
             .map_err(|e| IntegrationsError::BadResponse(format!("user: {e}: {}", snippet(&text))))?;
+        if v.pointer("/authenticatedUser/id").and_then(Value::as_str) == Some(ANONYMOUS) {
+            return Err(refused());
+        }
         let login = first_str(
             &v,
             &[
@@ -905,5 +944,28 @@ impl HostingAdapter for AzureDevOpsAdapter {
             page.value.into_iter().flat_map(|t| t.comments).map(comment_from_az).collect();
         comments.sort_by(|a, b| a.created_at.cmp(&b.created_at));
         Ok(comments)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn organization_is_read_from_a_name_or_an_address() {
+        for given in [
+            "contoso",
+            " contoso/ ",
+            "dev.azure.com/contoso",
+            "https://dev.azure.com/contoso/My%20Project/_git/app",
+            "https://ann@dev.azure.com/contoso/p/_git/app",
+            "https://dev.azure.com/contoso/_usersSettings/tokens?x=1",
+            "https://contoso.visualstudio.com/p",
+        ] {
+            assert_eq!(organization_name(given).as_deref(), Some("contoso"), "{given}");
+        }
+        for given in ["", "  ", "https://dev.azure.com/", "https://github.com/contoso", "github.com", "a b"] {
+            assert_eq!(organization_name(given), None, "{given}");
+        }
     }
 }

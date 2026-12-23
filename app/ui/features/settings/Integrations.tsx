@@ -44,19 +44,28 @@ export function Integrations() {
   if (!data) return <p className="hint">{t('common.loading')}</p>;
   const changed = () => { setRevision(current => current + 1); app.accountsChanged(); };
 
-  function connect(service: Service) {
+  /** The Azure DevOps organization of the open repository. */
+  async function organization(): Promise<string> {
+    const { active } = app.workspace.store.get();
+    if (!active) return '';
+    const at = await invoke<{ provider: string | null; repo: { owner: string } | null }>('integrations_status', { path: active }).catch(() => null);
+    return at?.provider === 'azure-devops' && at.repo ? at.repo.owner.split('/')[0] : '';
+  }
+  async function connect(service: Service) {
     const token: FormField = { name: 'token', label: t(`settings.integrations.${service.id}Token`), type: 'password', required: true };
     const fields: FormField[] = service.id === 'jira' ? [
       { name: 'site', label: t('settings.integrations.jiraSite'), value: data!.jira.site_url ?? '', placeholder: 'https://acme.atlassian.net', required: true },
       { name: 'email', label: t('settings.integrations.jiraEmail'), value: data!.jira.email ?? '', hint: t('settings.integrations.jiraEmailHint') }, token,
-    ] : service.id === 'trello' ? [{ name: 'key', label: t('settings.integrations.trelloKey'), value: data!.trello.api_key ?? '', required: true }, token] : [token];
+    ] : service.id === 'trello' ? [{ name: 'key', label: t('settings.integrations.trelloKey'), value: data!.trello.api_key ?? '', required: true }, token]
+      : service.id === 'azure' ? [{ name: 'organization', label: t('settings.integrations.azureOrganization'), value: await organization(), placeholder: 'https://dev.azure.com/contoso', hint: t('settings.integrations.azureOrganizationHint'), required: true }, token] : [token];
     void openForm({
       title: t('settings.integrations.connectTo', { name: service.name }), message: t(`settings.integrations.${service.id}Hint`), fields, confirmLabel: t('settings.integrations.connect'),
       link: { label: t(`settings.integrations.${service.id}CreateToken`), open: () => app.commands.openWeb(service.tokenUrl) },
       submit: async values => {
         const secret = String(values.token).trim();
         const login = await invoke<string>(service.id + '_connect', service.id === 'jira' ? { siteUrl: String(values.site).trim(), email: String(values.email).trim(), token: secret }
-          : service.id === 'trello' ? { apiKey: String(values.key).trim(), token: secret } : { token: secret });
+          : service.id === 'trello' ? { apiKey: String(values.key).trim(), token: secret }
+          : service.id === 'azure' ? { organization: String(values.organization).trim(), token: secret } : { token: secret });
         app.notify(t('settings.integrations.connectedTo', { name: service.name, login }));
         changed();
         return null;
@@ -100,7 +109,7 @@ export function Integrations() {
       {oauth && <button className="btn-ghost" onClick={() => void setServer(service, oauth.server)}>{t('settings.integrations.server')}</button>}
       {!connected && oauth && <button onClick={() => void signIn(service, oauth.client)}>{t('settings.integrations.browser')}</button>}
       {connected ? <button className="btn-danger" onClick={() => void disconnect(service)}>{t('settings.integrations.disconnect')}</button>
-        : <button className="btn-primary" onClick={() => connect(service)}>{t('settings.integrations.connect')}</button>}
+        : <button className="btn-primary" onClick={() => void connect(service)}>{t('settings.integrations.connect')}</button>}
     </div>;
   };
   return <>

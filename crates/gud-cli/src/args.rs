@@ -92,6 +92,8 @@ pub struct ParsedArgs {
     /// `--email` (jira connect: Jira Cloud account email — the
     /// Basic-auth username; required for `*.atlassian.net` sites).
     pub email: Option<String>,
+    /// `--org` (azure connect: the organization the token was made for).
+    pub org: Option<String>,
     /// `--all` (jira list: widen past "assigned to me").
     pub all: bool,
     /// `--project` (jira list: project key filter).
@@ -190,6 +192,11 @@ pub fn parse_args(args: &[String]) -> Result<ParsedArgs, String> {
                 i += 1;
                 let v = args.get(i).ok_or("--email requires a value")?;
                 parsed.email = Some(v.clone());
+            }
+            "--org" => {
+                i += 1;
+                let v = args.get(i).ok_or("--org requires a value")?;
+                parsed.org = Some(v.clone());
             }
             "--all" => parsed.all = true,
             "--project" => {
@@ -464,13 +471,20 @@ fn validate(parsed: &ParsedArgs) -> Result<(), String> {
             // get actionable pointers instead of generic errors.
             if parsed.client_id.is_some() {
                 return Err(
-                    "--client-id is only valid for `github login` / `gitlab login` — Azure DevOps uses personal access tokens (`gud azure connect <pat>`)".into()
+                    "--client-id is only valid for `github login` / `gitlab login` — Azure DevOps uses personal access tokens (`gud azure connect <pat> --org <organization>`)".into()
                 );
             }
             if parsed.server_url.is_some() {
                 return Err(
                     "--server-url is only valid for `github connect` / `gitlab connect` — Azure DevOps is cloud-only (dev.azure.com; Azure DevOps Server is not supported)".into()
                 );
+            }
+            if (sub == "connect") != parsed.org.is_some() {
+                return Err(if sub == "connect" {
+                    "`azure connect` needs the organization the token was made for: `--org <name>`".into()
+                } else {
+                    "--org is only valid for `azure connect`".into()
+                });
             }
         }
         Command::Codeberg => {
@@ -763,7 +777,7 @@ pub fn print_help() {
     println!("    github status | connect <token|-> [--server-url <url>] | login | disconnect");
     println!("    gitlab status | connect <token|-> [--server-url <url>] | login | disconnect");
     println!("    bitbucket status | connect <app-password|-> | disconnect");
-    println!("    azure status | connect <pat|-> | disconnect");
+    println!("    azure status | connect <pat|-> --org <organization> | disconnect");
     println!("    codeberg status | connect <token|-> | disconnect");
     println!("    jira status | connect <token|-> --url <site> [--email <e>] | disconnect");
     println!("        list [--all] [--state open|closed|all] [--project KEY] [--text TEXT] [-n N]");
@@ -782,8 +796,8 @@ pub fn print_help() {
     println!("    or codeberg.org origin remote and the matching stored");
     println!("    token — `gud github connect <token>` / `gud gitlab");
     println!("    connect <token>` / `gud bitbucket connect <app-password>");
-    println!("    ` / `gud azure connect <pat>` / `gud codeberg connect");
-    println!("    <token>` (`-` reads stdin), browser");
+    println!("    ` / `gud azure connect <pat> --org <organization>` /");
+    println!("    `gud codeberg connect <token>` (`-` reads stdin), browser");
     println!("    sign-in `gud github login [--client-id <id>]`, or the app's");
     println!("    Settings → Integrations; tokens are shared.");
     println!("    Self-hosted servers (GitHub Enterprise / self-hosted");
@@ -1027,20 +1041,24 @@ mod tests {
         let p = parse_args(&s(&["azure", "status"])).unwrap();
         assert_eq!(p.command, Command::Azure);
         assert_eq!(p.sub.as_deref(), Some("status"));
-        let p = parse_args(&s(&["azure", "connect", "pat-token"])).unwrap();
+        let p = parse_args(&s(&["azure", "connect", "pat-token", "--org", "contoso"])).unwrap();
         assert_eq!(p.command, Command::Azure);
         assert_eq!(p.sub.as_deref(), Some("connect"));
         assert_eq!(p.target.as_deref(), Some("pat-token"));
+        assert_eq!(p.org.as_deref(), Some("contoso"));
         let p = parse_args(&s(&["azure", "disconnect"])).unwrap();
         assert_eq!(p.command, Command::Azure);
         assert_eq!(p.sub.as_deref(), Some("disconnect"));
         // `-` is the stdin marker, same as the other providers.
-        let p = parse_args(&s(&["azure", "connect", "-"])).unwrap();
+        let p = parse_args(&s(&["azure", "connect", "-", "--org", "contoso"])).unwrap();
         assert_eq!(p.target.as_deref(), Some("-"));
     }
 
     #[test]
     fn azure_validation_errors() {
+        let e = parse_args(&s(&["azure", "connect", "tok"])).unwrap_err();
+        assert!(e.contains("--org"), "{e}");
+        assert!(parse_args(&s(&["azure", "status", "--org", "x"])).is_err());
         assert!(parse_args(&s(&["azure"])).is_err()); // no sub
                                                       // No `login` — OAuth is deferred.
         let e = parse_args(&s(&["azure", "login"])).unwrap_err();

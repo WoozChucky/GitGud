@@ -316,7 +316,11 @@ impl HostProvider {
 /// the cloud default otherwise. `login` does NOT use this — OAuth
 /// sign-in targets the cloud providers (custom-server OAuth is out of
 /// scope).
-fn connect_adapter(provider: HostProvider, token: &str) -> Result<Box<dyn HostingAdapter>, String> {
+fn connect_adapter(
+    provider: HostProvider,
+    token: &str,
+    organization: Option<&str>,
+) -> Result<Box<dyn HostingAdapter>, String> {
     let p = provider.provider();
     let api_base = match provider.server_root().as_deref() {
         Some(root) => Some(gud_integrations::api_base(p, root).map_err(|e| e.to_string())?),
@@ -339,7 +343,9 @@ fn connect_adapter(provider: HostProvider, token: &str) -> Result<Box<dyn Hostin
             Box::new(gud_integrations::BitbucketAdapter::new(token).map_err(|e| e.to_string())?)
         }
         gud_integrations::Provider::AzureDevOps => {
-            Box::new(gud_integrations::AzureDevOpsAdapter::new(token).map_err(|e| e.to_string())?)
+            let adapter = gud_integrations::AzureDevOpsAdapter::new(token)
+                .and_then(|adapter| adapter.for_organization(organization.unwrap_or_default()));
+            Box::new(adapter.map_err(|e| e.to_string())?)
         }
         gud_integrations::Provider::Codeberg => {
             Box::new(gud_integrations::CodebergAdapter::new(token).map_err(|e| e.to_string())?)
@@ -619,7 +625,8 @@ async fn cmd_hosting(parsed: &args::ParsedArgs, provider: HostProvider) -> i32 {
             } else if !provider.has_login() {
                 // No `login` sub (OAuth deferred).
                 println!("{key}:   not connected");
-                println!("          run `gud {cmd} connect <{}>`", provider.token_word());
+                let org = if provider == HostProvider::Azure { " --org <organization>" } else { "" };
+                println!("          run `gud {cmd} connect <{}>{org}`", provider.token_word());
                 println!("          (or Settings → Integrations in the app)");
             } else {
                 println!("{key}:   not connected");
@@ -685,7 +692,7 @@ async fn cmd_hosting(parsed: &args::ParsedArgs, provider: HostProvider) -> i32 {
             // UI/CLI never keeps a dead token. With a
             // self-hosted server configured, validation hits
             // that server.
-            let adapter = match connect_adapter(provider, &token) {
+            let adapter = match connect_adapter(provider, &token, parsed.org.as_deref()) {
                 Ok(a) => a,
                 Err(e) => {
                     eprintln!("gud: {e}");

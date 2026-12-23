@@ -120,6 +120,10 @@ fn adapter(base: &str) -> AzureDevOpsAdapter {
     AzureDevOpsAdapter::with_base_url(base, TOKEN).unwrap()
 }
 
+fn in_organization(base: &str) -> AzureDevOpsAdapter {
+    adapter(base).for_organization("https://dev.azure.com/myorg").unwrap()
+}
+
 fn repo() -> RepoRef {
     // owner folds org + project.
     RepoRef::new("myorg/myproject", "myrepo")
@@ -174,13 +178,14 @@ async fn whoami_parses_connection_data_and_sends_basic_auth() {
         "authenticatedUser":{"name":"azure.user"}}"#,
     )])
     .await;
-    let a = adapter(&base);
+    let a = in_organization(&base);
     let u = a.whoami().await.unwrap();
     assert_eq!(u.login, "Azure User");
     assert_eq!(u.avatar_url.as_deref(), Some("https://example.com/avatar.png"));
     let r = rx.recv().await.unwrap();
     assert_eq!(r.method, "GET");
-    assert_eq!(r.path, "/_apis/connectionData");
+    // Tokens are made for one organization and refused everywhere else.
+    assert_eq!(r.path, "/myorg/_apis/connectionData");
     assert_basic_auth(&r);
     assert_eq!(header(&r, "user-agent"), "GitGud");
 }
@@ -189,7 +194,7 @@ async fn whoami_parses_connection_data_and_sends_basic_auth() {
 async fn whoami_degrades_to_id_when_no_display_name() {
     let (base, mut rx) =
         mock_server(vec![ok(r#"{"authenticatedUser":{"id":"guid-123","providerDisplayName":""}}"#)]).await;
-    let a = adapter(&base);
+    let a = in_organization(&base);
     let u = a.whoami().await.unwrap();
     // providerDisplayName empty → skipped; authenticatedUser.id used.
     assert_eq!(u.login, "guid-123");
@@ -599,7 +604,7 @@ fn constructors_reject_empty_token_and_base_url() {
 async fn adapter_is_usable_as_trait_object() {
     // The UI/CLI hold `Box<dyn HostingAdapter>` — prove Send+Sync boxing.
     let (base, mut rx) = mock_server(vec![ok(r#"{"user":{"displayName":"Azure User"}}"#)]).await;
-    let boxed: Box<dyn HostingAdapter> = Box::new(adapter(&base));
+    let boxed: Box<dyn HostingAdapter> = Box::new(in_organization(&base));
     assert_eq!(boxed.provider_id(), "azure-devops");
     let u = boxed.whoami().await.unwrap();
     assert_eq!(u.login, "Azure User");
@@ -610,12 +615,32 @@ async fn adapter_is_usable_as_trait_object() {
 #[tokio::test]
 async fn sign_in_page_means_the_token_was_rejected() {
     let page = "\r\n\r\n<!DOCTYPE html><html><title>Azure DevOps Services | Sign In</title></html>";
-    let (base, _rx) = mock_server(vec![ok(page), ok(page), ok(ACTIVE_PR), ok(page)]).await;
+    let (base, _rx) = mock_server(vec![ok(page), ok(ACTIVE_PR), ok(page)]).await;
     let a = adapter(&base);
     let rejected = |e: IntegrationsError| matches!(e, IntegrationsError::Auth { status: 401 });
-    assert!(rejected(a.whoami().await.unwrap_err()));
     assert!(rejected(a.list_prs(&repo(), PrState::Open, 50).await.unwrap_err()));
     assert!(rejected(a.merge_pr(&repo(), 42, MergeMethod::Merge).await.unwrap_err()));
+}
+
+#[tokio::test]
+async fn connecting_says_which_organization_did_not_take_the_token() {
+    // The answer of an organization with public projects to a wrong token.
+    let anonymous = r#"{"authenticatedUser":{"id":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","providerDisplayName":"Anonymous"}}"#;
+    let missing = ("404 Not Found", "<html>", vec![]);
+    let (base, _rx) = mock_server(vec![
+        ok(anonymous),
+        ok("<html>Sign In</html>"),
+        ("401 Unauthorized", "", vec![]),
+        missing,
+    ])
+    .await;
+    let a = in_organization(&base);
+    for _ in 0..3 {
+        let error = a.whoami().await.unwrap_err().to_string();
+        assert!(error.contains("did not accept this token for the organization \"myorg\""), "{error}");
+    }
+    assert_eq!(a.whoami().await.unwrap_err().to_string(), "not found: Azure DevOps organization \"myorg\"");
+    assert!(adapter(&base).whoami().await.unwrap_err().to_string().contains("organization"));
 }
 
 /// Live smoke against the real dev.azure.com (needs network, NOT a valid
@@ -625,10 +650,13 @@ async fn sign_in_page_means_the_token_was_rejected() {
 #[tokio::test]
 #[ignore = "live network call to dev.azure.com"]
 async fn live_azure_rejects_bad_pat() {
-    let a = AzureDevOpsAdapter::new(TOKEN).unwrap();
-    let err = a.whoami().await.unwrap_err();
-    assert!(matches!(err, IntegrationsError::Auth { status: 401 }), "{err:?}");
-    assert!(!err.to_string().contains("SECRETTOKEN"), "token leaked: {err}");
+    // The second one has public projects.
+    for organization in ["microsoft", "dnceng-public"] {
+        let a = AzureDevOpsAdapter::new(TOKEN).unwrap().for_organization(organization).unwrap();
+        let err = a.whoami().await.unwrap_err().to_string();
+        assert!(err.contains("did not accept this token"), "{err}");
+        assert!(!err.contains("SECRETTOKEN"), "token leaked: {err}");
+    }
 }
 
 fn new_pull(head_repo: RepoRef) -> NewPullRequest {

@@ -12,17 +12,20 @@ use clap_complete::{generate, Shell};
 use crate::args::ParsedArgs;
 
 /// An account command that only takes a token (no browser sign-in).
-fn token_only(name: &'static str, about: &'static str) -> Command {
+fn token_only(name: &'static str, about: &'static str, also: Option<Arg>) -> Command {
     Command::new(name)
         .about(about)
         .subcommand(Command::new("status").about("print connection status"))
         .subcommand(
-            Command::new("connect").about("store a token (`-` reads the first stdin line)").arg(
-                Arg::new("token")
-                    .value_name("TOKEN|-")
-                    .required(true)
-                    .help("token, or `-` to read it from stdin"),
-            ),
+            Command::new("connect")
+                .about("store a token (`-` reads the first stdin line)")
+                .arg(
+                    Arg::new("token")
+                        .value_name("TOKEN|-")
+                        .required(true)
+                        .help("token, or `-` to read it from stdin"),
+                )
+                .args(also),
         )
         .subcommand(Command::new("disconnect").about("remove the stored token"))
 }
@@ -142,9 +145,13 @@ pub fn gud_command() -> Command {
                 )))
                 .subcommand(Command::new("disconnect").about("remove the stored PAT")),
         )
-        .subcommand(token_only("bitbucket", "Bitbucket connection (app password)"))
-        .subcommand(token_only("azure", "Azure DevOps connection (personal access token)"))
-        .subcommand(token_only("codeberg", "Codeberg connection (access token)"))
+        .subcommand(token_only("bitbucket", "Bitbucket connection (app password)", None))
+        .subcommand(token_only(
+            "azure",
+            "Azure DevOps connection (personal access token)",
+            Some(opt("org", "NAME", "organization the token was made for")),
+        ))
+        .subcommand(token_only("codeberg", "Codeberg connection (access token)", None))
         .subcommand(
             Command::new("jira")
                 .about("Jira issue tracking (account-level, no repo needed)")
@@ -433,7 +440,7 @@ mod tests {
             vec!["gitlab", "login"],
             vec!["gitlab", "disconnect"],
             vec!["bitbucket", "connect", "tok"],
-            vec!["azure", "connect", "tok"],
+            vec!["azure", "connect", "tok", "--org", "contoso"],
             vec!["codeberg", "connect", "tok"],
             vec!["jira", "status"],
             vec![

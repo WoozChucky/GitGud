@@ -2039,12 +2039,18 @@ fn bitbucket_token_status(state: State<'_, AppInner>) -> bool {
 
 /// Azure DevOps mirror of `github_connect`: same
 /// validate-then-store contract; the token is a personal access token
-/// (HTTP Basic with the EMPTY username, inside the adapter). Cloud-only
-/// — no server-root branch.
+/// (HTTP Basic with the EMPTY username, inside the adapter), checked in the
+/// organization it was made for.
 #[tauri::command]
-async fn azure_connect(state: State<'_, AppInner>, token: String) -> Result<String, String> {
+async fn azure_connect(
+    state: State<'_, AppInner>,
+    organization: String,
+    token: String,
+) -> Result<String, String> {
     let token = token.trim().to_string();
-    let adapter = hosting_connect_adapter(&state, gud_integrations::Provider::AzureDevOps, &token)?;
+    let adapter = gud_integrations::AzureDevOpsAdapter::new(&token)
+        .and_then(|adapter| adapter.for_organization(&organization))
+        .map_err(|e| e.to_string())?;
     let vault = state.vault()?;
     let user = adapter.whoami().await.map_err(|e| e.to_string())?;
     state.store_token(&vault, "azure-devops", &token)?;

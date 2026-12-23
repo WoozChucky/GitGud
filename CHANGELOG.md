@@ -2,6 +2,12 @@
 
 Notable changes to GitGud. Versions follow [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+- Azure DevOps can be connected with a token made for one organization, which
+  was always refused. The form and `gud azure connect` now ask for the
+  organization.
+
 ## [0.1.1]
 
 - A branch that is both here and on a remote can be deleted here, on the remote,

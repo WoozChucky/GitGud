@@ -102,7 +102,7 @@
     },
     "integrations": {
       "azureCreateToken": "Crear un token…",
-      "azureHint": "Conecta con un token de acceso personal (créalo en Azure DevOps con los permisos Code (Read & write) y Work Items (Read & write), y pégalo abajo). Vive en el almacén de credenciales del sistema, nunca en archivos de configuración. Sin inicio de sesión de cuenta.",
+      "azureHint": "Conecta con un token de acceso personal (créalo en tu organización de Azure DevOps con los permisos Code (Read & write) y Work Items (Read & write), y pégalo abajo). Vive en el almacén de credenciales del sistema, nunca en archivos de configuración. Sin inicio de sesión de cuenta.",
       "bitbucketCreateToken": "Crear una contraseña de aplicación…",
       "bitbucketHint": "Conecta con una contraseña de aplicación (crea una en Bitbucket y pégala abajo). Vive en el almacén de credenciales del sistema, nunca en archivos de configuración. Sin inicio de sesión de cuenta.",
       "connect": "Conectar",
@@ -120,6 +120,8 @@
       "serverSaved": "Servidor self-hosted guardado.",
       "trelloHint": "Conecta con tu propia API key (créala en trello.com/app-key) y un token de usuario de la página de authorize. La key vive en los ajustes; el token en el almacén de credenciales del sistema. Sin inicio de sesión de cuenta.",
       "azureToken": "Token de acceso personal",
+      "azureOrganization": "Organización",
+      "azureOrganizationHint": "Aquella para la que se creó el token: su nombre o su dirección.",
       "bitbucketToken": "Contraseña de aplicación",
       "browser": "Iniciar sesión en el navegador",
       "clientId": "ID de cliente OAuth",
