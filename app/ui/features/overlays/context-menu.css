@@ -1,0 +1,77 @@
+/* ---- 7i: .gg-menu context menus + .gg-modal dialogs ----
+   Menus are the tooltip family made interactive: fixed card at the
+   cursor, same surface/border/shadow recipe, thin scrollbar past 70vh.
+   Dialogs join the #prompt-modal card family. z-ladder (at :root):
+   tooltip 30 < menu 35 < modal 40 < toast 45. */
+
+.gg-menu {
+  position: fixed;
+  z-index: 35;
+  min-width: 200px;
+  max-width: calc(100vw - 16px);
+  max-height: 70vh;
+  overflow-y: auto;
+  background: var(--bg-alt);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-menu);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  outline: none;
+}
+
+/* Item rows keep the capture's ~28px rhythm; full-width hover wash,
+   accent-free (D3: no icons, no shortcut hints). Flex so submenu parents
+   can park their arrow at the right edge. */
+.gg-menu-item {
+  flex: none;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: none;
+  border: none;
+  border-radius: var(--radius-sm);
+  color: var(--fg);
+  font-size: var(--fs-md);
+  text-align: left;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.gg-menu-item:hover:not(:disabled),
+.gg-menu-item.active:not(:disabled) { background: var(--wash-white-strong); }
+
+.gg-menu-item:disabled { color: var(--fg-dim); }
+
+.gg-menu-item.danger { color: var(--red); }
+
+.gg-menu-item.danger:hover:not(:disabled),
+.gg-menu-item.danger.active:not(:disabled) { background: var(--wash-diff-del); }
+
+/* `sep: true` draws a hairline above the item it precedes. */
+.gg-menu-sep { flex: none; height: 1px; margin: 3px 8px; background: var(--border); }
+
+/* Non-interactive note row (the ⋯ menu's no-editor hint). */
+.gg-menu-hint {
+  padding: 4px 10px 6px;
+  color: var(--fg-dim);
+  font-size: var(--fs-sm);
+}
+
+/* Submenu flyout: a second .gg-menu at body level,
+   JS-positioned beside its parent item (flipped left near the edge).
+   The arrow is a pure-CSS triangle — no icon assets (D3). */
+.gg-menu-flyout { min-width: 150px; }
+
+.gg-menu-arrow {
+  margin-left: auto;
+  align-self: center;
+  width: 0;
+  height: 0;
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  border-left: 5px solid var(--fg-dim);
+}

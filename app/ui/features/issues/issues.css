@@ -1,0 +1,35 @@
+#issues-head { display: flex; align-items: center; gap: 4px; padding: 8px 14px; }
+#issues-head .spacer { flex: 1; }
+#issues-state-toggle { display: flex; gap: 4px; }
+#issues-state-toggle button { padding: 3px 8px; font-size: var(--fs-sm); }
+#issues-search {
+  display: block;
+  width: calc(100% - 28px);
+  margin: 0 14px 6px;
+  padding: 5px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  color: var(--fg);
+  font-size: var(--fs-sm);
+}
+#issues-notice { padding: 0 10px; }
+#issues-list > .hint { margin: 6px 14px; }
+#issues-panel .pulls-num { min-width: 0; }
+.issue-row:focus-visible { outline: 1px solid var(--accent-line); outline-offset: -1px; }
+
+#issue-dialog { width: 760px; max-height: 86vh; gap: 12px; }
+#issue-head { display: flex; align-items: flex-start; gap: 10px; }
+#issue-head h3 { flex: 1; min-width: 0; margin: 0; overflow-wrap: anywhere; user-select: text; }
+#issue-head .pulls-num { min-width: 0; }
+#issue-body { flex: 1; min-height: 0; overflow-y: auto; padding-right: 8px; }
+#issue-body:focus { outline: none; }
+#issue-body > h4 { margin: 18px 0 8px; padding-top: 14px; border-top: 1px solid var(--border); font-size: 14px; }
+#issue-facts { display: grid; grid-template-columns: max-content 1fr; gap: 7px 16px; margin: 0 0 16px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+#issue-facts dt { color: var(--fg-dim); }
+#issue-facts dd { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; margin: 0; }
+#issue-facts .gg-chip { max-width: 100%; font-size: var(--fs-sm); }
+.issue-person { display: inline-flex; align-items: center; gap: 6px; }
+#issue-comments { display: flex; flex-direction: column; gap: 8px; }
+#issue-comment-row { display: flex; align-items: flex-end; gap: 8px; margin-top: 10px; }
+#issue-comment-input { flex: 1; min-width: 0; padding: 6px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-input); color: var(--fg); resize: vertical; }

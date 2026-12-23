@@ -1,0 +1,83 @@
+# Contributing
+
+Bug reports, ideas, translations and pull requests are all welcome. For anything
+bigger than a fix, please open an issue first, so that nobody works in vain.
+
+## Setting up
+
+You need Windows, [Rust](https://rustup.rs), Node.js 22.12 or newer, and Git.
+
+```powershell
+git clone https://github.com/WoozChucky/GitGud
+cd GitGud
+./tools/build.ps1 -Run
+```
+
+The script installs npm packages if needed, then builds the frontend, the helper
+programs Tauri bundles, and the app at `target/debug/gitgud.exe`.
+
+**The app embeds the frontend when it is compiled.** If you build with Cargo
+directly, run `npm run build:frontend` first and again after every change to
+`app/ui`, or the app shows the old interface.
+
+To keep your own settings out of it, set `GUD_CONFIG_DIR` to an empty folder.
+Tokens are not separated: they stay in the same Windows Credential Manager.
+
+## Before you open a pull request
+
+```powershell
+npm run test:frontend                                  # types, bundle, component tests
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+CI runs the same. Please also try the change in the real app, and add a test for
+what you fixed or added.
+
+- Texts live in `app/ui/i18n/en.json` and `es.json`. Both need every key; if you
+  do not speak the other language, say so in the pull request.
+- Tests must not use real accounts or tokens. The hosts are simulated in
+  `crates/gud-integrations/tests`, the backend in `app/ui/app/fake-backend.ts`.
+- One topic per pull request, with a commit message that says why.
+
+## Where things are
+
+| Path | Contents |
+|---|---|
+| `app/ui` | React frontend: `app` is the shell, `features` the screens |
+| `app/frontend` | Page the bundle loads into, and vendored Monaco and xterm.js |
+| `app/src-tauri` | Desktop app and the commands the frontend calls |
+| `crates/gud-git`, `gud-graph` | Git operations; commit graph layout |
+| `crates/gud-store`, `gud-repos` | Profiles and settings; finding repositories |
+| `crates/gud-integrations` | GitHub, GitLab, Bitbucket, Azure DevOps, Codeberg, Jira, Trello |
+| `crates/gud-ai`, `gud-terminal`, `gud-watch` | AI client; terminal; file watcher |
+| `crates/gud-ipc`, `gud-askpass`, `gud-seqeditor`, `gud-editor` | How Git asks the app for passwords, rebase steps and messages |
+| `crates/gud-cli` | The `gud` command |
+| `crates/gud-unzip` | Unpacks the bundled Git during installation |
+
+[docs/design.md](docs/design.md) explains the decisions behind it.
+
+## Building the installer
+
+```powershell
+./tools/build.ps1
+./tools/fetch-bundled-git.ps1   # once: the Git copy the installer offers
+npm run tauri build
+```
+
+The result is in `target/release/bundle/nsis`.
+
+## Releasing (maintainers)
+
+1. Set the version in `Cargo.toml` under `[workspace.package]`, run
+   `cargo check` to update `Cargo.lock`, and add a section to `CHANGELOG.md`.
+2. Commit, then push the tag: `git tag v1.2.3` and `git push origin v1.2.3`.
+3. The release workflow builds, signs and tests the installer and makes a
+   **draft** release. Try its installer, then publish the draft. Installed copies
+   offer the update from that moment on.
+
+Updates are signed with the key in the repository secrets
+`TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. **Without
+that key, installed copies can never be updated again**, so keep a backup
+outside GitHub.

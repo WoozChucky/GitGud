@@ -1,0 +1,107 @@
+/* Every colour, size and radius of the interface. The graph and the terminal
+   read their colours from here too. */
+:root {
+  /* elevation ladder */
+  --bg: #1c1e23;         /* 1 - content: graph pane, diffs, app base, splash */
+  --bg-input: #202227;   /* 2 - inset: inputs, selects, code on panels */
+  --bg-alt: #282a31;     /* 3 - panels: sidebar, modals, detail panes, toast */
+  --bg-chrome: #2b2d34;  /* 4 - chrome bands */
+  --bg-raised: #34373f;  /* 5 - raised: hover surfaces, scrollbar thumb */
+
+  /* text + lines */
+  --fg: #e8eaec;
+  --fg-dim: #9aa0aa;
+  --fg-faint: #6d7380;   /* placeholders, section captions */
+  --fg-soft: #c7c8ca;    /* headings */
+  --on-accent: #0f2320;  /* text on --accent fills */
+  --border: #34373f;
+
+  /* semantic accents - one hue per meaning */
+  --accent: #45c4b0;       /* teal: links, HEAD, active */
+  --green: #7eca93;        /* success: staged, diff-add, lane 6 */
+  --green-bright: #4ade80; /* status chips: merged/done */
+  --red: #e06c75;          /* danger: errors, conflicts, diff-del, lane 5 */
+  --blue: #61afef;         /* info: branch badge, renamed, lane 2 */
+  --sky: #7dd3fc;          /* PR open */
+  --violet: #a78bfa;       /* PR merged / jira */
+  --amber: #e5c07b;        /* warning: modified, tag, lane 3 */
+  --orange: #d19a66;       /* cherry-pick, lane 7 */
+  --yellow: #fbbf24;       /* jira indeterminate */
+  --purple: #c678dd;       /* lane 4 */
+
+  /* chip line washes (replace 8-digit hex alphas) */
+  --line-add: rgba(74, 222, 128, 0.35);
+  --line-danger: rgba(248, 113, 113, 0.35);
+  --line-yellow: rgba(251, 191, 36, 0.35);
+  --line-sky: rgba(125, 211, 252, 0.35);
+  --line-violet: rgba(167, 139, 250, 0.35);
+
+  /* state washes - accent family (row hover / active) */
+  --wash-row: rgba(69, 196, 176, 0.06);
+  --wash-active: rgba(69, 196, 176, 0.1);
+  --wash-current: rgba(126, 202, 147, 0.2); /* checked-out branch row */
+  --accent-line: rgba(69, 196, 176, 0.4);
+  --accent-selection: rgba(69, 196, 176, 0.35); /* ::selection + xterm */
+
+  /* state washes - blue family (selected rows, hunks, drop target) */
+  /* selection wash: slate blue, because a lighter blue reads too cyan next
+     to the lane colours. */
+  --wash-selected: rgba(77, 136, 255, 0.18);
+  --wash-hunk: rgba(97, 175, 239, 0.08);
+  --line-drop: rgba(97, 175, 239, 0.7);
+
+  /* diff line washes */
+  --wash-diff-add: rgba(126, 202, 147, 0.1);
+  --wash-diff-del: rgba(224, 108, 117, 0.1);
+
+  /* neutral washes + overlays */
+  --wash-white: rgba(255, 255, 255, 0.05);
+  --wash-white-strong: rgba(255, 255, 255, 0.09);
+  --scrim: rgba(0, 0, 0, 0.55);
+  --shadow-menu: 0 8px 24px rgba(0, 0, 0, 0.45);
+
+  /* buttons - one visible step above the panel (GitHub-dark recipe) */
+  --btn-bg: color-mix(in srgb, var(--bg-raised) 45%, var(--bg-alt) 55%);
+  --btn-bg-hover: color-mix(in srgb, var(--bg-raised) 70%, var(--bg-alt) 30%);
+  --btn-bg-active: color-mix(in srgb, var(--bg-raised) 30%, var(--bg-alt) 70%);
+  /* commit button: muted green */
+  --btn-success-bg: #303836;
+  --btn-success-border: #3f5340;
+  --btn-success-bg-hover: #3a4441;
+
+  /* graph lanes - canvas bridge: app.js reads these at boot. var() refs
+     inside a custom property are substituted at computed-value time, so
+     getPropertyValue returns the resolved color. */
+  --lane-1: var(--accent);
+  --lane-2: var(--blue);
+  --lane-3: var(--amber);
+  --lane-4: var(--purple);
+  --lane-5: var(--red);
+  --lane-6: var(--green);
+  --lane-7: var(--orange);
+
+  /* graph ref chips: dark teal fills. Branch/tag/head keep their hue
+     identities via border accent, text stays light so it reads on the fill. */
+  --ref-chip: rgb(26, 63, 74);
+  --ref-chip-active: rgb(25, 95, 113);
+
+  /* type */
+  --font-ui: "Segoe UI", system-ui, sans-serif;
+  --font-mono: Consolas, "Cascadia Mono", monospace;
+  --fs-xs: 10px;
+  --fs-sm: 11px;
+  --fs-md: 12px;
+  --fs-lg: 13px;
+  --fs-xl: 15px;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+  --ls-caps: 0.06em;
+
+  /* radii + motion (2px/50% stay literals: shape primitives, not scale) */
+  --radius-xs: 3px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-pill: 999px;
+  --transition-fast: 120ms ease;
+}

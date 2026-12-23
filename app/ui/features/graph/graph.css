@@ -1,0 +1,85 @@
+#graph-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; position: relative; }
+#graph-header, .graph-row { display: grid; grid-template-columns: var(--ref-w) var(--band-w) minmax(0, 1fr); align-items: center; }
+#graph-header {
+  flex: none;
+  position: relative;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-alt);
+  color: var(--fg-dim);
+  font-size: var(--fs-sm);
+  letter-spacing: var(--ls-caps);
+}
+#graph-header > span { padding: 6px 8px; overflow: hidden; white-space: nowrap; }
+#graph-header > span + span { border-left: 1px solid var(--border); }
+.graph-col-resizer { position: absolute; top: 0; bottom: 0; width: 10px; transform: translateX(-50%); z-index: 3; cursor: col-resize; touch-action: none; }
+.graph-col-resizer[data-column="ref"] { left: var(--ref-w); }
+.graph-col-resizer[data-column="band"] { left: calc(var(--ref-w) + var(--band-w)); }
+.graph-col-resizer:hover, .graph-col-resizer.active, .graph-col-resizer:focus-visible { background: var(--accent-line); outline: none; }
+
+#graph-container { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; position: relative; }
+#graph-container:focus-visible { outline: 1px solid var(--accent-line); outline-offset: -1px; }
+/* Stays in view while the rows scroll; clicks belong to the rows below it. */
+#graph-band { position: sticky; top: 0; z-index: 1; pointer-events: none; overflow: hidden; }
+#graph-band canvas { display: block; }
+#graph-rows { position: relative; }
+#graph-empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; }
+.graph-loading { padding: 6px 14px; color: var(--fg-dim); font-style: italic; }
+
+.graph-row { position: absolute; left: 0; right: 0; height: 28px; cursor: pointer; }
+.graph-row:hover { background: var(--wash-row); }
+.graph-row.selected { background: var(--wash-selected); }
+.graph-row.drop-target { outline: 1px solid var(--accent); outline-offset: -1px; }
+.gr-msg { display: flex; gap: 10px; align-items: center; padding: 0 14px 0 8px; min-width: 0; white-space: nowrap; }
+.graph-subject { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.graph-row.head .graph-subject { font-weight: var(--fw-semibold); }
+.graph-row.wip .graph-subject { color: var(--fg-dim); font-style: italic; }
+.graph-meta { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; color: var(--fg-dim); font-size: var(--fs-md); }
+#graph-pane.narrow .graph-meta { display: none; }
+
+/* One chip and a count; the rest unfold over the graph on hover. */
+.gr-refs { display: flex; gap: 4px; align-items: center; align-self: stretch; padding: 0 8px; min-width: 0; overflow: hidden; }
+.gr-refs .extra { display: none; }
+.gr-refs:hover { overflow: visible; position: relative; z-index: 2; }
+.gr-refs:hover .extra { display: inline-flex; }
+.gr-refs:hover .ref-more { display: none; }
+.gr-refs:hover .ref-badge { flex: none; max-width: 280px; }
+.ref-more { flex: none; color: var(--fg-dim); font-size: var(--fs-sm); }
+.ref-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  background: var(--ref-chip);
+  color: var(--fg);
+  font-size: var(--fs-md);
+  white-space: nowrap;
+}
+.ref-badge svg { flex: none; width: 11px; height: 11px; color: var(--accent); }
+.ref-badge .ref-name { overflow: hidden; text-overflow: ellipsis; }
+.ref-badge.branch { border-color: var(--row-lane, var(--blue)); }
+.ref-badge.remote { border-color: var(--fg-faint); background: var(--bg-raised); }
+.ref-badge.tag { border-color: var(--amber); background: var(--bg-alt); }
+.ref-badge.head { background: var(--ref-chip-active); font-weight: var(--fw-semibold); }
+.ref-badge[data-ref] { cursor: grab; }
+.ref-badge.dragging { opacity: 0.45; }
+.gg-drag-ghost { position: fixed; z-index: 1000; pointer-events: none; box-shadow: var(--shadow-menu); }
+
+#graph-find {
+  position: absolute;
+  top: 34px;
+  right: 18px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  background: var(--bg-alt);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-menu);
+}
+#graph-find input { width: 230px; }
+#graph-find .hint { min-width: 48px; text-align: right; font-size: var(--fs-sm); }

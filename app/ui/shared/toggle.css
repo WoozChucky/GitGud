@@ -1,0 +1,2 @@
+.toggle-button { background: transparent; color: var(--fg-dim); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 4px 10px; cursor: pointer; }
+.toggle-button.active { color: var(--fg); background: var(--wash-active); border-color: var(--accent-line); }

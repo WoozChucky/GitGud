@@ -1,0 +1,138 @@
+# How GitGud works, and why
+
+Decisions that are not obvious from the code. Please keep this file up to date
+when you change one of them.
+
+## Profiles
+
+A profile is a self-contained workspace: name, colour, git identity,
+repositories (recent, favourites, open tabs), preferences, AI providers,
+hosting servers, Jira, Trello and every stored secret.
+
+**Storage**
+
+- `profiles.toml`: `active` id plus `[[profiles]]` with `id`, `name`, `color`,
+  `git_name`, `git_email`.
+- The `default` profile keeps using `settings.toml` in place, so existing
+  installations need no migration and an older build still reads its file.
+- Other profiles use `profiles/<id>.toml`, same schema.
+- `Settings` remembers which profile it was loaded from; `save()` writes there
+  even if the active profile changed meanwhile.
+- The CLI reads the active profile through the same `Settings::load()`.
+
+**Secrets** stay in the OS credential store. Credential functions take the
+profile id. `default` keeps today's entry names (`int:github`); others are
+prefixed (`<id>/int:github`). No fallback between profiles: a work token must
+never be used from the personal profile. Remembered git credentials follow the
+same rule.
+
+**Git identity**: when set, it is passed to git as command-level `user.name` /
+`user.email` config. Empty means git's own configuration applies.
+
+**New profile** copies preferences from the current one, but no repositories,
+integrations or secrets. Deleting a profile removes its file and its secrets;
+the default profile and the active profile cannot be deleted.
+
+**Races**: long commands (OAuth sign-in, connect) capture the profile when they
+start and store the result there.
+
+## Repositories
+
+No scan roots in the UI. Three ways in, all from one dialog (top bar `+`, home
+page, Ctrl+O):
+
+- **Find**: search over favourites, recent and repositories found on disk. The
+  lookup covers existing `repo_roots` plus the folders next to known
+  repositories, so it needs no configuration. It runs again each time the
+  finder opens. A typed path is offered as "open this folder", after matches.
+- **Open**: folder picker. Any folder inside a repository opens its root. A
+  folder that is not a repository gives an error and changes nothing.
+- **Clone**: URL, or pick from the repositories of a connected GitHub or GitLab
+  account; destination folder is remembered per profile. Progress is shown and
+  the clone can be cancelled, which removes the partial folder.
+
+Open tabs and the active tab are stored per profile and restored at start.
+Restoring does not reorder the recent list.
+
+## Layout
+
+- **Top bar**: profile switcher, repository tabs (drag to reorder, count of
+  changed files), `+`, then Focus view and settings.
+- **Left panel**: only the open repository. One filter covers all sections.
+  Branches fold at `/`. Click selects the commit, double click checks out,
+  right click or the hover button opens the menu. Creation is a `+` in the
+  section header. Remotes are added, edited and removed here.
+- **Centre**: toolbar, then the graph, a commit's file or a changed file.
+- **Right**: changes with the composer, or the selected commit.
+- The window reopens with the size, position and maximized state it was left in
+  (`window.json` in the config folder, shared by all profiles).
+- Pane widths are remembered but shrink in a small window (minimum 900 px), so
+  the toolbar always fits.
+
+## Decisions worth knowing
+
+- A failed git command shows its full output in a panel, not only a toast.
+- Git prompts are answered from the profile that started the command: command
+  ids are `<profile>/<uuid>`. `remembered` in the settings lists credentials the
+  user asked to keep, so deleting a profile can delete them too.
+- The file watcher counts HEAD, index, refs and operation markers in `.git`, so
+  commits made in a terminal appear. That only works because every git command
+  sets `GIT_OPTIONAL_LOCKS=0`; otherwise each refresh would trigger the next.
+- Staging, unstaging and discarding reread status and conflicts only
+  (`changes: 'files'`); everything else rereads the whole repository.
+- Settings, integrations included, belong to the profile, never to a repository.
+  No tab is highlighted while they are open; choosing one leaves settings.
+- "Write with AI" describes what the commit button would commit: the staged
+  changes, every change when nothing is staged, or the whole commit when
+  amending. New files that were never staged are sent by name only, because
+  they may hold secrets. Typed text goes along as notes and Undo brings it
+  back. Drafts live in `app/ui/app/drafts.ts`, outside the panel, so an answer
+  that arrives after switching tabs is not lost.
+- A submodule opens as a tab of its own, kept next to the repository it was
+  opened from (`RepoTab.parent`). The back button closes it. It also closes with
+  its repository, is not added to the recent list, and is left out of "Pull all".
+- The graph gives every line a lane of its own (`crates/gud-graph`), and
+  `fitLanes` narrows the lanes when there are many.
+- A panel that throws shows the error in place (`app/ui/shared/Guard.tsx`)
+  instead of blanking the window.
+- AI answers are shown as Markdown by `app/ui/shared/Markdown.tsx`, which builds
+  elements from parsed tokens: pictures are never loaded, only linked, and HTML
+  beyond plain layout tags stays text. Issues and comments use it too.
+- `app/ui/app/sync.ts` fetches the open repository in the background and bumps
+  `poll`. Panels that show a host's data reload on `poll` without a loading
+  state, and keep what they show when that fails (`shared/repoItems.tsx`).
+- Working changes keep their own hunk view, for staging by hunk; Monaco only
+  colours it (`features/diff/highlight.ts`).
+- Pull requests are created in GitGud (`features/pull-requests/CreatePull.tsx`,
+  `pull_commands.rs`). Hosts that are not connected get their website instead. A
+  branch that follows another one, such as `origin/main`, is published under its
+  own name first.
+- Going to a remote branch checks out the local one and fast-forwards it.
+- Open sections and folders of the left panel are remembered per repository.
+- Issues belong to the host of `origin`. Azure DevOps has work items per project;
+  Bitbucket has no issue tracker any more, so the section is hidden.
+- Author pictures come from gravatar.com, only while that setting is on.
+- `hidden` in a `MenuItem` removes it; `disabled` shows it greyed out. Hide what
+  can never apply, disable what does not apply right now.
+
+## Frontend architecture
+
+- `index.html` holds one root element and the splash screen.
+- `app/ui/app/` owns the shell: state, commands, layout. `fake-backend.ts` and
+  `shell.test.tsx` test the whole application without Tauri.
+- `app/ui/features/*` stay presentational or self-contained.
+- Everything per-repository is keyed by path, so a late response can never land
+  in another repository. Answers for a previous profile are dropped.
+
+## Updates
+
+- `updating.rs` reads `latest.json` of the newest published release. An update is
+  only run when its signature matches the key in `tauri.conf.json`, and when it
+  was signed for the version announced, so an old installer cannot be offered as
+  a new one.
+- The download runs in the background; installing closes the app, so it is asked
+  first and refused while git is working.
+- A copy without `uninstall.exe` next to it was built from source. It opens the
+  release page instead.
+- The installer never asks about the bundled Git during an update: it refreshes
+  the copy that is there, or leaves it out.

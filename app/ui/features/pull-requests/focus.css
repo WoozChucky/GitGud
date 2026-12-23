@@ -1,0 +1,33 @@
+/* Focus View — cross-repo PR feed tab. Rows reuse
+   .pulls-row; the repo chip is the only new element. */
+#focus-panel { display: flex; flex-direction: column; height: 100%; }
+
+#focus-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+#focus-state-toggle { display: flex; gap: 4px; }
+
+#focus-head .spacer { flex: 1; }
+
+#focus-notice { padding: 10px 14px 0; margin: 0; }
+
+#focus-notes { padding: 6px 14px 0; }
+
+.focus-note { margin: 0 0 2px; }
+
+#focus-list { flex: 1; overflow-y: auto; }
+
+.focus-repo {
+  font-weight: var(--fw-semibold);
+  color: var(--accent);
+  min-width: 90px;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

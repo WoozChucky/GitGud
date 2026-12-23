@@ -1,0 +1,177 @@
+import { useState } from 'react';
+import { CommentBox, CommentList } from '../../shared/Comments';
+import type { Comment, PullRequest, UserRef } from '../../shared/hosting';
+import { Markdown } from '../../shared/Markdown';
+import { openUrl, type Shell } from '../../shared/shell';
+import { useAsync } from '../../shared/useAsync';
+import { PROVIDERS, type Provider } from '../../shared/providers';
+
+type MergeMethod = 'merge' | 'squash' | 'rebase';
+type ReviewEvent = 'approve' | 'request_changes' | 'comment';
+type Review = { id: number; author: UserRef; state: string; body: string; submitted_at: string };
+type Stack = { parent: PullRequest | null; children: PullRequest[] };
+
+const MERGE_LABELS: Record<MergeMethod, { option: string; sentence: string }> = {
+  merge: { option: 'tabs.pulls.mergeCommit', sentence: 'tabs.pulls.mergeLabelMerge' },
+  squash: { option: 'tabs.pulls.squash', sentence: 'tabs.pulls.mergeLabelSquash' },
+  rebase: { option: 'tabs.pulls.rebase', sentence: 'tabs.pulls.mergeLabelRebase' },
+};
+// The backend's lowercase wire format has no separator: "changesrequested".
+const REVIEW_STATES: Record<string, { badge: string; label: string }> = {
+  commented: { badge: 'commented', label: 'tabs.pulls.stateCommented' },
+  approved: { badge: 'approved', label: 'tabs.pulls.stateApproved' },
+  changesrequested: { badge: 'changes', label: 'tabs.pulls.stateChangesRequested' },
+  dismissed: { badge: 'dismissed', label: 'tabs.pulls.stateDismissed' },
+  pending: { badge: 'pending', label: 'tabs.pulls.statePending' },
+};
+const SUBMITTED_STATE: Record<ReviewEvent, string> = {
+  approve: 'approved', request_changes: 'changesrequested', comment: 'commented',
+};
+
+export type PullDetailProps = {
+  shell: Shell;
+  repoPath: string;
+  provider: Provider;
+  pr: PullRequest;
+  revision: number;
+  onSelect: (pr: PullRequest) => void;
+  onMerged: () => void;
+};
+
+/** Mounted per PR: drafts, choices and pending requests never carry over. */
+export function PullDetail({ shell, repoPath, provider, pr, revision, onSelect, onMerged }: PullDetailProps) {
+  const { t } = shell;
+  const keys = PROVIDERS[provider];
+  const [method, setMethod] = useState<MergeMethod>('merge');
+  const [merging, setMerging] = useState(false);
+  const [commentRevision, setCommentRevision] = useState(0);
+  const comments = useAsync(() => shell.invoke<Comment[]>('repo_pr_comments', { path: repoPath, number: pr.number }), [revision, commentRevision]);
+  const open = pr.state === 'open';
+  const methods = (['merge', 'squash', 'rebase'] as const).filter(name => name !== 'rebase' || keys.canRebase);
+
+  async function merge() {
+    setMerging(true);
+    try {
+      const accepted = await shell.confirm({
+        title: t('modal.mergePullRequest'),
+        message: t(keys.confirmMerge, { number: pr.number, title: pr.title, label: t(MERGE_LABELS[method].sentence) }),
+        confirmLabel: t('tabs.pulls.merge'),
+      });
+      if (!accepted) return;
+      await shell.invoke('repo_pr_merge', { path: repoPath, number: pr.number, method });
+      shell.toast(t('toasts.prMerged', { number: pr.number }));
+      onMerged();
+    } catch (error) {
+      shell.toast(String(error), true);
+    } finally {
+      setMerging(false);
+    }
+  }
+  async function comment(body: string) {
+    try {
+      await shell.invoke('repo_pr_comment', { path: repoPath, number: pr.number, body });
+    } catch (error) {
+      shell.toast(String(error), true);
+      return false;
+    }
+    setCommentRevision(current => current + 1);
+    return true;
+  }
+
+  return <div id="pr-detail">
+    <div id="pr-detail-head">
+      <span className="pulls-badge">#{pr.number}</span>
+      <strong>{pr.title}</strong>
+      <span className="hint">{`${pr.source_branch} → ${pr.target_branch} · ${t('tabs.pulls.by', { author: pr.author.login })}`}</span>
+    </div>
+    <div id="pr-detail-actions">
+      {open && <>
+        <select id="pr-merge-method" title={t('tabs.pulls.mergeStrategy')} value={method} onChange={event => setMethod(event.target.value as MergeMethod)}>
+          {methods.map(name => <option value={name} key={name}>{t(MERGE_LABELS[name].option)}</option>)}
+        </select>
+        <button id="btn-pr-merge" title={t(keys.mergeTitle)} disabled={merging} onClick={() => void merge()}>{t('tabs.pulls.merge')}</button>
+      </>}
+      <button id="btn-pr-open" title={t('tabs.pulls.openTitle')} onClick={() => openUrl(shell, pr.url)}>{t(keys.openOn)}</button>
+    </div>
+    {pr.body.trim() && <div id="pr-description"><Markdown text={pr.body} onLink={url => openUrl(shell, url)} breaks/></div>}
+    {open && keys.hasStacks && <StackSection {...{ shell, repoPath, pr, revision, onSelect }}/>}
+    {open && keys.hasReviews && <ReviewSection {...{ shell, repoPath, pr, revision }}/>}
+    <CommentList id="pr-comments" comments={comments} emptyText={t('tabs.pulls.noComments')} shell={shell} onLink={url => openUrl(shell, url)}/>
+    <CommentBox rowId="pr-comment-row" inputId="pr-comment-input" buttonId="btn-pr-comment"
+      placeholder={t('tabs.pulls.commentPlaceholder')} label={t('tabs.pulls.comment')} onSubmit={comment}/>
+  </div>;
+}
+
+type SectionProps = { shell: Shell; repoPath: string; pr: PullRequest; revision: number };
+
+function StackSection({ shell, repoPath, pr, revision, onSelect }: SectionProps & { onSelect: (pr: PullRequest) => void }) {
+  const { t } = shell;
+  const { data: stack, error } = useAsync(() => shell.invoke<Stack>('repo_pr_stack', { path: repoPath, number: pr.number }), [revision]);
+  const group = (label: string, prs: PullRequest[]) => prs.length > 0 && <>
+    <p className="hint pr-stack-label">{t(label)}</p>
+    {prs.map(item => <div className="pr-stack-row" key={item.number} onClick={() => onSelect(item)}>
+      <span className="pulls-badge">#{item.number}</span>
+      <span className="pulls-title">{item.title}</span>
+      {item.state === 'merged' && <span className="pulls-badge merged">{t('tabs.pulls.badgeMerged')}</span>}
+      {item.state === 'closed' && <span className="pulls-badge closed">{t('tabs.pulls.badgeClosed')}</span>}
+    </div>)}
+  </>;
+  return <div id="pr-stack-section">
+    <h4>{t('tabs.pulls.stack')}</h4>
+    <div id="pr-stack">
+      {error !== null && <p className="hint">{error}</p>}
+      {stack && group('tabs.pulls.stackBase', stack.parent ? [stack.parent] : [])}
+      {stack && group('tabs.pulls.stackTop', stack.children)}
+      {stack && !stack.parent && !stack.children.length && <p className="hint">{t('tabs.pulls.stackNone')}</p>}
+    </div>
+  </div>;
+}
+
+function ReviewSection({ shell, repoPath, pr, revision }: SectionProps) {
+  const { t } = shell;
+  const [submitted, setSubmitted] = useState(0);
+  const [draft, setDraft] = useState('');
+  const [sending, setSending] = useState(false);
+  const { data: reviews, error } = useAsync(() => shell.invoke<Review[]>('repo_pr_reviews', { path: repoPath, number: pr.number }), [revision, submitted]);
+
+  async function submit(event: ReviewEvent) {
+    setSending(true);
+    try {
+      await shell.invoke('repo_pr_review', { path: repoPath, number: pr.number, reviewState: event, body: draft.trim() });
+      setDraft('');
+      setSubmitted(current => current + 1);
+      shell.toast(t('toasts.reviewSubmitted', { state: t(REVIEW_STATES[SUBMITTED_STATE[event]].label) }));
+    } catch (failure) {
+      shell.toast(String(failure), true);
+    } finally {
+      setSending(false);
+    }
+  }
+
+  return <div id="pr-review-section">
+    <h4>{t('tabs.pulls.reviews')}</h4>
+    <div id="pr-reviews">
+      {error !== null && <p className="hint">{error}</p>}
+      {reviews?.length === 0 && <p className="hint">{t('tabs.pulls.noReviews')}</p>}
+      {reviews?.map(review => {
+        const state = REVIEW_STATES[review.state] ?? REVIEW_STATES.commented;
+        return <div className="pr-review" key={review.id}>
+          <div className="pr-review-head">
+            <span className={'review-badge ' + state.badge}>{t(state.label)}</span>
+            {/* Pending reviews have no submission time yet. */}
+            <span className="hint">{review.author.login + (review.submitted_at ? ' · ' + shell.formatTime(review.submitted_at) : '')}</span>
+          </div>
+          {review.body && <Markdown text={review.body} onLink={url => openUrl(shell, url)} breaks/>}
+        </div>;
+      })}
+    </div>
+    {/* Reviews that cannot be read (e.g. token scope) cannot be written either. */}
+    {error === null && <div id="pr-review-row">
+      <textarea id="pr-review-input" rows={2} placeholder={t('tabs.pulls.reviewPlaceholder')} aria-label={t('tabs.pulls.reviewPlaceholder')}
+        spellCheck={false} value={draft} readOnly={sending} onChange={event => setDraft(event.target.value)}/>
+      <button id="btn-review-approve" title={t('tabs.pulls.reviewApproveTitle')} disabled={sending} onClick={() => void submit('approve')}>{t('tabs.pulls.reviewApprove')}</button>
+      <button id="btn-review-changes" title={t('tabs.pulls.reviewChangesNeedBody')} disabled={sending || !draft.trim()} onClick={() => void submit('request_changes')}>{t('tabs.pulls.reviewRequestChanges')}</button>
+      <button id="btn-review-comment" title={t('tabs.pulls.reviewCommentTitle')} disabled={sending} onClick={() => void submit('comment')}>{t('tabs.pulls.reviewComment')}</button>
+    </div>}
+  </div>;
+}

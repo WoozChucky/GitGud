@@ -1,0 +1,29 @@
+[package]
+name = "gud-integrations"
+description = "Hosting-provider integrations: unified PR/issue model + adapters (GitHub first)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+base64.workspace = true
+rand.workspace = true
+reqwest = { version = "0.13", features = ["json"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+# The OAuth loopback redirect wait needs net/io/time; the
+# crate still never spawns a runtime — the caller owns it.
+tokio = { workspace = true }
+
+[dev-dependencies]
+tokio.workspace = true
+# Mock tests decode the captured Basic-auth header.
+base64.workspace = true
+
+[lints]
+workspace = true

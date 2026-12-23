@@ -1,0 +1,890 @@
+import { act } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Avatars } from '../features/graph/avatars';
+import { TerminalSessions } from '../features/terminal/sessions';
+import { mount, unmount } from '../mount';
+import { $, click, createHost, deferred, press, settle, texts, type } from '../test-utils';
+import { App } from './app';
+import { AppProvider } from './context';
+import { fakeBackend, oid } from './fake-backend';
+import { Shell } from './Shell';
+
+vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+HTMLCanvasElement.prototype.getContext = (() => new Proxy({}, { get: () => () => ({}), set: () => true })) as never;
+Element.prototype.scrollIntoView = () => {};
+
+let host: ReturnType<typeof createHost>;
+let fake: ReturnType<typeof fakeBackend>;
+let app: App;
+
+async function boot() {
+  app = new App(fake.backend);
+  const services = { app, avatars: new Avatars(fake.backend.invoke), terminals: new TerminalSessions(fake.backend, () => app.t) };
+  act(() => mount(host.host, <AppProvider services={services}><Shell/></AppProvider>));
+  await act(() => app.start());
+  await settle();
+}
+const open = async (path: string) => { await act(() => app.openRepo(path)); await settle(); };
+const labelled = (label: string, root: ParentNode = document) => root.querySelector<HTMLElement>(`[aria-label="${label}"]`)!;
+const row = (label: string) => [...document.querySelectorAll<HTMLElement>('.side-row')].find(node => node.querySelector('.side-label')?.textContent === label)!;
+const menu = (target: Element) => act(async () => { target.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 5 })); });
+const pick = async (label: string) => { await click([...document.querySelectorAll('[role="menuitem"]')].find(item => item.textContent === label)!); await settle(); };
+const dblclick = (target: Element) => act(async () => { target.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); });
+const tabs = () => texts('.repo-tab-name');
+const activeTab = () => $('.repo-tab.active .repo-tab-name')?.textContent ?? null;
+
+beforeEach(() => {
+  localStorage.clear();
+  host = createHost();
+  fake = fakeBackend();
+});
+afterEach(async () => {
+  await settle();
+  host.dispose();
+  expect(fake.state.unexpected).toEqual([]);
+});
+
+describe('opening a repository', () => {
+  it('leaves its dialog at once and what is opened while it loads alone', async () => {
+    await boot();
+    const status = deferred<unknown>(), answer = fake.handlers.repo_status;
+    fake.handlers.repo_status = () => status.promise;
+    act(() => app.store.set({ repoDialog: 'find' }));
+    let opening!: Promise<boolean>;
+    await act(async () => { opening = app.openRepo('/src/alpha'); });
+    await settle();
+    expect(app.store.get().repoDialog).toBeNull();
+    act(() => app.store.set({ settingsTab: 'general' }));
+    fake.handlers.repo_status = answer;
+    await act(async () => { status.resolve(answer({ path: '/src/alpha' })); await opening; });
+    expect(app.store.get().settingsTab).toBe('general');
+  });
+});
+
+describe('left panel sections', () => {
+  const isOpen = (id: string) => $('#section-' + id).classList.contains('open');
+  const toggle = (id: string) => click($(`#section-${id} .side-toggle`));
+
+  it('stay as each repository left them, also after a restart', async () => {
+    await boot();
+    await open('/src/alpha');
+    await toggle('branches');
+    await toggle('tags');
+    await open('/src/beta');
+    expect([isOpen('branches'), isOpen('tags')]).toEqual([true, false]);
+    await toggle('remote');
+    act(() => unmount(host.host));
+    await boot();
+    await open('/src/alpha');
+    expect([isOpen('branches'), isOpen('tags'), isOpen('remote')]).toEqual([false, true, true]);
+    await open('/src/beta');
+    expect([isOpen('branches'), isOpen('tags'), isOpen('remote')]).toEqual([true, false, false]);
+  });
+
+  it('start the way the shared setting of earlier versions was', async () => {
+    localStorage.setItem('gg.sections', '["tags"]');
+    await boot();
+    await open('/src/alpha');
+    expect([isOpen('branches'), isOpen('tags')]).toEqual([false, true]);
+  });
+});
+
+describe('issues of the host', () => {
+  const heads = () => [...document.querySelectorAll('.side-section')].map(node => node.id).filter(id => id === 'section-issues');
+  const on = async (provider: string | null) => {
+    fake.handlers.integrations_status = () => ({ provider, repo: null, has_token: false });
+    await boot();
+    await open('/src/alpha');
+  };
+  it('has a section named after it', async () => {
+    await on('codeberg');
+    expect($('#section-issues .side-title').textContent).toBe('Codeberg issues');
+  });
+  it('calls them work items on Azure DevOps', async () => {
+    await on('azure-devops');
+    expect($('#section-issues .side-title').textContent).toBe('Azure work items');
+  });
+  it.each([[null], ['bitbucket']])('has none for %s', async provider => {
+    await on(provider);
+    expect(heads()).toEqual([]);
+  });
+});
+
+describe('browser sign-in', () => {
+  const button = (label: string) => [...document.querySelectorAll<HTMLElement>('[role="dialog"] button')].find(node => node.textContent === label)!;
+  const start = async () => {
+    fake.handlers.bitbucket_token_status = fake.handlers.azure_token_status = () => false;
+    fake.handlers.hosting_servers = () => ({ github: null, gitlab: null });
+    fake.handlers.oauth_client_ids = () => ({ github: 'old-id', gitlab: null });
+    fake.handlers.jira_status = () => ({ site_url: null, email: null });
+    fake.handlers.trello_status = () => ({ api_key: null });
+    fake.handlers.oauth_cancel = fake.handlers.open_in_browser = fake.handlers.oauth_set_client_id = () => null;
+    await boot();
+    act(() => app.store.set({ settingsTab: 'integrations' }));
+    await settle();
+    await click([...document.querySelectorAll('.set-card button')].find(node => node.textContent === 'Sign in with browser')!);
+    await settle();
+  };
+  const tell = () => act(async () => fake.emit('gud://sign-in', { provider: 'github', url: 'https://github.com/login/device', code: 'ABCD-1234' }));
+
+  it('shows the code, opens the page and closes once approved', async () => {
+    const login = deferred<string | null>();
+    fake.handlers.oauth_login = () => login.promise;
+    const copied = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: copied } });
+    await start();
+    await tell();
+    expect($('#sign-in-code').textContent).toBe('ABCD-1234');
+    await click(button('Copy code and open GitHub'));
+    await settle();
+    expect(fake.calls('open_in_browser')).toEqual([{ url: 'https://github.com/login/device' }]);
+    expect(copied).toHaveBeenCalledWith('ABCD-1234');
+    Reflect.deleteProperty(navigator, 'clipboard');
+    await act(async () => login.resolve('ann'));
+    await settle();
+    expect($('#sign-in')).toBeNull();
+    expect(document.body.textContent).toContain('Connected to GitHub as ann.');
+    expect(fake.calls('oauth_cancel')).toEqual([]);
+  });
+
+  it('stops waiting when cancelled', async () => {
+    fake.handlers.oauth_login = () => new Promise(() => {});
+    await start();
+    await tell();
+    await click(button('Cancel'));
+    await settle();
+    expect($('#sign-in')).toBeNull();
+    expect(fake.calls('oauth_cancel')).toHaveLength(1);
+  });
+
+  it('shows why it failed and lets a wrong client ID be replaced', async () => {
+    let answer: () => unknown = () => { throw 'unknown client ID'; };
+    fake.handlers.oauth_login = () => answer();
+    await start();
+    expect($('#sign-in [role="alert"]').textContent).toBe('unknown client ID');
+    answer = () => new Promise(() => {});
+    await click(button('Change client ID…'));
+    await settle();
+    expect($<HTMLInputElement>('[role="dialog"] input').value).toBe('old-id');
+    await type($<HTMLInputElement>('[role="dialog"] input'), 'new-id');
+    await click(button('Continue'));
+    await settle();
+    expect(fake.calls('oauth_set_client_id')).toEqual([{ provider: 'github', id: 'new-id' }]);
+    expect($('#sign-in [role="status"]')).not.toBeNull();
+    await click(button('Cancel'));
+    await settle();
+  });
+});
+
+describe('settings', () => {
+  it('belong to the profile, and any tab or the home button leaves them', async () => {
+    await boot();
+    await open('/src/alpha');
+    await open('/src/beta');
+    const settings = () => $('#settings-view') !== null;
+    const toggle = () => click($('#topbar > [aria-pressed]:last-child'));
+    await toggle();
+    expect(settings()).toBe(true);
+    expect(activeTab()).toBeNull();
+    expect($('.set-applies').textContent).toContain('Default');
+    await click($('.repo-tab:nth-child(2)'));
+    expect([settings(), activeTab()]).toEqual([false, 'beta']);
+    await toggle();
+    await act(() => app.openRepo('/src/alpha'));
+    expect([settings(), activeTab()]).toEqual([false, 'alpha']);
+    await toggle();
+    await toggle();
+    expect(settings()).toBe(false);
+    await toggle();
+    await click($('.home-tab'));
+    expect([settings(), $('.home-tab').className.includes('active')]).toEqual([false, true]);
+  });
+});
+
+describe('repositories in the top bar', () => {
+  it('opens each repository once, resolved to its root, and closes to the neighbour', async () => {
+    await boot();
+    expect(texts('.repo-item-name')).toEqual(['beta', 'alpha', 'gone', 'delta']);
+    await act(async () => { void app.openRepo('/src/alpha'); void app.openRepo('/src/alpha'); });
+    await settle();
+    await open('/src/beta/sub');
+    expect(tabs()).toEqual(['alpha', 'beta']);
+    expect(activeTab()).toBe('beta');
+    await click($('.repo-tab.active .repo-tab-close'));
+    expect(activeTab()).toBe('alpha');
+    expect(fake.calls('close_repo')).toEqual([{ path: '/src/beta' }]);
+  });
+
+  it('stays where it was when a repository cannot be opened', async () => {
+    await boot();
+    await open('/src/alpha');
+    await open('/src/gone');
+    expect(activeTab()).toBe('alpha');
+    expect($('#toast').textContent).toContain('folder not found');
+  });
+
+  it('shows the repository clicked last, however slowly the first one opens', async () => {
+    await boot();
+    const slow = deferred<{ path: string }>();
+    fake.handlers.open_repo = ({ path }) => path === '/src/alpha' ? slow.promise : { path };
+    await act(async () => { void app.openRepo('/src/alpha'); void app.openRepo('/src/beta'); });
+    await act(async () => slow.resolve({ path: '/src/alpha' }));
+    await settle();
+    expect(activeTab()).toBe('beta');
+  });
+
+  it('looks for repositories again whenever the dialog opens, and opens a typed folder', async () => {
+    await boot();
+    await open('/src/alpha');
+    fake.handlers.list_repos = () => [{ path: '/src/fresh', name: 'fresh' }];
+    await press(document.body, 'o', { ctrlKey: true });
+    await settle();
+    expect(texts('.repo-item-name')).toContain('fresh');
+    const search = $<HTMLInputElement>('#repo-dialog input');
+    await type(search, '/src/fre');
+    await press(search, 'ArrowDown');
+    await press(search, 'Enter');
+    await settle();
+    expect(fake.calls('open_repo').at(-1)).toEqual({ path: '/src/fre' });
+    await open('/src/fresh');
+    expect($('#repo-dialog')).toBeNull();
+  });
+
+  it('restores the tabs of the last session without touching the recent list', async () => {
+    fake.state.sessions.default = { tabs: [{ path: '/src/alpha', alias: 'Main' }, { path: '/src/gone', alias: null }, { path: '/src/beta', alias: null }], active: '/src/beta' };
+    await boot();
+    expect(tabs()).toEqual(['Main', 'beta']);
+    expect(activeTab()).toBe('beta');
+    expect(fake.calls('open_repo').every(args => args.remember === false)).toBe(true);
+    expect($('#toast').textContent).toContain('1');
+  });
+});
+
+describe('profiles', () => {
+  it('swaps repositories, and keeps the tabs of each profile', async () => {
+    await boot();
+    await open('/src/alpha');
+    await act(() => app.switchProfile('work'));
+    await settle();
+    expect(fake.state.sessions.default).toEqual({ tabs: [{ path: '/src/alpha', alias: null }], active: '/src/alpha' });
+    expect(tabs()).toEqual([]);
+    expect($('.profile-name').textContent).toBe('Work');
+    expect(texts('.repo-item-name')).toContain('api');
+    expect(texts('.repo-item-name')).not.toContain('beta');
+    await act(() => app.switchProfile('default'));
+    await settle();
+    expect(tabs()).toEqual(['alpha']);
+  });
+
+  it('drops answers that belong to the previous profile', async () => {
+    await boot();
+    const slow = deferred<unknown>();
+    fake.handlers.list_repos = () => slow.promise;
+    await act(async () => { void app.findRepos(); });
+    fake.handlers.list_repos = () => [];
+    await act(() => app.switchProfile('work'));
+    await act(async () => slow.resolve([{ path: '/home/secret', name: 'secret' }]));
+    await settle();
+    expect(texts('.repo-item-name')).not.toContain('secret');
+  });
+
+  it('creates a profile and moves into it', async () => {
+    await boot();
+    await click($('#profile-switcher'));
+    await pick('New profile…');
+    await type($<HTMLInputElement>('.gg-modal-card input'), 'Client');
+    await click($('.gg-modal-card [type="submit"], .gg-modal-card .btn-primary'));
+    await settle();
+    expect(fake.calls('create_profile')[0].draft).toMatchObject({ name: 'Client' });
+    expect(fake.calls('switch_profile')).toEqual([{ id: 'new' }]);
+  });
+});
+
+describe('left panel', () => {
+  beforeEach(async () => { await boot(); await open('/src/alpha'); });
+
+  it('shows folders, hides a branch from the graph and filters every section', async () => {
+    expect(row('search')).toBeTruthy();
+    await click(row('feat'));
+    expect(row('search')).toBeUndefined();
+    await click(row('feat'));
+    await click(labelled('Hide in graph', row('search')));
+    await settle();
+    expect(fake.calls('repo_graph').at(-1)!.exclude).toEqual(['feat/search']);
+    await type($<HTMLInputElement>('#sidebar-filter'), 'bug');
+    expect(texts('.side-title')).toEqual(['Remotes']);
+    await press($('#sidebar-filter'), 'Escape');
+    expect(texts('.side-title').length).toBeGreaterThan(3);
+  });
+
+  it('selects on click, says when a commit is not loaded, and checks out on double click', async () => {
+    await click(row('search'));
+    await settle();
+    expect($('.oid').textContent).toBe(oid(2).slice(0, 7));
+    await click(row('tree'));
+    expect($('#toast')).toBeTruthy();
+    await dblclick(row('search'));
+    await settle();
+    expect(fake.calls('checkout_branch')).toEqual([{ path: '/src/alpha', target: 'feat/search' }]);
+  });
+
+  it('offers only the actions that fit the branch', async () => {
+    const items = () => texts('[role="menuitem"]');
+    await menu(row('main'));
+    expect(items()).not.toContain('Check out main');
+    expect(items().some(label => label.startsWith('Pull'))).toBe(true);
+    await press($('[role="menu"]'), 'Escape');
+    await menu(row('search'));
+    expect(items()).toContain('Check out feat/search');
+    expect(items().some(label => label.startsWith('Pull'))).toBe(false);
+    await press($('[role="menu"]'), 'Escape');
+  });
+
+  it('asks before deleting, and deletes on the remote too', async () => {
+    await click(row('fix'));
+    await click(row('fix'));
+    await menu(row('bug'));
+    await pick('Delete from the remote…');
+    expect(fake.calls('delete_remote_branch')).toEqual([]);
+    await click($('.gg-modal-card .btn-danger'));
+    await settle();
+    expect(fake.calls('delete_remote_branch')).toEqual([{ path: '/src/alpha', remote: 'origin', name: 'fix/bug' }]);
+  });
+});
+
+describe('changes', () => {
+  beforeEach(async () => {
+    fake.state.entries = [{ Untracked: { path: 'src/new.ts' } }];
+    await boot();
+    await open('/src/alpha');
+  });
+
+  it('stages and commits, keeping an unfinished message across tabs', async () => {
+    expect(texts('.repo-tab-changes')).toEqual(['1']);
+    await type($<HTMLInputElement>('#commit-summary'), 'Add new');
+    await open('/src/beta');
+    expect($<HTMLInputElement>('#commit-summary').value).toBe('');
+    await open('/src/alpha');
+    expect($<HTMLInputElement>('#commit-summary').value).toBe('Add new');
+    await click(labelled('Stage', $('.change-row')));
+    await settle();
+    await click($('#btn-commit'));
+    await settle();
+    expect(fake.calls('stage_files')).toEqual([{ path: '/src/alpha', paths: ['src/new.ts'] }]);
+    expect(fake.calls('commit')[0]).toMatchObject({ path: '/src/alpha', message: 'Add new', amend: false });
+    expect($<HTMLInputElement>('#commit-summary').value).toBe('');
+  });
+
+  it('discards only after a confirmation, telling files to restore from files to delete', async () => {
+    const discard = () => click([...document.querySelectorAll('.change-row button')].find(button => button.getAttribute('aria-label')!.startsWith('Discard'))!);
+    await discard();
+    await press(document.activeElement!, 'Escape');
+    await settle();
+    expect(fake.calls('discard_files')).toEqual([]);
+    await discard();
+    await click($('.gg-modal-card .btn-danger'));
+    await settle();
+    expect(fake.calls('discard_files')).toEqual([{ path: '/src/alpha', tracked: [], untracked: ['src/new.ts'] }]);
+  });
+
+  it('shows how fresh the remotes are, and a click fetches when it could not', async () => {
+    fake.handlers.fetch_in_background = () => { throw 'fatal: could not read Username'; };
+    await boot();
+    await open('/src/alpha');
+    await act(async () => app.sync.tick());
+    await settle();
+    const freshness = $('#statusbar .status-button.warn');
+    expect(freshness.textContent).toBe("Can't check for new commits");
+    expect(freshness.title).toContain('could not read Username');
+    await click(freshness);
+    await settle();
+    expect(fake.calls('fetch_remote')).toEqual([{ path: '/src/alpha', remote: null }]);
+    expect($('#statusbar').textContent).toContain('Fetched just now');
+  });
+
+  it('refreshes the repository that changed on disk', async () => {
+    fake.state.entries = [];
+    await act(async () => fake.emit('gud://fs-changed', { path: '/src/alpha' }));
+    await settle();
+    expect(texts('.empty-state-title')).toEqual(['Working tree clean']);
+  });
+});
+
+describe('commits and shortcuts', () => {
+  beforeEach(async () => { await boot(); await open('/src/alpha'); });
+
+  it('walks the graph with the arrow keys', async () => {
+    const graph = $('#graph-container');
+    await press(graph, 'ArrowDown');
+    await settle();
+    expect($('.detail-subject').textContent).toBe('Message of 2');
+    await press(graph, 'ArrowUp');
+    await settle();
+    expect($('.detail-subject').textContent).toBe('Message of 1');
+  });
+
+  it('moves to the nearest match while typing in find, then through the others', async () => {
+    await press(document.body, 'f', { ctrlKey: true });
+    const input = $<HTMLInputElement>('#graph-find input');
+    await type(input, 'commit');
+    await act(() => new Promise(resolve => setTimeout(resolve, 200)));
+    expect($('#graph-find .hint').textContent).toBe('1/3');
+    await press(input, 'Enter');
+    await press(input, 'Enter');
+    await settle();
+    expect($('#graph-find .hint').textContent).toBe('3/3');
+    expect($('.detail-subject').textContent).toBe('Message of 3');
+    await press(input, 'Enter');
+    expect($('#graph-find .hint').textContent).toBe('1/3');
+  });
+
+  it('ignores a slow message of a commit that is no longer selected', async () => {
+    const slow = deferred<string>();
+    fake.handlers.commit_message = ({ oid: id }) => id === oid(1) ? slow.promise : 'Second';
+    await click($(`[data-oid="${oid(1)}"]`));
+    await click($(`[data-oid="${oid(2)}"]`));
+    await act(async () => slow.resolve('First'));
+    await settle();
+    expect($('.detail-subject').textContent).toBe('Second');
+  });
+
+  it('does not switch repositories under a dialog', async () => {
+    await act(async () => app.store.set({ reflogOpen: true }));
+    await settle();
+    expect($('.reflog-selector').textContent).toBe('HEAD@{0}');
+    await press(document.body, '1', { altKey: true });
+    await settle();
+    expect(activeTab()).toBe('alpha');
+    await press($('#reflog-overlay'), 'Escape');
+    await press(document.body, '1', { altKey: true });
+    await settle();
+    expect(activeTab()).toBe('beta');
+  });
+
+  it('shows a stopped rebase with its conflicts, and continues only without them', async () => {
+    fake.handlers.repo_rebase_status = () => ({ in_progress: true, head_name: 'refs/heads/main' });
+    fake.state.conflicts = [{ xy: 'UU', path: 'x.ts', worktree: 'x', binary: false, has_markers: true, has_base: true, has_ours: true, has_theirs: true }];
+    await act(() => app.workspace.refresh('/src/alpha'));
+    expect($('.conflict-path').textContent).toBe('x.ts');
+    expect($('.conflict-row .badge').textContent).toBe('Both changed');
+    expect($('#conflicts-head .hint').textContent).toContain('rebasing onto');
+    expect($<HTMLButtonElement>('#operation-banner .btn-primary').disabled).toBe(true);
+    fake.state.conflicts = [];
+    await act(() => app.workspace.refresh('/src/alpha'));
+    expect($<HTMLButtonElement>('#operation-banner .btn-primary').disabled).toBe(false);
+  });
+});
+
+describe('commit messages by AI', () => {
+  const write = () => $<HTMLButtonElement>('#commit-head button:last-child');
+  const summary = () => $<HTMLInputElement>('#commit-summary');
+  const start = async () => {
+    fake.state.entries = [{ Untracked: { path: 'src/new.ts' } }];
+    const settings = fake.handlers.get_settings({}) as object;
+    fake.handlers.get_settings = () => ({ ...settings, ai: { active: 'openai' } });
+    await boot();
+    await open('/src/alpha');
+  };
+
+  it('arrives in its own repository, keeps the typed notes for undo, and is cleared by the commit', async () => {
+    await start();
+    const answer = deferred<string>();
+    fake.handlers.ai_generate_commit_message = () => answer.promise;
+    await type(summary(), 'new file, #12');
+    await click(write());
+    expect(fake.calls('ai_generate_commit_message')).toEqual([{ path: '/src/alpha', scope: 'all', draft: 'new file, #12' }]);
+    await open('/src/beta');
+    await act(async () => answer.resolve('Add new.ts (#12)\n\nIt was missing.'));
+    await settle();
+    expect(summary().value).toBe('');
+    await open('/src/alpha');
+    expect([summary().value, $<HTMLTextAreaElement>('#commit-description').value]).toEqual(['Add new.ts (#12)', 'It was missing.']);
+    expect(fake.calls('commit')).toEqual([]);
+    await click($('#commit-head button'));
+    expect([summary().value, $<HTMLTextAreaElement>('#commit-description').value]).toEqual(['new file, #12', '']);
+    await click($('#btn-commit'));
+    await settle();
+    expect(fake.calls('commit')).toEqual([{ path: '/src/alpha', message: 'new file, #12', amend: false, signOff: false }]);
+    expect(summary().value).toBe('');
+  });
+
+  it('ignores the answer after stopping, and keeps the text when the AI fails', async () => {
+    await start();
+    const answer = deferred<string>();
+    fake.handlers.ai_generate_commit_message = () => answer.promise;
+    await type(summary(), 'Mine');
+    await click(write());
+    await click(write());
+    await act(async () => answer.resolve('Too late'));
+    await settle();
+    expect(summary().value).toBe('Mine');
+    fake.handlers.ai_generate_commit_message = () => { throw 'model not found'; };
+    await click(write());
+    await settle();
+    expect(summary().value).toBe('Mine');
+    expect(document.body.textContent).toContain('model not found');
+  });
+
+  it('starts with choosing a provider', async () => {
+    await boot();
+    await open('/src/alpha');
+    fake.handlers.ai_get_config = () => ({ providers: [], active: 'local', commit_message_model: null, explain_model: null, user_instructions: '' });
+    await click(write());
+    await settle();
+    expect(app.store.get()).toMatchObject({ settingsTab: 'ai', ai: 'local' });
+  });
+});
+
+describe('submodules', () => {
+  const start = async (state = 'in-sync') => {
+    fake.handlers.repo_submodules = ({ path }) => path === '/src/alpha' ? [{ path: 'vendor/lib', oid: oid(1), state, describe: null }] : [];
+    await boot();
+    await open('/src/alpha');
+    await open('/src/beta');
+    await open('/src/alpha');
+    if (!row('vendor/lib')) await click([...document.querySelectorAll('.side-toggle')].find(button => button.textContent!.includes('Submodules'))!);
+    await dblclick(row('vendor/lib'));
+    await settle();
+  };
+
+  it('open next to their repository, and stay with it until it closes', async () => {
+    await start();
+    expect(fake.calls('open_repo').at(-1)).toEqual({ path: '/src/alpha/vendor/lib', remember: false });
+    expect([tabs(), activeTab()]).toEqual([['alpha', 'lib', 'beta'], 'lib']);
+    expect(document.querySelectorAll('.repo-tab.submodule')).toHaveLength(1);
+    // Moving either one keeps them together.
+    act(() => app.workspace.moveTab('/src/alpha/vendor/lib', null));
+    expect(tabs()).toEqual(['alpha', 'lib', 'beta']);
+    act(() => app.workspace.moveTab('/src/alpha', null));
+    expect(tabs()).toEqual(['beta', 'alpha', 'lib']);
+    await act(() => app.workspace.closeOthers('/src/alpha/vendor/lib'));
+    expect(tabs()).toEqual(['alpha', 'lib']);
+    await act(() => app.workspace.close('/src/alpha'));
+    expect(tabs()).toEqual([]);
+    expect(fake.calls('close_repo').map(call => call.path)).toEqual(['/src/beta', '/src/alpha', '/src/alpha/vendor/lib']);
+  });
+
+  it('close with the back button, which leads to their repository', async () => {
+    await start();
+    await open('/src/beta'); // the last tab used is not where it leads
+    await open('/src/alpha/vendor/lib');
+    await click($('#parent-repo'));
+    await settle();
+    expect([tabs(), activeTab()]).toEqual([['alpha', 'beta'], 'alpha']);
+    expect(fake.calls('close_repo')).toEqual([{ path: '/src/alpha/vendor/lib' }]);
+    expect($('#parent-repo')).toBeNull();
+  });
+
+  it('are downloaded first when missing, but only after asking', async () => {
+    fake.handlers.repo_submodule_update = () => ({ code: 0, stdout: '', stderr: '' });
+    await start('uninitialized');
+    expect(tabs()).toEqual(['alpha', 'beta']);
+    expect(fake.calls('repo_submodule_update')).toEqual([]);
+    await click([...document.querySelectorAll('[role="dialog"] button')].find(button => button.textContent === 'Download')!);
+    await settle();
+    expect(fake.calls('repo_submodule_update')).toHaveLength(1);
+    expect(activeTab()).toBe('lib');
+  });
+});
+
+describe('failures', () => {
+  it('shows submodules that are in sync', async () => {
+    fake.handlers.repo_submodules = () => [
+      { path: 'vendor/fine', oid: oid(1), state: 'in-sync', describe: null }, { path: 'vendor/moved', oid: oid(2), state: 'modified', describe: null },
+    ];
+    await boot();
+    await open('/src/alpha');
+    if (!row('vendor/fine')) await click([...document.querySelectorAll('#repo-view button')].find(button => button.textContent!.includes('Submodules'))!);
+    expect([row('vendor/fine'), row('vendor/moved')].map(node => node.querySelector('.side-note')?.className)).toEqual([undefined, 'side-note modified']);
+  });
+
+  it('stay inside the panel that broke, and end with another repository or a retry', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const worktrees = fake.handlers.repo_worktree_list;
+    // A worktree without a path is what a mismatch with the backend looks like.
+    fake.handlers.repo_worktree_list = ({ path }) => path === '/src/beta' ? [{ branch: null }] : [];
+    await boot();
+    await open('/src/alpha');
+    await open('/src/beta');
+    expect(document.querySelectorAll('.guard')).toHaveLength(1);
+    expect([activeTab(), $('#center-pane') !== null, $('#commit-summary-row') !== null]).toEqual(['beta', true, true]);
+    await click($('.repo-tab'));
+    await settle();
+    expect([activeTab(), $('.guard')]).toEqual(['alpha', null]);
+    await open('/src/beta');
+    expect($('.guard')).not.toBeNull();
+    fake.handlers.repo_worktree_list = worktrees;
+    await act(() => app.workspace.refresh('/src/beta'));
+    await click($('.guard button'));
+    await settle();
+    expect($('.guard')).toBeNull();
+    log.mockRestore();
+  });
+});
+
+describe('cloning', () => {
+  it('fills in the folder, shows progress, can be cancelled, and opens the result', async () => {
+    await boot();
+    await act(async () => app.store.set({ repoDialog: 'clone' }));
+    await settle();
+    const [url, parent, folder] = document.querySelectorAll<HTMLInputElement>('#clone-panel input');
+    await type(url, 'git@github.com:owner/tool.git');
+    expect([parent.value, folder.value]).toEqual(['/src', 'tool']);
+    let job = deferred<string>();
+    fake.handlers.clone_repo = () => job.promise;
+    const start = () => act(async () => { $('#clone-panel').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+    await start();
+    const { id } = fake.calls('clone_repo')[0];
+    await act(async () => fake.emit('gud://clone-progress', { id, line: 'Receiving objects: 45%', percent: 45 }));
+    expect($<HTMLProgressElement>('.clone-progress progress').value).toBe(45);
+    await click($('.clone-actions .btn-danger'));
+    expect(fake.calls('cancel_clone')).toEqual([{ id }]);
+    await act(async () => job.reject('clone cancelled'));
+    await settle();
+
+    job = deferred();
+    await start();
+    await act(async () => job.resolve('/src/tool'));
+    await settle();
+    expect(activeTab()).toBe('tool');
+    expect($('#repo-dialog')).toBeNull();
+  });
+});
+
+describe('going to a remote branch', () => {
+  const chip = () => row('origin').parentElement!.querySelector<HTMLElement>('.side-row[title^="origin/main"]')!;
+  /** `origin/main` is at another commit than the local one, until merged. */
+  const behind = (merge: () => unknown) => {
+    const status = fake.handlers.repo_status({}) as Record<string, unknown>;
+    let head = oid(3);
+    fake.handlers.repo_status = () => ({ ...status, head_oid: head });
+    fake.handlers.repo_merge = () => { const result = merge(); head = oid(1); return result; };
+  };
+  it('moves the local branch there', async () => {
+    behind(() => ({ code: 0, stdout: '', stderr: '' }));
+    await boot();
+    await open('/src/alpha');
+    await dblclick(chip());
+    await settle();
+    expect(fake.calls('repo_merge')).toEqual([{ path: '/src/alpha', oid: 'origin/main', ffOnly: true }]);
+    expect(fake.calls('checkout_branch')).toEqual([]); // is on it already
+    expect(document.body.textContent).toContain('main is now at origin/main.');
+  });
+  it('asks how to combine them when both have commits of their own', async () => {
+    behind(() => { throw 'fatal: Not possible to fast-forward, aborting.'; });
+    await boot();
+    await open('/src/alpha');
+    await dblclick(chip());
+    await settle();
+    expect($('[role="dialog"] select')).not.toBeNull();
+    await click([...document.querySelectorAll('[role="dialog"] button')].find(button => button.textContent === 'Cancel')!);
+  });
+  it('leaves a branch alone that is there', async () => {
+    await boot();
+    await open('/src/alpha');
+    await dblclick(chip());
+    await settle();
+    expect(fake.calls('repo_merge')).toEqual([]);
+  });
+});
+
+describe('starting a pull request', () => {
+  const start = async (name: string) => {
+    await menu(row(name.split('/').pop()!));
+    await pick(`Push ${name} and start a pull request`);
+  };
+  const field = <T extends HTMLElement = HTMLInputElement>(id: string) => $<T>('#create-pull-' + id);
+
+  it('publishes the branch, fills in its only commit and shows the result', async () => {
+    fake.handlers.create_pull = ({ title, body, head, base, draft }) => ({ number: 12, title, body, state: 'open', draft, author: { login: 'ann', avatar_url: null },
+      source_branch: head, target_branch: base, created_at: '', updated_at: '', url: 'https://x/12', labels: [] });
+    await boot();
+    await open('/src/alpha');
+    await start('feat/search');
+    expect(fake.calls('push_repo')).toEqual([{ path: '/src/alpha', remote: 'origin', branch: 'feat/search', setUpstream: true }]);
+    expect(fake.calls('pull_commits')[0]).toEqual({ path: '/src/alpha', base: 'refs/remotes/origin/main', head: 'refs/remotes/origin/feat/search' });
+    expect([field('title').value, field('body').value, field('base').value]).toEqual(['Add search', 'Across files', 'main']);
+    expect([...field<HTMLSelectElement>('base').options].map(option => option.text)).not.toContain('feat/search');
+    await type(field('title'), 'Search files');
+    await click($('#create-pull input[type="checkbox"]'));
+    await click($('#btn-create-pull'));
+    await settle();
+    expect(fake.calls('create_pull')).toEqual([{ path: '/src/alpha', remote: 'origin', repo: { owner: 'o', name: 'r' }, head: 'feat/search', base: 'main', title: 'Search files', body: 'Across files', draft: true }]);
+    expect($('#create-pull')).toBeNull();
+    expect(app.store.get().pullJump).toMatchObject({ repoPath: '/src/alpha', pr: { number: 12 } });
+  });
+
+  it('gives a branch that follows main a place of its own instead of pushing to main', async () => {
+    const branches = fake.handlers.list_branches({}) as Array<Record<string, unknown>>;
+    fake.handlers.list_branches = () => branches.map(branch => branch.name === 'feat/search' ? { ...branch, upstream: 'origin/main', ahead: 1 } : branch);
+    await boot();
+    await open('/src/alpha');
+    await start('feat/search');
+    expect(fake.calls('push_repo')).toEqual([{ path: '/src/alpha', remote: 'origin', branch: 'feat/search', setUpstream: true }]);
+    await press($('#create-pull'), 'Escape');
+  });
+
+  it('keeps the text after a refusal and when closed', async () => {
+    fake.handlers.create_pull = () => { throw 'A pull request already exists'; };
+    await boot();
+    await open('/src/alpha');
+    await start('feat/search');
+    await type(field('title'), 'Mine');
+    await click($('#btn-create-pull'));
+    await settle();
+    expect(texts('#create-pull [role="alert"]')).toEqual(['A pull request already exists']);
+    await press($('#create-pull'), 'Escape');
+    expect($('#create-pull')).toBeNull();
+    await start('feat/search');
+    expect(field('title').value).toBe('Mine');
+    await type(field('title'), '');
+    await type(field('body'), '');
+    await press($('#create-pull'), 'Escape');
+  });
+
+  it('goes to the parent of a fork, and to its website afterwards', async () => {
+    const targets = (fake.handlers.pull_targets({}) as { targets: object[] }).targets;
+    fake.handlers.pull_targets = () => ({ provider: 'github', targets: [...targets, { repo: { owner: 'up', name: 'r' }, default_branch: 'dev', branches: ['dev', 'feat/search'], remote: null }] });
+    fake.handlers.create_pull = () => ({ number: 5, url: 'https://github.com/up/r/pull/5' });
+    fake.handlers.open_in_browser = () => null;
+    await boot();
+    await open('/src/alpha');
+    await start('feat/search');
+    expect(field<HTMLSelectElement>('repo').selectedOptions[0].text).toBe('up/r');
+    expect(field('base').value).toBe('dev');
+    await click($('#btn-create-pull'));
+    await settle();
+    expect(fake.calls('create_pull')[0]).toMatchObject({ repo: { owner: 'up', name: 'r' }, base: 'dev' });
+    expect(fake.calls('open_in_browser')).toEqual([{ url: 'https://github.com/up/r/pull/5' }]);
+  });
+
+  it('has the AI write it, and can stop and undo that', async () => {
+    const reply = deferred<string>();
+    fake.handlers.ai_generate_pull_request = () => reply.promise;
+    await boot();
+    act(() => app.store.set({ ai: 'local' }));
+    await open('/src/alpha');
+    await start('feat/search');
+    const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>('#create-pull-head-row button')].find(node => node.textContent === text)!;
+    await type(field('title'), 'closes #7');
+    await click(button('Write with AI'));
+    expect($<HTMLButtonElement>('#btn-create-pull').disabled).toBe(true);
+    await click(button('Stop writing'));
+    await act(async () => reply.resolve('Too late'));
+    expect(field('title').value).toBe('closes #7');
+    fake.handlers.ai_generate_pull_request = () => 'Find text in files\n\nCloses #7';
+    await click(button('Write with AI'));
+    await settle();
+    expect(fake.calls('ai_generate_pull_request')[1]).toMatchObject({ branch: 'feat/search', into: 'main', draft: 'closes #7\n\nAcross files' });
+    expect([field('title').value, field('body').value]).toEqual(['Find text in files', 'Closes #7']);
+    await click(button('Undo'));
+    expect(field('title').value).toBe('closes #7');
+    await type(field('title'), '');
+    await type(field('body'), '');
+    await press($('#create-pull'), 'Escape');
+  });
+
+  it('fetches before saying that there is nothing to merge, and says why it cannot go on', async () => {
+    const news = deferred<boolean>();
+    let total = 0;
+    fake.handlers.pull_commits = () => ({ total, commits: [] });
+    await boot();
+    act(() => app.store.set({ ai: 'local' }));
+    await open('/src/alpha');
+    const create = () => $<HTMLButtonElement>('#btn-create-pull'), write = () => $<HTMLButtonElement>('#create-pull-head-row button');
+    fake.handlers.fetch_in_background = () => news.promise;
+    await start('feat/search');
+    await type(field('title'), 'Mine');
+    expect(texts('#create-pull-commits')).toEqual(['Looking for new commits…']);
+    expect(create().disabled).toBe(true);
+    await act(async () => news.resolve(true));
+    await settle();
+    const reason = 'Nothing to merge: main already has everything on this branch.';
+    expect([create().disabled, create().title, write().disabled, write().title]).toEqual([true, reason, true, reason]);
+    await press($('#create-pull'), 'Escape');
+
+    fake.handlers.fetch_in_background = () => { throw 'offline'; };
+    await start('feat/search');
+    expect([create().disabled, write().disabled]).toEqual([false, true]); // the host may know more
+    await press($('#create-pull'), 'Escape');
+
+    total = 1; // a single merge commit
+    await start('feat/search');
+    expect([create().disabled, write().disabled]).toEqual([false, false]);
+    await type(field('title'), '');
+    expect(create().title).toBe('It needs a title first.');
+    await press($('#create-pull'), 'Escape');
+  });
+
+  it('uses the website when the host is not connected', async () => {
+    fake.handlers.pull_targets = () => null;
+    fake.handlers.open_in_browser = () => null;
+    await boot();
+    await open('/src/alpha');
+    await start('feat/search');
+    expect($('#create-pull')).toBeNull();
+    expect(fake.calls('open_in_browser')).toEqual([{ url: 'https://github.com/o/r/compare/feat%2Fsearch?expand=1' }]);
+  });
+});
+
+describe('updating', () => {
+  const available = (installable = true) => { fake.handlers.check_for_updates = () => ({ current: '0.1.0', latest: '0.2.0', url: 'https://github.com/x/releases/tag/v0.2.0', installable }); };
+  const button = () => $<HTMLButtonElement>('#statusbar .update');
+  const dialog = () => document.querySelector('[role="dialog"]');
+  const answer = async (label: string) => { await click([...dialog()!.querySelectorAll('button')].find(item => item.textContent === label)!); await settle(); };
+
+  it('downloads while work goes on and installs only when told to', async () => {
+    const download = deferred<string>();
+    available();
+    fake.handlers.download_update = () => download.promise;
+    fake.handlers.install_update = () => null;
+    await boot();
+    await open('/src/alpha');
+    await act(() => app.checkForUpdates(false));
+    expect(button().textContent).toBe('Update available: v0.2.0.');
+    await click(button());
+    await settle();
+    act(() => fake.emit('update-progress', { received: 30, total: 60 }));
+    expect([button().textContent, button().disabled, dialog()]).toEqual(['Downloading update… 50%', true, null]);
+    await act(async () => download.resolve('0.2.0'));
+    await settle();
+    expect(dialog()!.textContent).toContain('GitGud v0.2.0 is ready');
+    await answer('Cancel');
+    expect(fake.calls('install_update')).toEqual([]);
+
+    await click(button()); // is not downloaded again
+    await settle();
+    act(() => app.workspace.update('/src/alpha', { busy: ['Pull'] }));
+    await answer('Install and restart');
+    expect(fake.calls('install_update')).toEqual([]);
+    expect(document.body.textContent).toContain('Git is still working.');
+
+    act(() => app.workspace.update('/src/alpha', { busy: [] }));
+    await click(button());
+    await settle();
+    await answer('Install and restart');
+    expect([fake.calls('download_update').length, fake.calls('install_update').length]).toEqual([1, 1]);
+  });
+
+  it('says why a download failed and can try again', async () => {
+    available();
+    fake.handlers.download_update = () => { throw 'The update was refused, because its signature is not valid'; };
+    await boot();
+    await act(() => app.checkForUpdates(false));
+    await click(button());
+    await settle();
+    expect(document.body.textContent).toContain('its signature is not valid');
+    expect([button().disabled, dialog()]).toEqual([false, null]);
+  });
+
+  it('opens the release page for a copy that was not installed', async () => {
+    available(false);
+    fake.handlers.open_in_browser = () => null;
+    await boot();
+    await act(() => app.checkForUpdates(false));
+    await click(button());
+    await settle();
+    expect(fake.calls('open_in_browser').length).toBe(1);
+    expect(fake.calls('download_update')).toEqual([]);
+  });
+});

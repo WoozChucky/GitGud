@@ -1,0 +1,12 @@
+# Build artifacts
+/target
+
+# Tauri generated files
+app/src-tauri/gen/
+
+# Bundled MinGit zip (fetched by tools/fetch-bundled-git.ps1)
+app/src-tauri/bundled-git/
+
+# Frontend dependencies and generated React bundle
+node_modules/
+/app/frontend/generated/

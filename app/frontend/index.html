@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GitGud</title>
+  <link rel="stylesheet" href="vendor/xterm.css" />
+  <link rel="stylesheet" href="generated/gitgud-ui.css" />
+  <style>
+    /* Painted before the bundle loads, so the window never flashes white. */
+    body { margin: 0; background: #1c1e23; }
+    #splash { position: fixed; inset: 0; z-index: 3000; display: grid; place-content: center; background: #1c1e23; color: #45c4b0; font: 600 34px "Segoe UI", system-ui, sans-serif; }
+  </style>
+</head>
+<body>
+  <!-- The interface lives in app/ui; build it with `npm run build:frontend`. -->
+  <div id="root"></div>
+  <div id="splash">GitGud</div>
+  <script src="vendor/xterm.js"></script>
+  <script src="vendor/addon-fit.js"></script>
+  <script src="generated/gitgud-ui.js"></script>
+</body>
+</html>
