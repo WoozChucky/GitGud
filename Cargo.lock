@@ -1519,7 +1519,7 @@ dependencies = [
  "tauri-plugin-updater",
  "tempfile",
  "tokio",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "winreg 0.56.0",
 ]
 
@@ -1768,7 +1768,7 @@ dependencies = [
  "portable-pty",
  "serde",
  "serde_json",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
