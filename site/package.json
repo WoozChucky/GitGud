@@ -1,0 +1,14 @@
+{
+  "name": "gitgud-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "docs:dev": "vitepress dev",
+    "docs:build": "vitepress build",
+    "docs:preview": "vitepress preview"
+  },
+  "devDependencies": {
+    "@fontsource-variable/mona-sans": "^5.3.1",
+    "vitepress": "2.0.0-alpha.21"
+  }
+}

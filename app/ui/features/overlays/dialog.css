@@ -1,0 +1,83 @@
+.gg-modal-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: var(--scrim);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.gg-modal-card {
+  background: var(--bg-alt);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-menu);
+  padding: 18px 20px;
+  width: 420px;
+  max-width: 90vw;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.gg-modal-title { margin: 0; font-size: 14px; color: var(--accent); }
+
+/* pre-line: the settings sentences carry their own \n line breaks. */
+.gg-modal-msg { margin: 0; color: var(--fg-dim); white-space: pre-line; }
+
+.gg-modal-input {
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--fg);
+  padding: 7px 9px;
+  font-size: 13px;
+}
+
+.gg-modal-input:focus { outline: 1px solid var(--accent); }
+
+.gg-modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* Shortcuts overlay rows (7i): key cap + description. */
+.gg-shortcuts { display: flex; flex-direction: column; gap: 6px; }
+
+.gg-shortcut-row { display: flex; align-items: baseline; gap: 10px; }
+
+.gg-shortcut-row kbd {
+  flex: none;
+  min-width: 100px;
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  color: var(--fg-soft);
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  padding: 2px 6px;
+  text-align: center;
+}
+
+.gg-shortcut-row span { color: var(--fg-dim); }
+
+.gg-form { display: flex; flex-direction: column; gap: 12px; }
+.gg-field { display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-md); color: var(--fg-dim); }
+.gg-field .hint { font-size: var(--fs-sm); }
+.gg-field-row { display: flex; gap: 6px; }
+.gg-field-row > input, .gg-field-row > textarea { flex: 1; min-width: 0; font-family: inherit; }
+.gg-field-row > textarea { resize: vertical; }
+.gg-check { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.gg-form-error {
+  margin: 0;
+  max-height: 140px;
+  overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--line-danger);
+  border-radius: var(--radius-sm);
+  background: var(--wash-diff-del);
+  color: var(--red);
+  font-size: var(--fs-md);
+  white-space: pre-wrap;
+  user-select: text;
+}
+
+.gg-form-link { margin-right: auto; color: var(--accent); }

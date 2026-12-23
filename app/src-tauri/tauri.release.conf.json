@@ -1,0 +1,6 @@
+{
+  "bundle": {
+    "createUpdaterArtifacts": true,
+    "resources": { "../../target/licenses.txt": "THIRD_PARTY_LICENSES.txt" }
+  }
+}

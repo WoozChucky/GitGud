@@ -1,0 +1,20 @@
+#create-pull { width: 640px; max-height: 92vh; overflow: auto; }
+#create-pull .gg-modal-title { display: flex; align-items: center; gap: 8px; }
+#create-pull .gg-modal-title svg, #create-pull button svg { flex: none; width: 14px; height: 14px; }
+.create-pull-host { margin-left: auto; color: var(--fg-dim); font-size: var(--fs-md); font-weight: normal; }
+
+#create-pull-route { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 12px; }
+#create-pull-route > svg { width: 16px; height: 16px; color: var(--fg-dim); }
+#create-pull-route fieldset { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; }
+#create-pull-route legend { padding: 0 0 4px; color: var(--fg-dim); font-size: var(--fs-md); }
+#create-pull-route select { width: 100%; min-width: 0; }
+.create-pull-repo { padding: 7px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 1px solid transparent; }
+
+#create-pull-commits { margin: 0; font-size: var(--fs-md); }
+#create-pull-commits.warn { color: var(--amber); }
+#create-pull-head-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+#create-pull-head-row label { flex: 1; }
+#create-pull button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+#create-pull-head-row button { padding: 3px 9px; font-size: var(--fs-md); }
+#create-pull-head-row svg { color: var(--accent); }
+#create-pull-body { resize: vertical; font-family: inherit; }

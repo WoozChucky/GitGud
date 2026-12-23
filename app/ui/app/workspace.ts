@@ -1,0 +1,377 @@
+import type { ChangeSide } from '../features/changes/ChangesList';
+import { repoName } from '../features/repositories/library';
+import type { Backend } from './backend';
+import { locate } from './changes';
+import { Store } from './store';
+import type {
+  Branch, CherryPickStatus, ConflictFile, GraphFeed, GraphRow, OpOutput, RebaseStatus, Remote, RemoteBranch,
+  StashEntry, Status, Submodule, Tag, Worktree,
+} from './types';
+
+/** `parent` is the open repository this one is a submodule of. */
+export type RepoTab = { path: string; alias: string | null; parent?: string | null };
+
+/** Submodules follow the repository they belong to. */
+function grouped(tabs: RepoTab[]): RepoTab[] {
+  const isOpen = (path: string) => tabs.some(tab => tab.path === path);
+  const withChildren = (tab: RepoTab): RepoTab[] => [tab, ...tabs.filter(other => other.parent === tab.path).flatMap(withChildren)];
+  return tabs.filter(tab => !tab.parent || !isOpen(tab.parent)).flatMap(withChildren);
+}
+/** The working changes, unless a commit is selected. */
+export type Selection = { kind: 'wip' } | { kind: 'commit'; row: GraphRow };
+
+/** Everything known about one repository. `null` means not loaded yet. */
+export type RepoState = {
+  status: Status | null;
+  feed: GraphFeed | null;
+  branches: Branch[] | null;
+  remotes: Remote[] | null;
+  remoteBranches: RemoteBranch[] | null;
+  tags: Tag[] | null;
+  stashes: StashEntry[] | null;
+  worktrees: Worktree[] | null;
+  submodules: Submodule[] | null;
+  conflicts: ConflictFile[];
+  rebase: RebaseStatus;
+  cherryPick: CherryPickStatus;
+  /** Newest commits requested; doubles when scrolling reaches the end. */
+  window: number;
+  maybeMore: boolean;
+  loadingMore: boolean;
+  selection: Selection;
+  /** File of the selected commit shown in the centre. */
+  commitFile: string | null;
+  /** Working-tree file shown in the centre. */
+  changedFile: { path: string; side: ChangeSide } | null;
+  viewMode: 'path' | 'tree';
+  /** Local branches left out of the graph. */
+  hidden: string[];
+  /** Labels of the operations running right now. */
+  busy: string[];
+  error: string | null;
+  /** Asks the graph to scroll to a commit; a new object is a new request. */
+  reveal: { oid: string } | null;
+};
+
+export type CommandLog = { title: string; output: string; failed: boolean };
+export type WorkspaceState = {
+  tabs: RepoTab[];
+  active: string | null;
+  repos: Record<string, RepoState>;
+  /** Last git command, for the output panel. */
+  log: CommandLog | null;
+};
+
+/** `files` is only the working tree and the index: far quicker to read. */
+export type Scope = 'files' | 'all';
+
+export type Notify = (message: string, isError?: boolean) => void;
+export type OperationOptions = {
+  /** Shown when the operation succeeds. */
+  done?: string;
+  /** Shown instead of git's own text when it stops on conflicts. */
+  conflict?: string;
+  /** What the operation can have changed; everything unless told otherwise. */
+  changes?: Scope;
+  /** Handles the failure text instead of announcing it. */
+  onError?: (text: string) => void;
+};
+
+export const GRAPH_WINDOW = 500;
+const HIDDEN_KEY = 'gg.hiddenBranches.', VIEW_KEY = 'gg.rpView.';
+
+function readHidden(path: string): string[] {
+  try {
+    const saved = JSON.parse(localStorage.getItem(HIDDEN_KEY + path) ?? '[]');
+    return Array.isArray(saved) ? saved.filter(name => typeof name === 'string') : [];
+  } catch { return []; }
+}
+
+function newRepo(path: string): RepoState {
+  return {
+    status: null, feed: null, branches: null, remotes: null, remoteBranches: null, tags: null, stashes: null,
+    worktrees: null, submodules: null, conflicts: [], rebase: null, cherryPick: null,
+    window: GRAPH_WINDOW, maybeMore: false, loadingMore: false,
+    selection: { kind: 'wip' }, commitFile: null, changedFile: null,
+    viewMode: localStorage.getItem(VIEW_KEY + path) === 'tree' ? 'tree' : 'path',
+    hidden: readHidden(path), busy: [], error: null, reveal: null,
+  };
+}
+
+const isOutput = (value: unknown): value is OpOutput => typeof value === 'object' && value !== null && 'stderr' in value;
+
+/** The line of git's output that says what went wrong. */
+export function failureReason(text: string): string {
+  const lines = text.split('\n').map(line => line.trim()).filter(line => line && !line.startsWith('hint:'));
+  return lines.find(line => /^(error|fatal|CONFLICT|! \[)/i.test(line)) ?? lines[0] ?? text;
+}
+
+/** Open repositories and their state. Every method takes or captures the path
+ * it works on, so a late answer can only ever land in its own repository. */
+export class Workspace {
+  readonly store = new Store<WorkspaceState>({ tabs: [], active: null, repos: {}, log: null });
+  private refreshing = new Map<string, { again: Scope | null; done: Promise<void> }>();
+  private activation = 0;
+
+  constructor(private backend: Backend, private notify: Notify) {}
+
+  repo = (path: string): RepoState | undefined => this.store.get().repos[path];
+
+  update(path: string, patch: Partial<RepoState> | ((repo: RepoState) => Partial<RepoState>)): void {
+    this.store.set(({ repos }) => {
+      const repo = repos[path];
+      if (!repo) return {}; // closed meanwhile
+      return { repos: { ...repos, [path]: { ...repo, ...(typeof patch === 'function' ? patch(repo) : patch) } } };
+    });
+  }
+
+  // ---- tabs ----
+
+  /** The newest request wins: opening is slow enough to pick another one. */
+  /** Resolves once everything is loaded; `onShown` runs as soon as the tab shows. */
+  async open(path: string, parent: string | null = null, onShown?: () => void): Promise<boolean> {
+    const activation = ++this.activation;
+    if (!this.repo(path)) {
+      let root: string;
+      try {
+        // A submodule is reached through its repository, not the recent list.
+        root = (await this.backend.invoke<{ path: string }>('open_repo', parent ? { path, remember: false } : { path })).path;
+      } catch (error) {
+        this.notify(String(error), true);
+        return false;
+      }
+      this.addTab({ path: root, alias: null, ...(parent && { parent }) });
+      path = root;
+    }
+    if (activation !== this.activation) return true;
+    this.store.set({ active: path });
+    onShown?.();
+    await this.refresh(path);
+    return true;
+  }
+
+  addTab(tab: RepoTab): void {
+    this.store.set(({ tabs, repos }) => repos[tab.path] ? {} : { tabs: grouped([...tabs, tab]), repos: { ...repos, [tab.path]: newRepo(tab.path) } });
+  }
+
+  /** Shows the start page while keeping the tabs open. */
+  goHome(): void {
+    this.activation++;
+    this.store.set({ active: null });
+  }
+
+  /** The repository and the submodules opened from it. */
+  private family(path: string): string[] {
+    return [path, ...this.store.get().tabs.filter(tab => tab.parent === path).flatMap(tab => this.family(tab.path))];
+  }
+
+  /** Closes a repository together with its submodules. */
+  close = (path: string): Promise<void> => this.closeTabs(this.family(path));
+
+  /** Keeps the tab, its submodules, and the repositories it sits under. */
+  closeOthers(path: string): Promise<void> {
+    const { tabs } = this.store.get();
+    const keep = new Set(this.family(path));
+    for (let parent = tabs.find(tab => tab.path === path)?.parent; parent; parent = tabs.find(tab => tab.path === parent)?.parent) keep.add(parent);
+    return this.closeTabs(tabs.map(tab => tab.path).filter(other => !keep.has(other)));
+  }
+
+  private async closeTabs(paths: string[]): Promise<void> {
+    const { tabs, active, repos } = this.store.get();
+    const closing = new Set(paths.filter(path => repos[path]));
+    if (!closing.size) return;
+    const rest = tabs.filter(tab => !closing.has(tab.path));
+    let next = active;
+    if (active !== null && closing.has(active)) {
+      this.activation++;
+      // Back to the repository a submodule belongs to, else to a neighbour.
+      const parent = tabs.find(tab => tab.path === active)?.parent;
+      const index = tabs.findIndex(tab => closing.has(tab.path));
+      next = (rest.find(tab => tab.path === parent) ?? rest[Math.min(index, rest.length - 1)])?.path ?? null;
+    }
+    this.store.set({ tabs: rest, active: next, repos: Object.fromEntries(Object.entries(repos).filter(([path]) => !closing.has(path))) });
+    if (next !== active && next) void this.refresh(next);
+    await Promise.all([...closing].map(path => this.backend.invoke('close_repo', { path }).catch(error => this.notify(String(error), true))));
+  }
+
+  setAlias(path: string, alias: string | null): void {
+    this.store.set(({ tabs }) => ({ tabs: tabs.map(tab => tab.path === path ? { ...tab, alias } : tab) }));
+  }
+
+  moveTab(path: string, before: string | null): void {
+    this.store.set(({ tabs }) => {
+      const moved = tabs.find(tab => tab.path === path);
+      if (!moved || path === before) return {};
+      const rest = tabs.filter(tab => tab.path !== path);
+      const index = before === null ? rest.length : rest.findIndex(tab => tab.path === before);
+      rest.splice(index < 0 ? rest.length : index, 0, moved);
+      return { tabs: grouped(rest) };
+    });
+  }
+
+  /** Drops every tab, e.g. before another profile's are loaded. */
+  async reset(): Promise<void> {
+    const { tabs } = this.store.get();
+    this.activation++;
+    this.store.set({ tabs: [], active: null, repos: {}, log: null });
+    await Promise.all(tabs.map(({ path }) => this.backend.invoke('close_repo', { path }).catch(() => {})));
+  }
+
+  label(path: string): string {
+    return this.store.get().tabs.find(tab => tab.path === path)?.alias || repoName(path);
+  }
+
+  // ---- refresh ----
+
+  /** One refresh per repository at a time. Requests that arrive meanwhile
+   * share a single follow-up pass, and resolve once that one is done. */
+  refresh(path: string, scope: Scope = 'all'): Promise<void> {
+    const running = this.refreshing.get(path);
+    if (running) {
+      if (running.again !== 'all') running.again = scope;
+      return running.done;
+    }
+    const entry: { again: Scope | null; done: Promise<void> } = { again: null, done: Promise.resolve() };
+    entry.done = (async () => {
+      try {
+        for (let next: Scope | null = scope; next && this.repo(path); next = entry.again) {
+          entry.again = null;
+          await (next === 'all' ? this.load(path) : this.loadFiles(path));
+        }
+      } finally {
+        this.refreshing.delete(path);
+      }
+    })();
+    this.refreshing.set(path, entry);
+    return entry.done;
+  }
+
+  private async loadFiles(path: string): Promise<void> {
+    const { invoke } = this.backend;
+    try {
+      const [status, conflicts] = await Promise.all([invoke<Status>('repo_status', { path }), invoke<ConflictFile[]>('repo_conflicts', { path })]);
+      this.update(path, current => ({ status, conflicts, error: null, changedFile: current.changedFile && locate(status, current.changedFile) }));
+    } catch (error) {
+      this.update(path, { error: String(error) });
+    }
+  }
+
+  private async load(path: string): Promise<void> {
+    const repo = this.repo(path);
+    if (!repo) return;
+    const { invoke } = this.backend;
+    const limit = repo.window;
+    const optional = <K extends keyof RepoState>(key: K, command: string, fallback: RepoState[K]) =>
+      invoke<RepoState[K]>(command, { path }).then(value => value, () => fallback).then(value => this.update(path, { [key]: value } as Partial<RepoState>));
+
+    const core = Promise.all([
+      invoke<Status>('repo_status', { path }),
+      invoke<GraphFeed>('repo_graph', { path, limit, exclude: repo.hidden }),
+      invoke<Branch[]>('list_branches', { path }),
+    ]).then(([status, feed, branches]) => this.update(path, current => ({
+      status, branches, error: null,
+      // Loading more commits meanwhile already brought a longer feed.
+      ...(current.window === limit ? { feed, maybeMore: feed.rows.length >= limit } : {}),
+      selection: reselect(current.selection, feed),
+      changedFile: current.changedFile && locate(status, current.changedFile),
+    })), error => this.update(path, { error: String(error) }));
+
+    await Promise.all([
+      core,
+      optional('conflicts', 'repo_conflicts', []),
+      optional('rebase', 'repo_rebase_status', null),
+      optional('cherryPick', 'repo_cherry_pick_status', null),
+      ...(path === this.store.get().active ? [
+        optional('remotes', 'list_remotes', []),
+        optional('remoteBranches', 'list_remote_branches', []),
+        optional('tags', 'repo_tags', []),
+        optional('stashes', 'repo_stash_list', []),
+        optional('worktrees', 'repo_worktree_list', []),
+        optional('submodules', 'repo_submodules', []),
+      ] : []),
+    ]);
+  }
+
+  async loadMore(path: string): Promise<void> {
+    const repo = this.repo(path);
+    if (!repo || repo.loadingMore || !repo.maybeMore) return;
+    const limit = repo.window * 2;
+    this.update(path, { loadingMore: true });
+    try {
+      const feed = await this.backend.invoke<GraphFeed>('repo_graph', { path, limit, exclude: repo.hidden });
+      this.update(path, { feed, window: limit, maybeMore: feed.rows.length >= limit });
+    } catch (error) {
+      this.notify(String(error), true);
+    } finally {
+      this.update(path, { loadingMore: false });
+    }
+  }
+
+  // ---- view state ----
+
+  select(path: string, selection: Selection): void {
+    this.update(path, { selection, commitFile: null, changedFile: null });
+  }
+
+  /** Selects a commit by id; false when it is outside the loaded window. */
+  selectCommit(path: string, oid: string): boolean {
+    const row = this.repo(path)?.feed?.rows.find(other => other.oid === oid);
+    if (!row) return false;
+    this.select(path, { kind: 'commit', row });
+    this.update(path, { reveal: { oid } });
+    return true;
+  }
+
+  setViewMode(path: string, viewMode: 'path' | 'tree'): void {
+    localStorage.setItem(VIEW_KEY + path, viewMode);
+    this.update(path, { viewMode });
+  }
+
+  setHidden(path: string, names: string[], hidden: boolean): void {
+    this.update(path, repo => ({ hidden: hidden ? [...new Set([...repo.hidden, ...names])] : repo.hidden.filter(name => !names.includes(name)) }));
+    localStorage.setItem(HIDDEN_KEY + path, JSON.stringify(this.repo(path)?.hidden ?? []));
+    void this.refresh(path);
+  }
+
+  // ---- operations ----
+
+  /** Runs one git operation, then refreshes. Git's words go to the output
+   * panel; a failure is also announced. Resolves to whether it succeeded. */
+  async operate(path: string, title: string, run: () => Promise<unknown>, options: OperationOptions = {}): Promise<boolean> {
+    this.update(path, repo => ({ busy: [...repo.busy, title] }));
+    let failure: string | null = null;
+    let output = '';
+    try {
+      const result = await run();
+      if (isOutput(result)) {
+        output = [result.stdout, result.stderr].map(text => text.trim()).filter(Boolean).join('\n');
+        if (result.code !== 0) failure = output || title;
+      }
+    } catch (error) {
+      failure = output = String(error);
+    }
+    await this.refresh(path, options.changes);
+    this.update(path, repo => {
+      const busy = [...repo.busy];
+      busy.splice(busy.indexOf(title), 1);
+      return { busy };
+    });
+    if (output || failure !== null) this.store.set({ log: { title: `${this.label(path)} — ${title}`, output, failed: failure !== null } });
+    if (failure !== null) {
+      const stopped = options.conflict && this.repo(path)?.conflicts.length;
+      if (stopped) this.notify(options.conflict!, true);
+      else if (options.onError) options.onError(failure);
+      else this.notify(failureReason(failure), true);
+      return false;
+    }
+    if (options.done) this.notify(options.done);
+    return true;
+  }
+}
+
+/** Keeps the selected commit across refreshes, unless it left the graph. */
+function reselect(selection: Selection, feed: GraphFeed): Selection {
+  if (selection.kind === 'wip') return selection;
+  const row = feed.rows.find(other => other.oid === selection.row.oid);
+  return row ? { kind: 'commit', row } : { kind: 'wip' };
+}

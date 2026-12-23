@@ -1,0 +1,15 @@
+#conflict-edit-overlay { position: fixed; inset: 0; z-index: 40; background: var(--scrim); display: flex; align-items: center; justify-content: center; }
+#conflict-edit-modal { background: var(--bg-alt); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 18px 20px; width: 640px; max-width: 92vw; display: flex; flex-direction: column; gap: 10px; }
+#conflict-edit-modal h3 { margin: 0; font-size: 14px; color: var(--accent); }
+#conflict-edit-input { background: var(--bg-input); border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--fg); padding: 7px 9px; font-family: var(--font-mono); font-size: 12px; resize: vertical; }
+#conflict-edit-input:focus { outline: 1px solid var(--accent); }
+#conflict-edit-actions { display: flex; justify-content: flex-end; gap: 8px; }
+#conflicts-panel { margin: 8px 8px 0; padding: 10px 12px; background: var(--bg-alt); border: 1px solid var(--red); border-radius: var(--radius-md); }
+#conflicts-head h3 { margin: 0 0 4px; font-size: 13px; color: var(--red); }
+#conflicts-head .hint { margin: 0 0 6px; }
+/* Many conflicts scroll here instead of pushing the changes away. */
+#conflicts-list { max-height: 38vh; overflow-y: auto; }
+.conflict-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 0; border-top: 1px solid var(--border); }
+.conflict-path { flex: 1 1 200px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 12px; }
+.conflict-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.conflict-actions button { padding: 4px 8px; font-size: 11px; }

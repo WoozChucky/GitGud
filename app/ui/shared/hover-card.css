@@ -1,0 +1,91 @@
+/* ---- 7h: row hover tooltip ----
+   Fixed card beside the hovered row, built by the row's _ggTip builder.
+   z-30: above content, below the 7i menu/modal/toast rungs (ladder at
+   :root); pointer-events off so it never eats a click or re-triggers
+   mouseout on the row underneath. */
+.gg-tooltip {
+  position: fixed;
+  z-index: 30;
+  width: 320px;
+  max-width: calc(100vw - 16px);
+  background: var(--bg-alt);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-menu);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: var(--fs-sm);
+  pointer-events: none;
+}
+
+.gg-tip-head { display: flex; align-items: baseline; gap: 6px; }
+
+.gg-tip-title {
+  flex: 1;
+  min-width: 0;
+  font-weight: var(--fw-semibold);
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gg-tip-num { flex: none; font-weight: var(--fw-semibold); color: var(--fg-faint); }
+
+.gg-tip-line { display: flex; align-items: center; gap: 6px; color: var(--fg-dim); min-width: 0; }
+
+/* Explicit value class — a generic :last-child rule would out-specify the
+   branch/label chip colours (D-skip: keep chips tinted). */
+.gg-tip-value {
+  color: var(--fg-soft);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gg-tip-label { flex: none; min-width: 56px; color: var(--fg-faint); }
+.gg-tip-verb { flex: none; color: var(--fg-faint); }
+.gg-tip-author-name { color: var(--fg-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gg-tip-labels { align-items: flex-start; }
+.gg-tip-chips { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+
+/* Round author avatar with initials fallback (provider avatars can 404). */
+.gg-avatar {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border-radius: 50%;
+  overflow: hidden;
+  display: inline-flex;
+}
+
+.gg-avatar img { width: 100%; height: 100%; object-fit: cover; }
+
+.gg-avatar-initials {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-raised);
+  color: var(--fg-dim);
+  font-size: 11px;
+  font-weight: var(--fw-semibold);
+}
+
+/* Branch / label chips inside cards. */
+.gg-chip {
+  font-size: var(--fs-xs);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  padding: 1px 6px;
+  color: var(--fg-dim);
+  white-space: nowrap;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.gg-chip.branch { color: var(--sky); border-color: var(--line-sky); }

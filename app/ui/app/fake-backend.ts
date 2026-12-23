@@ -1,0 +1,81 @@
+import { vi } from 'vitest';
+import type { Backend } from './backend';
+import type { Profile } from './app';
+
+export const oid = (n: number) => n.toString(16).padStart(40, '0');
+type Args = Record<string, any>;
+type Handler = (args: Args) => unknown;
+const done = { code: 0, stdout: '', stderr: '' };
+
+/** A backend with two small repositories and two profiles. Handlers can be
+ * replaced per test; a command nobody expected fails loudly. */
+export function fakeBackend() {
+  const events: Record<string, Array<(payload: any) => void>> = {};
+  const profile = (id: string, name: string): Profile => ({ id, name, color: '#61afef', git_name: '', git_email: '' });
+  const state = {
+    profiles: { active: 'default', profiles: [profile('default', 'Default'), profile('work', 'Work')] },
+    sessions: { default: null, work: null } as Record<string, any>,
+    recent: { default: ['/src/alpha', '/src/gone'], work: ['/office/api'] } as Record<string, string[]>,
+    favorites: { default: ['/src/beta'], work: [] } as Record<string, string[]>,
+    entries: [] as Args[],
+    conflicts: [] as Args[],
+    unexpected: [] as string[],
+  };
+  const row = (n: number, extra: Args = {}) => ({
+    oid: oid(n), lane: 0, parents: n < 3 ? [oid(n + 1)] : [], subject: 'Commit ' + n, author_name: 'Ann', author_email: 'ann@x', author_time: 1, refs: [], is_head: n === 1, ...extra,
+  });
+  const branch = (name: string, n: number, extra: Args = {}) => ({ name, oid: oid(n), upstream: null, ahead: 0, behind: 0, is_current: false, subject: 's', ...extra });
+  const handlers: Record<string, Handler> = {
+    list_profiles: () => state.profiles,
+    create_profile: ({ draft }) => state.profiles = { ...state.profiles, profiles: [...state.profiles.profiles, { id: 'new', ...draft }] },
+    switch_profile: ({ id }) => state.profiles = { ...state.profiles, active: id },
+    get_settings: () => ({
+      ui: { locale: 'en', display: { author_date: 'relative', graph_avatars: false }, confirm: {}, tools: {}, editor_profiles: [], sync: { minutes: 1 } },
+      session: state.sessions[state.profiles.active] ?? null,
+    }),
+    set_session: ({ session, profile: id }) => { state.sessions[id] = session; },
+    list_recent: () => state.recent[state.profiles.active] ?? [], list_favorites: () => state.favorites[state.profiles.active] ?? [], list_repos: () => [{ path: '/src/delta', name: 'delta' }],
+    open_repo: ({ path }) => { if (path.includes('gone')) throw 'folder not found: ' + path; return { path: path.replace(/\/sub$/, ''), report: null }; },
+    close_repo: () => null, take_pending_open: () => null, crash_reports_count: () => 0,
+    repo_status: () => ({ head_oid: oid(1), branch: 'main', upstream: 'origin/main', ahead: 1, behind: 0, entries: state.entries }),
+    repo_graph: () => ({
+      head_branch: 'main', head_oid: oid(1), edges: [{ from_oid: oid(1), to_oid: oid(2), from_lane: 0, to_lane: 0, lane: 0 }],
+      rows: [row(1, { refs: [{ name: 'main', kind: 'branch' }, { name: 'origin/main', kind: 'remote' }] }), row(2, { refs: [{ name: 'feat/search', kind: 'branch' }] }), row(3)],
+    }),
+    list_branches: () => [branch('main', 1, { is_current: true, upstream: 'origin/main', ahead: 1 }), branch('feat/search', 2), branch('feat/tree', 99)],
+    list_remotes: () => [{ name: 'origin', url: 'https://github.com/o/r.git' }],
+    list_remote_branches: () => [{ name: 'main', remote: 'origin', oid: oid(1), subject: 's' }, { name: 'fix/bug', remote: 'origin', oid: oid(3), subject: 's' }],
+    repo_tags: () => [{ name: 'v1', annotated: false, oid: oid(3), subject: 's', date: '' }],
+    repo_stash_list: () => [{ index: 'stash@{0}', oid: oid(50), subject: 'On main: half done' }],
+    repo_worktree_list: () => [], repo_submodules: () => [],
+    repo_conflicts: () => state.conflicts, repo_rebase_status: () => ({ in_progress: false }), repo_cherry_pick_status: () => ({ in_progress: false }),
+    commit_message: ({ oid: id }) => 'Message of ' + Number.parseInt(id, 16) + '\n\nBody', commit_file_statuses: () => [{ path: 'src/a.ts', status: 'M' }], commit_files: () => ['src/a.ts'],
+    stage_files: ({ paths }) => { state.entries = state.entries.map(entry => paths.includes(entry.Untracked?.path) ? { Modified: { path: entry.Untracked.path, xy: 'A.' } } : entry); },
+    unstage_files: () => null, discard_files: () => null, commit: () => { state.entries = []; },
+    checkout_branch: () => done, fetch_remote: () => done, fetch_in_background: () => true, repo_stash_pop: () => done, delete_branch: () => null, delete_remote_branch: () => done,
+    pull_targets: () => ({ provider: 'github', targets: [{ repo: { owner: 'o', name: 'r' }, default_branch: 'main', branches: ['feat/search', 'fix/bug', 'main'], remote: 'origin' }] }),
+    pull_commits: () => ({ total: 1, commits: [{ subject: 'Add search', body: 'Across files' }] }), push_repo: () => done, repo_merge: () => done,
+    repo_reflog: () => [{ oid: oid(1), selector: 'HEAD@{0}', subject: 'commit', date: '' }],
+    jira_token_status: () => false, trello_token_status: () => false, github_token_status: () => false, gitlab_token_status: () => false, codeberg_token_status: () => false,
+    integrations_status: () => ({ provider: null, repo: null, has_token: false }),
+    clone_dir: () => '/src', cancel_clone: () => null, add_favorite: () => null, remove_favorite: () => null, remove_recent: () => null,
+    prompt_pending: () => [], rebase_todo_pending: () => [], editor_pending: () => [],
+    set_ui_settings: () => null, pick_folder: () => null,
+  };
+  const invoke = vi.fn(async (command: string, args: Args = {}) => {
+    if (!handlers[command]) { state.unexpected.push(command); throw 'unexpected command ' + command; }
+    return structuredClone(await handlers[command](args));
+  });
+  const backend: Backend = {
+    invoke: invoke as Backend['invoke'],
+    listen: async (event, handler) => {
+      (events[event] ??= []).push(handler as (payload: any) => void);
+      return () => { events[event] = events[event].filter(other => other !== handler); };
+    },
+  };
+  return {
+    backend, handlers, state,
+    emit: (event: string, payload: unknown) => events[event]?.forEach(handler => handler(payload)),
+    calls: (command: string) => invoke.mock.calls.filter(([name]) => name === command).map(([, args]) => args ?? {}),
+  };
+}

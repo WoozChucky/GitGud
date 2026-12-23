@@ -1,0 +1,97 @@
+/* Stacking: content 1–5 < row tooltip 30 < context menu 35 < modal 40 <
+   toast 45 < splash 3000. A toast sits above dialogs, so the result of a
+   confirmed action is always visible. */
+* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: var(--bg-raised) transparent; }
+
+/* The browser's own rule loses to any `display` set by a component. */
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  font-family: var(--font-ui);
+  font-size: var(--fs-lg);
+  color: var(--fg);
+  background: var(--bg);
+  /* Labels are not text to select; fields, diffs and messages opt back in. */
+  -webkit-user-select: none;
+  user-select: none;
+}
+input, textarea, [contenteditable], .monaco-editor { -webkit-user-select: text; user-select: text; }
+
+#root { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
+
+/* ---- controls ---- */
+
+button {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--btn-bg);
+  color: var(--fg);
+  font: inherit;
+  font-size: var(--fs-md);
+  cursor: pointer;
+  transition: background var(--transition-fast), border-color var(--transition-fast);
+}
+button:hover:not(:disabled) { border-color: var(--accent); background: var(--btn-bg-hover); }
+button:active:not(:disabled) { background: var(--btn-bg-active); }
+button:disabled { opacity: 0.45; cursor: default; }
+
+.btn-primary { border-color: var(--accent); background: var(--accent); color: var(--on-accent); font-weight: var(--fw-semibold); }
+.btn-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, white 12%); }
+.btn-success { border-color: var(--btn-success-border); background: var(--btn-success-bg); color: var(--green); }
+.btn-success:hover:not(:disabled) { border-color: var(--green); background: var(--btn-success-bg-hover); }
+.btn-danger { border-color: var(--red); background: transparent; color: var(--red); }
+.btn-danger:hover:not(:disabled) { border-color: var(--red); background: var(--wash-diff-del); }
+.btn-ghost { border-color: transparent; background: transparent; color: var(--fg-dim); }
+.btn-ghost:hover:not(:disabled) { border-color: transparent; background: var(--wash-white); color: var(--fg); }
+
+.icon-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-color: transparent;
+  background: none;
+  color: var(--fg-dim);
+}
+.icon-btn:hover:not(:disabled) { border-color: transparent; background: var(--wash-white-strong); color: var(--fg); }
+.icon-btn svg { width: 15px; height: 15px; }
+[aria-busy="true"] > svg { animation: spin 0.9s linear infinite; }
+
+.segment { flex: none; display: inline-flex; border: 1px solid var(--border); border-radius: var(--radius-sm); overflow: hidden; }
+.seg-btn { padding: 3px 10px; background: none; color: var(--fg-dim); font-size: var(--fs-sm); }
+.segment .seg-btn { border: none; border-radius: 0; }
+.segment .seg-btn + .seg-btn { border-left: 1px solid var(--border); }
+.seg-btn:hover:not(:disabled) { background: var(--wash-white); color: var(--fg); }
+.seg-btn.active { background: var(--wash-active); color: var(--fg); }
+
+input[type="text"], input[type="password"], textarea, select {
+  min-height: 28px;
+  padding: 5px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  color: var(--fg);
+  font: inherit;
+  font-size: var(--fs-md);
+}
+textarea { resize: vertical; line-height: 1.45; }
+input:focus, textarea:focus, select:focus { outline: none; border-color: var(--accent); }
+input:disabled, textarea:disabled, select:disabled { opacity: 0.55; }
+input[type="checkbox"] { flex: none; width: 15px; height: 15px; margin: 0; accent-color: var(--accent); cursor: pointer; }
+::placeholder { color: var(--fg-faint); }
+::selection { background: var(--accent-selection); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* ---- small shared pieces ---- */
+
+.spacer { flex: 1; }
+.hint { color: var(--fg-dim); }
+.badge { flex: none; padding: 1px 8px; border: 1px solid var(--border); border-radius: var(--radius-pill); color: var(--fg-dim); font-size: var(--fs-sm); white-space: nowrap; }
+.spinner { flex: none; display: inline-block; width: 12px; height: 12px; border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { *, ::before, ::after { transition: none !important; animation-duration: 2s !important; } }

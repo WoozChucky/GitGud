@@ -1,0 +1,101 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", ":dependencyDashboard"],
+  "labels": ["dependencies"],
+  "minimumReleaseAge": "3 days",
+  "ignorePaths": ["**/node_modules/**"],
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["before 6am on monday"]
+  },
+  "packageRules": [
+    {
+      "description": "One pull request for the GitHub Actions in the workflows",
+      "matchManagers": ["github-actions"],
+      "groupName": "GitHub Actions"
+    },
+    {
+      "description": "The website's minor and patch updates together; majors on their own",
+      "matchFileNames": ["site/**"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "website"
+    },
+    {
+      "description": "The app's npm packages: minor and patch updates together, once a week",
+      "matchFileNames": ["package.json"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "npm packages",
+      "schedule": ["before 6am on monday"]
+    },
+    {
+      "description": "Rust crates: compatible updates together, once a week. A 0.x crate may break in a minor version, so those come on their own",
+      "matchManagers": ["cargo"],
+      "matchUpdateTypes": ["patch"],
+      "groupName": "Rust crates",
+      "schedule": ["before 6am on monday"]
+    },
+    {
+      "description": "Rust crates: compatible updates together, once a week (1.x and later)",
+      "matchManagers": ["cargo"],
+      "matchUpdateTypes": ["minor"],
+      "matchCurrentVersion": "!/^[~^=]?0/",
+      "groupName": "Rust crates",
+      "schedule": ["before 6am on monday"]
+    },
+    {
+      "description": "Tauri draws the window and builds the installer. Its crates and its command line belong together",
+      "matchPackageNames": ["tauri", "tauri-build", "tauri-plugin-dialog", "tauri-plugin-single-instance", "@tauri-apps/cli"],
+      "matchUpdateTypes": ["major", "minor", "patch"],
+      "groupName": "Tauri",
+      "prBodyNotes": [
+        "Tests do not see the window. Before merging, run GitGud from this branch, and start the **Release** workflow on it: without a tag it only builds and tests the installer."
+      ]
+    },
+    {
+      "description": "The updater: installed copies must still accept a release signed the way we sign it, so an update waits for approval on the dashboard",
+      "matchPackageNames": ["tauri-plugin-updater"],
+      "matchUpdateTypes": ["major", "minor", "patch"],
+      "groupName": "updater",
+      "dependencyDashboardApproval": true,
+      "prBodyNotes": [
+        "Before merging, install a test build and update it from within the app, with a feed and a key made for the test. An installer with a changed byte, and an old one announced as new, must both be refused."
+      ]
+    },
+    {
+      "description": "The Git the installer offers: the archive's name and SHA-256 change with it, so an update waits for approval on the dashboard",
+      "matchPackageNames": ["git-for-windows/git"],
+      "dependencyDashboardApproval": true,
+      "prBodyNotes": [
+        "**This pull request isn't complete as Renovate opens it.** Renovate changes only `$Version` in `tools/fetch-bundled-git.ps1`. Before it can merge:\n\n- [ ] Put the name of the release's `MinGit-…-64-bit.zip` in `$ZipName`, and in `app/src-tauri/nsis/bundled-git.nsh`.\n- [ ] Put its SHA-256, from the release notes, in `$Sha256`.\n- [ ] Start the **Release** workflow on this branch: without a tag it only builds and tests the installer."
+      ]
+    },
+    {
+      "description": "The vendored editor and terminal: their files are committed, so an update waits for approval on the dashboard",
+      "matchFileNames": ["app/frontend/vendor/README.md"],
+      "groupName": "vendored editor and terminal",
+      "dependencyDashboardApproval": true,
+      "prBodyNotes": [
+        "**This pull request isn't complete as Renovate opens it.** Renovate changes only the version in `app/frontend/vendor/README.md`. Replace the files too, as described there, and update the link in the same row. Then run GitGud and look at a commit's diff, a conflict and the terminal."
+      ]
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "The MinGit release tools/fetch-bundled-git.ps1 downloads for the installer",
+      "managerFilePatterns": ["/^tools/fetch-bundled-git\\.ps1$/"],
+      "matchStrings": ["\\$Version = '(?<currentValue>\\d+\\.\\d+\\.\\d+\\.windows\\.\\d+)'"],
+      "depNameTemplate": "git-for-windows/git",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.+)$",
+      "versioningTemplate": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)\\.windows\\.(?<build>\\d+)$"
+    },
+    {
+      "customType": "regex",
+      "description": "The npm packages whose files are in app/frontend/vendor",
+      "managerFilePatterns": ["/^app/frontend/vendor/README\\.md$/"],
+      "matchStrings": ["\\| `(?<depName>@xterm/[a-z-]+|monaco-editor)` \\| (?<currentValue>\\d+\\.\\d+\\.\\d+) \\|"],
+      "datasourceTemplate": "npm"
+    }
+  ]
+}

@@ -1,0 +1,33 @@
+name: Bug report
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens, and what did you expect?
+      description: Screenshots help. Remove private repository names and tokens from them.
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: "1. Open a repository\n2. …"
+    validations: { required: true }
+  - type: input
+    id: version
+    attributes:
+      label: GitGud version
+      description: At the right end of the status bar.
+    validations: { required: true }
+  - type: input
+    id: system
+    attributes:
+      label: Windows and Git version
+      placeholder: Windows 11 24H2, git 2.56.1
+  - type: textarea
+    id: output
+    attributes:
+      label: Git output or crash report
+      description: Click "Git output" in the status bar, or see Settings → General → Crash reports.
+      render: text

@@ -1,0 +1,120 @@
+import { useState } from 'react';
+import { useApp } from '../../app/context';
+import { Icon, type IconName } from '../../shared/Icon';
+import { useAsync } from '../../shared/useAsync';
+import { confirmDialog, openForm, promptDialog } from '../overlays/overlays';
+import type { FormField } from '../overlays/FormDialog';
+import { Section } from './parts';
+import { SignIn } from './SignIn';
+
+type Service = {
+  id: 'github' | 'gitlab' | 'bitbucket' | 'azure' | 'codeberg' | 'jira' | 'trello';
+  name: string;
+  tokenUrl: string;
+  /** Where an OAuth app is registered; only these offer browser sign-in. */
+  appUrl?: string;
+};
+const HOSTS: Service[] = [
+  { id: 'github', name: 'GitHub', tokenUrl: 'https://github.com/settings/tokens', appUrl: 'https://github.com/settings/developers' },
+  { id: 'gitlab', name: 'GitLab', tokenUrl: 'https://gitlab.com/-/profile/personal_access_tokens', appUrl: 'https://gitlab.com/-/user_settings/applications' },
+  { id: 'bitbucket', name: 'Bitbucket', tokenUrl: 'https://bitbucket.org/account/settings/app-passwords/' },
+  { id: 'azure', name: 'Azure DevOps', tokenUrl: 'https://learn.microsoft.com/en-us/azure/devops/organizations/security/about-pats' },
+  { id: 'codeberg', name: 'Codeberg', tokenUrl: 'https://codeberg.org/user/settings/applications' },
+];
+const TRACKERS: Service[] = [
+  { id: 'jira', name: 'Jira', tokenUrl: 'https://id.atlassian.com/manage-profile/security/api-tokens' },
+  { id: 'trello', name: 'Trello', tokenUrl: 'https://trello.com/app-key' },
+];
+type Pair = { github: string | null; gitlab: string | null };
+
+/** Accounts of the active profile. Tokens go to the OS credential store. */
+export function Integrations() {
+  const { app, t } = useApp();
+  const { invoke } = app.backend;
+  const [revision, setRevision] = useState(0);
+  const [signingIn, setSigningIn] = useState<Service | null>(null);
+  const { data } = useAsync(async () => {
+    const [connected, servers, clients, jira, trello] = await Promise.all([
+      Promise.all([...HOSTS, ...TRACKERS].map(async ({ id }) => [id, await invoke<boolean>(id + '_token_status')] as const)),
+      invoke<Pair>('hosting_servers'), invoke<Pair>('oauth_client_ids'),
+      invoke<{ site_url: string | null; email: string | null }>('jira_status'), invoke<{ api_key: string | null }>('trello_status'),
+    ]);
+    return { connected: Object.fromEntries(connected) as Record<Service['id'], boolean>, servers, clients, jira, trello };
+  }, [revision]);
+  if (!data) return <p className="hint">{t('common.loading')}</p>;
+  const changed = () => { setRevision(current => current + 1); app.accountsChanged(); };
+
+  function connect(service: Service) {
+    const token: FormField = { name: 'token', label: t(`settings.integrations.${service.id}Token`), type: 'password', required: true };
+    const fields: FormField[] = service.id === 'jira' ? [
+      { name: 'site', label: t('settings.integrations.jiraSite'), value: data!.jira.site_url ?? '', placeholder: 'https://acme.atlassian.net', required: true },
+      { name: 'email', label: t('settings.integrations.jiraEmail'), value: data!.jira.email ?? '', hint: t('settings.integrations.jiraEmailHint') }, token,
+    ] : service.id === 'trello' ? [{ name: 'key', label: t('settings.integrations.trelloKey'), value: data!.trello.api_key ?? '', required: true }, token] : [token];
+    void openForm({
+      title: t('settings.integrations.connectTo', { name: service.name }), message: t(`settings.integrations.${service.id}Hint`), fields, confirmLabel: t('settings.integrations.connect'),
+      link: { label: t(`settings.integrations.${service.id}CreateToken`), open: () => app.commands.openWeb(service.tokenUrl) },
+      submit: async values => {
+        const secret = String(values.token).trim();
+        const login = await invoke<string>(service.id + '_connect', service.id === 'jira' ? { siteUrl: String(values.site).trim(), email: String(values.email).trim(), token: secret }
+          : service.id === 'trello' ? { apiKey: String(values.key).trim(), token: secret } : { token: secret });
+        app.notify(t('settings.integrations.connectedTo', { name: service.name, login }));
+        changed();
+        return null;
+      },
+    }, t);
+  }
+  async function disconnect(service: Service) {
+    if (!await confirmDialog({ title: t('settings.integrations.disconnectTitle', { name: service.name }), message: t('settings.integrations.disconnectHint'), confirmLabel: t('settings.integrations.disconnect'), danger: true }, t)) return;
+    await invoke(service.id + '_disconnect').then(changed, app.fail);
+  }
+  async function signIn(service: Service, id: string | null, change = false) {
+    if (!id || change) {
+      const ready = await openForm({
+        title: t('settings.integrations.signIn', { name: service.name }), message: t(`settings.integrations.${service.id}OAuthHint`),
+        fields: [{ name: 'id', label: t('settings.integrations.clientId'), value: id ?? '', required: true }], confirmLabel: t('common.continue'),
+        link: { label: t('settings.integrations.createOAuthApp'), open: () => app.commands.openWeb(service.appUrl!) },
+        submit: async values => { await invoke('oauth_set_client_id', { provider: service.id, id: String(values.id).trim() }); return null; },
+      }, t);
+      if (!ready) return;
+      setRevision(current => current + 1);
+    }
+    setSigningIn(service);
+  }
+  async function setServer(service: Service, current: string | null) {
+    const url = await promptDialog({ title: t('settings.integrations.serverLabel'), message: t('settings.integrations.serverHint'), value: current ?? '', placeholder: 'https://git.corp.example' }, t);
+    if (url === null || url.trim() === (current ?? '')) return;
+    await invoke('hosting_set_server', { provider: service.id, url: url.trim() }).then(() => {
+      app.notify(t(url.trim() ? 'settings.integrations.serverSaved' : 'settings.integrations.serverCleared'));
+      changed();
+    }, app.fail);
+  }
+
+  const card = (service: Service) => {
+    const connected = data.connected[service.id];
+    const oauth = service.appUrl ? { client: data.clients[service.id as keyof Pair], server: data.servers[service.id as keyof Pair] } : null;
+    const detail = oauth?.server ?? (service.id === 'jira' && connected ? data.jira.site_url : null);
+    return <div className="set-card" key={service.id}>
+      <Icon name={(service.id === 'jira' || service.id === 'trello' ? service.id : 'cloud') as IconName}/>
+      <div className="set-card-main"><strong>{service.name}</strong>
+        <span className={connected ? 'connected' : 'hint'}>{t(connected ? 'settings.integrations.connected' : 'settings.integrations.notConnected')}{detail && <span className="hint"> · {detail}</span>}</span></div>
+      {oauth && <button className="btn-ghost" onClick={() => void setServer(service, oauth.server)}>{t('settings.integrations.server')}</button>}
+      {!connected && oauth && <button onClick={() => void signIn(service, oauth.client)}>{t('settings.integrations.browser')}</button>}
+      {connected ? <button className="btn-danger" onClick={() => void disconnect(service)}>{t('settings.integrations.disconnect')}</button>
+        : <button className="btn-primary" onClick={() => connect(service)}>{t('settings.integrations.connect')}</button>}
+    </div>;
+  };
+  return <>
+    <Section title={t('settings.integrations.hosting')}>{HOSTS.map(card)}</Section>
+    <Section title={t('settings.integrations.trackers')}>{TRACKERS.map(card)}</Section>
+    {signingIn && <SignIn key={signingIn.id} service={signingIn} onClose={() => { setSigningIn(null); changed(); }}
+      onDone={login => {
+        app.notify(t('settings.integrations.connectedTo', { name: signingIn.name, login }));
+        setSigningIn(null);
+        changed();
+      }}
+      onChangeClientId={() => {
+        setSigningIn(null);
+        void signIn(signingIn, data.clients[signingIn.id as keyof Pair], true);
+      }}/>}
+  </>;
+}

@@ -1,0 +1,15 @@
+#reflog-overlay { position: fixed; inset: 0; background: var(--scrim); display: flex; align-items: center; justify-content: center; z-index: 40; }
+#reflog-modal { background: var(--bg-alt); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 18px 20px; width: 760px; max-width: 92vw; max-height: 86vh; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; }
+#reflog-head { display: flex; align-items: center; gap: 10px; }
+#reflog-head h3 { margin: 0; font-size: 14px; color: var(--accent); }
+#reflog-head select { background: var(--bg-input); color: var(--fg); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 4px 8px; font-size: 12px; }
+#reflog-modal > .hint { margin: 0; font-size: 11px; line-height: 1.5; }
+#reflog-list { max-height: 40vh; overflow-y: auto; }
+.reflog-row { display: flex; align-items: center; gap: 10px; padding: 5px 6px; border-top: 1px solid var(--border); cursor: pointer; }
+.reflog-row:hover { background: var(--wash-white); }
+.reflog-row.selected { background: var(--wash-selected); }
+.reflog-selector { font-family: var(--font-mono); font-size: 11px; color: var(--fg-dim); white-space: nowrap; }
+.reflog-subject { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.reflog-date { white-space: nowrap; font-size: 11px; }
+.reflog-oid { font-family: var(--font-mono); white-space: nowrap; font-size: 11px; }
+#reflog-diff { margin: 0; max-height: 30vh; overflow: auto; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 10px; font-family: var(--font-mono); font-size: 11px; white-space: pre-wrap; }

@@ -1,0 +1,8 @@
+#profile-switcher { display: flex; align-items: center; gap: 7px; height: 28px; padding: 0 8px 0 5px; border-color: transparent; background: none; font-weight: var(--fw-medium); }
+#profile-switcher:hover { background: var(--wash-white); }
+#profile-switcher svg { width: 11px; height: 11px; color: var(--fg-dim); }
+.profile-name { max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.profile-badge { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; color: var(--on-accent); font-size: var(--fs-sm); font-weight: var(--fw-semibold); }
+.profile-colors { flex-direction: row !important; gap: 8px; }
+.profile-colors button { width: 22px; height: 22px; padding: 0; border: 2px solid transparent; border-radius: 50%; }
+.profile-colors button[aria-checked="true"] { border-color: var(--fg); }

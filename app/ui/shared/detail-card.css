@@ -1,0 +1,12 @@
+.gg-tooltip:has(> .detail-card) { width: 560px; padding: 16px 18px; font-size: var(--fs-md); }
+.detail-card { display: grid; grid-template-columns: minmax(0, 1fr) 150px; gap: 12px 20px; }
+.detail-card-title { grid-column: 1 / -1; color: var(--fg); font-size: 15px; font-weight: var(--fw-semibold); line-height: 1.4; overflow-wrap: anywhere; }
+.detail-card-title .pulls-num { min-width: 0; }
+.detail-card-body { max-height: min(420px, calc(100vh - 140px)); overflow: hidden; }
+.detail-card-body.clipped { mask-image: linear-gradient(#000 calc(100% - 56px), transparent); }
+.detail-card-body .hint { margin: 0; }
+.detail-card-body .md { font-size: var(--fs-md); line-height: 1.55; }
+.detail-card-facts { display: flex; flex-direction: column; gap: 10px; margin: 0; }
+.detail-card-facts dt { margin-bottom: 3px; color: var(--fg-faint); font-size: var(--fs-sm); }
+.detail-card-facts dt::first-letter { text-transform: uppercase; }
+.detail-card-facts dd { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; color: var(--fg-soft); overflow-wrap: anywhere; }
