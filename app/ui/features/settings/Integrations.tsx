@@ -1,24 +1,26 @@
 import { useState } from 'react';
 import { useApp } from '../../app/context';
+import { azureTokens } from '../../app/links';
 import { Icon, type IconName } from '../../shared/Icon';
 import { useAsync } from '../../shared/useAsync';
 import { confirmDialog, openForm, promptDialog } from '../overlays/overlays';
-import type { FormField } from '../overlays/FormDialog';
+import type { FormField, FormValues } from '../overlays/FormDialog';
 import { Section } from './parts';
 import { SignIn } from './SignIn';
 
 type Service = {
   id: 'github' | 'gitlab' | 'bitbucket' | 'azure' | 'codeberg' | 'jira' | 'trello';
   name: string;
-  tokenUrl: string;
+  /** Where a token is made; for some hosts that depends on the form. */
+  tokenUrl: string | ((values: FormValues) => string);
   /** Where an OAuth app is registered; only these offer browser sign-in. */
   appUrl?: string;
 };
 const HOSTS: Service[] = [
   { id: 'github', name: 'GitHub', tokenUrl: 'https://github.com/settings/tokens', appUrl: 'https://github.com/settings/developers' },
-  { id: 'gitlab', name: 'GitLab', tokenUrl: 'https://gitlab.com/-/profile/personal_access_tokens', appUrl: 'https://gitlab.com/-/user_settings/applications' },
+  { id: 'gitlab', name: 'GitLab', tokenUrl: 'https://gitlab.com/-/user_settings/personal_access_tokens', appUrl: 'https://gitlab.com/-/user_settings/applications' },
   { id: 'bitbucket', name: 'Bitbucket', tokenUrl: 'https://bitbucket.org/account/settings/app-passwords/' },
-  { id: 'azure', name: 'Azure DevOps', tokenUrl: 'https://learn.microsoft.com/en-us/azure/devops/organizations/security/about-pats' },
+  { id: 'azure', name: 'Azure DevOps', tokenUrl: values => azureTokens(String(values.organization)) },
   { id: 'codeberg', name: 'Codeberg', tokenUrl: 'https://codeberg.org/user/settings/applications' },
 ];
 const TRACKERS: Service[] = [
@@ -60,7 +62,7 @@ export function Integrations() {
       : service.id === 'azure' ? [{ name: 'organization', label: t('settings.integrations.azureOrganization'), value: await organization(), placeholder: 'https://dev.azure.com/contoso', hint: t('settings.integrations.azureOrganizationHint'), required: true }, token] : [token];
     void openForm({
       title: t('settings.integrations.connectTo', { name: service.name }), message: t(`settings.integrations.${service.id}Hint`), fields, confirmLabel: t('settings.integrations.connect'),
-      link: { label: t(`settings.integrations.${service.id}CreateToken`), open: () => app.commands.openWeb(service.tokenUrl) },
+      link: { label: t(`settings.integrations.${service.id}CreateToken`), open: values => app.commands.openWeb(typeof service.tokenUrl === 'string' ? service.tokenUrl : service.tokenUrl(values)) },
       submit: async values => {
         const secret = String(values.token).trim();
         const login = await invoke<string>(service.id + '_connect', service.id === 'jira' ? { siteUrl: String(values.site).trim(), email: String(values.email).trim(), token: secret }

@@ -24,7 +24,7 @@ export type FormOptions = {
   fields: FormField[];
   confirmLabel: string;
   /** Extra action beside the buttons, e.g. where to create a token. */
-  link?: { label: string; open: () => void };
+  link?: { label: string; open: (values: FormValues) => void };
   danger?: boolean;
   /** Resolves to an error message to keep the form open, or null when done. */
   submit: (values: FormValues) => Promise<string | null>;
@@ -83,7 +83,7 @@ export function FormDialog({ options, t, onClose }: { options: FormOptions; t: T
       })}
       {error !== null && <p className="gg-form-error" role="alert">{error}</p>}
       <div className="gg-modal-actions">
-        {options.link && <button type="button" className="btn-ghost gg-form-link" onClick={options.link.open}>{options.link.label}</button>}
+        {options.link && <button type="button" className="btn-ghost gg-form-link" onClick={() => options.link!.open(values)}>{options.link.label}</button>}
         <button type="button" className="btn-ghost" onClick={() => onClose(false)}>{t('common.cancel')}</button>
         <button type="submit" className={options.danger ? 'btn-danger' : 'btn-primary'} disabled={busy || !complete}>{options.confirmLabel}</button>
       </div>

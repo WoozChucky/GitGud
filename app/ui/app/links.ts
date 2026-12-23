@@ -58,6 +58,13 @@ export function pullRequestUrl(remote: Remote, base: string | null, head: string
   return root;
 }
 
+/** Where an Azure DevOps organization, given by name or address, makes tokens;
+ * the page that explains them while none is given. */
+export function azureTokens(organization: string): string {
+  const [, name] = /^(?:https?:\/\/)?(?:[^@/]*@)?(?:dev\.azure\.com\/)?([\w-]+)(?:\.visualstudio\.com)?(?:\/|$)/i.exec(organization.trim()) ?? [];
+  return name ? `https://dev.azure.com/${name}/_usersSettings/tokens` : 'https://learn.microsoft.com/en-us/azure/devops/organizations/accounts/use-personal-access-tokens-to-authenticate';
+}
+
 /** GitGud's own pages. */
 export const PROJECT = 'https://github.com/WoozChucky/GitGud';
 export const WEBSITE = 'https://woozchucky.github.io/GitGud/';

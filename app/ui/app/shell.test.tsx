@@ -1000,6 +1000,9 @@ describe('connecting Azure DevOps', () => {
     fake.handlers.azure_connect = () => 'Ann';
     await start({ provider: 'azure-devops', repo: { owner: 'contoso/My Project', name: 'app' }, has_token: false });
     expect(input('organization').value).toBe('contoso');
+    fake.handlers.open_in_browser = () => null;
+    await click($('[role="dialog"] .gg-form-link'));
+    expect(fake.calls('open_in_browser')).toEqual([{ url: 'https://dev.azure.com/contoso/_usersSettings/tokens' }]);
     await type(input('token'), ' secret ');
     await click($('[role="dialog"] [type="submit"]'));
     await settle();

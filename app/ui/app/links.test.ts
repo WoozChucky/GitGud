@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { branchUrl, bugReport, commitUrl, pullRequestUrl, splitRemoteRef, webRoot } from './links';
+import { azureTokens, branchUrl, bugReport, commitUrl, pullRequestUrl, splitRemoteRef, webRoot } from './links';
 
 const remote = (url: string) => ({ name: 'origin', url });
 
@@ -23,6 +23,13 @@ it('links commits, branches and pull requests per host', () => {
 it('splits remote refs at the first slash only', () => {
   expect(splitRemoteRef('origin/feat/x')).toEqual({ remote: 'origin', branch: 'feat/x' });
   expect(splitRemoteRef('main')).toEqual({ remote: null, branch: 'main' });
+});
+
+it('finds the token page of an Azure DevOps organization', () => {
+  for (const given of ['contoso', ' contoso/ ', 'dev.azure.com/contoso', 'https://ann@dev.azure.com/contoso/p/_git/app', 'https://contoso.visualstudio.com/p']) {
+    expect(azureTokens(given)).toBe('https://dev.azure.com/contoso/_usersSettings/tokens');
+  }
+  for (const given of ['', 'https://dev.azure.com/', 'https://github.com/contoso']) expect(azureTokens(given)).toContain('learn.microsoft.com');
 });
 
 it('fills in the bug form with what is known', () => {
