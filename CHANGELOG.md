@@ -2,7 +2,7 @@
 
 Notable changes to GitGud. Versions follow [Semantic Versioning](https://semver.org).
 
-## Unreleased
+## [0.1.1]
 
 - A branch that is both here and on a remote can be deleted here, on the remote,
   or in both places at once, after a warning about commits that would be lost.
@@ -27,4 +27,5 @@ First public version, for Windows 10 and 11.
 - Built-in terminal, and `gud` for the command line.
 - Updates itself from GitHub Releases, after asking.
 
+[0.1.1]: https://github.com/WoozChucky/GitGud/releases/tag/v0.1.1
 [0.1.0]: https://github.com/WoozChucky/GitGud/releases/tag/v0.1.0
