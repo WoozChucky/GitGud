@@ -478,6 +478,31 @@ describe('commits and shortcuts', () => {
     expect($('.detail-subject').textContent).toBe('Message of 1');
   });
 
+  it('previews the files of a commit while walking them with the arrow keys', async () => {
+    fake.handlers.commit_files = () => ['a.ts', 'b.ts', 'c.ts', 'd.ts'];
+    fake.handlers.commit_file_statuses = () => [];
+    fake.handlers.commit_file_sides = () => { throw 'not needed'; };
+    await click($(`[data-oid="${oid(2)}"]`));
+    await settle();
+    const focused = () => document.activeElement!, shown = () => document.querySelector('#diff-surface .surface-path')?.textContent ?? null;
+    const files = [...document.querySelectorAll<HTMLElement>('.detail-file-row')];
+    files[0].focus();
+    await click(files[0]);
+    await press(focused(), 'ArrowDown');
+    expect([focused(), shown()]).toEqual([files[1], 'b.ts']);
+    await press(focused(), 'ArrowDown', { repeat: true });
+    await press(focused(), 'ArrowDown', { repeat: true });
+    expect([focused(), shown()]).toEqual([files[3], 'b.ts']);
+    await act(async () => { focused().dispatchEvent(new KeyboardEvent('keyup', { key: 'ArrowDown', bubbles: true })); });
+    expect(shown()).toBe('d.ts');
+    await press(focused(), 'ArrowDown');
+    expect([focused(), shown()]).toEqual([files[3], 'd.ts']);
+    await press(focused(), 'ArrowUp');
+    expect(shown()).toBe('c.ts');
+    await settle();
+    expect(new Set(fake.calls('commit_file_sides').map(call => call.file))).toEqual(new Set(['a.ts', 'b.ts', 'd.ts', 'c.ts']));
+  });
+
   it('moves to the nearest match while typing in find, then through the others', async () => {
     await press(document.body, 'f', { ctrlKey: true });
     const input = $<HTMLInputElement>('#graph-find input');

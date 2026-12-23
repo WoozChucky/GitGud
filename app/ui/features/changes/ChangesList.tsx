@@ -1,5 +1,6 @@
 import { type CSSProperties, type KeyboardEvent } from 'react';
 import { EmptyState } from '../../shared/EmptyState';
+import { walkFiles } from '../../shared/fileRows';
 import { FileTree } from '../../shared/FileTree';
 import { Icon } from '../../shared/Icon';
 import type { Translate } from '../../shared/shell';
@@ -29,21 +30,19 @@ function ChangeRow({ entry, side, depth, props }: { entry: ChangeEntry; side: Ch
   const staged = side === 'staged';
   const slash = entry.path.replace(/\/$/, '').lastIndexOf('/');
   const move = () => staged ? props.onUnstage([entry.path]) : props.onStage([entry.path]);
-  function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+  function onKey(event: KeyboardEvent<HTMLDivElement>) {
     if (event.target !== event.currentTarget) return;
-    if (event.key === 'Enter') props.onSelect(entry, side);
-    else if (event.key === ' ') move();
-    else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-      const rows = [...event.currentTarget.closest('section')!.parentElement!.querySelectorAll<HTMLElement>('.change-row')];
-      rows[rows.indexOf(event.currentTarget) + (event.key === 'ArrowDown' ? 1 : -1)]?.focus();
-    } else return;
-    event.preventDefault();
+    if (walkFiles(event, event.currentTarget.closest('section')!.parentElement!)) event.preventDefault();
+    else if (event.type === 'keydown' && (event.key === 'Enter' || event.key === ' ')) {
+      event.preventDefault();
+      if (event.key === 'Enter') props.onSelect(entry, side); else move();
+    }
   }
   const action = (icon: 'plus' | 'minus' | 'trash', label: string, run: () => void) =>
     <button className="icon-btn" title={label} aria-label={label} onClick={event => { event.stopPropagation(); run(); }}><Icon name={icon}/></button>;
   return <div className={'change-row' + (selected ? ' selected' : '')} tabIndex={0} data-side={side} style={{ paddingLeft: 12 + depth * 14 }}
     title={entry.origPath ? `${entry.origPath} → ${entry.path}` : entry.path}
-    onClick={() => props.onSelect(entry, side)} onKeyDown={onKeyDown}
+    onClick={() => props.onSelect(entry, side)} onKeyDown={onKey} onKeyUp={onKey}
     onContextMenu={event => { event.preventDefault(); props.onContext(entry, side, event.clientX, event.clientY); }}>
     <span className={'state state-' + entry.kind}>{entry.kind === 'conflicted' ? '!' : entry.kind === 'untracked' ? '+' : entry.xy[staged ? 0 : 1]}</span>
     <span className="change-path">{props.viewMode === 'path' && slash > 0 && <span className="change-folder">{entry.path.slice(0, slash + 1)}</span>}

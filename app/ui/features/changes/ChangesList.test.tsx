@@ -33,8 +33,11 @@ describe('working changes list', () => {
     await press(rows()[2], ' ');
     expect(props.onStage).toHaveBeenCalledWith(['src/new.ts']);
     expect(props.onUnstage).toHaveBeenCalledWith(['src/both.ts']);
+    vi.mocked(props.onSelect).mockClear();
     await press(rows()[0], 'ArrowDown');
     expect(document.activeElement).toBe(rows()[1]);
+    await press(rows()[1], 'ArrowDown');
+    expect(vi.mocked(props.onSelect).mock.calls).toEqual([[both, 'unstaged'], [both, 'staged']]);
   });
 
   it('runs row and section actions without opening the file', async () => {
