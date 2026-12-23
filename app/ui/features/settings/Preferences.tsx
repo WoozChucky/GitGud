@@ -10,7 +10,6 @@ export function GeneralSettings() {
   const ui = useAppState(state => state.ui)!;
   const { version, update, downloading } = useAppState(state => state);
   const [checking, setChecking] = useState(false);
-  const { data: crashes } = useAsync(() => app.backend.invoke<number>('crash_reports_count'), []);
   async function check() {
     setChecking(true);
     await app.checkForUpdates(true);
@@ -56,9 +55,8 @@ export function GeneralSettings() {
           : version && <span className="hint">{t('settings.general.updateUpToDate', { version })}</span>}
       </div>
     </Section>
-    <Section title={t('settings.general.crashReports')} hint={t('settings.general.crashHint')}>
-      <Check label={t('settings.general.crashSaveLabel')} checked={ui.crash_reports} onChange={checked => void app.updateUi(next => { next.crash_reports = checked; })}/>
-      {!!crashes && <div className="set-actions"><button onClick={() => void app.backend.invoke('open_crash_reports').catch(app.fail)}>{t('settings.general.viewCrashReports', { count: crashes })}</button></div>}
+    <Section title={t('settings.general.problems')} hint={t('settings.general.problemsHint')}>
+      <div className="set-actions"><button onClick={() => void app.backend.invoke('open_problem_log').catch(app.fail)}>{t('settings.general.openProblems')}</button></div>
     </Section>
   </>;
 }

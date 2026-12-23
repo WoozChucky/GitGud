@@ -1,4 +1,4 @@
-import { bugReport, FEATURE_REQUEST, PROJECT, WEBSITE } from '../../app/links';
+import { FEATURE_REQUEST, PROJECT, WEBSITE } from '../../app/links';
 import { Icon, type IconName } from '../../shared/Icon';
 import { Modal } from '../../shared/Modal';
 import type { Translate } from '../../shared/shell';
@@ -7,9 +7,9 @@ import './about.css';
 
 export type AboutInfo = { version: string; system: string };
 
-export function About({ info, t, onLink, onClose }: { info: AboutInfo | null; t: Translate; onLink: (url: string) => void; onClose: () => void }) {
+export function About({ info, t, onLink, onReport, onClose }: { info: AboutInfo | null; t: Translate; onLink: (url: string) => void; onReport: () => void; onClose: () => void }) {
   const links: Array<[IconName, string, string]> = [
-    ['bug', 'problem', bugReport(info)],
+    ['bug', 'problem', PROJECT + '/issues/new'],
     ['idea', 'feature', FEATURE_REQUEST],
     ['globe', 'website', WEBSITE],
     ['code', 'source', PROJECT],
@@ -21,9 +21,9 @@ export function About({ info, t, onLink, onClose }: { info: AboutInfo | null; t:
       <div><h3>GitGud{info && ' ' + info.version}</h3><p>{info?.system}</p></div>
     </header>
     <div className="about-links">
-      {links.map(([icon, name, url]) => <button type="button" key={name} title={url.split('?')[0]} onClick={() => onLink(url)}>
+      {links.map(([icon, name, url]) => <button type="button" key={name} title={url.split('?')[0]} onClick={() => name === 'problem' ? onReport() : onLink(url)}>
         <Icon name={icon}/><span><strong>{t('about.' + name)}</strong><span>{t(`about.${name}Hint`)}</span></span></button>)}
     </div>
-    <div className="gg-modal-actions"><span className="hint">{t('about.licence')}</span><button type="button" className="btn-ghost" onClick={onClose}>{t('common.close')}</button></div>
+    <div className="gg-modal-actions"><span className="hint">{t('about.license')}</span><button type="button" className="btn-ghost" onClick={onClose}>{t('common.close')}</button></div>
   </Modal>;
 }

@@ -367,10 +367,6 @@
     },
     "general": {
       "checkForUpdates": "Check for updates",
-      "crashBootToast": "GitGud saved {count} crash report{s} in previous runs — Settings → General to view.",
-      "crashHint": "Opt-in; applies from the next launch. Reports are plain text under %APPDATA%/GitGud/crash-reports — nothing is uploaded anywhere.",
-      "crashReports": "Crash reports",
-      "crashSaveLabel": "save crash reports on this PC",
       "language": "Language",
       "languageAuto": "Auto",
       "languageHint": "Auto follows Windows' language; the app falls back to English.",
@@ -379,7 +375,6 @@
       "updateSourceHint": "Updates come from GitHub Releases. GitGud looks for them when it starts and every few hours, and asks before installing.",
       "updateUpToDate": "Up to date (v{version}).",
       "updates": "Updates",
-      "viewCrashReports": "View crash reports ({count})",
       "download": "Download v{version}",
       "sync": "News from remotes",
       "syncEvery": "Check for new commits, pull requests and issues",
@@ -396,7 +391,10 @@
         "commits": "New commits for the current branch",
         "pulls": "New pull requests",
         "issues": "New issues"
-      }
+      },
+      "problems": "Problem log",
+      "problemsHint": "GitGud notes crashes and freezes in a file on this PC, under %APPDATA%/GitGud/logs. It is not sent anywhere by itself.",
+      "openProblems": "Open the folder"
     },
     "tools": {
       "addEditor": "Add editor",
@@ -437,14 +435,14 @@
     "title": "About GitGud",
     "settings": "About and feedback",
     "problem": "Report a problem",
-    "problemHint": "Opens a form on GitHub, with your GitGud, Windows and Git versions filled in.",
+    "problemHint": "Opens a form on GitHub with your versions and the last problems GitGud noted filled in. Check it before you submit it.",
     "feature": "Suggest a feature",
     "featureHint": "Tell what you are missing, or what could work better.",
     "website": "Website",
     "websiteHint": "What GitGud can do, and how.",
     "source": "Source code",
     "sourceHint": "GitGud is open source, on GitHub.",
-    "licence": "MIT licence"
+    "license": "MIT License"
   },
   "shortcuts": {
     "escape": "Close menus, dialogs and panels",

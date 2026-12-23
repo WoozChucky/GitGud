@@ -149,9 +149,6 @@ pub struct UiSettings {
     pub confirm: ConfirmSettings,
     /// Display options (graph-row rendering).
     pub display: DisplaySettings,
-    /// Opt-in local crash-report capture. Default OFF: reports
-    /// stay on this PC as plain files; nothing is uploaded anywhere.
-    pub crash_reports: bool,
     /// UI locale; `None` = Auto (navigator.language
     /// prefix match against shipped locales, else en).
     pub locale: Option<String>,

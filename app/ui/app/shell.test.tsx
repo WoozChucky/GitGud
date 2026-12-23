@@ -1060,6 +1060,7 @@ describe('about', () => {
       'https://woozchucky.github.io/GitGud/',
       'https://github.com/WoozChucky/GitGud',
     ]);
+    expect(new URL(fake.calls('open_in_browser')[0].url).searchParams.get('output')).toBe('frozen for 900 ms');
     await press(document.activeElement!, 'Escape');
     expect($('#about')).toBeNull();
   });

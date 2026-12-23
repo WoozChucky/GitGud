@@ -37,4 +37,8 @@ it('fills in the bug form with what is known', () => {
   expect(form({ version: '0.1.0', system: 'Windows 11 24H2 (26100), Git 2.56.1' }))
     .toEqual({ template: 'bug_report.yml', version: '0.1.0', system: 'Windows 11 24H2 (26100), Git 2.56.1' });
   expect(form(null)).toEqual({ template: 'bug_report.yml' });
+  expect(new URL(bugReport(null, 'one\ntwo\n')).searchParams.get('output')).toBe('one\ntwo');
+  const long = bugReport(null, Array.from({ length: 400 }, (_, n) => `${n} "é" went wrong`).join('\n'));
+  expect(long.length).toBeLessThan(8000);
+  expect(new URL(long).searchParams.get('output')).toMatch(/^\d+ "é" went wrong\n[^]*\n399 "é" went wrong$/);
 });

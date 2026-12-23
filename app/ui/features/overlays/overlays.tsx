@@ -103,9 +103,9 @@ export function openShortcuts(t: Translate): void {
   layer.render(<ShortcutsOverlay t={t} onClose={() => layer.close()}/>);
 }
 
-export function openAbout(info: AboutInfo | null, onLink: (url: string) => void, t: Translate): void {
+export function openAbout(info: AboutInfo | null, onLink: (url: string) => void, onReport: () => void, t: Translate): void {
   const layer = openLayer();
-  layer.render(<About info={info} t={t} onLink={onLink} onClose={() => layer.close()}/>);
+  layer.render(<About info={info} t={t} onLink={onLink} onReport={onReport} onClose={() => layer.close()}/>);
 }
 
 export type ExplanationHandle = { readonly open: boolean; answer: (text: string) => void; fail: (message: string) => void; close: () => void };

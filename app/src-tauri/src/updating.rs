@@ -1,11 +1,8 @@
-//! Updates from GitHub Releases, and local crash reports.
+//! Updates from GitHub Releases.
 //!
 //! The release workflow signs every installer; the public key is in
-//! `tauri.conf.json`, and nothing that fails that check is run. Crash reports
-//! are opt-in plain files under `%APPDATA%/GitGud/crash-reports`: nothing is
-//! uploaded.
+//! `tauri.conf.json`, and nothing that fails that check is run.
 
-use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -135,72 +132,6 @@ pub fn install(ready: &Ready) -> Result<(), String> {
     let ready = ready.0.lock().map_err(|e| e.to_string())?;
     let (update, bytes) = ready.as_ref().ok_or("The update has not been downloaded yet.")?;
     update.install(bytes).map_err(|e| format!("The installer could not be started: {e}"))
-}
-
-// ---- crash reporting (local, opt-in) ----
-
-/// `%APPDATA%/GitGud/crash-reports` (created on demand).
-pub fn crash_dir() -> PathBuf {
-    gud_store::Settings::dir().join("crash-reports")
-}
-
-/// Install the panic hook when `enabled` (read once at setup — toggling
-/// applies from the next launch). Best-effort write:
-/// a broken reporter must never mask the panic itself.
-pub fn install_panic_hook(enabled: bool) {
-    if !enabled {
-        return;
-    }
-    std::panic::set_hook(Box::new(|info| {
-        let dir = crash_dir();
-        if std::fs::create_dir_all(&dir).is_err() {
-            return;
-        }
-        let epoch = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
-            (*s).to_string()
-        } else if let Some(s) = info.payload().downcast_ref::<String>() {
-            s.clone()
-        } else {
-            "non-string panic payload".to_string()
-        };
-        let location = info
-            .location()
-            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
-            .unwrap_or_else(|| "unknown".to_string());
-        let backtrace = std::backtrace::Backtrace::capture();
-        let body = format!(
-            "GitGud {v} crashed\n\
-             when:   {epoch} (unix)\n\
-             where:  {location}\n\
-             what:   {payload}\n\
-             \n\
-             {backtrace}\n",
-            v = env!("CARGO_PKG_VERSION"),
-        );
-        let _ = std::fs::write(dir.join(format!("crash-{epoch}.txt")), body);
-        // Still show the panic on stderr (console builds / log tailing).
-        eprintln!("GitGud: {info}");
-    }));
-}
-
-/// How many crash reports are on disk (frontend boot toast + button gate).
-pub fn count_crash_reports() -> usize {
-    std::fs::read_dir(crash_dir())
-        .map(|rd| {
-            rd.filter_map(Result::ok).filter(|e| e.path().extension().is_some_and(|x| x == "txt")).count()
-        })
-        .unwrap_or(0)
-}
-
-/// Create + open the crash-reports folder in Explorer.
-pub fn open_crash_dir() -> Result<(), String> {
-    let dir = crash_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot open crash-reports: {e}"))?;
-    gud_terminal::open_folder(&dir).map_err(|e| format!("cannot open crash-reports: {e}"))
 }
 
 #[cfg(test)]

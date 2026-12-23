@@ -14,8 +14,9 @@ that you are on it.
 
 - Access tokens, API keys and remembered passwords are kept in the Windows
   Credential Manager, separately for each profile, never in settings files.
-- There is no telemetry. Crash reports are off by default, and are files on your
-  own disk when you turn them on.
+- There is no telemetry. Crashes and freezes are noted in a file on your own disk,
+  `%APPDATA%/GitGud/logs`. Only *About → Report a problem* takes its latest lines
+  along, to fill in the form on GitHub.
 - GitGud contacts the hosts of your repositories and the accounts you connect;
   `github.com`, to look for updates; and `gravatar.com`, for author pictures,
   which can be turned off in Settings → General.

@@ -1523,6 +1523,8 @@ dependencies = [
  "tauri-plugin-updater",
  "tempfile",
  "tokio",
+ "webview2-com",
+ "windows-core",
  "windows-sys 0.101.0",
  "winreg 0.56.0",
 ]

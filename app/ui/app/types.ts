@@ -42,7 +42,6 @@ export type UiSettings = {
   external_editor: string | null;
   confirm: { delete_remote_force: boolean; detached_head_commit: boolean; amend: boolean; default_branch_commit: boolean };
   display: { author_date: 'relative' | 'absolute' | string; graph_avatars: boolean };
-  crash_reports: boolean;
   locale: string | null;
   tools: { merge_tool: string | null; diff_tool: string | null };
   editor_profiles: Array<{ name: string; program: string }>;

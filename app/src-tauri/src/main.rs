@@ -8,6 +8,7 @@
 
 mod commit_commands;
 mod editor;
+mod problems;
 mod profile_commands;
 mod prompts;
 mod pull_commands;
@@ -392,7 +393,7 @@ struct ShellList {
     candidates: Vec<ShellCandidate>,
 }
 
-// ---- update check + crash reports (Phase 5 part 5e) ----
+// ---- updates and problems ----
 
 #[tauri::command]
 async fn about(state: State<'_, AppInner>) -> Result<updating::About, String> {
@@ -414,15 +415,24 @@ fn install_update(ready: State<'_, updating::Ready>) -> Result<(), String> {
     updating::install(&ready)
 }
 
-/// Crash reports on disk (drives the boot toast + View button).
+/// Notes a problem the page noticed.
 #[tauri::command]
-fn crash_reports_count() -> usize {
-    updating::count_crash_reports()
+fn note_problem(text: String) {
+    problems::note(&text.chars().take(2000).collect::<String>());
+}
+
+/// The latest noted problems, for a bug report.
+#[tauri::command]
+fn recent_problems() -> String {
+    problems::recent(4000)
 }
 
 #[tauri::command]
-fn open_crash_reports() -> Result<(), String> {
-    updating::open_crash_dir()
+fn open_problem_log() -> Result<(), String> {
+    let folder = problems::folder();
+    std::fs::create_dir_all(&folder)
+        .and_then(|()| gud_terminal::open_folder(&folder))
+        .map_err(|e| format!("cannot open {}: {e}", folder.display()))
 }
 
 #[tauri::command]
@@ -3232,6 +3242,7 @@ fn register_protocol() {
 fn register_protocol() {}
 
 fn main() {
+    problems::note_panics();
     let hub = Arc::new(PromptHub::new());
     let rebase_hub = Arc::new(RebaseHub::new());
     let editor_hub = Arc::new(EditorHub::new());
@@ -3344,8 +3355,9 @@ fn main() {
             download_update,
             install_update,
             about,
-            crash_reports_count,
-            open_crash_reports,
+            note_problem,
+            recent_problems,
+            open_problem_log,
             pick_folder,
             open_repo,
             close_repo,
@@ -3497,31 +3509,13 @@ fn main() {
         .setup(|app| {
             if let Some(window) = app.get_webview_window("main") {
                 window_state::restore(&window);
+                problems::watch(&window);
             }
 
             // `gitgud://` protocol handler for the current user:
             // idempotent, runs on every launch so the keys self-heal after
             // moves/upgrades. Failures are logged, never fatal.
             register_protocol();
-
-            // Opt-in local crash capture: the flag is read once
-            // here, so toggling in Settings applies from the next launch.
-            let crash_opt_in =
-                app.state::<AppInner>().settings.lock().map(|s| s.ui.crash_reports).unwrap_or(false);
-            updating::install_panic_hook(crash_opt_in);
-
-            // Debug-only verification hook: GUD_CRASH_TEST=1 forces
-            // one panic on a background thread after 2s so the crash-report
-            // path can be exercised end-to-end. The panic kills only the
-            // spawned thread; the app keeps running.
-            #[cfg(debug_assertions)]
-            if std::env::var("GUD_CRASH_TEST").is_ok() {
-                updating::install_panic_hook(true);
-                std::thread::spawn(|| {
-                    std::thread::sleep(std::time::Duration::from_secs(2));
-                    panic!("GUD_CRASH_TEST: intentional panic for crash-report verification");
-                });
-            }
 
             // First launch with a `gitgud://…` URI or plain repo path: the
             // single-instance plugin only forwards

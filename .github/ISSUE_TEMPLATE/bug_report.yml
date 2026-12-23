@@ -28,6 +28,6 @@ body:
   - type: textarea
     id: output
     attributes:
-      label: Git output or crash report
-      description: Click "Git output" in the status bar, or see Settings → General → Crash reports.
+      label: Git output or noted problems
+      description: This becomes public, so remove what should not be. Problems are filled in when you start from About → Report a problem; Git output is in the status bar.
       render: text

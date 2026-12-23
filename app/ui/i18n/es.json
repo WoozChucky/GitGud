@@ -2,10 +2,6 @@
   "settings": {
     "general": {
       "checkForUpdates": "Buscar actualizaciones",
-      "crashBootToast": "GitGud guardó {count} informe{s} de error en ejecuciones anteriores — Settings → General para verlos.",
-      "crashHint": "Opcional; se aplica desde el próximo inicio. Los informes son texto sin formato en %APPDATA%/GitGud/crash-reports — no se sube nada a ningún lugar.",
-      "crashReports": "Informes de error",
-      "crashSaveLabel": "guardar informes de error en este PC",
       "language": "Idioma",
       "languageAuto": "Automático",
       "languageHint": "Automático sigue el idioma de Windows; la app recurre al inglés como alternativa.",
@@ -14,7 +10,6 @@
       "updateSourceHint": "Las actualizaciones vienen de GitHub Releases. GitGud las busca al iniciar y cada pocas horas, y pregunta antes de instalar.",
       "updateUpToDate": "Estás al día (v{version}).",
       "updates": "Actualizaciones",
-      "viewCrashReports": "Ver informes de error ({count})",
       "download": "Descargar v{version}",
       "sync": "Novedades de los remotes",
       "syncEvery": "Buscar commits, pull requests e issues nuevos",
@@ -31,7 +26,10 @@
         "commits": "Commits nuevos para la rama actual",
         "pulls": "Pull requests nuevos",
         "issues": "Issues nuevas"
-      }
+      },
+      "problems": "Registro de problemas",
+      "problemsHint": "GitGud anota los fallos y bloqueos en un archivo de este PC, en %APPDATA%/GitGud/logs. No se envía a ningún sitio por sí solo.",
+      "openProblems": "Abrir la carpeta"
     },
     "tools": {
       "addEditor": "Añadir editor",
@@ -445,14 +443,14 @@
     "title": "Acerca de GitGud",
     "settings": "Acerca de y comentarios",
     "problem": "Informar de un problema",
-    "problemHint": "Abre un formulario en GitHub, con tus versiones de GitGud, Windows y Git ya rellenadas.",
+    "problemHint": "Abre un formulario en GitHub con tus versiones y los últimos problemas que anotó GitGud ya rellenados. Revísalo antes de enviarlo.",
     "feature": "Sugerir una función",
     "featureHint": "Cuenta qué echas en falta o qué podría funcionar mejor.",
     "website": "Sitio web",
     "websiteHint": "Qué puede hacer GitGud y cómo.",
     "source": "Código fuente",
     "sourceHint": "GitGud es de código abierto, en GitHub.",
-    "licence": "Licencia MIT"
+    "license": "Licencia MIT"
   },
   "shortcuts": {
     "escape": "Cerrar menús, diálogos y paneles",

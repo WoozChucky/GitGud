@@ -8,8 +8,10 @@ import { Shell } from './app/Shell';
 import { Avatars } from './features/graph/avatars';
 import { TerminalSessions } from './features/terminal/sessions';
 import { Guard } from './shared/Guard';
+import { watchProblems } from './shared/problems';
 
 const backend = tauriBackend();
+watchProblems(text => void backend.invoke('note_problem', { text }).catch(() => {}));
 const app = new App(backend);
 const services = { app, avatars: new Avatars(backend.invoke), terminals: new TerminalSessions(backend, () => app.t) };
 

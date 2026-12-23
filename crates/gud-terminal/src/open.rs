@@ -104,12 +104,18 @@ mod tests {
     fn opens_the_browser_with_the_whole_address() {
         use std::io::{Read, Write};
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let query =
-            "/callback?response_type=code&client_id=a433&redirect_uri=http%3A%2F%2Flocalhost%3A1&state=x.-y";
+        // A filled-in bug report is about this long.
+        let query = format!(
+            "/callback?response_type=code&client_id=a433&redirect_uri=http%3A%2F%2Flocalhost%3A1&state=x.-y&long={}",
+            "%C3%A9".repeat(1200)
+        );
         open_url(&format!("http://{}{query}", server.local_addr().unwrap())).unwrap();
         let (mut socket, _) = server.accept().unwrap();
-        let mut request = [0u8; 2048];
-        let read = socket.read(&mut request).unwrap();
+        let mut request = [0u8; 16384];
+        let mut read = 0;
+        while read < query.len() + 5 {
+            read += socket.read(&mut request[read..]).unwrap();
+        }
         let page = "<h2>GitGud can open your browser.</h2>You can close this tab.";
         write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len()).unwrap();
         let request = String::from_utf8_lossy(&request[..read]).into_owned();

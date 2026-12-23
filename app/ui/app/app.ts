@@ -3,6 +3,7 @@ import { Commands } from './commands';
 import { Drafts } from './drafts';
 import { History } from './history';
 import { resolveLocale, translator } from './i18n';
+import { bugReport } from './links';
 import { News } from './news';
 import { Notices, type Notice } from './notices';
 import { Store } from './store';
@@ -161,8 +162,6 @@ export class App {
     // Launched with a repository (command line or gitgud:// link).
     const pending = await invoke<string | null>('take_pending_open').catch(() => null);
     if (pending) await this.openRepo(pending);
-    const crashes = await invoke<number>('crash_reports_count').catch(() => 0);
-    if (crashes > 0) this.notify(this.t('settings.general.crashBootToast', { count: crashes, s: crashes === 1 ? '' : 's' }));
   }
 
   /** Loads the active profile's preferences, repositories and tabs. */
@@ -331,7 +330,11 @@ export class App {
     this.store.set({ focusMode: false, pullJump: { repoPath: item.repo_path, pr: item.pr } });
   };
 
-  showAbout = (): void => openAbout(this.store.get().about, this.commands.openWeb, this.t);
+  showAbout = (): void => openAbout(this.store.get().about, this.commands.openWeb, () => void this.reportProblem(), this.t);
+  private async reportProblem(): Promise<void> {
+    const problems = await this.backend.invoke<string>('recent_problems').catch(() => '');
+    this.commands.openWeb(bugReport(this.store.get().about, problems));
+  }
 
   /** Commits that have been pulled are no news any more. */
   private settleCommits(): void {

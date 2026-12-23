@@ -70,8 +70,15 @@ export const PROJECT = 'https://github.com/WoozChucky/GitGud';
 export const WEBSITE = 'https://woozchucky.github.io/GitGud/';
 export const FEATURE_REQUEST = `${PROJECT}/issues/new?template=feature_request.yml`;
 
-/** The bug form, with the fields filled in that GitGud knows the answer to. */
-export function bugReport(about: { version: string; system: string } | null): string {
+/** Longer addresses are refused by GitHub. */
+const ADDRESS = 7000;
+
+/** The bug form, with the fields filled in that GitGud knows the answer to.
+ * Of the noted problems, the latest that fit. */
+export function bugReport(about: { version: string; system: string } | null, problems = ''): string {
   const known: Record<string, string> = about ? { version: about.version, system: about.system } : {};
+  const lines = problems.trim().split('\n');
+  while (encodeURIComponent(lines.join('\n')).length > ADDRESS) lines.shift();
+  if (lines.join('')) known.output = lines.join('\n');
   return `${PROJECT}/issues/new?` + new URLSearchParams({ template: 'bug_report.yml', ...known });
 }

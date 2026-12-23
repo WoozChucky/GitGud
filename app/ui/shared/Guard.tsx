@@ -1,5 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { EmptyState } from './EmptyState';
+import { noteProblem } from './problems';
 import type { Translate } from './shell';
 
 type Props = {
@@ -18,7 +19,10 @@ export class Guard extends Component<Props, { error: unknown; failed: boolean }>
 
   static getDerivedStateFromError(error: unknown) { return { error, failed: true }; }
 
-  componentDidCatch(error: unknown, info: ErrorInfo) { console.error('GitGud: a panel failed', error, info.componentStack); }
+  componentDidCatch(error: unknown, info: ErrorInfo) {
+    console.error('GitGud: a panel failed', error, info.componentStack);
+    noteProblem(`a panel failed: ${error}${info.componentStack?.split('\n').slice(0, 6).join('\n') ?? ''}`);
+  }
 
   componentDidUpdate(previous: Props) {
     if (this.state.failed && previous.shows !== this.props.shows) this.setState({ error: null, failed: false });
