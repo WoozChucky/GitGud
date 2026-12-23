@@ -7,7 +7,7 @@
 //! Phase 5j: `completion <bash|zsh|fish|powershell>`. Phase 5l: `gitlab
 //! status|connect|disconnect` + provider-aware
 //! `pr`/`issue` (github.com OR gitlab.com origins). Phase 6h:
-//! `bitbucket status|connect|disconnect` (app-password auth; cloud-only).
+//! `bitbucket status|connect|disconnect` (token auth; cloud-only).
 //! Phase 6i: `azure status|connect|disconnect` (PAT auth;
 //! cloud-only, no `login` — OAuth is deferred). Phase 6j:
 //! `jira status|connect|disconnect|list|view|transitions|transition|
@@ -35,7 +35,7 @@ pub enum Command {
     Github,
     /// `gitlab status|connect|disconnect`.
     Gitlab,
-    /// `bitbucket status|connect|disconnect` (app-password
+    /// `bitbucket status|connect|disconnect` (token
     /// auth only — OAuth is deferred, so there is no `login`).
     Bitbucket,
     /// `azure status|connect|disconnect` (PAT auth only —
@@ -449,7 +449,7 @@ fn validate(parsed: &ParsedArgs) -> Result<(), String> {
             // get actionable pointers instead of generic errors.
             if parsed.client_id.is_some() {
                 return Err(
-                    "--client-id is only valid for `github login` / `gitlab login` — Bitbucket uses app passwords (`gud bitbucket connect <app-password>`)".into()
+                    "--client-id is only valid for `github login` / `gitlab login` — Bitbucket uses API tokens (`gud bitbucket connect <token>`)".into()
                 );
             }
             if parsed.server_url.is_some() {
@@ -776,7 +776,7 @@ pub fn print_help() {
     println!("    issue list [path] [--state open|closed] [-n N]");
     println!("    github status | connect <token|-> [--server-url <url>] | login | disconnect");
     println!("    gitlab status | connect <token|-> [--server-url <url>] | login | disconnect");
-    println!("    bitbucket status | connect <app-password|-> | disconnect");
+    println!("    bitbucket status | connect <token|-> | disconnect");
     println!("    azure status | connect <pat|-> --org <organization> | disconnect");
     println!("    codeberg status | connect <token|-> | disconnect");
     println!("    jira status | connect <token|-> --url <site> [--email <e>] | disconnect");
@@ -795,8 +795,8 @@ pub fn print_help() {
     println!("    need a github.com, gitlab.com, bitbucket.org, dev.azure.com");
     println!("    or codeberg.org origin remote and the matching stored");
     println!("    token — `gud github connect <token>` / `gud gitlab");
-    println!("    connect <token>` / `gud bitbucket connect <app-password>");
-    println!("    ` / `gud azure connect <pat> --org <organization>` /");
+    println!("    connect <token>` / `gud bitbucket connect <token>` /");
+    println!("    `gud azure connect <pat> --org <organization>` /");
     println!("    `gud codeberg connect <token>` (`-` reads stdin), browser");
     println!("    sign-in `gud github login [--client-id <id>]`, or the app's");
     println!("    Settings → Integrations; tokens are shared.");
@@ -1029,7 +1029,7 @@ mod tests {
         assert!(e.contains("unknown `bitbucket` subcommand"), "{e}");
         // OAuth/server flags get actionable pointers.
         let e = parse_args(&s(&["bitbucket", "connect", "tok", "--client-id", "x"])).unwrap_err();
-        assert!(e.contains("app password"), "{e}");
+        assert!(e.contains("API token"), "{e}");
         let e = parse_args(&s(&["bitbucket", "connect", "tok", "--server-url", "x"])).unwrap_err();
         assert!(e.contains("cloud-only"), "{e}");
     }

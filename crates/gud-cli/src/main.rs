@@ -279,7 +279,7 @@ impl HostProvider {
     /// What `connect` takes, for usage hints.
     fn token_word(self) -> &'static str {
         match self {
-            Self::Bitbucket => "app-password",
+            Self::Bitbucket => "token",
             Self::Azure => "pat",
             _ => "token",
         }
@@ -730,7 +730,7 @@ async fn cmd_hosting(parsed: &args::ParsedArgs, provider: HostProvider) -> i32 {
                 eprintln!(
                     "gud: {} sign-in is not wired up yet — use {} (`gud {} connect <{}>`)",
                     provider.display(),
-                    if provider == HostProvider::Bitbucket { "an app password" } else { "an access token" },
+                    if provider == HostProvider::Bitbucket { "an API token" } else { "an access token" },
                     cmd,
                     provider.token_word()
                 );

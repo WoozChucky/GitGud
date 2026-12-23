@@ -56,11 +56,11 @@ fn endpoints(provider: Provider) -> Result<Endpoints, IntegrationsError> {
         },
         // Bitbucket OAuth (bitbucket.org/site/oauth2) exists but is
         // deferred —
-        // app passwords are the v1 auth path. The error is the
+        // API tokens are the v1 auth path. The error is the
         // user-facing pointer.
         Provider::Bitbucket => {
             return Err(IntegrationsError::Config(
-                "Bitbucket sign-in is not wired up yet — use an app password (`gud bitbucket connect <app-password>`, or Settings → Integrations; create one at bitbucket.org/account/settings/app-passwords/)".into(),
+                "Bitbucket sign-in is not wired up yet — use an API token (`gud bitbucket connect <token>`, or Settings → Integrations; create one at id.atlassian.com/manage-profile/security/api-tokens/)".into(),
             ));
         }
         // Azure DevOps OAuth (app.vssps.visualstudio.com/oauth2) exists
@@ -568,14 +568,14 @@ mod tests {
     }
 
     #[test]
-    fn authorize_url_rejects_bitbucket_with_app_password_pointer() {
+    fn authorize_url_rejects_bitbucket_with_a_pointer_to_tokens() {
         // OAuth deferred: the error must
-        // point at the app-password path, not a generic failure.
+        // point at the token path, not a generic failure.
         let err = authorize_url(Provider::Bitbucket, "abc-123", &fixed_pkce()).unwrap_err();
         let msg = err.to_string();
         assert!(matches!(err, IntegrationsError::Config(_)), "{err:?}");
-        assert!(msg.contains("app password"), "{msg}");
-        assert!(msg.contains("app-passwords"), "{msg}");
+        assert!(msg.contains("API token"), "{msg}");
+        assert!(msg.contains("api-tokens"), "{msg}");
     }
 
     #[test]

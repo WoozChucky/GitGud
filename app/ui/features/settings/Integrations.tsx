@@ -19,7 +19,7 @@ type Service = {
 const HOSTS: Service[] = [
   { id: 'github', name: 'GitHub', tokenUrl: 'https://github.com/settings/tokens', appUrl: 'https://github.com/settings/developers' },
   { id: 'gitlab', name: 'GitLab', tokenUrl: 'https://gitlab.com/-/user_settings/personal_access_tokens', appUrl: 'https://gitlab.com/-/user_settings/applications' },
-  { id: 'bitbucket', name: 'Bitbucket', tokenUrl: 'https://bitbucket.org/account/settings/app-passwords/' },
+  { id: 'bitbucket', name: 'Bitbucket', tokenUrl: 'https://id.atlassian.com/manage-profile/security/api-tokens' },
   { id: 'azure', name: 'Azure DevOps', tokenUrl: values => azureTokens(String(values.organization)) },
   { id: 'codeberg', name: 'Codeberg', tokenUrl: 'https://codeberg.org/user/settings/applications' },
 ];

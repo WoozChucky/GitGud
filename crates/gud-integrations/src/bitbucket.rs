@@ -1,12 +1,9 @@
-//! Bitbucket Cloud adapter — REST API 2.0 with app-password Basic auth.
+//! Bitbucket Cloud adapter — REST API 2.0 with a Bearer token.
 //!
-//! App-password-first is the v1 path: Bitbucket Cloud has no
-//! fine-grained PATs — an app password (Personal settings → App
-//! passwords) authenticates as HTTP Basic with the LITERAL username
-//! `x-token-auth` and the password as the secret (Atlassian requires the
-//! static username). OAuth 2.0 exists but is deferred; the
-//! `oauth` module rejects `Provider::Bitbucket` with an actionable
-//! error. `with_base_url` exists only as the hermetic mock-test seam —
+//! That is an Atlassian API token with Bitbucket scopes, which replaced app
+//! passwords in 2026, or an access token of a repository or workspace. Bearer
+//! works without the account's email, which Basic auth would need.
+//! `with_base_url` exists only as the hermetic mock-test seam —
 //! Bitbucket Server is out of scope (cloud-only).
 //!
 //! The caller owns the async runtime; this crate never spawns or blocks
@@ -26,11 +23,6 @@ use crate::models::{
 /// Bitbucket Cloud REST API root (the versioned path is part of the
 /// base — every endpoint hangs off `/2.0`).
 const DEFAULT_BASE: &str = "https://api.bitbucket.org/2.0";
-
-/// Literal Basic-auth username Bitbucket requires for app passwords
-/// (Atlassian: "the literal string x-token-auth as a substitute for
-/// username is required").
-const AUTH_USER: &str = "x-token-auth";
 
 /// Bitbucket answers without a User-Agent header in practice, but
 /// sending one keeps the traffic identifiable (GitHub parity).
@@ -64,8 +56,8 @@ pub struct BitbucketAdapter {
 }
 
 impl BitbucketAdapter {
-    /// Adapter for Bitbucket Cloud (bitbucket.org) with the given app
-    /// password.
+    /// Adapter for Bitbucket Cloud (bitbucket.org) with the given
+    /// token.
     pub fn new(token: impl Into<String>) -> Result<Self, IntegrationsError> {
         Self::with_base_url(DEFAULT_BASE, token)
     }
@@ -84,7 +76,7 @@ impl BitbucketAdapter {
             return Err(IntegrationsError::Config("base_url is empty".into()));
         }
         if token.trim().is_empty() {
-            return Err(IntegrationsError::Config("Bitbucket app password is empty".into()));
+            return Err(IntegrationsError::Config("Bitbucket token is empty".into()));
         }
         let client = reqwest::Client::builder().timeout(TIMEOUT).build()?;
         Ok(Self { base_url, token, client })
@@ -110,11 +102,8 @@ impl BitbucketAdapter {
         url: String,
         body: Option<Value>,
     ) -> Result<reqwest::Response, IntegrationsError> {
-        let mut req = self
-            .client
-            .request(method, &url)
-            .basic_auth(AUTH_USER, Some(&self.token))
-            .header("User-Agent", USER_AGENT);
+        let mut req =
+            self.client.request(method, &url).bearer_auth(&self.token).header("User-Agent", USER_AGENT);
         if let Some(body) = body {
             req = req.json(&body);
         }
@@ -153,11 +142,26 @@ impl BitbucketAdapter {
     }
 }
 
+/// The scopes Bitbucket asks for in a refusal and the token does not have.
+fn missing_scopes(body: &str) -> Vec<String> {
+    let answer: Value = serde_json::from_str(body).unwrap_or_default();
+    let scopes = |name: &str| -> Vec<String> {
+        let list = answer["error"]["detail"][name].as_array();
+        list.into_iter().flatten().filter_map(|scope| scope.as_str().map(String::from)).collect()
+    };
+    let granted = scopes("granted");
+    scopes("required").into_iter().filter(|scope| !granted.contains(scope)).collect()
+}
+
 /// Status → `IntegrationsError` (normalization layer).
 /// Bitbucket signals permissions with 401/403 and rate limits with 429
 /// (no reset header convention worth parsing — `reset: None`).
 fn map_error(status: u16, body: &str, what: &str) -> IntegrationsError {
     match status {
+        403 if !missing_scopes(body).is_empty() => IntegrationsError::Config(format!(
+            "Bitbucket: the token lacks permissions this needs: {}",
+            missing_scopes(body).join(", ")
+        )),
         401 | 403 => IntegrationsError::Auth { status },
         429 => IntegrationsError::RateLimited { reset: None },
         404 => IntegrationsError::NotFound { what: what.to_string() },

@@ -2013,9 +2013,7 @@ fn gitlab_token_status(state: State<'_, AppInner>) -> bool {
 }
 
 /// Bitbucket mirror of `github_connect`: same
-/// validate-then-store contract; the token is an app password (HTTP
-/// Basic with the literal `x-token-auth` username, inside the adapter).
-/// Cloud-only — no server-root branch.
+/// validate-then-store contract; the token is an API token.
 #[tauri::command]
 async fn bitbucket_connect(state: State<'_, AppInner>, token: String) -> Result<String, String> {
     let token = token.trim().to_string();
@@ -2031,7 +2029,7 @@ fn bitbucket_disconnect(state: State<'_, AppInner>) -> Result<(), String> {
     state.vault()?.delete_token("bitbucket").map_err(|e| e.to_string())
 }
 
-/// Local-only: whether a Bitbucket app password is stored.
+/// Local-only: whether a Bitbucket token is stored.
 #[tauri::command]
 fn bitbucket_token_status(state: State<'_, AppInner>) -> bool {
     state.vault().is_ok_and(|vault| vault.token("bitbucket").is_some())

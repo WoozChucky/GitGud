@@ -3,11 +3,10 @@
 //! Pattern: `github_mock.rs` (raw TcpListener + scripted canned-response
 //! queue + request capture). Fully hermetic — no api.bitbucket.org
 //! calls. The auth-header assertion decodes the captured Basic header
-//! and checks the literal `x-token-auth` username contract.
+//! and checks how the token is sent.
 
 use std::sync::Arc;
 
-use base64::Engine;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -17,7 +16,7 @@ use gud_integrations::{
     RepoRef,
 };
 
-/// A distinctively-recognizable app password: must never appear in any
+/// A distinctively-recognizable token: must never appear in any
 /// error or recorded response body.
 const TOKEN: &str = "bbp_SECRETTOKEN_do_not_leak";
 
@@ -124,14 +123,8 @@ fn repo() -> RepoRef {
     RepoRef::new("workspace", "repo")
 }
 
-/// The Basic header must decode to the literal-username contract
-/// (`x-token-auth:<app password>`).
-fn assert_basic_auth(rec: &Recorded) {
-    let value = header(rec, "authorization");
-    assert!(value.starts_with("Basic "), "{}", value);
-    let decoded =
-        base64::engine::general_purpose::STANDARD.decode(value.trim_start_matches("Basic ")).unwrap();
-    assert_eq!(String::from_utf8(decoded).unwrap(), format!("x-token-auth:{TOKEN}"));
+fn assert_bearer_auth(rec: &Recorded) {
+    assert_eq!(header(rec, "authorization"), format!("Bearer {TOKEN}"));
 }
 
 /// HAL page with four PRs: OPEN, MERGED (author without display_name →
@@ -161,7 +154,7 @@ const PR_PAGE: &str = r#"{"values":[
 ]}"#;
 
 #[tokio::test]
-async fn whoami_parses_user_and_sends_basic_auth() {
+async fn whoami_parses_user_and_sends_the_token() {
     let (base, mut rx) = mock_server(vec![ok(r#"{"account_id":"acc-1","display_name":"Bit Bucket",
         "links":{"avatar":{"href":"https://example.com/avatar.png"}}}"#)])
     .await;
@@ -172,7 +165,7 @@ async fn whoami_parses_user_and_sends_basic_auth() {
     let r = rx.recv().await.unwrap();
     assert_eq!(r.method, "GET");
     assert_eq!(r.path, "/user");
-    assert_basic_auth(&r);
+    assert_bearer_auth(&r);
     assert_eq!(header(&r, "user-agent"), "GitGud");
 }
 
@@ -188,7 +181,7 @@ async fn list_prs_query_and_state_mapping() {
     assert!(r1.path.contains("state=OPEN"), "{}", r1.path);
     assert!(r1.path.contains("pagelen=50"), "{}", r1.path);
     assert!(r1.path.contains("sort=-updated_on"), "{}", r1.path);
-    assert_basic_auth(&r1);
+    assert_bearer_auth(&r1);
     assert_eq!(prs.len(), 4);
     // OPEN: display_name author + avatar + branches + url + labels empty.
     assert_eq!(prs[0].number, 41);
@@ -275,7 +268,7 @@ async fn merge_pr_sends_strategy_and_maps_responses() {
     assert_eq!(r.path, "/repositories/workspace/repo/pullrequests/42/merge");
     assert!(r.body.contains("\"merge_strategy\":\"merge_commit\""), "{}", r.body);
     assert!(r.body.contains("\"close_source_branch\":false"), "{}", r.body);
-    assert_basic_auth(&r);
+    assert_bearer_auth(&r);
 
     a.merge_pr(&repo(), 42, MergeMethod::Squash).await.unwrap();
     let r = rx.recv().await.unwrap();
@@ -414,6 +407,18 @@ async fn error_normalization() {
     }
 }
 
+#[tokio::test]
+async fn names_the_permissions_a_token_lacks() {
+    let refusal = r#"{"type":"error","error":{"message":"Your credentials lack one or more required privilege scopes.",
+        "detail":{"granted":["read:user:bitbucket"],"required":["read:user:bitbucket","read:pullrequest:bitbucket"]}}}"#;
+    let (base, _rx) = mock_server(vec![("403 Forbidden", refusal, vec![])]).await;
+    let error = adapter(&base).get_pr(&repo(), 1).await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Bitbucket: the token lacks permissions this needs: read:pullrequest:bitbucket"
+    );
+}
+
 #[test]
 fn constructors_reject_empty_token_and_base_url() {
     assert!(matches!(BitbucketAdapter::new(""), Err(IntegrationsError::Config(_))));
@@ -433,12 +438,12 @@ async fn adapter_is_usable_as_trait_object() {
 }
 
 /// Live smoke against the real api.bitbucket.org (needs network, NOT a
-/// valid app password — a bad one proves the whole stack: TLS, Basic
+/// valid token — a bad one proves the whole stack: TLS, Bearer
 /// auth, error normalization). Run explicitly:
 /// `cargo test -p gud-integrations -- --ignored`.
 #[tokio::test]
 #[ignore = "live network call to api.bitbucket.org"]
-async fn live_bitbucket_rejects_bad_app_password() {
+async fn live_bitbucket_rejects_a_bad_token() {
     let a = BitbucketAdapter::new(TOKEN).unwrap();
     let err = a.whoami().await.unwrap_err();
     assert!(matches!(err, IntegrationsError::Auth { status: 401 }), "{err:?}");

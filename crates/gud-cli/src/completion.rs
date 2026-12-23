@@ -145,7 +145,7 @@ pub fn gud_command() -> Command {
                 )))
                 .subcommand(Command::new("disconnect").about("remove the stored PAT")),
         )
-        .subcommand(token_only("bitbucket", "Bitbucket connection (app password)", None))
+        .subcommand(token_only("bitbucket", "Bitbucket connection (API token)", None))
         .subcommand(token_only(
             "azure",
             "Azure DevOps connection (personal access token)",

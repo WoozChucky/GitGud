@@ -3,7 +3,7 @@
 //!
 //! Pure crate: a unified PR/issue/comment model behind a `HostingAdapter`
 //! trait, REST adapters (GitHub, GitLab — PAT auth + OAuth PKCE browser
-//! sign-in; Bitbucket Cloud — app-password auth; Azure DevOps and Codeberg — PAT),
+//! sign-in; Bitbucket Cloud — API token; Azure DevOps and Codeberg — PAT),
 //! provider detection from git remote URLs, and self-hosted server
 //! resolution (GitHub Enterprise / self-hosted GitLab base URLs). Token
 //! storage lives in gud-store (OS credential store);
