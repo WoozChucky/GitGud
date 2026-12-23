@@ -660,6 +660,24 @@ async fn delete_branch(
     Ok(())
 }
 
+/// Commits that deleting these branches would leave on no branch or tag.
+#[tauri::command]
+async fn commits_only_on(
+    state: State<'_, AppInner>,
+    path: String,
+    local: Option<String>,
+    remote: Option<String>,
+) -> Result<usize, String> {
+    ops::branch::commits_only_on(
+        &state.executor,
+        std::path::Path::new(&path),
+        local.as_deref(),
+        remote.as_deref(),
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn delete_remote_branch(
     state: State<'_, AppInner>,
@@ -3258,6 +3276,7 @@ fn main() {
             set_remote_url,
             remove_remote,
             delete_remote_branch,
+            commits_only_on,
             list_recent,
             remove_recent,
             list_favorites,

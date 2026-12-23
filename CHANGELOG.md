@@ -2,6 +2,12 @@
 
 Notable changes to GitGud. Versions follow [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+- A branch that is both here and on a remote can be deleted here, on the remote,
+  or in both places at once, after a warning about commits that would be lost.
+- Deleting a remote branch that the server no longer has works.
+
 ## [0.1.0]
 
 First public version, for Windows 10 and 11.

@@ -5,8 +5,8 @@
 use std::path::{Path, PathBuf};
 
 use gud_git::ops::{
-    add_remote, clone, delete_remote_branch, discard, remote_branches, remotes, remove_remote,
-    set_remote_url, stage, status, unstage, StatusEntry,
+    add_remote, clone, commits_only_on, delete_remote_branch, discard, remote_branches, remotes,
+    remove_remote, set_remote_url, stage, status, unstage, StatusEntry,
 };
 use gud_git::{GitExecutor, GitScope};
 use tempfile::TempDir;
@@ -142,6 +142,39 @@ async fn clone_reports_progress_and_the_folder() {
     delete_remote_branch(&exec, &made, "origin", "topic/x").await.unwrap();
     assert!(remote_branches(&exec, &made).await.unwrap().iter().all(|b| b.name != "topic/x"));
     assert!(!git(&repo, &["branch", "--list"]).await.contains("topic/x"));
+}
+
+#[tokio::test]
+async fn deleting_branches_says_what_is_lost_and_accepts_a_missing_remote_one() {
+    let (tmp, server, exec) = repo().await;
+    write(&server, "a.txt", "1");
+    git(&server, &["add", "-A"]).await;
+    git(&server, &["commit", "-qm", "one"]).await;
+    git(&server, &["branch", "topic/x"]).await;
+    let made = tmp.path().join("copy");
+    git(tmp.path(), &["clone", "-q", &server.to_string_lossy(), "copy"]).await;
+    git(&made, &["config", "user.name", "A"]).await;
+    git(&made, &["config", "user.email", "a@test.invalid"]).await;
+    git(&made, &["checkout", "-q", "topic/x"]).await;
+    git(&made, &["commit", "-q", "--allow-empty", "-m", "pushed"]).await;
+    git(&made, &["push", "-q"]).await;
+    git(&made, &["commit", "-q", "--allow-empty", "-m", "only here"]).await;
+    git(&made, &["checkout", "-q", "main"]).await;
+
+    let lost = |local, remote| commits_only_on(&exec, &made, local, remote);
+    let (local, remote) = (Some("topic/x"), Some("origin/topic/x"));
+    assert_eq!(lost(local, None).await.unwrap(), 1);
+    assert_eq!(lost(None, remote).await.unwrap(), 0, "the local branch has them");
+    assert_eq!(lost(local, remote).await.unwrap(), 2);
+    git(&made, &["tag", "keep", "topic/x"]).await;
+    assert_eq!(lost(local, remote).await.unwrap(), 0, "a tag has them");
+    assert!(lost(Some("gone"), None).await.is_err());
+
+    // Somebody else deleted it on the server already.
+    git(&server, &["branch", "-D", "topic/x"]).await;
+    delete_remote_branch(&exec, &made, "origin", "topic/x").await.unwrap();
+    assert!(remote_branches(&exec, &made).await.unwrap().iter().all(|b| b.name != "topic/x"));
+    assert!(delete_remote_branch(&exec, &made, "nowhere", "topic/x").await.is_err());
 }
 
 #[tokio::test]

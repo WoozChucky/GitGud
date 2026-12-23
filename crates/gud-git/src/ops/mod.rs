@@ -23,9 +23,9 @@ pub mod worktree;
 
 pub use blame::{blame_file, parse_blame_porcelain, BlameLine};
 pub use branch::{
-    add_remote, branches, checkout, create_branch, delete_branch, delete_remote_branch, fetch, fetch_quietly,
-    pull, push, push_head_to, remote_branches, remotes, remove_remote, rename_branch, set_remote_url,
-    set_upstream, BranchInfo, RemoteBranchInfo, RemoteInfo,
+    add_remote, branches, checkout, commits_only_on, create_branch, delete_branch, delete_remote_branch,
+    fetch, fetch_quietly, pull, push, push_head_to, remote_branches, remotes, remove_remote, rename_branch,
+    set_remote_url, set_upstream, BranchInfo, RemoteBranchInfo, RemoteInfo,
 };
 pub use cherry::{
     cherry_pick, cherry_pick_abort, cherry_pick_continue, cherry_pick_status, CherryPickStatus,

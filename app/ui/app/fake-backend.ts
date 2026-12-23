@@ -52,7 +52,7 @@ export function fakeBackend() {
     commit_message: ({ oid: id }) => 'Message of ' + Number.parseInt(id, 16) + '\n\nBody', commit_file_statuses: () => [{ path: 'src/a.ts', status: 'M' }], commit_files: () => ['src/a.ts'],
     stage_files: ({ paths }) => { state.entries = state.entries.map(entry => paths.includes(entry.Untracked?.path) ? { Modified: { path: entry.Untracked.path, xy: 'A.' } } : entry); },
     unstage_files: () => null, discard_files: () => null, commit: () => { state.entries = []; },
-    checkout_branch: () => done, fetch_remote: () => done, fetch_in_background: () => true, repo_stash_pop: () => done, delete_branch: () => null, delete_remote_branch: () => done,
+    checkout_branch: () => done, fetch_remote: () => done, fetch_in_background: () => true, repo_stash_pop: () => done, delete_branch: () => null, delete_remote_branch: () => done, commits_only_on: () => 0,
     pull_targets: () => ({ provider: 'github', targets: [{ repo: { owner: 'o', name: 'r' }, default_branch: 'main', branches: ['feat/search', 'fix/bug', 'main'], remote: 'origin' }] }),
     pull_commits: () => ({ total: 1, commits: [{ subject: 'Add search', body: 'Across files' }] }), push_repo: () => done, repo_merge: () => done,
     repo_reflog: () => [{ oid: oid(1), selector: 'HEAD@{0}', subject: 'commit', date: '' }],

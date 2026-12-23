@@ -287,7 +287,33 @@ pub async fn push_head_to(
     exec.run(repo, &["push", remote, &refspec]).await
 }
 
-/// `git push <remote> --delete <branch>`.
+/// How many commits would be on no branch or tag any more, were the local
+/// branch `local` and the remote branch `remote` (`origin/x`) deleted.
+pub async fn commits_only_on(
+    exec: &GitExecutor,
+    repo: &Path,
+    local: Option<&str>,
+    remote: Option<&str>,
+) -> Result<usize, GitError> {
+    let mut args = vec!["rev-list".to_string(), "--count".into()];
+    args.extend(local.map(|name| format!("refs/heads/{name}")));
+    args.extend(remote.map(|name| format!("refs/remotes/{name}")));
+    if args.len() == 2 {
+        return Ok(0);
+    }
+    args.extend(["--not".into(), "HEAD".into(), "--tags".into()]);
+    // Each --exclude counts for the next option only.
+    args.extend(local.map(|name| format!("--exclude={name}")));
+    args.push("--branches".into());
+    args.extend(remote.map(|name| format!("--exclude={name}")));
+    args.extend(["--remotes".into(), "--".into()]);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let run = exec.run_ok(repo, &args).await?;
+    run.stdout.trim().parse().map_err(|_| GitError::InvalidArg("unexpected answer from git rev-list".into()))
+}
+
+/// `git push <remote> --delete <branch>`. A branch the remote no longer has
+/// counts as deleted: only our record of it is left to remove.
 pub async fn delete_remote_branch(
     exec: &GitExecutor,
     repo: &Path,
@@ -295,7 +321,12 @@ pub async fn delete_remote_branch(
     branch: &str,
 ) -> Result<GitRun, GitError> {
     let reference = format!("refs/heads/{branch}");
-    exec.run_ok(repo, &["push", remote, "--delete", &reference]).await
+    match exec.run_ok(repo, &["push", remote, "--delete", &reference]).await {
+        Err(GitError::Failed { stderr, .. }) if stderr.contains("remote ref does not exist") => {
+            exec.run_ok(repo, &["branch", "-D", "-r", &format!("{remote}/{branch}")]).await
+        }
+        result => result,
+    }
 }
 
 /// `git push` (empty remote/branch = git defaults; `-u` when no upstream

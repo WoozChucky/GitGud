@@ -352,6 +352,61 @@ describe('left panel', () => {
   });
 });
 
+describe('a branch that is here and on the remote', () => {
+  const remoteCall = { path: '/src/alpha', remote: 'origin', name: 'feat/search' };
+  const options = () => [...document.querySelectorAll<HTMLButtonElement>('.gg-menu-flyout [role="menuitem"]')].map(item => [item.textContent, item.disabled]);
+  const choose = async (target: Element, label: string) => { await menu(target); await pick('Delete'); await pick(label); };
+  const confirm = async () => { await click($('.gg-modal-card .btn-danger')); await settle(); };
+  beforeEach(async () => {
+    const remotes = fake.handlers.list_remote_branches({}) as object[];
+    fake.handlers.list_remote_branches = () => [...remotes, { name: 'feat/search', remote: 'origin', oid: oid(2), subject: 's' }];
+    const branches = fake.handlers.list_branches({}) as { name: string }[];
+    fake.handlers.list_branches = () => branches.map(branch => branch.name === 'feat/tree' ? { ...branch, upstream: 'origin/main' } : branch);
+    await boot();
+    await open('/src/alpha');
+  });
+
+  it('can go from here only, or from the remote only', async () => {
+    await choose(row('search'), 'Local branch only…');
+    await confirm();
+    expect(fake.calls('delete_branch')).toEqual([{ path: '/src/alpha', name: 'feat/search', force: false }]);
+    expect(fake.calls('delete_remote_branch')).toEqual([]);
+    await choose(row('search'), 'Branch on origin only…');
+    await confirm();
+    expect(fake.calls('delete_remote_branch')).toEqual([remoteCall]);
+    expect(fake.calls('delete_branch')).toHaveLength(1);
+  });
+
+  it('goes from both after one question, which counts the lost commits', async () => {
+    fake.handlers.commits_only_on = () => 2;
+    await choose(row('search'), 'Both…');
+    expect($('.gg-modal-card').textContent).toContain('2 commits are on no other branch or tag');
+    expect(fake.calls('commits_only_on')).toEqual([{ path: '/src/alpha', local: 'feat/search', remote: 'origin/feat/search' }]);
+    expect(fake.calls('delete_remote_branch')).toEqual([]);
+    await confirm();
+    expect(fake.calls('delete_remote_branch')).toEqual([remoteCall]);
+    expect(fake.calls('delete_branch')).toEqual([{ path: '/src/alpha', name: 'feat/search', force: true }]);
+  });
+
+  it('stays here when the remote refuses', async () => {
+    fake.handlers.delete_remote_branch = () => { throw 'protected branch'; };
+    await choose(row('search'), 'Both…');
+    await confirm();
+    expect(fake.calls('delete_branch')).toEqual([]);
+    expect($('#toast').textContent).toContain('protected branch');
+  });
+
+  it('keeps the checked-out branch, and never offers a differently named one it tracks', async () => {
+    await menu(row('main'));
+    await pick('Delete');
+    expect(options()).toEqual([['Local branch only…', true], ['Branch on origin only…', false], ['Both…', true]]);
+    await press($('.gg-menu-flyout'), 'Escape');
+    await menu(row('tree'));
+    expect(texts('[role="menuitem"]')).toContain('Delete…');
+    await press($('[role="menu"]'), 'Escape');
+  });
+});
+
 describe('changes', () => {
   beforeEach(async () => {
     fake.state.entries = [{ Untracked: { path: 'src/new.ts' } }];

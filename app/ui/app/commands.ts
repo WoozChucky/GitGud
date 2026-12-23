@@ -305,11 +305,45 @@ export class Commands {
     await this.operate(path, title, 'delete_branch', { name, force: true }, { done });
   };
 
-  private deleteRemoteBranch = async (path: string, branch: RemoteBranch): Promise<void> => {
-    const name = `${branch.remote}/${branch.name}`;
-    if (!await this.confirm({ title: this.t('modal.deleteRemoteBranch'), message: this.t('modal.deleteRemoteBranchHint', { name }), confirmLabel: this.t('common.delete'), danger: true })) return;
-    await this.operate(path, this.t('modal.deleteRemoteBranch'), 'delete_remote_branch', { remote: branch.remote, name: branch.name }, { done: this.t('toasts.branchDeleted', { name }) });
+  /** Deletes the branch on the remote, and with `local` its local branch too. */
+  private deleteRemoteBranch = async (path: string, branch: RemoteBranch, local: string | null = null): Promise<void> => {
+    const { t } = this;
+    const remote = `${branch.remote}/${branch.name}`;
+    const title = t(local === null ? 'modal.deleteRemoteBranch' : 'modal.deleteBothBranches');
+    let lost: number;
+    try { lost = await this.invoke<number>('commits_only_on', { path, local, remote }); } catch (error) { return this.fail(error); }
+    const hint = local === null ? t('modal.deleteRemoteBranchHint', { name: remote }) : t('modal.deleteBothBranchesHint', { local, remote });
+    const warning = lost ? '\n\n' + t(lost === 1 ? 'modal.commitLost' : 'modal.commitsLost', { count: lost }) : '';
+    if (!await this.confirm({ title, message: hint + warning, confirmLabel: t('common.delete'), danger: true })) return;
+    await this.workspace.operate(path, title, async () => {
+      // The remote first: when it refuses, nothing is deleted.
+      const output = await this.invoke('delete_remote_branch', { path, remote: branch.remote, name: branch.name });
+      if (local !== null) await this.invoke('delete_branch', { path, name: local, force: true });
+      return output;
+    }, { done: local === null ? t('toasts.branchDeleted', { name: remote }) : t('toasts.branchesDeleted', { local, remote }) });
   };
+
+  /** Where a branch exists both here and on a remote, asks which to delete.
+   * They belong together by name, not by tracking: a new branch often tracks
+   * the main branch it started from. */
+  private deleteItem(path: string, name: string, remote: RemoteBranch | undefined): MenuItem {
+    const { t } = this;
+    const repo = this.repo(path);
+    const local = repo?.branches?.find(branch => branch.name === name);
+    // Git keeps a branch that is checked out, here or in another worktree.
+    const inUse = !!local?.is_current || !!repo?.worktrees?.some(worktree => worktree.branch === name);
+    const onlyLocal = () => void this.deleteBranch(path, name);
+    if (!remote) return { label: t('menu.delete'), danger: true, disabled: inUse, onPick: onlyLocal };
+    const onlyRemote = () => void this.deleteRemoteBranch(path, remote);
+    if (!local) return { label: t('menu.deleteRemote'), danger: true, onPick: onlyRemote };
+    return {
+      label: t('common.delete'), danger: true, children: [
+        { label: t('menu.deleteOnlyLocal'), danger: true, disabled: inUse, onPick: onlyLocal },
+        { label: t('menu.deleteOnlyRemote', { remote: remote.remote }), danger: true, onPick: onlyRemote },
+        { label: t('menu.deleteBoth'), danger: true, disabled: inUse, onPick: () => void this.deleteRemoteBranch(path, remote, name) },
+      ],
+    };
+  }
 
   branchMenu = (path: string, branch: Branch): MenuItem[] => {
     const { t } = this;
@@ -318,6 +352,7 @@ export class Commands {
     const upstream = branch.upstream ? splitRemoteRef(branch.upstream) : null;
     const remote = this.remoteFor(path, upstream?.remote ?? null);
     const candidates = this.repo(path)?.remoteBranches ?? [];
+    const sameName = candidates.filter(other => other.name === branch.name);
     const start = { oid: branch.oid, label: branch.name };
     return [
       { label: t('menu.checkoutX', { name: branch.name }), hidden: branch.is_current, onPick: () => void this.checkout(path, branch.name) },
@@ -345,7 +380,7 @@ export class Commands {
       },
       { label: t(isHidden ? 'sidebar.showBranch' : 'sidebar.hideBranch'), onPick: () => this.workspace.setHidden(path, [branch.name], !isHidden) },
       { label: t('menu.rename'), sep: true, onPick: () => void this.renameBranch(path, branch.name) },
-      { label: t('menu.delete'), danger: true, disabled: branch.is_current, onPick: () => void this.deleteBranch(path, branch.name) },
+      this.deleteItem(path, branch.name, sameName.find(other => other.remote === upstream?.remote) ?? sameName.find(other => other.remote === 'origin') ?? sameName[0]),
     ];
   };
 
@@ -399,7 +434,7 @@ export class Commands {
       { label: t('menu.openPullRequest'), disabled: !remote, onPick: () => this.startPull(path, remote!, branch.name) },
       { label: t('menu.copyBranchName'), sep: true, onPick: () => this.copy(name) },
       { label: t('menu.copyBranchLink'), disabled: !remote, onPick: () => this.copyLink(branchUrl(remote!, branch.name)) },
-      { label: t('menu.deleteRemote'), sep: true, danger: true, onPick: () => void this.deleteRemoteBranch(path, branch) },
+      { ...this.deleteItem(path, branch.name, branch), sep: true },
     ];
   };
 
