@@ -1,0 +1,6 @@
+#ai-explain-modal { width: 720px; max-height: 82vh; gap: 14px; }
+#ai-explain-subject { margin: 3px 0 0; overflow: hidden; color: var(--fg-dim); text-overflow: ellipsis; white-space: nowrap; }
+#ai-explain-text { flex: 1; min-height: 0; overflow: auto; padding: 14px 18px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-input); }
+#ai-explain-text:focus-visible { outline-offset: -1px; }
+#ai-explain-text > .hint { display: flex; align-items: center; gap: 8px; margin: 0; }
+#ai-explain-text:has(> [role="alert"]) { padding: 0; border: none; background: none; }

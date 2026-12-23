@@ -1,0 +1,8 @@
+* text=auto eol=lf
+*.ico binary
+*.png binary
+*.gif binary
+
+app/frontend/vendor/** linguist-vendored
+Cargo.lock linguist-generated
+package-lock.json linguist-generated

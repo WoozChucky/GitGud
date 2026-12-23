@@ -1,0 +1,30 @@
+#jira-panel, #trello-panel { display: flex; flex-direction: column; height: 100%; }
+/* These panels live in the narrow sidebar: control rows wrap, never clip. */
+#jira-head, #trello-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 8px 14px; border-bottom: 1px solid var(--border); }
+#jira-head .spacer, #trello-head .spacer { flex: 1; }
+#jira-mine-toggle, #jira-state-toggle, #trello-state-toggle { display: flex; flex-wrap: wrap; gap: 4px; }
+#jira-head input[type="text"], #trello-head input[type="text"], #trello-board { background: var(--bg-input); color: var(--fg); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 4px 8px; }
+#jira-head input[type="text"], #trello-head input[type="text"] { width: 160px; }
+#trello-board { max-width: 220px; }
+
+#jira-notice, #trello-notice { padding: 4px 10px 0; }
+#jira-list, #trello-list { flex: 1; overflow-y: auto; }
+
+/* Jira keys are longer than PR numbers (#123 → GUD-1234). */
+.jira-key { min-width: 76px; }
+
+/* Status chip, coloured by status category; unknown categories stay dim. */
+.jira-chip { font-size: 11px; border-radius: var(--radius-xs); padding: 1px 6px; border: 1px solid var(--border); color: var(--fg-dim); white-space: nowrap; }
+.jira-chip.new { color: var(--sky); border-color: var(--line-sky); }
+.jira-chip.indeterminate { color: var(--yellow); border-color: var(--line-yellow); }
+.jira-chip.done { color: var(--green-bright); border-color: var(--line-add); }
+
+#jira-detail, #trello-detail { border-top: 1px solid var(--border); padding: 10px 14px; max-height: 45%; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+#jira-detail h4, #trello-detail h4 { margin: 0; font-size: 13px; }
+#jira-detail-head, #trello-detail-head, #jira-transitions-row, #trello-transitions-row, #jira-detail-actions, #trello-detail-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+#jira-detail-desc, #trello-detail-desc { margin: 0; white-space: pre-wrap; word-break: break-word; font-family: inherit; }
+#jira-transition-select, #trello-transition-select { background: var(--bg-input); color: var(--fg); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 5px 8px; }
+
+#jira-comments, #trello-comments { display: flex; flex-direction: column; gap: 8px; }
+#jira-comment-row, #trello-comment-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
+#jira-comment-input, #trello-comment-input { flex: 1 1 180px; min-width: 0; background: var(--bg-input); color: var(--fg); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 6px 10px; resize: vertical; }

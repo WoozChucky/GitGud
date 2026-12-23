@@ -1,0 +1,18 @@
+[package]
+name = "gud-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "GitGud settings & persistent state"
+
+[dependencies]
+serde.workspace = true
+toml = "1"
+dirs = "7"
+thiserror.workspace = true
+keyring = "4.2"
+
+[lints]
+workspace = true

@@ -1,0 +1,20 @@
+[package]
+name = "gud-ai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "GitGud AI: BYOK OpenAI-compatible chat client + versioned prompts (pure crate)"
+
+[dependencies]
+reqwest = { version = "0.13", features = ["json"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+
+[lints]
+workspace = true

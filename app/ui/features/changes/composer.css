@@ -1,0 +1,55 @@
+#commit-box {
+  border-top: 1px solid var(--border);
+  padding: 10px 14px;
+  background: var(--bg-alt);
+}
+
+#commit-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-bottom: 6px; color: var(--fg-dim); font-size: var(--fs-md); }
+#commit-head > span:first-child { flex: 1; }
+#commit-head button { flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; font-size: var(--fs-md); white-space: nowrap; }
+#commit-head svg { flex: none; width: 14px; height: 14px; color: var(--accent); }
+#commit-head button:disabled svg { color: inherit; }
+
+#commit-summary-row { display: flex; align-items: center; gap: 8px; }
+
+#commit-summary {
+  flex: 1;
+  min-width: 0;
+  background: var(--bg-input);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 7px 9px;
+  font-family: inherit;
+  font-size: 13px;
+}
+
+#commit-summary:focus,
+#commit-description:focus { outline: none; border-color: var(--accent-line); }
+
+#commit-counter {
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  color: var(--fg-faint);
+  min-width: 26px;
+  text-align: right;
+}
+#commit-counter.over { color: var(--amber); }
+
+#commit-description {
+  width: 100%;
+  margin-top: 8px;
+  resize: vertical;
+  background: var(--bg-input);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 7px 9px;
+  font-family: inherit;
+  font-size: var(--fs-md);
+}
+
+#commit-options { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 8px; color: var(--fg-dim); font-size: var(--fs-md); }
+#commit-options label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+
+#btn-commit { display: block; width: 100%; margin-top: 10px; padding: 8px; font-size: var(--fs-lg); font-weight: var(--fw-medium); }

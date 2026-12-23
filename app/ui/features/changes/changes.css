@@ -1,0 +1,126 @@
+#changes-wrap {
+  flex: 1;
+  display: flex;
+  overflow: hidden;
+}
+
+#changes-list {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+}
+
+#changes-diff { flex: 1; min-height: 0; margin: 0; overflow: auto; font-size: var(--fs-md); user-select: text; }
+
+.hunk { margin-bottom: 10px; }
+
+.hunk-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 8px;
+  background: var(--wash-hunk);
+}
+
+.hunk-head-text {
+  flex: 1;
+  font-family: var(--font-mono);
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dl {
+  display: flex;
+  width: max-content;
+  min-width: 100%;
+  white-space: pre;
+  font-family: var(--font-mono);
+}
+
+.dl-num {
+  flex: 0 0 52px;
+  padding-right: 8px;
+  color: var(--fg-faint);
+  text-align: right;
+  user-select: none;
+}
+
+.dl-text { padding-right: 12px; }
+.dl-add { background: var(--wash-diff-add); }
+.dl-del { background: var(--wash-diff-del); }
+.dl-add .dl-sign { color: var(--green); }
+.dl-del .dl-sign { color: var(--red); }
+
+#rp-changes {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+#rp-changes-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-alt);
+}
+
+#rp-changes-title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-md);
+  color: var(--fg-dim);
+}
+
+.rp-section-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  min-height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  background: var(--bg-alt);
+  border-bottom: 1px solid var(--border);
+  border-top: 1px solid var(--border);
+  color: var(--fg-dim);
+  font-size: var(--fs-sm);
+  letter-spacing: var(--ls-caps);
+  text-transform: uppercase;
+}
+
+.rp-section-head > span { flex: 1; }
+.stage-all-btn { padding: 1px 8px; font-size: var(--fs-xs); color: var(--fg-dim); }
+.stage-all-btn:hover { color: var(--fg); }
+
+.row-actions { display: none; align-items: center; gap: 2px; flex: none; }
+.change-row:hover .row-actions,
+.change-row:focus .row-actions,
+.change-row:focus-within .row-actions { display: inline-flex; }
+
+.change-row { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px 0 12px; cursor: pointer; }
+.change-row:hover { background: var(--wash-row); }
+.change-row.selected { background: var(--wash-selected); }
+.change-row:focus-visible { outline: 1px solid var(--accent-line); outline-offset: -1px; }
+/* A long folder gives way before the file name does. */
+.change-path { flex: 1; min-width: 0; display: flex; white-space: nowrap; overflow: hidden; }
+.change-folder { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--fg-dim); }
+.change-name { flex: 0 0 auto; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.row-actions .icon-btn { width: 24px; height: 24px; }
+.state { flex: none; width: 14px; font-family: var(--font-mono); text-align: center; color: var(--fg-dim); }
+.state-modified { color: var(--amber); }
+.state-untracked { color: var(--green); }
+.state-conflicted { color: var(--red); font-weight: var(--fw-semibold); }
+.state-renamed { color: var(--blue); }
+.tree-folder { color: var(--fg-dim); }
+.tree-caret { flex: none; width: 14px; text-align: center; color: var(--fg-faint); }
+.tree-folder-name { font-weight: var(--fw-medium); }
+.tree-count { flex: none; font-size: var(--fs-xs); color: var(--fg-faint); }

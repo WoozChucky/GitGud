@@ -1,0 +1,60 @@
+/* Commit-detail panel and its file-list presentation. */
+#rp-detail {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+#rp-banner { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 14px; border: none; border-bottom: 1px solid var(--border); border-radius: 0; background: var(--wash-selected); font-size: var(--fs-md); text-align: left; }
+#rp-banner > span { color: var(--accent); }
+.oid { padding: 2px 7px; border-color: transparent; background: none; color: var(--accent); font-family: var(--font-mono); font-size: var(--fs-md); }
+#rp-detail-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+#rp-detail-msg, #rp-detail-author { user-select: text; }
+#rp-detail-msg { padding: 10px 14px 0; }
+
+.detail-subject { font-size: var(--fs-lg); font-weight: var(--fw-medium); overflow-wrap: anywhere; }
+.detail-body {
+  margin: 8px 0 0;
+  font-family: inherit;
+  font-size: var(--fs-md);
+  color: var(--fg-dim);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#rp-detail-author { display: flex; align-items: center; gap: 10px; padding: 10px 14px 0; }
+.detail-avatar {
+  width: 40px;
+  height: 40px;
+  flex: none;
+  border-radius: 50%;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-raised);
+  color: var(--fg-dim);
+  font-size: 16px;
+  font-weight: var(--fw-semibold);
+}
+.detail-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.detail-avatar.initials { background: var(--ref-chip); color: var(--accent); }
+.detail-author-name { font-size: var(--fs-md); overflow-wrap: anywhere; }
+.detail-authored { font-size: var(--fs-sm); color: var(--fg-dim); white-space: nowrap; }
+
+#rp-detail-parents { display: flex; gap: 6px; padding: 8px 14px 0; }
+#rp-detail-parents:empty { display: none; }
+.parent-link { font-family: var(--font-mono); font-size: var(--fs-sm); padding: 1px 7px; color: var(--fg-dim); }
+.parent-link:hover { color: var(--accent); }
+
+#rp-detail-files-head { display: flex; align-items: center; gap: 8px; padding: 10px 14px 4px; }
+#rp-detail-counts { flex: 1; font-size: var(--fs-sm); color: var(--fg-dim); }
+#rp-detail-files { padding-bottom: 12px; }
+.detail-glyph { width: 20px; flex: none; text-align: center; font-weight: var(--fw-semibold); }
+.st-m { color: var(--amber); }
+.st-a { color: var(--green); }
+.st-d { color: var(--red); }
+.st-r { color: var(--blue); }
+.st-c, .st-t { color: var(--fg-dim); }

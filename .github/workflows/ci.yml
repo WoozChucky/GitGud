@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  frontend:
+    name: Frontend and licences
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run test:frontend
+      - name: Rust formatting
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt
+          cargo fmt --all -- --check
+      - name: Licences of dependencies
+        run: node tools/licenses.mjs
+      - name: Core crates must not depend on Tauri
+        run: |
+          tree=$(cargo tree -p gud-store -p gud-graph -p gud-ipc -p gud-git -p gud-repos)
+          ! grep -i tauri <<< "$tree"
+
+  rust:
+    name: Rust on Windows
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The app embeds the frontend and bundles the helpers, so both come first.
+      - run: npm ci
+      - run: npm run build:frontend
+      - run: cargo build --release -p gud-askpass -p gud-seqeditor -p gud-editor -p gud-unzip
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked

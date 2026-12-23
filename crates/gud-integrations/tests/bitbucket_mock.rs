@@ -1,0 +1,493 @@
+//! Mock-server tests for the Bitbucket adapter.
+//!
+//! Pattern: `github_mock.rs` (raw TcpListener + scripted canned-response
+//! queue + request capture). Fully hermetic — no api.bitbucket.org
+//! calls. The auth-header assertion decodes the captured Basic header
+//! and checks the literal `x-token-auth` username contract.
+
+use std::sync::Arc;
+
+use base64::Engine;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio::sync::mpsc;
+
+use gud_integrations::{
+    BitbucketAdapter, HostingAdapter, IntegrationsError, IssueState, MergeMethod, NewPullRequest, PrState,
+    RepoRef,
+};
+
+/// A distinctively-recognizable app password: must never appear in any
+/// error or recorded response body.
+const TOKEN: &str = "bbp_SECRETTOKEN_do_not_leak";
+
+#[derive(Debug)]
+struct Recorded {
+    method: String,
+    /// Path + query, e.g. `/repositories/o/r/pullrequests?state=OPEN&…`.
+    path: String,
+    /// Lowercased header names.
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+type Canned = (&'static str, &'static str, Vec<(&'static str, &'static str)>);
+
+/// Scripted mock: serves one canned `(status, body, headers)` per
+/// request, in order; extra requests get a 500 (detects surprise calls).
+/// Returns the base URL and a receiver of the recorded requests.
+async fn mock_server(responses: Vec<Canned>) -> (String, mpsc::Receiver<Recorded>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx, rx) = mpsc::channel(16);
+    let responses = Arc::new(responses);
+    tokio::spawn(async move {
+        let mut idx = 0usize;
+        loop {
+            let (mut sock, _peer) = listener.accept().await.unwrap();
+            let mut buf: Vec<u8> = Vec::new();
+            let mut tmp = [0u8; 8192];
+            loop {
+                if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&buf[..pos]).to_string();
+                    let cl: usize = head
+                        .lines()
+                        .find_map(|l| {
+                            let (name, val) = l.split_once(':')?;
+                            if name.eq_ignore_ascii_case("content-length") {
+                                val.trim().parse().ok()
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap_or(0);
+                    if buf.len() >= pos + 4 + cl {
+                        break;
+                    }
+                }
+                let n = sock.read(&mut tmp).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&tmp[..n]);
+            }
+            let raw = String::from_utf8_lossy(&buf).to_string();
+            let mut lines = raw.split("\r\n");
+            let req_line = lines.next().unwrap_or_default();
+            let mut rp = req_line.split(' ');
+            let recorded = Recorded {
+                method: rp.next().unwrap_or_default().to_string(),
+                path: rp.next().unwrap_or_default().to_string(),
+                headers: lines
+                    .by_ref()
+                    .take_while(|l| !l.is_empty())
+                    .filter_map(|l| l.split_once(':'))
+                    .map(|(k, v)| (k.trim().to_lowercase(), v.trim().to_string()))
+                    .collect(),
+                body: raw.split("\r\n\r\n").nth(1).unwrap_or_default().to_string(),
+            };
+            let _ = tx.send(recorded).await;
+            let (status, body, headers) = responses.get(idx).cloned().unwrap_or((
+                "500 Internal Server Error",
+                "{\"error\":\"queue exhausted\"}",
+                Vec::new(),
+            ));
+            idx += 1;
+            let mut resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
+                body.len()
+            );
+            for (k, v) in &headers {
+                resp.push_str(&format!("{k}: {v}\r\n"));
+            }
+            resp.push_str(&format!("\r\n{body}"));
+            let _ = sock.write_all(resp.as_bytes()).await;
+            let _ = sock.shutdown().await;
+        }
+    });
+    (format!("http://{addr}"), rx)
+}
+
+fn ok(body: &'static str) -> Canned {
+    ("200 OK", body, vec![])
+}
+
+fn header(rec: &Recorded, name: &str) -> String {
+    rec.headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone()).unwrap_or_default()
+}
+
+fn adapter(base: &str) -> BitbucketAdapter {
+    BitbucketAdapter::with_base_url(base, TOKEN).unwrap()
+}
+
+fn repo() -> RepoRef {
+    RepoRef::new("workspace", "repo")
+}
+
+/// The Basic header must decode to the literal-username contract
+/// (`x-token-auth:<app password>`).
+fn assert_basic_auth(rec: &Recorded) {
+    let value = header(rec, "authorization");
+    assert!(value.starts_with("Basic "), "{}", value);
+    let decoded =
+        base64::engine::general_purpose::STANDARD.decode(value.trim_start_matches("Basic ")).unwrap();
+    assert_eq!(String::from_utf8(decoded).unwrap(), format!("x-token-auth:{TOKEN}"));
+}
+
+/// HAL page with four PRs: OPEN, MERGED (author without display_name →
+/// account_id fallback), SUPERSEDED (null author → "unknown", draft),
+/// and an unknown future state (defensive → Open).
+const PR_PAGE: &str = r#"{"values":[
+  {"id":41,"title":"Open one","state":"OPEN","draft":false,
+   "author":{"display_name":"Alice","account_id":"aaa","links":{"avatar":{"href":"https://example.com/a.png"}}},
+   "source":{"branch":{"name":"feature/a"}},"destination":{"branch":{"name":"main"}},
+   "created_on":"2026-12-19T09:00:00Z","updated_on":"2026-12-20T09:00:00Z",
+   "links":{"html":{"href":"https://bitbucket.org/workspace/repo/pull-requests/41"}}},
+  {"id":42,"title":"Merged one","state":"MERGED","draft":false,
+   "author":{"account_id":"bbb"},
+   "source":{"branch":{"name":"feature/b"}},"destination":{"branch":{"name":"main"}},
+   "created_on":"2026-12-18T09:00:00Z","updated_on":"2026-12-20T10:00:00Z",
+   "links":{"html":{"href":"https://bitbucket.org/workspace/repo/pull-requests/42"}}},
+  {"id":43,"title":"Superseded one","state":"SUPERSEDED","draft":true,
+   "author":null,
+   "source":{"branch":{"name":"feature/c"}},"destination":{"branch":{"name":"main"}},
+   "created_on":"2026-12-17T09:00:00Z","updated_on":"2026-12-19T10:00:00Z",
+   "links":{"html":{"href":"https://bitbucket.org/workspace/repo/pull-requests/43"}}},
+  {"id":44,"title":"Future state","state":"SOMETHING_NEW","draft":false,
+   "author":{"display_name":"Carol"},
+   "source":{"branch":{"name":"feature/d"}},"destination":{"branch":{"name":"main"}},
+   "created_on":"2026-12-16T09:00:00Z","updated_on":"2026-12-21T09:00:00Z",
+   "links":{"html":{"href":"https://bitbucket.org/workspace/repo/pull-requests/44"}}}
+]}"#;
+
+#[tokio::test]
+async fn whoami_parses_user_and_sends_basic_auth() {
+    let (base, mut rx) = mock_server(vec![ok(r#"{"account_id":"acc-1","display_name":"Bit Bucket",
+        "links":{"avatar":{"href":"https://example.com/avatar.png"}}}"#)])
+    .await;
+    let a = adapter(&base);
+    let u = a.whoami().await.unwrap();
+    assert_eq!(u.login, "Bit Bucket");
+    assert_eq!(u.avatar_url.as_deref(), Some("https://example.com/avatar.png"));
+    let r = rx.recv().await.unwrap();
+    assert_eq!(r.method, "GET");
+    assert_eq!(r.path, "/user");
+    assert_basic_auth(&r);
+    assert_eq!(header(&r, "user-agent"), "GitGud");
+}
+
+#[tokio::test]
+async fn list_prs_query_and_state_mapping() {
+    let (base, mut rx) = mock_server(vec![ok(PR_PAGE), ok(r#"{"values":[]}"#), ok(r#"{"values":[]}"#)]).await;
+    let a = adapter(&base);
+
+    let prs = a.list_prs(&repo(), PrState::Open, 50).await.unwrap();
+    let r1 = rx.recv().await.unwrap();
+    assert_eq!(r1.method, "GET");
+    assert!(r1.path.starts_with("/repositories/workspace/repo/pullrequests?"), "{}", r1.path);
+    assert!(r1.path.contains("state=OPEN"), "{}", r1.path);
+    assert!(r1.path.contains("pagelen=50"), "{}", r1.path);
+    assert!(r1.path.contains("sort=-updated_on"), "{}", r1.path);
+    assert_basic_auth(&r1);
+    assert_eq!(prs.len(), 4);
+    // OPEN: display_name author + avatar + branches + url + labels empty.
+    assert_eq!(prs[0].number, 41);
+    assert_eq!(prs[0].state, PrState::Open);
+    assert_eq!(prs[0].author.login, "Alice");
+    assert_eq!(prs[0].author.avatar_url.as_deref(), Some("https://example.com/a.png"));
+    assert_eq!(prs[0].source_branch, "feature/a");
+    assert_eq!(prs[0].target_branch, "main");
+    assert_eq!(prs[0].url, "https://bitbucket.org/workspace/repo/pull-requests/41");
+    assert!(prs[0].labels.is_empty());
+    // MERGED: author without display_name falls back to account_id.
+    assert_eq!(prs[1].state, PrState::Merged);
+    assert_eq!(prs[1].author.login, "bbb");
+    assert_eq!(prs[1].author.avatar_url, None);
+    // SUPERSEDED reads as Closed; null author → "unknown"; draft passthrough.
+    assert_eq!(prs[2].state, PrState::Closed);
+    assert!(prs[2].draft);
+    assert_eq!(prs[2].author.login, "unknown");
+    // Unknown future state is defensive-Open.
+    assert_eq!(prs[3].state, PrState::Open);
+
+    // The filter values are the API's uppercase wire states.
+    let _ = a.list_prs(&repo(), PrState::Merged, 50).await.unwrap();
+    let r2 = rx.recv().await.unwrap();
+    assert!(r2.path.contains("state=MERGED"), "{}", r2.path);
+    let _ = a.list_prs(&repo(), PrState::Closed, 50).await.unwrap();
+    let r3 = rx.recv().await.unwrap();
+    assert!(r3.path.contains("state=DECLINED"), "{}", r3.path);
+}
+
+#[tokio::test]
+async fn list_prs_caps_pagelen_at_100() {
+    let (base, mut rx) = mock_server(vec![ok(r#"{"values":[]}"#)]).await;
+    let a = adapter(&base);
+    let _ = a.list_prs(&repo(), PrState::Open, 500).await.unwrap();
+    let r = rx.recv().await.unwrap();
+    assert!(r.path.contains("pagelen=100"), "{}", r.path);
+}
+
+#[tokio::test]
+async fn get_pr_parses_single_object() {
+    let (base, mut rx) =
+        mock_server(vec![ok(r#"{"id":42,"title":"Merged one","state":"MERGED","draft":false,
+        "author":{"display_name":"Bob","account_id":"bbb"},
+        "source":{"branch":{"name":"feature/b"}},"destination":{"branch":{"name":"main"}},
+        "created_on":"2026-12-18T09:00:00Z","updated_on":"2026-12-20T10:00:00Z",
+        "links":{"html":{"href":"https://bitbucket.org/workspace/repo/pull-requests/42"}}}"#)])
+        .await;
+    let a = adapter(&base);
+    let pr = a.get_pr(&repo(), 42).await.unwrap();
+    assert_eq!(pr.number, 42);
+    assert_eq!(pr.title, "Merged one");
+    assert_eq!(pr.state, PrState::Merged);
+    assert_eq!(pr.source_branch, "feature/b");
+    assert_eq!(pr.target_branch, "main");
+    let r = rx.recv().await.unwrap();
+    assert_eq!(r.path, "/repositories/workspace/repo/pullrequests/42");
+}
+
+#[tokio::test]
+async fn merge_pr_sends_strategy_and_maps_responses() {
+    // 200 (merged now), 202 (merge queue accepted, Location header),
+    // 200 again (rebase success), 409 (conflict → NotMergeable),
+    // 400 (strategy not allowed → Http).
+    let (base, mut rx) = mock_server(vec![
+        ok(r#"{"id":42,"state":"MERGED"}"#),
+        ("202 Accepted", "", vec![("Location", "https://bitbucket.org/2.0/queues/entry/1")]),
+        ok(r#"{"id":42,"state":"MERGED"}"#),
+        ("409 Conflict", r#"{"type":"error","detail":"PR cannot be merged"}"#, vec![]),
+        (
+            "400 Bad Request",
+            r#"{"type":"error","detail":"merge_strategy 'rebase_merge' is not allowed"}"#,
+            vec![],
+        ),
+    ])
+    .await;
+    let a = adapter(&base);
+
+    // Strategy wire values per method (merge_commit/squash/
+    // rebase_merge) + close_source_branch false; POST to .../merge.
+    a.merge_pr(&repo(), 42, MergeMethod::Merge).await.unwrap();
+    let r = rx.recv().await.unwrap();
+    assert_eq!(r.method, "POST");
+    assert_eq!(r.path, "/repositories/workspace/repo/pullrequests/42/merge");
+    assert!(r.body.contains("\"merge_strategy\":\"merge_commit\""), "{}", r.body);
+    assert!(r.body.contains("\"close_source_branch\":false"), "{}", r.body);
+    assert_basic_auth(&r);
+
+    a.merge_pr(&repo(), 42, MergeMethod::Squash).await.unwrap();
+    let r = rx.recv().await.unwrap();
+    assert!(r.body.contains("\"merge_strategy\":\"squash\""), "{}", r.body);
+
+    a.merge_pr(&repo(), 42, MergeMethod::Rebase).await.unwrap();
+    let r = rx.recv().await.unwrap();
+    assert!(r.body.contains("\"merge_strategy\":\"rebase_merge\""), "{}", r.body);
+
+    // 409 = conflict signal → NotMergeable (GitHub 405 / GitLab 405 parity).
+    let err = a.merge_pr(&repo(), 42, MergeMethod::Merge).await.unwrap_err();
+    assert!(matches!(err, IntegrationsError::NotMergeable), "{err:?}");
+    assert!(!err.to_string().contains("SECRETTOKEN"));
+
+    // 400 = repo settings refused the strategy → Http with the snippet.
+    let err = a.merge_pr(&repo(), 42, MergeMethod::Rebase).await.unwrap_err();
+    match err {
+        IntegrationsError::Http { status, body } => {
+            assert_eq!(status, 400);
+            assert!(body.contains("not allowed"), "{body}");
+        }
+        other => panic!("{other:?}"),
+    }
+    // Queue exhausted: a surprise extra request gets the mock's 500 →
+    // Http (the harness detects unexpected calls).
+    let err = a.merge_pr(&repo(), 42, MergeMethod::Merge).await.unwrap_err();
+    assert!(matches!(err, IntegrationsError::Http { status: 500, .. }), "{err:?}");
+}
+
+#[tokio::test]
+async fn merge_pr_202_is_success() {
+    let (base, mut rx) = mock_server(vec![(
+        "202 Accepted",
+        "",
+        vec![("Location", "https://bitbucket.org/2.0/queues/entry/1")],
+    )])
+    .await;
+    let a = adapter(&base);
+    a.merge_pr(&repo(), 42, MergeMethod::Squash).await.unwrap();
+    let r = rx.recv().await.unwrap();
+    assert!(r.body.contains("\"merge_strategy\":\"squash\""), "{}", r.body);
+}
+
+#[tokio::test]
+async fn add_comment_posts_raw_content_and_parses() {
+    let (base, mut rx) = mock_server(vec![ok(
+        r#"{"comment_id":1001,"content":{"raw":"lgtm","markup":"markdown","html":"<p>lgtm</p>"},"created_on":"2026-12-21T08:00:00Z","user":{"display_name":"Carol","account_id":"ccc"}}"#,
+    )])
+    .await;
+    let a = adapter(&base);
+    let c = a.add_comment(&repo(), 7, "lgtm").await.unwrap();
+    assert_eq!(c.id, 1001);
+    assert_eq!(c.body, "lgtm");
+    assert_eq!(c.author.login, "Carol");
+    let r = rx.recv().await.unwrap();
+    assert_eq!(r.method, "POST");
+    assert_eq!(r.path, "/repositories/workspace/repo/pullrequests/7/comments");
+    assert!(r.body.contains("\"raw\":\"lgtm\""), "{}", r.body);
+}
+
+#[tokio::test]
+async fn list_comments_parses_hal_values() {
+    let (base, mut rx) = mock_server(vec![ok(
+        r#"{"values":[
+          {"comment_id":1,"content":{"raw":"first"},"created_on":"2026-12-19T09:00:00Z","user":{"display_name":"Bob"}},
+          {"comment_id":2,"content":{"raw":"second"},"created_on":"2026-12-20T09:00:00Z","user":{"display_name":"Alice"}}
+        ]}"#,
+    )])
+    .await;
+    let a = adapter(&base);
+    let cs = a.list_comments(&repo(), 7).await.unwrap();
+    assert_eq!(cs.len(), 2);
+    assert_eq!(cs[0].id, 1);
+    assert_eq!(cs[0].body, "first");
+    assert_eq!(cs[1].author.login, "Alice");
+    let r = rx.recv().await.unwrap();
+    assert_eq!(r.method, "GET");
+    assert!(r.path.starts_with("/repositories/workspace/repo/pullrequests/7/comments?"), "{}", r.path);
+    assert!(r.path.contains("pagelen=100"), "{}", r.path);
+}
+
+#[tokio::test]
+async fn list_issues_is_unsupported() {
+    // Out of 6h scope: the error is the capability
+    // gap; no request is made (no server needed).
+    let a = BitbucketAdapter::new(TOKEN).unwrap();
+    let err = a.list_issues(&repo(), IssueState::Open, 20).await.unwrap_err();
+    assert!(matches!(err, IntegrationsError::Config(_)), "{err:?}");
+}
+
+#[tokio::test]
+async fn error_normalization() {
+    // 401 → Auth; 403 → Auth (Bitbucket signals permissions, not rate
+    // limits, with 403); 429 → RateLimited; 404 → NotFound;
+    // 200-garbage → BadResponse; 418 → Http.
+    let (base, mut rx) = mock_server(vec![
+        ("401 Unauthorized", r#"{"type":"error"}"#, vec![]),
+        ("403 Forbidden", r#"{"type":"error"}"#, vec![]),
+        ("429 Too Many Requests", "{}", vec![]),
+        ("404 Not Found", r#"{"type":"error"}"#, vec![]),
+        ("200 OK", "this is not json", vec![]),
+        ("418 I'm a teapot", r#"{"detail":"short and stout"}"#, vec![]),
+    ])
+    .await;
+    let a = adapter(&base);
+
+    let e = a.get_pr(&repo(), 1).await.unwrap_err();
+    assert!(matches!(e, IntegrationsError::Auth { status: 401 }), "{e:?}");
+    assert!(!e.to_string().contains("SECRETTOKEN"));
+
+    let e = a.get_pr(&repo(), 2).await.unwrap_err();
+    assert!(matches!(e, IntegrationsError::Auth { status: 403 }), "{e:?}");
+
+    let e = a.get_pr(&repo(), 3).await.unwrap_err();
+    assert!(matches!(e, IntegrationsError::RateLimited { reset: None }), "{e:?}");
+
+    let e = a.get_pr(&repo(), 4).await.unwrap_err();
+    assert!(matches!(e, IntegrationsError::NotFound { .. }), "{e:?}");
+    assert!(e.to_string().contains("pull request #4"), "{e}");
+
+    let e = a.get_pr(&repo(), 5).await.unwrap_err();
+    assert!(matches!(e, IntegrationsError::BadResponse(_)), "{e:?}");
+
+    let e = a.get_pr(&repo(), 6).await.unwrap_err();
+    match e {
+        IntegrationsError::Http { status, body } => {
+            assert_eq!(status, 418);
+            assert!(body.contains("short and stout"), "{body}");
+        }
+        other => panic!("{other:?}"),
+    }
+    // Every error stayed token-free.
+    for _ in 0..6 {
+        let r = rx.recv().await.unwrap();
+        assert!(!r.body.contains("SECRETTOKEN"));
+    }
+}
+
+#[test]
+fn constructors_reject_empty_token_and_base_url() {
+    assert!(matches!(BitbucketAdapter::new(""), Err(IntegrationsError::Config(_))));
+    assert!(matches!(BitbucketAdapter::with_base_url("", TOKEN), Err(IntegrationsError::Config(_))));
+    assert!(BitbucketAdapter::new(TOKEN).is_ok());
+}
+
+#[tokio::test]
+async fn adapter_is_usable_as_trait_object() {
+    // The UI/CLI hold `Box<dyn HostingAdapter>` — prove Send+Sync boxing.
+    let (base, mut rx) = mock_server(vec![ok(r#"{"account_id":"acc-1","display_name":"Bit Bucket"}"#)]).await;
+    let boxed: Box<dyn HostingAdapter> = Box::new(adapter(&base));
+    assert_eq!(boxed.provider_id(), "bitbucket");
+    let u = boxed.whoami().await.unwrap();
+    assert_eq!(u.login, "Bit Bucket");
+    rx.recv().await.unwrap();
+}
+
+/// Live smoke against the real api.bitbucket.org (needs network, NOT a
+/// valid app password — a bad one proves the whole stack: TLS, Basic
+/// auth, error normalization). Run explicitly:
+/// `cargo test -p gud-integrations -- --ignored`.
+#[tokio::test]
+#[ignore = "live network call to api.bitbucket.org"]
+async fn live_bitbucket_rejects_bad_app_password() {
+    let a = BitbucketAdapter::new(TOKEN).unwrap();
+    let err = a.whoami().await.unwrap_err();
+    assert!(matches!(err, IntegrationsError::Auth { status: 401 }), "{err:?}");
+    assert!(!err.to_string().contains("SECRETTOKEN"), "token leaked: {err}");
+}
+
+fn new_pull(head_repo: RepoRef) -> NewPullRequest {
+    NewPullRequest {
+        head_repo,
+        head: "fix/a".into(),
+        base: "main".into(),
+        title: "Fix a".into(),
+        body: "Because".into(),
+        draft: true,
+    }
+}
+
+const CREATED: &str = r#"{"id":7,"title":"Fix a","state":"OPEN","draft":true,"source":{"branch":{"name":"fix/a"}},"destination":{"branch":{"name":"main"}},"created_on":"","updated_on":"","links":{"html":{"href":"https://bitbucket.org/workspace/repo/pull-requests/7"}}}"#;
+
+#[tokio::test]
+async fn create_pr() {
+    let (base, mut rx) = mock_server(vec![("201 Created", CREATED, vec![])]).await;
+    let a = adapter(&base);
+    let pr = a.create_pr(&repo(), &new_pull(repo())).await.unwrap();
+    assert_eq!((pr.number, pr.source_branch.as_str(), pr.target_branch.as_str()), (7, "fix/a", "main"));
+    let r = rx.recv().await.unwrap();
+    assert_eq!((r.method.as_str(), r.path.as_str()), ("POST", "/repositories/workspace/repo/pullrequests"));
+    let sent: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+    assert_eq!(
+        sent,
+        serde_json::json!({"title":"Fix a","description":"Because","draft":true,"source":{"branch":{"name":"fix/a"},"repository":{"full_name":"workspace/repo"}},"destination":{"branch":{"name":"main"}}})
+    );
+}
+
+#[tokio::test]
+async fn repo_info_and_branches() {
+    let (base, mut rx) = mock_server(vec![
+        ok(r#"{"mainbranch":{"name":"main"},"parent":{"full_name":"up/repo"}}"#),
+        ok(r#"{"values":[{"name":"main"},{"name":"fix/a"}]}"#),
+    ])
+    .await;
+    let a = adapter(&base);
+    let info = a.repo_info(&repo()).await.unwrap();
+    assert_eq!(info.default_branch.as_deref(), Some("main"));
+    assert_eq!(info.parent, Some(RepoRef::new("up", "repo")));
+    assert_eq!(a.list_branches(&repo()).await.unwrap(), ["main", "fix/a"]);
+    assert_eq!(rx.recv().await.unwrap().path, "/repositories/workspace/repo");
+    assert_eq!(
+        rx.recv().await.unwrap().path,
+        "/repositories/workspace/repo/refs/branches?pagelen=100&page=1"
+    );
+}

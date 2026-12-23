@@ -1,0 +1,907 @@
+//! Azure DevOps adapter — REST API 7.1 with a PAT over HTTP Basic auth.
+//!
+//! PAT-first is the v1 path: a personal access token
+//! authenticates as HTTP Basic with an EMPTY username and the PAT as the
+//! password (`Authorization: Basic base64(":"+PAT)` — confirmed by
+//! microsoft/azure-devops-dotnet-samples #253). OAuth 2.0 exists but is
+//! deferred; the `oauth` module rejects `Provider::AzureDevOps`
+//! with an actionable error. `with_base_url` exists only as the hermetic
+//! mock-test seam — Azure DevOps Server (on-prem) is out of scope
+//! (cloud-only).
+//!
+//! Azure repos are addressed by three segments (`org/project/repo`). The
+//! unified `RepoRef` is two segments, so org + project fold into the
+//! owner (`owner = "org/project"`, the GitLab nested-owner precedent);
+//! this adapter splits the owner back into `(org, project)` per request.
+//!
+//! Its issues are the project's work items, which are not tied to a repo.
+//!
+//! The caller owns the async runtime; this crate never spawns or blocks
+//! on one.
+
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::adapter::{HostingAdapter, MAX_BRANCHES};
+use crate::error::{snippet, IntegrationsError};
+use crate::html::html_to_markdown;
+use crate::models::{
+    Comment, Issue, IssueState, Label, MergeMethod, NewPullRequest, PrState, PullRequest, RepoInfo, RepoRef,
+    UserRef,
+};
+
+/// Azure DevOps Services REST API root. Every repo call hangs off
+/// `/{org}/{project}/_apis/git/...` and carries `api-version=7.1`.
+const DEFAULT_BASE: &str = "https://dev.azure.com";
+
+/// Account-scoped identity host for the classic who-am-I
+/// (`/_apis/connectionData`). Production splits this from the repo API;
+/// the mock-test seam (`with_base_url`) points both at the mock server.
+const IDENTITY_BASE: &str = "https://app.vssps.visualstudio.com";
+
+/// Basic-auth username is the EMPTY string; the PAT is the password
+/// (Azure DevOps convention — unlike Bitbucket's literal `x-token-auth`).
+const AUTH_USER: &str = "";
+
+/// Azure answers without a User-Agent header in practice, but sending one
+/// keeps the traffic identifiable (GitHub parity).
+const USER_AGENT: &str = "GitGud";
+
+/// 30s: dev.azure.com is fast; slow enough for VPN.
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Page cap per list request (`$top`) — same precedent as the
+/// GitHub/GitLab/Bitbucket adapters (no pagination loop).
+const MAX_PER_PAGE: u64 = 100;
+
+/// Percent-encode a query component / path segment (RFC3986 unreserved
+/// set kept, plus `$` so `$top`/`$skip` stay literal). Project names may
+/// contain spaces (→ `%20`).
+fn qv(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'$' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+pub struct AzureDevOpsAdapter {
+    base_url: String,
+    identity_base: String,
+    token: String,
+    client: reqwest::Client,
+}
+
+impl AzureDevOpsAdapter {
+    /// Adapter for Azure DevOps Services (dev.azure.com) with the given
+    /// PAT.
+    pub fn new(token: impl Into<String>) -> Result<Self, IntegrationsError> {
+        Self::build(DEFAULT_BASE, IDENTITY_BASE, token)
+    }
+
+    /// Adapter for an arbitrary API root. Cloud-only provider: this is
+    /// the hermetic mock-server test seam, NOT Azure DevOps Server
+    /// support. Both the repo API and the identity
+    /// API are pointed at `base_url` so a mock intercepts every request.
+    /// Trailing slash optional.
+    pub fn with_base_url(
+        base_url: impl Into<String>,
+        token: impl Into<String>,
+    ) -> Result<Self, IntegrationsError> {
+        let base = base_url.into();
+        Self::build(&base, &base, token)
+    }
+
+    fn build(
+        base_url: &str,
+        identity_base: &str,
+        token: impl Into<String>,
+    ) -> Result<Self, IntegrationsError> {
+        let token = token.into();
+        if base_url.trim().is_empty() {
+            return Err(IntegrationsError::Config("base_url is empty".into()));
+        }
+        if token.trim().is_empty() {
+            return Err(IntegrationsError::Config("Azure DevOps PAT is empty".into()));
+        }
+        let client = reqwest::Client::builder().timeout(TIMEOUT).build()?;
+        Ok(Self { base_url: base_url.to_string(), identity_base: identity_base.to_string(), token, client })
+    }
+
+    /// Split the folded owner (`org/project`) back into its segments.
+    fn split_owner(owner: &str) -> Result<(&str, &str), IntegrationsError> {
+        owner.split_once('/').ok_or_else(|| {
+            IntegrationsError::Config(format!("Azure DevOps repo owner must be 'org/project', got '{owner}'"))
+        })
+    }
+
+    /// `/{org}/{project}/_apis/git/repositories/{repo}` (percent-encoded
+    /// segments — project names may contain spaces).
+    fn repo_path(repo: &RepoRef) -> Result<String, IntegrationsError> {
+        let (org, project) = Self::split_owner(&repo.owner)?;
+        Ok(format!("/{}/{}/_apis/git/repositories/{}", qv(org), qv(project), qv(&repo.name)))
+    }
+
+    fn pr_path(repo: &RepoRef, number: u64) -> Result<String, IntegrationsError> {
+        Ok(format!("{}/pullrequests/{}", Self::repo_path(repo)?, number))
+    }
+
+    fn threads_path(repo: &RepoRef, number: u64) -> Result<String, IntegrationsError> {
+        Ok(format!("{}/pullrequests/{}/threads", Self::repo_path(repo)?, number))
+    }
+
+    /// Web URL prefix for a PR: `{base}/{org}/{project}/_git/{repo}`. The
+    /// wire PR `url` field is an internal REST link, so the web URL is
+    /// built.
+    fn pr_web_prefix(&self, repo: &RepoRef) -> Result<String, IntegrationsError> {
+        let (org, project) = Self::split_owner(&repo.owner)?;
+        Ok(format!(
+            "{}/{}/{}/_git/{}",
+            self.base_url.trim_end_matches('/'),
+            qv(org),
+            qv(project),
+            qv(&repo.name)
+        ))
+    }
+
+    /// Send one API request; the caller interprets the response (shared
+    /// by `call` and merge_pr's 409 handling).
+    async fn dispatch(
+        &self,
+        method: reqwest::Method,
+        url: String,
+        body: Option<Value>,
+    ) -> Result<reqwest::Response, IntegrationsError> {
+        let mut req = self
+            .client
+            .request(method, &url)
+            .basic_auth(AUTH_USER, Some(&self.token))
+            .header("User-Agent", USER_AGENT);
+        if let Some(body) = body {
+            req = req.json(&body);
+        }
+        Ok(req.send().await?)
+    }
+
+    /// Build a repo-API URL and append the mandatory `api-version=7.1`,
+    /// unless `query` names another one.
+    fn build_url(&self, path: &str, query: &[(String, String)]) -> String {
+        let mut url = format!("{}{}", self.base_url.trim_end_matches('/'), path);
+        let mut pairs: Vec<String> = query.iter().map(|(k, v)| format!("{}={}", qv(k), qv(v))).collect();
+        if !query.iter().any(|(key, _)| key == "api-version") {
+            pairs.push("api-version=7.1".into());
+        }
+        url.push('?');
+        url.push_str(&pairs.join("&"));
+        url
+    }
+
+    /// Request + error normalization + JSON parse. `what` names the
+    /// resource for NotFound/BadResponse messages.
+    async fn call(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        query: &[(String, String)],
+        body: Option<Value>,
+        what: &str,
+    ) -> Result<Value, IntegrationsError> {
+        let url = self.build_url(path, query);
+        let resp = self.dispatch(method, url, body).await?;
+        let status = resp.status();
+        let text = resp.text().await?;
+        if !status.is_success() {
+            return Err(map_error(status.as_u16(), &text, what));
+        }
+        serde_json::from_str(&text)
+            .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}: {}", snippet(&text))))
+    }
+}
+
+/// Work items per batch request, and so per list.
+const MAX_WORK_ITEMS: usize = 200;
+
+/// The comments API is still a preview version.
+const COMMENTS_VERSION: &str = "7.1-preview.4";
+
+/// Types that belong to tools (reviews, test management), not to a backlog.
+const TOOL_TYPES: [&str; 9] = [
+    "Code Review Request",
+    "Code Review Response",
+    "Feedback Request",
+    "Feedback Response",
+    "Shared Parameter",
+    "Shared Steps",
+    "Test Case",
+    "Test Plan",
+    "Test Suite",
+];
+
+const REPRO_STEPS: &str = "Microsoft.VSTS.TCM.ReproSteps";
+
+impl AzureDevOpsAdapter {
+    /// `/{org}/{project}/_apis/wit/{rest}`
+    fn wit_path(repo: &RepoRef, rest: &str) -> Result<String, IntegrationsError> {
+        let (org, project) = Self::split_owner(&repo.owner)?;
+        Ok(format!("/{}/{}/_apis/wit/{rest}", qv(org), qv(project)))
+    }
+
+    /// A work-item request. Tokens made for code alone are refused here, so
+    /// the error says which permission is missing.
+    async fn wit<T: serde::de::DeserializeOwned>(
+        &self,
+        method: reqwest::Method,
+        repo: &RepoRef,
+        rest: &str,
+        query: &[(String, String)],
+        body: Option<Value>,
+        what: &str,
+    ) -> Result<T, IntegrationsError> {
+        let v = self.call(method, &Self::wit_path(repo, rest)?, query, body, what).await.map_err(|e| match e {
+            IntegrationsError::Auth { status } => IntegrationsError::Config(format!(
+                "Azure DevOps refused access to work items ({status}). The token needs the \"Work Items (Read & write)\" scope."
+            )),
+            other => other,
+        })?;
+        serde_json::from_value(v).map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))
+    }
+}
+
+/// Status → `IntegrationsError` (normalization layer). Azure
+/// signals permissions with 401/403 and rate limits with 429 (no reset
+/// header convention worth parsing — `reset: None`).
+fn map_error(status: u16, body: &str, what: &str) -> IntegrationsError {
+    match status {
+        401 | 403 => IntegrationsError::Auth { status },
+        429 => IntegrationsError::RateLimited { reset: None },
+        404 => IntegrationsError::NotFound { what: what.to_string() },
+        _ => IntegrationsError::Http { status, body: snippet(body) },
+    }
+}
+
+// ---- Azure DevOps wire shapes (subset of REST API 7.1) ----
+
+/// IdentityRef — PR author, comment author. All fields optional/
+/// defensive (deleted accounts, API quirks).
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AzIdentityRef {
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    unique_name: Option<String>,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    image_url: Option<String>,
+}
+
+impl AzIdentityRef {
+    /// Human-facing name: display name, then unique name (UPN/email),
+    /// then the stable id.
+    fn login(&self) -> Option<String> {
+        self.display_name.clone().or_else(|| self.unique_name.clone()).or_else(|| self.id.clone())
+    }
+
+    fn avatar(&self) -> Option<String> {
+        self.image_url.as_deref().filter(|s| s.starts_with("http")).map(str::to_string)
+    }
+}
+
+/// WebApiTagDefinition — a PR label. Azure gives no colour.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AzLabel {
+    name: String,
+}
+
+/// GitCommitRef — the source commit a merge completes against.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AzCommitRef {
+    #[serde(default)]
+    commit_id: Option<String>,
+}
+
+/// GitPullRequest (subset). `status` is notSet|active|abandoned|completed;
+/// there is NO `updatedAt` on the wire.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AzPr {
+    pull_request_id: u64,
+    title: String,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    created_by: Option<AzIdentityRef>,
+    #[serde(default)]
+    source_ref_name: Option<String>,
+    #[serde(default)]
+    target_ref_name: Option<String>,
+    #[serde(default)]
+    is_draft: bool,
+    #[serde(default)]
+    labels: Vec<AzLabel>,
+    #[serde(default)]
+    last_merge_source_commit: Option<AzCommitRef>,
+    #[serde(default)]
+    creation_date: Option<String>,
+    #[serde(default)]
+    closed_date: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+/// `{ "count": N, "value": [ …PRs… ] }` list envelope.
+#[derive(Debug, Deserialize)]
+struct AzPrList {
+    #[serde(default)]
+    value: Vec<AzPr>,
+}
+
+/// A discussion thread: carries its comments.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AzThread {
+    #[serde(default)]
+    comments: Vec<AzComment>,
+}
+
+/// `{ "value": [ …threads… ] }` threads envelope.
+#[derive(Debug, Deserialize)]
+struct AzThreadList {
+    #[serde(default)]
+    value: Vec<AzThread>,
+}
+
+/// A thread comment. `comment_type` 1=text, 2=system, 3=code (all kept —
+/// lossless; the UI can filter).
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AzComment {
+    #[serde(default)]
+    id: i64,
+    #[serde(default)]
+    content: Option<String>,
+    #[serde(default)]
+    published_date: Option<String>,
+    #[serde(default)]
+    author: Option<AzIdentityRef>,
+}
+
+fn user_ref_az(user: Option<AzIdentityRef>) -> UserRef {
+    // Missing user objects (deleted accounts, API quirks) read as
+    // "unknown" rather than breaking the list (GitHub's "ghost" pattern).
+    let u =
+        user.unwrap_or(AzIdentityRef { display_name: None, unique_name: None, id: None, image_url: None });
+    UserRef { login: u.login().unwrap_or_else(|| "unknown".into()), avatar_url: u.avatar() }
+}
+
+/// Strip a leading `refs/heads/` from a branch ref name.
+fn strip_refs_head(name: &str) -> String {
+    name.strip_prefix("refs/heads/").unwrap_or(name).to_string()
+}
+
+fn pr_from_az(pr: AzPr, web_prefix: &str) -> PullRequest {
+    let state = match pr.status.as_str() {
+        "completed" => PrState::Merged,
+        "abandoned" => PrState::Closed,
+        // active — and notSet / anything unrecognized, defensively
+        // (GitHub pattern).
+        _ => PrState::Open,
+    };
+    let labels = pr.labels.into_iter().map(|l| Label { name: l.name, color: String::new() }).collect();
+    // No `updatedAt` on the wire: closedDate else creationDate.
+    let updated_at = pr.closed_date.clone().or_else(|| pr.creation_date.clone()).unwrap_or_default();
+    PullRequest {
+        number: pr.pull_request_id,
+        title: pr.title,
+        state,
+        author: user_ref_az(pr.created_by),
+        source_branch: strip_refs_head(pr.source_ref_name.as_deref().unwrap_or("")),
+        target_branch: strip_refs_head(pr.target_ref_name.as_deref().unwrap_or("")),
+        draft: pr.is_draft,
+        created_at: pr.creation_date.unwrap_or_default(),
+        updated_at,
+        url: format!("{web_prefix}/pullrequest/{}", pr.pull_request_id),
+        labels,
+        body: pr.description.unwrap_or_default(),
+    }
+}
+
+/// `{ "value": [ … ] }`, the envelope of most lists.
+#[derive(Deserialize)]
+struct AzList<T> {
+    value: Vec<T>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AzWorkItemType {
+    name: String,
+    #[serde(default)]
+    states: Vec<AzWorkItemState>,
+    #[serde(default)]
+    fields: Vec<AzField>,
+}
+
+/// Every type has its own states, sorted into the categories Proposed,
+/// InProgress, Resolved, Completed and Removed.
+#[derive(Deserialize)]
+struct AzWorkItemState {
+    name: String,
+    #[serde(default)]
+    category: String,
+}
+
+impl AzWorkItemState {
+    fn is_closed(&self) -> bool {
+        matches!(self.category.as_str(), "Completed" | "Removed")
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AzField {
+    #[serde(default)]
+    reference_name: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AzQueryResult {
+    work_items: Vec<AzWorkItemRef>,
+}
+
+#[derive(Deserialize)]
+struct AzWorkItemRef {
+    id: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AzWorkItem {
+    id: u64,
+    fields: serde_json::Map<String, Value>,
+    /// Long text is HTML unless this says "markdown" for its field.
+    #[serde(default)]
+    multiline_fields_format: std::collections::HashMap<String, String>,
+}
+
+impl AzWorkItem {
+    fn text(&self, field: &str) -> String {
+        self.fields.get(field).and_then(Value::as_str).unwrap_or_default().to_string()
+    }
+
+    fn user(&self, field: &str) -> Option<UserRef> {
+        let identity = serde_json::from_value(self.fields.get(field)?.clone()).ok()?;
+        Some(user_ref_az(Some(identity)))
+    }
+
+    fn markdown(&self, field: &str) -> String {
+        let text = self.text(field);
+        let format = self.multiline_fields_format.get(field).map(String::as_str).unwrap_or_default();
+        if format.eq_ignore_ascii_case("markdown") {
+            text
+        } else {
+            html_to_markdown(&text)
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct AzWorkItemComments {
+    #[serde(default)]
+    comments: Vec<AzWorkItemComment>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AzWorkItemComment {
+    /// The documentation's schema and its samples disagree on the name.
+    #[serde(alias = "commentId")]
+    id: u64,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    format: Option<String>,
+    #[serde(default)]
+    created_by: Option<AzIdentityRef>,
+    #[serde(default)]
+    created_date: String,
+    #[serde(default)]
+    is_deleted: bool,
+}
+
+fn work_item_comment(c: AzWorkItemComment) -> Comment {
+    let markdown = c.format.as_deref().is_some_and(|format| format.eq_ignore_ascii_case("markdown"));
+    Comment {
+        id: c.id,
+        author: user_ref_az(c.created_by),
+        body: if markdown { c.text } else { html_to_markdown(&c.text) },
+        created_at: c.created_date,
+    }
+}
+
+/// WIQL string literal.
+fn wiql(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "''"))
+}
+
+/// The newest changed work items that may be in `state`. States are named
+/// per type, so one name can be open in one type and closed in another; the
+/// caller sorts those out.
+fn work_item_query(types: &[AzWorkItemType], state: IssueState) -> String {
+    let wanted = |s: &&AzWorkItemState| s.is_closed() == (state == IssueState::Closed);
+    let mut states: Vec<String> =
+        types.iter().flat_map(|t| t.states.iter().filter(wanted)).map(|s| wiql(&s.name)).collect();
+    states.sort();
+    states.dedup();
+    let tools: Vec<String> =
+        types.iter().filter(|t| TOOL_TYPES.contains(&t.name.as_str())).map(|t| wiql(&t.name)).collect();
+    let mut query = format!(
+        "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project AND [System.State] IN ({})",
+        states.join(", ")
+    );
+    if !tools.is_empty() {
+        query.push_str(&format!(" AND [System.WorkItemType] NOT IN ({})", tools.join(", ")));
+    }
+    query + " ORDER BY [System.ChangedDate] DESC"
+}
+
+fn comment_from_az(c: AzComment) -> Comment {
+    Comment {
+        id: c.id as u64,
+        author: user_ref_az(c.author),
+        body: c.content.unwrap_or_default(),
+        created_at: c.published_date.unwrap_or_default(),
+    }
+}
+
+/// Unified state → the API's `searchCriteria.status` values.
+fn pr_state_query(state: PrState) -> &'static str {
+    match state {
+        PrState::Open => "active",
+        PrState::Merged => "completed",
+        PrState::Closed => "abandoned",
+    }
+}
+
+/// Unified merge method → Azure `completionOptions.mergeStrategy` wire
+/// values (the historical `sqaush` typo is gone; `squash` is
+/// current). `Rebase` maps to `rebase` (rebase + fast-forward), the
+/// closest to GitHub's "rebase and merge"; Azure's `rebaseMerge` variant
+/// is not exposed.
+fn merge_strategy_wire(method: MergeMethod) -> &'static str {
+    match method {
+        MergeMethod::Merge => "noFastForward",
+        MergeMethod::Squash => "squash",
+        MergeMethod::Rebase => "rebase",
+    }
+}
+
+/// First non-empty string among JSON-pointer candidates (defensive
+/// multi-shape extraction, e.g. the who-am-I response).
+fn first_str(v: &Value, pointers: &[&str]) -> Option<String> {
+    pointers
+        .iter()
+        .filter_map(|p| v.pointer(p).and_then(Value::as_str))
+        .find(|s| !s.trim().is_empty())
+        .map(str::to_string)
+}
+
+#[async_trait::async_trait]
+impl HostingAdapter for AzureDevOpsAdapter {
+    fn provider_id(&self) -> &'static str {
+        "azure-devops"
+    }
+
+    async fn whoami(&self) -> Result<UserRef, IntegrationsError> {
+        // Classic account-scoped who-am-I; the endpoint shape is a
+        // live-verification item — a 401 here still
+        // validates the PAT, and the name degrades across candidates.
+        let url = format!("{}/_apis/connectionData", self.identity_base.trim_end_matches('/'));
+        let resp = self.dispatch(reqwest::Method::GET, url, None).await?;
+        let status = resp.status();
+        let text = resp.text().await?;
+        if !status.is_success() {
+            return Err(map_error(status.as_u16(), &text, "user"));
+        }
+        let v: Value = serde_json::from_str(&text)
+            .map_err(|e| IntegrationsError::BadResponse(format!("user: {e}: {}", snippet(&text))))?;
+        let login = first_str(
+            &v,
+            &[
+                "/user/displayName",
+                "/authenticatedUser/providerDisplayName",
+                "/authenticatedUser/accountName",
+                "/authenticatedUser/name",
+                "/user/id",
+                "/authenticatedUser/id",
+            ],
+        )
+        .ok_or_else(|| IntegrationsError::BadResponse("connectionData without a user name".into()))?;
+        let avatar_url = first_str(&v, &["/user/imageUrl"]).filter(|s| s.starts_with("http"));
+        Ok(UserRef { login, avatar_url })
+    }
+
+    async fn list_prs(
+        &self,
+        repo: &RepoRef,
+        state: PrState,
+        limit: usize,
+    ) -> Result<Vec<PullRequest>, IntegrationsError> {
+        let what = format!("pull requests for {}", repo.full_name());
+        let query = vec![
+            ("searchCriteria.status".into(), pr_state_query(state).into()),
+            ("$top".into(), limit.min(MAX_PER_PAGE as usize).to_string()),
+        ];
+        let path = format!("{}/pullrequests", Self::repo_path(repo)?);
+        let prefix = self.pr_web_prefix(repo)?;
+        let v = self.call(reqwest::Method::GET, &path, &query, None, &what).await?;
+        let page: AzPrList =
+            serde_json::from_value(v).map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))?;
+        Ok(page.value.into_iter().map(|pr| pr_from_az(pr, &prefix)).collect())
+    }
+
+    async fn get_pr(&self, repo: &RepoRef, number: u64) -> Result<PullRequest, IntegrationsError> {
+        let what = format!("pull request #{} of {}", number, repo.full_name());
+        let prefix = self.pr_web_prefix(repo)?;
+        let v = self.call(reqwest::Method::GET, &Self::pr_path(repo, number)?, &[], None, &what).await?;
+        let pr: AzPr =
+            serde_json::from_value(v).map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))?;
+        Ok(pr_from_az(pr, &prefix))
+    }
+
+    /// Without the parent: pull requests between forks are not supported here.
+    async fn repo_info(&self, repo: &RepoRef) -> Result<RepoInfo, IntegrationsError> {
+        let v =
+            self.call(reqwest::Method::GET, &Self::repo_path(repo)?, &[], None, &repo.full_name()).await?;
+        Ok(RepoInfo { default_branch: v["defaultBranch"].as_str().map(strip_refs_head), parent: None })
+    }
+
+    async fn list_branches(&self, repo: &RepoRef) -> Result<Vec<String>, IntegrationsError> {
+        let what = format!("branches of {}", repo.full_name());
+        let query =
+            [("filter".to_string(), "heads/".to_string()), ("$top".to_string(), MAX_BRANCHES.to_string())];
+        let v = self
+            .call(reqwest::Method::GET, &format!("{}/refs", Self::repo_path(repo)?), &query, None, &what)
+            .await?;
+        let refs = v["value"]
+            .as_array()
+            .ok_or_else(|| IntegrationsError::BadResponse(format!("{what}: no list")))?;
+        Ok(refs.iter().filter_map(|entry| entry["name"].as_str()).map(strip_refs_head).collect())
+    }
+
+    async fn create_pr(&self, repo: &RepoRef, pr: &NewPullRequest) -> Result<PullRequest, IntegrationsError> {
+        if pr.head_repo != *repo {
+            return Err(IntegrationsError::Unsupported("a pull request between forks".into()));
+        }
+        let what = format!("new pull request in {}", repo.full_name());
+        let body = json!({
+            "title": pr.title, "description": pr.body, "isDraft": pr.draft,
+            "sourceRefName": format!("refs/heads/{}", pr.head), "targetRefName": format!("refs/heads/{}", pr.base),
+        });
+        let path = format!("{}/pullrequests", Self::repo_path(repo)?);
+        let v = self.call(reqwest::Method::POST, &path, &[], Some(body), &what).await?;
+        let pr: AzPr =
+            serde_json::from_value(v).map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))?;
+        Ok(pr_from_az(pr, &self.pr_web_prefix(repo)?))
+    }
+
+    async fn merge_pr(
+        &self,
+        repo: &RepoRef,
+        number: u64,
+        method: MergeMethod,
+    ) -> Result<(), IntegrationsError> {
+        let what = format!("merge of pull request #{} of {}", number, repo.full_name());
+        // 1. GET the PR: read lastMergeSourceCommit + pre-check status.
+        let v = self.call(reqwest::Method::GET, &Self::pr_path(repo, number)?, &[], None, &what).await?;
+        let pr: AzPr =
+            serde_json::from_value(v).map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))?;
+        if pr.status != "active" {
+            // Already merged/abandoned/notSet: nothing to complete.
+            return Err(IntegrationsError::NotMergeable);
+        }
+        let commit_id = pr
+            .last_merge_source_commit
+            .and_then(|c| c.commit_id)
+            .filter(|s| !s.trim().is_empty())
+            .ok_or_else(|| {
+                IntegrationsError::BadResponse(format!("{what}: PR has no lastMergeSourceCommit"))
+            })?;
+        // 2. PATCH to complete (fire-and-confirm; async mergeStatus is a
+        // live-verification item).
+        let body = json!({
+            "status": "completed",
+            "lastMergeSourceCommit": { "commitId": commit_id },
+            "completionOptions": {
+                "mergeStrategy": merge_strategy_wire(method),
+                "deleteSourceBranch": false,
+            },
+        });
+        let url = self.build_url(&Self::pr_path(repo, number)?, &[]);
+        let resp = self.dispatch(reqwest::Method::PATCH, url, Some(body)).await?;
+        let status = resp.status();
+        // 409 = conflict / cannot complete (GitHub 405 / Bitbucket 409
+        // parity). Conflict vs policy-rejection semantics are a
+        // live-verification item.
+        if status.as_u16() == 409 {
+            return Err(IntegrationsError::NotMergeable);
+        }
+        let text = resp.text().await?;
+        if !status.is_success() {
+            return Err(map_error(status.as_u16(), &text, &what));
+        }
+        Ok(())
+    }
+
+    async fn list_issues(
+        &self,
+        repo: &RepoRef,
+        state: IssueState,
+        limit: usize,
+    ) -> Result<Vec<Issue>, IntegrationsError> {
+        let (org, project) = Self::split_owner(&repo.owner)?;
+        let what = format!("work items of {}", repo.owner);
+        let types: AzList<AzWorkItemType> =
+            self.wit(reqwest::Method::GET, repo, "workitemtypes", &[], None, &what).await?;
+        let types = types.value;
+        let closed = |kind: &str, status: &str| {
+            types
+                .iter()
+                .find(|t| t.name == kind)
+                .and_then(|t| t.states.iter().find(|s| s.name == status))
+                .is_some_and(AzWorkItemState::is_closed)
+        };
+        if !types.iter().any(|t| t.states.iter().any(|s| s.is_closed() == (state == IssueState::Closed))) {
+            return Ok(Vec::new());
+        }
+        let top = vec![("$top".to_string(), limit.min(MAX_WORK_ITEMS).to_string())];
+        let query = json!({ "query": work_item_query(&types, state) });
+        let found: AzQueryResult =
+            self.wit(reqwest::Method::POST, repo, "wiql", &top, Some(query), &what).await?;
+        let ids: Vec<u64> = found.work_items.iter().map(|item| item.id).collect();
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut fields = vec![
+            "System.Title",
+            "System.State",
+            "System.WorkItemType",
+            "System.CreatedBy",
+            "System.AssignedTo",
+            "System.CreatedDate",
+            "System.ChangedDate",
+            "System.Tags",
+            "System.Description",
+        ];
+        // Bugs describe themselves here; asking for a field that a project
+        // does not have is an error.
+        if types.iter().any(|t| t.fields.iter().any(|f| f.reference_name == REPRO_STEPS)) {
+            fields.push(REPRO_STEPS);
+        }
+        let batch = json!({ "ids": &ids, "fields": fields, "errorPolicy": "omit" });
+        let items: AzList<Option<AzWorkItem>> =
+            self.wit(reqwest::Method::POST, repo, "workitemsbatch", &[], Some(batch), &what).await?;
+        let web =
+            format!("{}/{}/{}/_workitems/edit", self.base_url.trim_end_matches('/'), qv(org), qv(project));
+        let mut issues: Vec<Issue> = items
+            .value
+            .into_iter()
+            .flatten()
+            .map(|item| {
+                let (kind, status) = (item.text("System.WorkItemType"), item.text("System.State"));
+                let description = item.markdown("System.Description");
+                Issue {
+                    number: item.id,
+                    title: item.text("System.Title"),
+                    state: if closed(&kind, &status) { IssueState::Closed } else { IssueState::Open },
+                    author: item.user("System.CreatedBy").unwrap_or_else(|| user_ref_az(None)),
+                    assignees: item.user("System.AssignedTo").into_iter().collect(),
+                    created_at: item.text("System.CreatedDate"),
+                    updated_at: item.text("System.ChangedDate"),
+                    url: format!("{web}/{}", item.id),
+                    labels: item
+                        .text("System.Tags")
+                        .split(';')
+                        .map(str::trim)
+                        .filter(|tag| !tag.is_empty())
+                        .map(|tag| Label { name: tag.to_string(), color: String::new() })
+                        .collect(),
+                    body: if description.is_empty() { item.markdown(REPRO_STEPS) } else { description },
+                    status: Some(status),
+                    kind: Some(kind),
+                }
+            })
+            .filter(|issue| issue.state == state)
+            .collect();
+        // The batch answers in its own order.
+        issues.sort_by_key(|issue| ids.iter().position(|id| *id == issue.number));
+        Ok(issues)
+    }
+
+    async fn list_issue_comments(
+        &self,
+        repo: &RepoRef,
+        number: u64,
+    ) -> Result<Vec<Comment>, IntegrationsError> {
+        let query = [("order", "asc"), ("$top", "200"), ("api-version", COMMENTS_VERSION)]
+            .map(|(k, v)| (k.to_string(), v.to_string()));
+        let page: AzWorkItemComments = self
+            .wit(
+                reqwest::Method::GET,
+                repo,
+                &format!("workItems/{number}/comments"),
+                &query,
+                None,
+                &format!("comments on work item {number}"),
+            )
+            .await?;
+        Ok(page.comments.into_iter().filter(|c| !c.is_deleted).map(work_item_comment).collect())
+    }
+
+    async fn add_issue_comment(
+        &self,
+        repo: &RepoRef,
+        number: u64,
+        body: &str,
+    ) -> Result<Comment, IntegrationsError> {
+        // The text is stored as HTML, which would swallow line breaks and tags.
+        let text = body.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('\n', "<br>");
+        let query = [("api-version".to_string(), COMMENTS_VERSION.to_string())];
+        let comment: AzWorkItemComment = self
+            .wit(
+                reqwest::Method::POST,
+                repo,
+                &format!("workItems/{number}/comments"),
+                &query,
+                Some(json!({ "text": text })),
+                &format!("comment on work item {number}"),
+            )
+            .await?;
+        Ok(work_item_comment(comment))
+    }
+
+    async fn add_comment(
+        &self,
+        repo: &RepoRef,
+        number: u64,
+        body: &str,
+    ) -> Result<Comment, IntegrationsError> {
+        let what = format!("comment on #{} of {}", number, repo.full_name());
+        let body_json = json!({
+            "comments": [ { "parentCommentId": 0, "content": body, "commentType": 1 } ],
+        });
+        let v = self
+            .call(reqwest::Method::POST, &Self::threads_path(repo, number)?, &[], Some(body_json), &what)
+            .await?;
+        // The response is the created thread; take its (single) comment.
+        let thread: AzThread =
+            serde_json::from_value(v).map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))?;
+        thread
+            .comments
+            .into_iter()
+            .next()
+            .map(comment_from_az)
+            .ok_or_else(|| IntegrationsError::BadResponse(format!("{what}: no comment in response")))
+    }
+
+    async fn list_comments(&self, repo: &RepoRef, number: u64) -> Result<Vec<Comment>, IntegrationsError> {
+        let what = format!("comments on #{} of {}", number, repo.full_name());
+        let v = self.call(reqwest::Method::GET, &Self::threads_path(repo, number)?, &[], None, &what).await?;
+        let page: AzThreadList =
+            serde_json::from_value(v).map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))?;
+        // Flatten every thread's comments, oldest first (publishedDate).
+        let mut comments: Vec<Comment> =
+            page.value.into_iter().flat_map(|t| t.comments).map(comment_from_az).collect();
+        comments.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        Ok(comments)
+    }
+}

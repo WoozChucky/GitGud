@@ -1,0 +1,51 @@
+export type Branch = {
+  name: string; oid: string; upstream: string | null; ahead: number; behind: number; is_current: boolean; subject: string;
+};
+export type RemoteBranch = { name: string; oid: string; remote: string; subject: string };
+export type Tag = { name: string; annotated: boolean; oid: string; subject: string; date: string };
+/** `index` (`stash@{0}`) is only valid until the next stash operation. */
+export type StashEntry = { index: string; oid: string; subject: string };
+export type Worktree = { path: string; head_oid: string; branch: string | null; prunable: string | null; is_main: boolean };
+export type Submodule = { path: string; oid: string; state: 'in-sync' | 'uninitialized' | 'modified' | 'conflicted'; describe: string | null };
+export type RebaseStatus = { in_progress: boolean; head_name: string | null; onto: string | null } | null;
+export type CherryPickStatus = { in_progress: boolean; picked_oid: string | null } | null;
+export type ConflictFile = {
+  xy: string; path: string; worktree: string | null; binary: boolean; has_markers: boolean; has_ours: boolean; has_theirs: boolean;
+};
+
+export type RawEntry = {
+  Untracked?: { path: string };
+  Ignored?: { path: string };
+  Modified?: { path: string; xy: string };
+  Renamed?: { path: string; orig_path: string; xy: string };
+  Conflicted?: { path: string; xy: string };
+};
+export type Status = {
+  head_oid: string | null; branch: string | null; upstream: string | null; ahead: number; behind: number; entries: RawEntry[];
+};
+export type RefKind = 'branch' | 'remote' | 'tag';
+export type GraphRef = { name: string; kind: RefKind | string };
+export type GraphRow = {
+  oid: string; lane: number; parents: string[]; subject: string;
+  author_name: string; author_email: string; author_time: number; refs: GraphRef[]; is_head: boolean;
+};
+/** From a parent up to its child. The line between them runs in `lane`; a
+ * `from_oid` without a row is a parent that is not loaded yet. */
+export type GraphEdge = { from_oid: string; to_oid: string; from_lane: number; to_lane: number; lane: number };
+export type GraphFeed = { head_branch: string | null; head_oid: string | null; rows: GraphRow[]; edges: GraphEdge[] };
+export type Remote = { name: string; url: string };
+/** `code` is null when the process was killed before exiting. */
+export type OpOutput = { code: number | null; stdout: string; stderr: string };
+
+export type UiSettings = {
+  terminal_shell: string | null;
+  external_editor: string | null;
+  confirm: { delete_remote_force: boolean; detached_head_commit: boolean; amend: boolean; default_branch_commit: boolean };
+  display: { author_date: 'relative' | 'absolute' | string; graph_avatars: boolean };
+  crash_reports: boolean;
+  locale: string | null;
+  tools: { merge_tool: string | null; diff_tool: string | null };
+  editor_profiles: Array<{ name: string; program: string }>;
+  /** Minutes between looks at the remotes; 0 = never. */
+  sync: { minutes: number };
+};

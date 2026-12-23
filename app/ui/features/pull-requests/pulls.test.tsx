@@ -1,0 +1,247 @@
+import { act } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mount } from '../../mount';
+import { $, click, createHost, deferred, fakeShell, settle, texts, type, type Handler } from '../../test-utils';
+import type { PullRequest } from '../../shared/hosting';
+import { FocusFeed } from './FocusFeed';
+import { PullsPanel, type PullsPanelProps } from './PullsPanel';
+
+const pull = (number: number, patch: Partial<PullRequest> = {}): PullRequest => ({
+  number, title: 'PR ' + number, state: 'open', author: { login: 'ann', avatar_url: null }, source_branch: 'topic', target_branch: 'main',
+  draft: false, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-02T00:00:00Z', url: 'https://x/' + number, labels: [], body: '', ...patch,
+});
+let host: ReturnType<typeof createHost>;
+let handlers: Record<string, Handler>;
+let shell: ReturnType<typeof fakeShell>;
+let props: PullsPanelProps;
+const provider = (name: string | null, has_token = true) => () => ({ provider: name, repo: { owner: 'o', name: 'r' }, has_token });
+const render = async (patch: Partial<PullsPanelProps> = {}) => {
+  props = { ...props, ...patch };
+  act(() => mount(host.host, <PullsPanel {...props}/>));
+  await settle();
+};
+const calls = (command: string) => shell.invoke.mock.calls.filter(([name]) => name === command).map(([, args]) => args);
+
+beforeEach(() => {
+  host = createHost();
+  handlers = {
+    integrations_status: provider('github'),
+    repo_pulls: () => [pull(1), pull(2, { draft: true, body: 'fixes `x`', author: { login: 'bob', avatar_url: null } })],
+    repo_pr_comments: () => [],
+    repo_pr_reviews: () => [],
+    repo_pr_stack: () => ({ parent: null, children: [] }),
+  };
+  shell = fakeShell(handlers);
+  props = { shell, repoPath: '/a', active: true, revision: 0, poll: 0, jump: null, onCount: vi.fn() };
+});
+afterEach(() => host.dispose());
+
+describe('pull request list', () => {
+  it('requests nothing until its section is open', async () => {
+    await render({ active: false });
+    expect(shell.invoke).not.toHaveBeenCalled();
+    await render({ active: true });
+    expect(texts('.pulls-title')).toEqual(['PR 1', 'PR 2']);
+    expect(props.onCount).toHaveBeenLastCalledWith(2);
+  });
+  it('searches number, title and author', async () => {
+    await render();
+    await type($<HTMLInputElement>('#pulls-search'), 'BOB');
+    expect(texts('.pulls-num')).toEqual(['#2']);
+    await type($<HTMLInputElement>('#pulls-search'), 'zzz');
+    expect(texts('.empty-state-title')).toEqual(['tabs.pulls.noMatch']);
+  });
+  it('explains a missing remote, a missing token, and errors', async () => {
+    handlers.integrations_status = provider(null);
+    await render();
+    expect(texts('.empty-state-title')).toEqual(['tabs.pulls.emptyNoOrigin']);
+    handlers.integrations_status = provider('gitlab', false);
+    await render({ revision: 1 });
+    await click($('#btn-pulls-connect'));
+    expect(shell.openSettings).toHaveBeenCalledWith('integrations');
+    handlers.integrations_status = () => { throw 'offline'; };
+    await render({ revision: 2 });
+    expect(texts('.empty-state-hint')).toEqual(['offline']);
+    handlers.integrations_status = provider('github');
+    await click($('.empty-state-action'));
+    expect(texts('.pulls-title')).toHaveLength(2);
+  });
+  it('takes in news quietly and keeps the open detail and its draft', async () => {
+    await render();
+    await click($('.pulls-row'));
+    await settle();
+    await type($<HTMLTextAreaElement>('#pr-comment-input'), 'draft');
+    const news = deferred<PullRequest[]>();
+    handlers.repo_pulls = () => news.promise;
+    await render({ poll: 1 });
+    expect(texts('.pulls-num')).toEqual(['#1', '#2']);
+    await act(async () => news.resolve([pull(3), pull(1, { title: 'Renamed' })]));
+    await settle();
+    expect(texts('.pulls-num')).toEqual(['#3', '#1']);
+    expect($('#pr-detail-head strong').textContent).toBe('Renamed');
+    expect($<HTMLTextAreaElement>('#pr-comment-input').value).toBe('draft');
+    handlers.repo_pulls = () => { throw 'offline'; };
+    await render({ poll: 2 });
+    expect(texts('.pulls-num')).toEqual(['#3', '#1']);
+  });
+  it('drops a slow response for the previous filter', async () => {
+    const slow = deferred<PullRequest[]>();
+    handlers.repo_pulls = ({ stateFilter }) => stateFilter === 'open' ? slow.promise : [pull(9, { state: 'closed' })];
+    await render();
+    await click(document.querySelectorAll('.pulls-state')[2]);
+    await settle();
+    await act(async () => slow.resolve([pull(1)]));
+    expect(texts('.pulls-num')).toEqual(['#9']);
+  });
+});
+
+describe('pull request detail', () => {
+  const open = async (index = 0) => { await click(document.querySelectorAll('.pulls-row')[index]); await settle(); };
+
+  it('opens below its row and closes with another click', async () => {
+    await render();
+    const [first, second] = document.querySelectorAll('.pulls-row');
+    await click(first);
+    await settle();
+    expect(first.nextElementSibling?.id).toBe('pr-detail');
+    expect(first.getAttribute('aria-expanded')).toBe('true');
+    await click(second);
+    await settle();
+    expect(second.nextElementSibling?.id).toBe('pr-detail');
+    expect(document.querySelectorAll('#pr-detail')).toHaveLength(1);
+    await click(second);
+    expect($('#pr-detail')).toBeNull();
+  });
+  it('stays open, with its draft, when a search leaves it out', async () => {
+    await render();
+    await click($('.pulls-row'));
+    await settle();
+    await type($<HTMLTextAreaElement>('#pr-comment-input'), 'half a thought');
+    await type($<HTMLInputElement>('#pulls-search'), 'bob');
+    expect(texts('.pulls-num')).toEqual(['#1', '#2']);
+    expect($<HTMLTextAreaElement>('#pr-comment-input').value).toBe('half a thought');
+  });
+  it('never carries the selection into another repository', async () => {
+    await render();
+    await open();
+    expect($('#pr-detail')).not.toBeNull();
+    await render({ repoPath: '/b' });
+    expect($('#pr-detail')).toBeNull();
+    expect(calls('repo_pr_comments')).toEqual([{ path: '/a', number: 1 }]);
+  });
+  it('merges once, in the repository it was opened from', async () => {
+    const merging = deferred<void>();
+    handlers.repo_pr_merge = () => merging.promise;
+    await render();
+    await open();
+    await type($<HTMLSelectElement>('#pr-merge-method'), 'squash');
+    await click($('#btn-pr-merge'));
+    await click($('#btn-pr-merge'));
+    expect(shell.confirm).toHaveBeenCalledOnce();
+    expect(calls('repo_pr_merge')).toEqual([{ path: '/a', number: 1, method: 'squash' }]);
+    await act(async () => merging.resolve());
+    await settle();
+    expect($('#pr-detail')).toBeNull();
+    expect(calls('repo_pulls')).toHaveLength(2);
+  });
+  it('does not merge without confirmation', async () => {
+    shell.confirm.mockResolvedValue(false);
+    await render();
+    await open();
+    await click($('#btn-pr-merge'));
+    expect(calls('repo_pr_merge')).toEqual([]);
+    expect($<HTMLButtonElement>('#btn-pr-merge').disabled).toBe(false);
+  });
+  it('keeps a failed comment, sends one per click, and drops drafts with their PR', async () => {
+    handlers.repo_pr_comment = () => { throw 'nope'; };
+    await render();
+    await open();
+    await type($<HTMLTextAreaElement>('#pr-comment-input'), 'hello');
+    await click($('#btn-pr-comment'));
+    expect($<HTMLTextAreaElement>('#pr-comment-input').value).toBe('hello');
+    const sending = deferred<void>();
+    handlers.repo_pr_comment = () => sending.promise;
+    await click($('#btn-pr-comment'));
+    await click($('#btn-pr-comment'));
+    expect(calls('repo_pr_comment')).toHaveLength(2);
+    await act(async () => sending.resolve());
+    expect($<HTMLTextAreaElement>('#pr-comment-input').value).toBe('');
+    await type($<HTMLTextAreaElement>('#pr-comment-input'), 'for one');
+    await open(1);
+    expect($<HTMLTextAreaElement>('#pr-comment-input').value).toBe('');
+  });
+  it("labels the backend's changesrequested reviews and requires a body to request changes", async () => {
+    handlers.repo_pr_reviews = () => [{ id: 1, author: { login: 'bob' }, state: 'changesrequested', body: 'fix', submitted_at: '' }];
+    handlers.repo_pr_review = () => null;
+    await render();
+    await open();
+    expect(texts('.review-badge')).toEqual(['tabs.pulls.stateChangesRequested']);
+    expect($<HTMLButtonElement>('#btn-review-changes').disabled).toBe(true);
+    await type($<HTMLTextAreaElement>('#pr-review-input'), 'tests');
+    await click($('#btn-review-changes'));
+    expect(calls('repo_pr_review')).toEqual([{ path: '/a', number: 1, reviewState: 'request_changes', body: 'tests' }]);
+  });
+  it('walks the stack and hides provider-specific actions elsewhere', async () => {
+    handlers.repo_pr_stack = ({ number }) => ({ parent: number === 1 ? pull(7) : null, children: [] });
+    await render();
+    await open();
+    await click($('.pr-stack-row'));
+    await settle();
+    expect($('#pr-detail-head strong').textContent).toBe('PR 7');
+    handlers.integrations_status = provider('gitlab');
+    await render({ revision: 1 });
+    expect($('#pr-review-section')).toBeNull();
+    expect([...$<HTMLSelectElement>('#pr-merge-method').options].map(option => option.value)).toEqual(['merge', 'squash']);
+  });
+  it('reviews on Codeberg, which has no stacks', async () => {
+    handlers.integrations_status = provider('codeberg');
+    await render();
+    await open();
+    expect([$('#pr-review-section') !== null, $('#pr-stack-section')]).toEqual([true, null]);
+    expect(calls('repo_pr_stack')).toEqual([]);
+  });
+  it('opens the PR handed over by the Focus feed', async () => {
+    await render({ jump: { repoPath: '/a', pr: pull(42, { state: 'merged' }) } });
+    expect($('#pr-detail-head strong').textContent).toBe('PR 42');
+    expect($('#btn-pr-merge')).toBeNull();
+  });
+});
+
+describe('hover card', () => {
+  it('appears after a delay and leaves with the pointer', async () => {
+    await render();
+    vi.useFakeTimers();
+    try {
+      const row = document.querySelectorAll('.pulls-row')[1];
+      await act(async () => { row.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); });
+      expect($('.gg-tooltip')).toBeNull();
+      await act(async () => { vi.advanceTimersByTime(300); });
+      expect(texts('.detail-card-facts dd').slice(0, 4)).toEqual(['tooltip.draft', 'topic', 'main', 'bob']);
+      expect($('.detail-card-body code').textContent).toBe('x');
+      await act(async () => { row.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body })); });
+      expect($('.gg-tooltip')).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+});
+
+describe('focus feed', () => {
+  it('reloads when the open repositories change and hands over the clicked PR', async () => {
+    const item = { repo_path: '/a', repo_name: 'a', pr: pull(3) };
+    handlers.focus_prs = ({ paths }) => paths.length > 1 ? { items: [], notes: ['b: not connected'] } : { items: [item], notes: [] };
+    const onJump = vi.fn();
+    const show = async (repoPaths: string[], active = true, poll = 0) => { act(() => mount(host.host, <FocusFeed shell={shell} active={active} repoPaths={repoPaths} revision={0} poll={poll} onJump={onJump}/>)); await settle(); };
+    await show(['/a'], false);
+    expect(shell.invoke).not.toHaveBeenCalled();
+    await show(['/a']);
+    await show(['/a']); // same set: no new request
+    expect(calls('focus_prs')).toHaveLength(1);
+    await click($('.focus-row'));
+    expect(onJump).toHaveBeenCalledWith(item);
+    await show(['/a', '/b']);
+    expect(texts('.focus-note')).toEqual(['b: not connected']);
+    expect($('#focus-notice')).toBeNull();
+    handlers.focus_prs = () => { throw 'offline'; };
+    await show(['/a', '/b'], true, 1);
+    expect([texts('.focus-note'), $('#focus-notice')]).toEqual([['b: not connected'], null]);
+  });
+});

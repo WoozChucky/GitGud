@@ -1,0 +1,21 @@
+# Changelog
+
+Notable changes to GitGud. Versions follow [Semantic Versioning](https://semver.org).
+
+## [0.1.0]
+
+First public version, for Windows 10 and 11.
+
+- Commit graph, staging by file or hunk, side-by-side diffs, blame, stashes,
+  tags, worktrees, submodules, interactive rebase, cherry-pick, reflog and
+  conflict resolution.
+- Profiles, each with its own repositories, settings, accounts and commit
+  identity.
+- Pull requests and issues of GitHub, GitLab, Azure DevOps and Codeberg, pull
+  requests of Bitbucket, issues of Jira and cards of Trello.
+- Commit messages, pull request texts and explanations written by an AI provider
+  of your choice.
+- Built-in terminal, and `gud` for the command line.
+- Updates itself from GitHub Releases, after asking.
+
+[0.1.0]: https://github.com/WoozChucky/GitGud/releases/tag/v0.1.0

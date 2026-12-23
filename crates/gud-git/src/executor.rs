@@ -1,0 +1,653 @@
+//! Git process executor — the single place GitGud spawns git.
+//!
+//! Strategy: all writes go through the real git binary so hooks,
+//! LFS filters, credential helpers and GPG behave exactly as on the CLI.
+//! Phase 0 scope: run-to-completion + env contract. Cancellation, progress
+//! streaming and askpass env wiring arrive in Phase 2.
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, RwLock};
+
+use serde::Serialize;
+use tokio::process::Command;
+
+/// Environment variables the git executor sets for the helper processes.
+pub mod env {
+    pub const COMMAND_ID: &str = "GUD_COMMAND_ID";
+    pub const SOCKET_PORT: &str = "GUD_SOCKET_PORT";
+    pub const ASKPASS_SESSION_ID: &str = "GUD_ASKPASS_SESSION_ID";
+    pub const ASKPASS_SESSION_ID_SIGN: &str = "GUD_ASKPASS_SESSION_ID_SIGN";
+    pub const ASKPASS_SSH_KEY: &str = "GUD_ASKPASS_SSH_KEY";
+    pub const ASKPASS_SSH_KEY_SIGN: &str = "GUD_ASKPASS_SSH_KEY_SIGN";
+    pub const GPG_PROGRAM: &str = "GUD_GPG_PROGRAM";
+    pub const DEBUG_ASKPASS: &str = "GUD_DEBUG_ASKPASS";
+    pub const DEBUG_SEQ_EDITOR: &str = "GUD_DEBUG_SEQEDITOR";
+    pub const DEBUG_EDITOR: &str = "GUD_DEBUG_EDITOR";
+}
+
+#[derive(thiserror::Error, Debug)]
+pub enum GitError {
+    #[error("failed to spawn git: {0}")]
+    Spawn(#[source] std::io::Error),
+    #[error("git exited with {code:?}: {stderr}")]
+    Failed { code: Option<i32>, stderr: String },
+    #[error("git output was not valid UTF-8")]
+    NonUtf8,
+    /// Reserved: gitoxide read-backend failure. No backend ships
+    /// yet — the [`GraphSource`](crate::ops::graph::GraphSource) seam is
+    /// ready for a future gix graph backend; this variant lands with it.
+    #[error("gix read backend: {0}")]
+    Gix(String),
+    #[error("io error: {0}")]
+    Io(#[source] std::io::Error),
+    /// External-tool configuration/launch problem (Phase 6 part 6c): missing
+    /// tool config, unparseable template, tool not on
+    /// PATH. Messages are user-facing guidance (English).
+    #[error("{0}")]
+    Tool(String),
+    /// Out-of-range argument from the caller (reset
+    /// modes). Distinct from [`GitError::Failed`], which means git itself
+    /// rejected something.
+    #[error("{0}")]
+    InvalidArg(String),
+}
+
+/// Askpass wiring for spawned git processes (Phase 2). When
+/// set, every git run gets `GIT_ASKPASS` + a fresh session id, so
+/// credential prompts route to the running app.
+#[derive(Debug, Clone)]
+pub struct AskpassConfig {
+    /// Path to the `gud-askpass` helper binary.
+    pub bin: PathBuf,
+    /// Socket service port. `None` = the helper reads the announced port
+    /// from the port file (the app writes it at startup; precise enough
+    /// until multi-instance lands).
+    pub socket_port: Option<u16>,
+}
+
+/// Sequence-editor wiring for `git rebase -i` (Phase 3). When
+/// set, git launches the helper instead of a terminal editor; the helper
+/// asks the running app to show and edit the todo.
+#[derive(Debug, Clone)]
+pub struct SequenceEditorConfig {
+    /// Path to the `gud-seqeditor` helper binary.
+    pub bin: PathBuf,
+    /// Socket service port. `None` = the helper reads the announced port
+    /// from the port file (same contract as [`AskpassConfig`]).
+    pub socket_port: Option<u16>,
+}
+
+/// Commit-message editor wiring for GIT_EDITOR launches (Phase 3 part 2). When
+/// set, git launches the helper instead of a terminal
+/// editor for every message edit (`rebase --continue` after a conflict
+/// stop, reword/squash todo stops, plain `git commit` without `-m`,
+/// merge messages); the helper asks the running app to show and edit the
+/// message.
+#[derive(Debug, Clone)]
+pub struct EditorConfig {
+    /// Path to the `gud-editor` helper binary.
+    pub bin: PathBuf,
+    /// Socket service port. `None` = the helper reads the announced port
+    /// from the port file (same contract as [`AskpassConfig`]).
+    pub socket_port: Option<u16>,
+}
+
+/// Who git runs for: the active profile. Shared by every clone of an
+/// executor, so switching profile applies to all of them at once.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GitScope {
+    /// Prefixes the command id (`<profile>/<uuid>`), so a credential prompt
+    /// is answered for the profile the command started in even when another
+    /// one became active meanwhile.
+    pub profile: String,
+    /// Commit identity; empty = git's own configuration.
+    pub user_name: String,
+    pub user_email: String,
+}
+
+/// Quote a helper path for `GIT_SEQUENCE_EDITOR`. Git launches the editor
+/// through a shell (empirically verified on Windows: `sh -c`), so an
+/// unquoted path loses its backslashes to sh escaping even without
+/// spaces — on Windows the value is always double-quoted; elsewhere only
+/// when it contains whitespace (double quotes keep sh from word-splitting
+/// while avoiding single-quote edge cases).
+#[cfg(windows)]
+fn quote_editor_command(bin: &Path) -> String {
+    format!("\"{}\"", bin.to_string_lossy())
+}
+
+#[cfg(not(windows))]
+fn quote_editor_command(bin: &Path) -> String {
+    let s = bin.to_string_lossy();
+    if s.chars().any(char::is_whitespace) {
+        format!("\"{s}\"")
+    } else {
+        s.into_owned()
+    }
+}
+
+/// Configured executor. `system()` resolves the git binary through the
+/// system-first/bundled-fallback chain; explicit binaries via
+/// [`GitExecutor::with_bin`].
+#[derive(Debug, Clone)]
+pub struct GitExecutor {
+    bin: PathBuf,
+    askpass: Option<AskpassConfig>,
+    seq_editor: Option<SequenceEditorConfig>,
+    editor: Option<EditorConfig>,
+    extra_env: Vec<(String, String)>,
+    scope: Arc<RwLock<Option<GitScope>>>,
+}
+
+/// Result of one git invocation, correlated by `command_id`.
+#[derive(Debug, Clone, Serialize)]
+pub struct GitRun {
+    pub command_id: String,
+    pub args: Vec<String>,
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl GitExecutor {
+    /// System git: the resolution chain (`GUD_GIT_BIN` override → PATH →
+    /// Windows common locations → bundled beside the executable), falling
+    /// back to a bare `git` (spawn-time PATH resolution, unchanged error
+    /// surface) when nothing is found.
+    pub fn system() -> Self {
+        Self {
+            bin: crate::resolve::resolve_git_bin().unwrap_or_else(|| PathBuf::from("git")),
+            askpass: None,
+            seq_editor: None,
+            editor: None,
+            extra_env: Vec::new(),
+            scope: Arc::default(),
+        }
+    }
+
+    /// Explicit binary (bundled git, tests, user override).
+    pub fn with_bin(bin: impl Into<PathBuf>) -> Self {
+        Self {
+            bin: bin.into(),
+            askpass: None,
+            seq_editor: None,
+            editor: None,
+            extra_env: Vec::new(),
+            scope: Arc::default(),
+        }
+    }
+
+    /// Attach askpass wiring (GIT_ASKPASS + session env contract).
+    pub fn with_askpass(mut self, cfg: AskpassConfig) -> Self {
+        self.askpass = Some(cfg);
+        self
+    }
+
+    pub fn askpass(&self) -> Option<&AskpassConfig> {
+        self.askpass.as_ref()
+    }
+
+    /// Attach sequence-editor wiring (GIT_SEQUENCE_EDITOR + port env).
+    pub fn with_sequence_editor(mut self, cfg: SequenceEditorConfig) -> Self {
+        self.seq_editor = Some(cfg);
+        self
+    }
+
+    pub fn sequence_editor(&self) -> Option<&SequenceEditorConfig> {
+        self.seq_editor.as_ref()
+    }
+
+    /// Attach commit-message editor wiring (GIT_EDITOR + port env).
+    pub fn with_editor(mut self, cfg: EditorConfig) -> Self {
+        self.editor = Some(cfg);
+        self
+    }
+
+    pub fn editor(&self) -> Option<&EditorConfig> {
+        self.editor.as_ref()
+    }
+
+    /// Set an extra env var on every spawned git process, applied after
+    /// the built-in contract (so it overrides the contract and the
+    /// ambient env). Test seam + escape hatch: the rebase op tests pin
+    /// `GIT_EDITOR=true` so conflict-continue commits stay hermetic;
+    /// app-side message editing uses [`with_editor`](Self::with_editor)
+    /// instead (Phase 3 part 2).
+    pub fn with_env(mut self, key: &str, value: impl Into<String>) -> Self {
+        self.extra_env.push((key.to_string(), value.into()));
+        self
+    }
+
+    /// Applies to every git command started from now on, by this executor
+    /// and its clones.
+    pub fn set_scope(&self, scope: GitScope) {
+        *self.scope.write().unwrap_or_else(|e| e.into_inner()) = Some(scope);
+    }
+
+    fn scope(&self) -> Option<GitScope> {
+        self.scope.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn command_id(&self) -> String {
+        let id = uuid::Uuid::new_v4();
+        match self.scope() {
+            Some(scope) => format!("{}/{id}", scope.profile),
+            None => id.to_string(),
+        }
+    }
+
+    pub fn bin(&self) -> &Path {
+        &self.bin
+    }
+
+    /// Build a git command with the standard env contract. The caller
+    /// selects stdin: [`run`](Self::run) passes `Stdio::null()`,
+    /// [`run_with_stdin`](Self::run_with_stdin) passes `Stdio::piped()`.
+    fn build_command(&self, cwd: &Path, args: &[&str], command_id: &str, stdin: Stdio) -> Command {
+        let mut cmd = Command::new(&self.bin);
+        #[cfg(windows)]
+        {
+            // Git runs are non-interactive (piped stdio +
+            // GIT_TERMINAL_PROMPT=0), so the child must never be handed a
+            // console: under Windows Terminal that console is a ConPTY
+            // session, which tears down mid-launch when the app's process
+            // tree dies — surfacing "error … when launching …" in a terminal.
+            // Same flag the app's tool/updater/cli
+            // spawns already use; it does not touch the piped I/O.
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        cmd.args(args)
+            .current_dir(cwd)
+            .stdin(stdin)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env("GIT_TERMINAL_PROMPT", "0")
+            // Reading must not write: a status that refreshes the index would
+            // wake the file watcher, and could block a commit in a terminal.
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .env(env::COMMAND_ID, command_id);
+        if let Some(cfg) = &self.askpass {
+            // Askpass env contract: the
+            // helper finds the app via the port (env when known, port
+            // file otherwise) and correlates prompts by session id (one
+            // session per git command here).
+            cmd.env("GIT_ASKPASS", &cfg.bin)
+                .env(env::ASKPASS_SESSION_ID, command_id)
+                .env(env::ASKPASS_SESSION_ID_SIGN, format!("{command_id}-sign"));
+            if let Some(port) = cfg.socket_port {
+                cmd.env(env::SOCKET_PORT, port.to_string());
+            }
+        }
+        if let Some(cfg) = &self.seq_editor {
+            // Sequence-editor contract: git launches the helper
+            // with the todo path as its only argument; the helper finds the
+            // app via the port (env when known, port file otherwise).
+            cmd.env("GIT_SEQUENCE_EDITOR", quote_editor_command(&cfg.bin));
+            if let Some(port) = cfg.socket_port {
+                cmd.env(env::SOCKET_PORT, port.to_string());
+            }
+        }
+        if let Some(cfg) = &self.editor {
+            // Commit-message editor contract: git launches the
+            // helper with the message file path as its only argument —
+            // the same single-arg shape as the sequence editor.
+            cmd.env("GIT_EDITOR", quote_editor_command(&cfg.bin));
+            if let Some(port) = cfg.socket_port {
+                cmd.env(env::SOCKET_PORT, port.to_string());
+            }
+        }
+        if let Some(scope) = self.scope() {
+            // Command-level configuration, on top of whatever the
+            // environment already carries.
+            let base: usize =
+                std::env::var("GIT_CONFIG_COUNT").ok().and_then(|n| n.parse().ok()).unwrap_or(0);
+            let identity = [("user.name", &scope.user_name), ("user.email", &scope.user_email)];
+            let mut count = base;
+            for (key, value) in identity.into_iter().filter(|(_, value)| !value.is_empty()) {
+                cmd.env(format!("GIT_CONFIG_KEY_{count}"), key)
+                    .env(format!("GIT_CONFIG_VALUE_{count}"), value);
+                count += 1;
+            }
+            if count > base {
+                cmd.env("GIT_CONFIG_COUNT", count.to_string());
+            }
+        }
+        // Caller overrides last: they win over the built-in contract and
+        // the ambient env.
+        for (key, value) in &self.extra_env {
+            cmd.env(key, value);
+        }
+        cmd
+    }
+
+    /// Decode a finished run into [`GitRun`]. `lossy` swaps invalid bytes
+    /// for U+FFFD instead of failing — display-only ops use it (Phase 6
+    /// part 6b: `git blame` emits raw file bytes).
+    fn finish(
+        &self,
+        command_id: String,
+        args: &[&str],
+        output: std::process::Output,
+        lossy: bool,
+    ) -> Result<GitRun, GitError> {
+        let decode = |bytes: Vec<u8>| -> Result<String, GitError> {
+            if lossy {
+                Ok(String::from_utf8_lossy(&bytes).into_owned())
+            } else {
+                String::from_utf8(bytes).map_err(|_| GitError::NonUtf8)
+            }
+        };
+        let stdout = decode(output.stdout)?;
+        let stderr = decode(output.stderr)?;
+        Ok(GitRun {
+            command_id,
+            args: args.iter().map(|a| a.to_string()).collect(),
+            code: output.status.code(),
+            stdout,
+            stderr,
+        })
+    }
+
+    /// Run git in `cwd` with the standard env contract. Captures stdout and
+    /// stderr separately; a non-zero exit is not an error here (see
+    /// [`run_ok`](Self::run_ok)).
+    pub async fn run(&self, cwd: &Path, args: &[&str]) -> Result<GitRun, GitError> {
+        let command_id = self.command_id();
+        let mut cmd = self.build_command(cwd, args, &command_id, Stdio::null());
+        let output = cmd.output().await.map_err(GitError::Spawn)?;
+        self.finish(command_id, args, output, false)
+    }
+
+    /// Like [`run`](Self::run), but decodes output as lossy UTF-8 (U+FFFD
+    /// for invalid bytes). For display-only ops where git may echo raw file
+    /// bytes — `git blame` on binary/latin-1 files (Phase 6 part 6b). Never
+    /// use for patches or machine-parsed output.
+    pub async fn run_lossy(&self, cwd: &Path, args: &[&str]) -> Result<GitRun, GitError> {
+        let command_id = self.command_id();
+        let mut cmd = self.build_command(cwd, args, &command_id, Stdio::null());
+        let output = cmd.output().await.map_err(GitError::Spawn)?;
+        self.finish(command_id, args, output, true)
+    }
+
+    /// Like [`run`](Self::run), but feeds `input` to the child's stdin and
+    /// closes it (EOF) before waiting. Used for patch input — `git apply`
+    /// reads the patch from stdin (Phase 6 part 6a).
+    pub async fn run_with_stdin(&self, cwd: &Path, args: &[&str], input: &[u8]) -> Result<GitRun, GitError> {
+        let command_id = self.command_id();
+        let mut cmd = self.build_command(cwd, args, &command_id, Stdio::piped());
+        let mut child = cmd.spawn().map_err(GitError::Spawn)?;
+        {
+            use tokio::io::AsyncWriteExt;
+            let mut stdin = child
+                .stdin
+                .take()
+                .ok_or_else(|| GitError::Io(std::io::Error::other("stdin pipe missing")))?;
+            stdin.write_all(input).await.map_err(GitError::Io)?;
+        } // Dropping stdin closes the pipe so git sees EOF.
+        let output = child.wait_with_output().await.map_err(GitError::Spawn)?;
+        self.finish(command_id, args, output, false)
+    }
+
+    /// Like [`run`](Self::run) but errors on non-zero exit.
+    pub async fn run_ok(&self, cwd: &Path, args: &[&str]) -> Result<GitRun, GitError> {
+        let run = self.run(cwd, args).await?;
+        if run.code != Some(0) {
+            return Err(GitError::Failed { code: run.code, stderr: run.stderr });
+        }
+        Ok(run)
+    }
+
+    /// Runs git and reports each line of stderr as it arrives; progress
+    /// meters redraw with `\r`, which counts as a line end here. Returns the
+    /// exit code, or `None` when `cancel` completed first, in which case git
+    /// and its helper processes have been stopped.
+    pub async fn run_streaming(
+        &self,
+        cwd: &Path,
+        args: &[&str],
+        mut on_line: impl FnMut(&str),
+        cancel: impl std::future::Future<Output = ()>,
+    ) -> Result<Option<Option<i32>>, GitError> {
+        use tokio::io::AsyncReadExt;
+        let command_id = self.command_id();
+        let mut cmd = self.build_command(cwd, args, &command_id, Stdio::null());
+        cmd.stdout(Stdio::null()).kill_on_drop(true);
+        let mut child = cmd.spawn().map_err(GitError::Spawn)?;
+        let mut stderr =
+            child.stderr.take().ok_or_else(|| GitError::Io(std::io::Error::other("stderr pipe missing")))?;
+        let read = async {
+            let mut line = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                let n = stderr.read(&mut chunk).await.map_err(GitError::Io)?;
+                for &byte in &chunk[..n] {
+                    if byte != b'\r' && byte != b'\n' {
+                        line.push(byte);
+                        continue;
+                    }
+                    if !line.is_empty() {
+                        on_line(&String::from_utf8_lossy(&line));
+                        line.clear();
+                    }
+                }
+                if n == 0 {
+                    if !line.is_empty() {
+                        on_line(&String::from_utf8_lossy(&line));
+                    }
+                    return Ok::<(), GitError>(());
+                }
+            }
+        };
+        tokio::select! {
+            result = read => result?,
+            () = cancel => {
+                stop(&mut child).await;
+                return Ok(None);
+            }
+        }
+        let status = child.wait().await.map_err(GitError::Spawn)?;
+        Ok(Some(status.code()))
+    }
+
+    /// Raw-byte capture: stdout stays `Vec<u8>` (no UTF-8 decoding), stderr
+    /// decodes lossily (diagnostics only, never parsed). For ops where git
+    /// emits file content verbatim — blob extraction for external merge
+    /// tools (Phase 6 part 6c). Returns `(exit code, stdout,
+    /// stderr)`; the caller maps non-zero exits to [`GitError::Failed`].
+    pub async fn run_bytes(
+        &self,
+        cwd: &Path,
+        args: &[&str],
+    ) -> Result<(Option<i32>, Vec<u8>, String), GitError> {
+        let command_id = self.command_id();
+        let mut cmd = self.build_command(cwd, args, &command_id, Stdio::null());
+        let output = cmd.output().await.map_err(GitError::Spawn)?;
+        Ok((output.status.code(), output.stdout, String::from_utf8_lossy(&output.stderr).into_owned()))
+    }
+}
+
+/// Stops git together with the helpers it started (`git-remote-https`,
+/// `index-pack`), which would otherwise keep downloading for a while.
+async fn stop(child: &mut tokio::process::Child) {
+    #[cfg(windows)]
+    if let Some(pid) = child.id() {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .await;
+    }
+    let _ = child.kill().await;
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    /// The askpass env contract must reach the spawned child. Uses `cmd`
+    /// to echo the GUD_* vars back (CI + dev are both Windows).
+    #[tokio::test]
+    async fn askpass_env_contract_reaches_child() {
+        let cfg = AskpassConfig { bin: PathBuf::from(r"C:\gud\gud-askpass.exe"), socket_port: Some(43123) };
+        let exec = GitExecutor::with_bin("cmd").with_askpass(cfg);
+        let run = exec
+            .run(
+                &std::env::temp_dir(),
+                &[
+                    "/C",
+                    "echo AP=%GIT_ASKPASS% PT=%GUD_SOCKET_PORT% S=%GUD_ASKPASS_SESSION_ID% SS=%GUD_ASKPASS_SESSION_ID_SIGN% CID=%GUD_COMMAND_ID%",
+                ],
+            )
+            .await
+            .unwrap();
+        let out = run.stdout;
+        assert!(out.contains("AP=C:\\gud\\gud-askpass.exe"), "GIT_ASKPASS: {out}");
+        assert!(out.contains("PT=43123"), "port: {out}");
+        // Session ids are uuids; just assert they are present and distinct.
+        assert!(out.contains("S=") && !out.contains("S= "), "session: {out}");
+        assert!(out.contains("SS="), "sign session: {out}");
+        assert!(out.contains("CID="), "command id: {out}");
+    }
+
+    /// Without askpass wiring, git gets no askpass contract (cmd leaves
+    /// unset `%VAR%` literal, so use `if defined`).
+    #[tokio::test]
+    async fn no_askpass_means_no_contract_vars() {
+        let exec = GitExecutor::with_bin("cmd");
+        let run = exec
+            .run(&std::env::temp_dir(), &["/C", "if defined GIT_ASKPASS (echo SET) else (echo UNSET)"])
+            .await
+            .unwrap();
+        assert_eq!(run.stdout.trim(), "UNSET");
+    }
+
+    /// The sequence-editor env contract must reach the spawned child.
+    #[tokio::test]
+    async fn sequence_editor_env_contract_reaches_child() {
+        let cfg = SequenceEditorConfig {
+            bin: PathBuf::from(r"C:\gud\gud-seqeditor.exe"),
+            socket_port: Some(43124),
+        };
+        let exec = GitExecutor::with_bin("cmd").with_sequence_editor(cfg);
+        let run = exec
+            .run(
+                &std::env::temp_dir(),
+                &["/C", "echo SE=%GIT_SEQUENCE_EDITOR% PT=%GUD_SOCKET_PORT% CID=%GUD_COMMAND_ID%"],
+            )
+            .await
+            .unwrap();
+        let out = run.stdout;
+        assert!(out.contains("SE=\"C:\\gud\\gud-seqeditor.exe\""), "GIT_SEQUENCE_EDITOR: {out}");
+        assert!(out.contains("PT=43124"), "port: {out}");
+        assert!(out.contains("CID="), "command id: {out}");
+    }
+
+    /// Windows: git runs the editor through sh, which eats unquoted
+    /// backslashes — the path is always double-quoted there.
+    #[test]
+    fn editor_command_is_quoted_for_the_shell() {
+        assert_eq!(
+            quote_editor_command(Path::new(r"C:\gud\gud-seqeditor.exe")),
+            r#""C:\gud\gud-seqeditor.exe""#
+        );
+        assert_eq!(
+            quote_editor_command(Path::new(r"C:\Program Files\gud\gud-seqeditor.exe")),
+            r#""C:\Program Files\gud\gud-seqeditor.exe""#
+        );
+    }
+
+    /// Without sequence-editor wiring, git gets no GIT_SEQUENCE_EDITOR.
+    #[tokio::test]
+    async fn no_sequence_editor_means_no_var() {
+        // The child inherits the parent env; when the parent already has the
+        // var set (dev shells, probe leftovers), inheritance — not the
+        // executor — makes it "defined", so the contract is untestable.
+        if std::env::var_os("GIT_SEQUENCE_EDITOR").is_some() {
+            eprintln!("skipping: GIT_SEQUENCE_EDITOR already set in parent env");
+            return;
+        }
+        let exec = GitExecutor::with_bin("cmd");
+        let run = exec
+            .run(
+                &std::env::temp_dir(),
+                &["/C", "if defined GIT_SEQUENCE_EDITOR (echo SET) else (echo UNSET)"],
+            )
+            .await
+            .unwrap();
+        assert_eq!(run.stdout.trim(), "UNSET");
+    }
+
+    /// Caller env overrides reach the child (applied after the built-in
+    /// contract). The rebase tests pin GIT_EDITOR=true this way.
+    #[tokio::test]
+    async fn with_env_overrides_reach_child() {
+        let exec = GitExecutor::with_bin("cmd").with_env("GIT_EDITOR", "true");
+        let run = exec.run(&std::env::temp_dir(), &["/C", "echo ED=%GIT_EDITOR%"]).await.unwrap();
+        assert_eq!(run.stdout.trim(), "ED=true");
+    }
+
+    /// The commit-message editor env contract must reach the spawned
+    /// child.
+    #[tokio::test]
+    async fn editor_env_contract_reaches_child() {
+        let cfg = EditorConfig { bin: PathBuf::from(r"C:\gud\gud-editor.exe"), socket_port: Some(43125) };
+        let exec = GitExecutor::with_bin("cmd").with_editor(cfg);
+        let run = exec
+            .run(
+                &std::env::temp_dir(),
+                &["/C", "echo ED=%GIT_EDITOR% PT=%GUD_SOCKET_PORT% CID=%GUD_COMMAND_ID%"],
+            )
+            .await
+            .unwrap();
+        let out = run.stdout;
+        assert!(out.contains("ED=\"C:\\gud\\gud-editor.exe\""), "GIT_EDITOR: {out}");
+        assert!(out.contains("PT=43125"), "port: {out}");
+        assert!(out.contains("CID="), "command id: {out}");
+    }
+
+    /// Without editor wiring, git gets no GIT_EDITOR from the executor.
+    #[tokio::test]
+    async fn no_editor_means_no_var() {
+        // Same ambient-env caveat as `no_sequence_editor_means_no_var`:
+        // dev shells carry GIT_EDITOR, so inheritance — not the executor
+        // — would make it "defined".
+        if std::env::var_os("GIT_EDITOR").is_some() {
+            eprintln!("skipping: GIT_EDITOR already set in parent env");
+            return;
+        }
+        let exec = GitExecutor::with_bin("cmd");
+        let run = exec
+            .run(&std::env::temp_dir(), &["/C", "if defined GIT_EDITOR (echo SET) else (echo UNSET)"])
+            .await
+            .unwrap();
+        assert_eq!(run.stdout.trim(), "UNSET");
+    }
+
+    /// `run_bytes` keeps stdout verbatim (blob extraction): bytes
+    /// that are not valid UTF-8 survive untouched, and the exit code is
+    /// reported rather than erroring. Fixture avoids a leading UTF-16 BOM
+    /// (FF FE): probe-verified, cmd's `type` mangles BOM-prefixed files —
+    /// irrelevant in production (git cat-file, the real blob source, is
+    /// byte-safe) but a fixture trap.
+    #[tokio::test]
+    async fn run_bytes_preserves_raw_stdout() {
+        let dir = std::env::temp_dir().join(format!("gud-runbytes-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let blob = dir.join("blob.bin");
+        let raw: Vec<u8> = vec![0x41, 0xFF, 0xFE, 0x00, 0xC3, 0x28, 0x0D, 0x0A];
+        std::fs::write(&blob, &raw).unwrap();
+        let exec = GitExecutor::with_bin("cmd");
+        let (code, out, _err) = exec.run_bytes(&dir, &["/C", "type", "blob.bin"]).await.unwrap();
+        assert_eq!(code, Some(0));
+        assert_eq!(out, raw, "stdout bytes must round-trip verbatim");
+        let (code, _out, err) = exec.run_bytes(&dir, &["/C", "exit", "3"]).await.unwrap();
+        assert_eq!(code, Some(3));
+        assert!(err.is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

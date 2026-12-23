@@ -1,0 +1,41 @@
+.pulls-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 14px;
+  cursor: pointer;
+  border-bottom: 1px solid var(--border);
+  transition: background var(--transition-fast); /* 7i */
+}
+
+/* Closed issue rows stay visible, but de-emphasised. */
+.pulls-row.row-closed { opacity: 0.55; }
+
+.pulls-row:hover { background: var(--wash-row); }
+.pulls-row.selected { background: var(--wash-active); }
+
+.pulls-num { font-weight: var(--fw-semibold); color: var(--fg-dim); min-width: 44px; }
+
+.pulls-title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pulls-branches { font-size: 12px; white-space: nowrap; }
+.pulls-meta { font-size: 12px; white-space: nowrap; }
+
+.pulls-badge {
+  font-size: 11px;
+  border-radius: var(--radius-xs);
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  color: var(--fg-dim);
+  white-space: nowrap;
+}
+
+.pulls-badge.merged { color: var(--violet); border-color: var(--line-violet); }
+.pulls-badge.closed { color: var(--red); border-color: var(--line-danger); }
+.pulls-badge.draft { color: var(--fg-dim); }
+.pulls-badge.label { color: var(--sky); border-color: var(--line-sky); }

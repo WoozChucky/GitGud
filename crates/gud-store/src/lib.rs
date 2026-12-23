@@ -1,0 +1,666 @@
+//! GitGud settings & persistent state.
+//!
+//! Settings live in `%APPDATA%/GitGud/settings.toml` (platform config dir),
+//! or in `profiles/<id>.toml` next to it for profiles other than the default.
+//! Pure crate — no tokio/webview deps.
+
+pub mod ai;
+pub mod credentials;
+pub mod profiles;
+
+pub use credentials::Vault;
+pub use profiles::{Profile, ProfileDraft, Profiles, DEFAULT_PROFILE};
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+const DEFAULT_DISCOVER_DEPTH: usize = 4;
+const MAX_RECENTS: usize = 20;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// The profile these settings belong to; decides where they are saved,
+    /// whatever profile is active by then. Not part of the file.
+    #[serde(skip)]
+    pub profile: String,
+    /// Open repository tabs, restored at start.
+    pub session: Option<Session>,
+    /// Where the last clone went.
+    pub clone_dir: Option<PathBuf>,
+    /// Which git credentials were remembered in the OS store (never the
+    /// secrets), so deleting the profile can delete them too.
+    pub remembered: Vec<Remembered>,
+    /// Roots scanned for repository discovery.
+    pub repo_roots: Vec<PathBuf>,
+    /// Recently opened repositories (most recent first).
+    pub recent_repos: Vec<PathBuf>,
+    /// Starred repositories (favorites section): add pushes
+    /// front + dedups, so index 0 is the most recently favorited.
+    pub favorite_repos: Vec<PathBuf>,
+    /// Max directory depth for discovery scans.
+    pub discover_depth: usize,
+    /// AI subsystem config (part 5; API keys live in the keyring, not here).
+    pub ai: ai::AiSettings,
+    /// Preferences subset edited by the settings UI (Phase 4 part 4).
+    pub ui: UiSettings,
+    /// OAuth app client IDs (Phase 5 part 5m). Client IDs are
+    /// public config — they live here; access tokens still go to the OS
+    /// credential store via `credentials::integration_set_token`.
+    pub oauth: OAuthSettings,
+    /// Self-hosted server root URLs (Phase 5 part 5n):
+    /// GitHub Enterprise Server / self-hosted GitLab. `None` = cloud
+    /// only. Values are normalized at write time (scheme required,
+    /// trailing `/` stripped) by the callers; tokens stay in the OS
+    /// credential store.
+    pub hosting: HostingSettings,
+    /// Jira integration (Phase 6 part 6j): non-secret
+    /// connection config. The API token / PAT stays in the OS
+    /// credential store (target `"jira"`).
+    pub jira: JiraSettings,
+    /// Trello integration (Phase 6 part 6k): the API key is
+    /// public-by-Trello's-own-docs (an account-level identifier, like
+    /// the OAuth client IDs) so it lives here; the user token stays in
+    /// the OS credential store (target `"trello"`).
+    pub trello: TrelloSettings,
+}
+
+/// Repository tabs in order, and the one in front.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Session {
+    pub tabs: Vec<SessionTab>,
+    pub active: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionTab {
+    pub path: String,
+    pub alias: Option<String>,
+    /// The repository this one is a submodule of.
+    pub parent: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Remembered {
+    pub kind: String,
+    pub target: String,
+}
+
+/// Trello connection settings. `api_key` comes from
+/// `https://trello.com/app-key`; the token comes from the authorize
+/// page and is stored via `credentials::integration_set_token("trello", …)`.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TrelloSettings {
+    pub api_key: Option<String>,
+}
+
+/// Jira connection settings. `site_url` is the site root
+/// (`https://acme.atlassian.net` for Cloud, a Server/DC base URL
+/// otherwise — the adapter picks the mode by hostname); `email` is the
+/// Basic-auth username for Cloud and stays `None` for Server PAT auth.
+/// Values are normalized at write time by the callers (scheme required,
+/// trailing `/` stripped).
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JiraSettings {
+    pub site_url: Option<String>,
+    pub email: Option<String>,
+}
+
+/// OAuth client IDs per provider. `None` = not configured;
+/// the UI/CLI then point at the provider's app-registration page.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OAuthSettings {
+    pub github_client_id: Option<String>,
+    pub gitlab_client_id: Option<String>,
+}
+
+/// Self-hosted server root URLs per provider. `None` = not
+/// configured (cloud only). Origins on these hosts resolve to the
+/// provider with a derived API base (`{root}/api/v3` / `/api/v4`).
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HostingSettings {
+    pub github_base_url: Option<String>,
+    pub gitlab_base_url: Option<String>,
+}
+
+/// Preferences subset (settings view). The view replaces this
+/// struct wholesale, so it never overlaps fields mutated elsewhere
+/// (`ai` via ai_* commands, roots/recents via their own commands).
+// Default derives through to ConfirmSettings/DisplaySettings' impls below.
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiSettings {
+    /// Terminal program override; `None` = gud-terminal auto-detect.
+    pub terminal_shell: Option<String>,
+    /// External editor program; `None` = auto (VS Code's `code`
+    /// when on PATH).
+    pub external_editor: Option<String>,
+    /// Confirm-before action toggles.
+    pub confirm: ConfirmSettings,
+    /// Display options (graph-row rendering).
+    pub display: DisplaySettings,
+    /// Opt-in local crash-report capture. Default OFF: reports
+    /// stay on this PC as plain files; nothing is uploaded anywhere.
+    pub crash_reports: bool,
+    /// UI locale; `None` = Auto (navigator.language
+    /// prefix match against shipped locales, else en).
+    pub locale: Option<String>,
+    /// External merge/diff tool preferences (Phase 6 part 6c).
+    pub tools: ToolSettings,
+    /// Named editor profiles (Phase 6 part 6d): the ⋯ menu can
+    /// open any repo in any saved profile; `external_editor` stays the
+    /// single default. Lives in the `ui` subset so the settings view's
+    /// wholesale replace (`set_ui_settings`) is the one write path.
+    pub editor_profiles: Vec<EditorProfile>,
+    /// Looking for news on the remotes without being asked.
+    pub sync: SyncSettings,
+}
+
+/// `minutes` between background fetches of the open repository, which also
+/// reload its pull requests and issues. 0 = never.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SyncSettings {
+    pub minutes: u32,
+}
+
+impl Default for SyncSettings {
+    fn default() -> Self {
+        Self { minutes: 1 }
+    }
+}
+
+/// A saved named editor: display name + program token (bare name
+/// resolved via the editor's cmd+start wrapper, or a full path).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditorProfile {
+    pub name: String,
+    pub program: String,
+}
+
+/// External tool overrides. Each field is a tool NAME (resolved
+/// via `mergetool.<name>.cmd` / `difftool.<name>.cmd` in git config) or a
+/// program path (heuristic: contains a separator or ends .exe/.cmd/.bat/
+/// .com). `None` = fall back to git config (`merge.guitool` → `merge.tool`
+/// for merges, `diff.guitool` → `diff.tool` for diffs).
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolSettings {
+    pub merge_tool: Option<String>,
+    pub diff_tool: Option<String>,
+}
+
+/// Confirm-before gates. By default everything asks, except committing to
+/// the main branch.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ConfirmSettings {
+    pub delete_remote_force: bool,
+    pub detached_head_commit: bool,
+    pub amend: bool,
+    pub default_branch_commit: bool,
+}
+
+impl Default for ConfirmSettings {
+    fn default() -> Self {
+        Self {
+            delete_remote_force: true,
+            detached_head_commit: true,
+            amend: true,
+            default_branch_commit: false,
+        }
+    }
+}
+
+/// Display options; `author_date` is `"relative"` or `"absolute"`.
+/// `graph_avatars` gates the runtime Gravatar fetches in the commit graph
+/// (Phase 7d): default ON, no bundled avatar assets.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DisplaySettings {
+    pub author_date: String,
+    pub graph_avatars: bool,
+}
+
+impl Default for DisplaySettings {
+    fn default() -> Self {
+        Self { author_date: "relative".to_string(), graph_avatars: true }
+    }
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            profile: DEFAULT_PROFILE.to_string(),
+            session: None,
+            clone_dir: None,
+            remembered: Vec::new(),
+            repo_roots: Vec::new(),
+            recent_repos: Vec::new(),
+            favorite_repos: Vec::new(),
+            discover_depth: DEFAULT_DISCOVER_DEPTH,
+            ai: ai::AiSettings::default(),
+            ui: UiSettings::default(),
+            oauth: OAuthSettings::default(),
+            hosting: HostingSettings::default(),
+            jira: JiraSettings::default(),
+            trello: TrelloSettings::default(),
+        }
+    }
+}
+
+impl Settings {
+    /// Config directory: `GUD_CONFIG_DIR` when set to a non-empty value
+    /// (hermetic test/smoke runs and portable installs),
+    /// else the platform config dir + `GitGud`.
+    pub fn dir() -> PathBuf {
+        match std::env::var("GUD_CONFIG_DIR") {
+            Ok(dir) if !dir.trim().is_empty() => PathBuf::from(dir),
+            _ => dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("GitGud"),
+        }
+    }
+
+    /// The active profile's settings file.
+    pub fn path() -> PathBuf {
+        profiles::settings_file(&Self::dir(), &Profiles::load().active)
+    }
+
+    /// Load the active profile's settings; defaults when the file is missing
+    /// or unreadable.
+    pub fn load() -> Self {
+        Self::load_profile(&Profiles::load().active)
+    }
+
+    pub fn load_profile(id: &str) -> Self {
+        Self::load_from(&Self::dir(), id)
+    }
+
+    pub fn load_from(dir: &Path, id: &str) -> Self {
+        let mut settings: Self = read_toml(&profiles::settings_file(dir, id)).unwrap_or_default();
+        settings.profile = id.to_string();
+        settings
+    }
+
+    pub fn save(&self) -> Result<(), StoreError> {
+        self.save_to(&Self::dir())
+    }
+
+    pub fn save_to(&self, dir: &Path) -> Result<(), StoreError> {
+        write_toml(&profiles::settings_file(dir, &self.profile), self)
+    }
+
+    /// The secrets that go with these settings.
+    pub fn vault(&self) -> Vault {
+        Vault::new(&self.profile)
+    }
+
+    /// What a new profile starts from: the preferences, but none of the
+    /// repositories, accounts or providers.
+    pub fn for_new_profile(&self, id: &str) -> Self {
+        Self { profile: id.to_string(), ui: self.ui.clone(), ..Self::default() }
+    }
+
+    /// Notes a credential that was put in the OS store.
+    pub fn note_remembered(&mut self, kind: &str, target: &str) {
+        let entry = Remembered { kind: kind.to_string(), target: target.to_string() };
+        if !self.remembered.contains(&entry) {
+            self.remembered.push(entry);
+        }
+    }
+
+    /// Removes the settings file and every secret of a deleted profile.
+    pub fn erase(self) -> Result<(), StoreError> {
+        let vault = self.vault();
+        for provider in credentials::PROVIDERS {
+            let _ = vault.delete_token(provider); // most were never stored
+        }
+        for provider in &self.ai.providers {
+            let _ = vault.delete_ai_key(&provider.name);
+        }
+        for entry in &self.remembered {
+            let _ = vault.delete(&entry.kind, &entry.target);
+        }
+        match std::fs::remove_file(profiles::settings_file(&Self::dir(), &self.profile)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Record a recently opened repo (dedup, most-recent-first, capped).
+    pub fn add_recent(&mut self, path: PathBuf) {
+        self.recent_repos.retain(|p| p != &path);
+        self.recent_repos.insert(0, path);
+        self.recent_repos.truncate(MAX_RECENTS);
+    }
+
+    /// Register a discovery root (dedup).
+    pub fn add_root(&mut self, path: PathBuf) {
+        if !self.repo_roots.contains(&path) {
+            self.repo_roots.push(path);
+        }
+    }
+
+    /// Star a repo (dedup, most-recently-favorited first).
+    pub fn add_favorite(&mut self, path: PathBuf) {
+        self.favorite_repos.retain(|p| p != &path);
+        self.favorite_repos.insert(0, path);
+    }
+
+    /// Unstar a repo (no-op when not favorited).
+    pub fn remove_favorite(&mut self, path: &Path) {
+        self.favorite_repos.retain(|p| p != path);
+    }
+}
+
+/// Convenience: does `path` look like a git repository (dir or worktree file)?
+pub fn is_repo_root(path: &Path) -> bool {
+    path.join(".git").exists()
+}
+
+/// `None` when the file is missing or damaged. A damaged file is copied
+/// aside first: the next save would otherwise replace it for good.
+fn read_toml<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    let text = std::fs::read_to_string(path).ok()?;
+    match toml::from_str(&text) {
+        Ok(value) => Some(value),
+        Err(e) => {
+            let mut aside = path.as_os_str().to_owned();
+            aside.push(".broken");
+            eprintln!("GitGud: {} is damaged, starting from defaults: {e}", path.display());
+            let _ = std::fs::copy(path, aside);
+            None
+        }
+    }
+}
+
+/// Writes through a temporary file, so a crash never leaves half a file.
+fn write_toml<T: Serialize>(path: &Path, value: &T) -> Result<(), StoreError> {
+    let text = toml::to_string_pretty(value)?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(format!(".{}.tmp", std::process::id()));
+    std::fs::write(&temporary, text)?;
+    std::fs::rename(&temporary, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&temporary);
+    })?;
+    Ok(())
+}
+
+#[derive(thiserror::Error, Debug)]
+pub enum StoreError {
+    #[error("{0}")]
+    Profile(String),
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("settings parse error: {0}")]
+    Parse(#[from] toml::de::Error),
+    #[error("settings serialize error: {0}")]
+    Ser(#[from] toml::ser::Error),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_roundtrip() {
+        let s = Settings::default();
+        let text = toml::to_string_pretty(&s).unwrap();
+        let back: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(back.discover_depth, DEFAULT_DISCOVER_DEPTH);
+        assert!(back.repo_roots.is_empty());
+    }
+
+    #[test]
+    fn session_and_clone_folder_roundtrip() {
+        let session = Session {
+            tabs: vec![
+                SessionTab { path: "/a".into(), alias: Some("A".into()), parent: None },
+                SessionTab { path: "/a/b".into(), alias: None, parent: Some("/a".into()) },
+            ],
+            active: Some("/b".into()),
+        };
+        let mut s =
+            Settings { session: Some(session), clone_dir: Some(PathBuf::from("/src")), ..Default::default() };
+        s.note_remembered("pw", "https://example.invalid");
+        s.note_remembered("pw", "https://example.invalid");
+        let back: Settings = toml::from_str(&toml::to_string_pretty(&s).unwrap()).unwrap();
+        assert_eq!(back.session, s.session);
+        assert_eq!(back.clone_dir, s.clone_dir);
+        assert_eq!(back.remembered.len(), 1);
+        assert_eq!(back.profile, DEFAULT_PROFILE);
+    }
+
+    #[test]
+    fn old_settings_file_without_ui_gets_defaults() {
+        // A settings.toml written before part 4 has no `ui` key at all.
+        let legacy = "discover_depth = 4\nrepo_roots = [\"/r\"]\n";
+        let s: Settings = toml::from_str(legacy).unwrap();
+        assert_eq!(s.ui.terminal_shell, None);
+        assert!(s.ui.confirm.delete_remote_force);
+        assert!(s.ui.confirm.detached_head_commit);
+        assert!(s.ui.confirm.amend);
+        assert!(!s.ui.confirm.default_branch_commit);
+        assert_eq!(s.ui.display.author_date, "relative");
+        assert!(s.ui.display.graph_avatars, "7d default: avatars ON");
+        // And it round-trips with the new field (None serializes as absent).
+        let text = toml::to_string_pretty(&s).unwrap();
+        assert!(!text.contains("terminal_shell"));
+        let back: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(back.ui.display.author_date, "relative");
+        assert_eq!(back.repo_roots, s.repo_roots);
+    }
+
+    /// A settings.toml written before 7d carries a `display` section WITHOUT
+    /// `graph_avatars` — the container default must supply it.
+    #[test]
+    fn pre_7d_display_section_gets_avatar_default() {
+        let legacy = "[ui.display]\nauthor_date = \"absolute\"\n";
+        let s: Settings = toml::from_str(legacy).unwrap();
+        assert_eq!(s.ui.display.author_date, "absolute");
+        assert!(s.ui.display.graph_avatars);
+    }
+
+    #[test]
+    fn add_recent_dedups_and_caps() {
+        let mut s = Settings::default();
+        for i in 0..30 {
+            s.add_recent(PathBuf::from(format!("/r{i}")));
+        }
+        assert_eq!(s.recent_repos.len(), MAX_RECENTS);
+        assert_eq!(s.recent_repos[0], PathBuf::from("/r29"));
+        s.add_recent(PathBuf::from("/r29"));
+        assert_eq!(s.recent_repos[0], PathBuf::from("/r29"));
+        assert_eq!(s.recent_repos.len(), MAX_RECENTS);
+    }
+
+    #[test]
+    fn favorites_add_front_dedup_remove() {
+        let mut s = Settings::default();
+        s.add_favorite(PathBuf::from("/a"));
+        s.add_favorite(PathBuf::from("/b"));
+        s.add_favorite(PathBuf::from("/a")); // moves to front, no dup
+        assert_eq!(s.favorite_repos, vec![PathBuf::from("/a"), PathBuf::from("/b")]);
+        s.remove_favorite(Path::new("/a"));
+        assert_eq!(s.favorite_repos, vec![PathBuf::from("/b")]);
+        s.remove_favorite(Path::new("/never-there")); // no-op
+        assert_eq!(s.favorite_repos, vec![PathBuf::from("/b")]);
+    }
+
+    #[test]
+    fn legacy_settings_file_without_favorites_gets_empty_list() {
+        // settings.toml written before favorites existed has no `favorite_repos` key.
+        let legacy = "discover_depth = 4\nrepo_roots = [\"/r\"]\nrecent_repos = [\"/r\"]\n";
+        let s: Settings = toml::from_str(legacy).unwrap();
+        assert!(s.favorite_repos.is_empty());
+        let text = toml::to_string_pretty(&s).unwrap();
+        let back: Settings = toml::from_str(&text).unwrap();
+        assert!(back.favorite_repos.is_empty());
+    }
+
+    #[test]
+    fn legacy_settings_file_without_tools_gets_defaults() {
+        // settings.toml written before external tools existed has no `ui.tools` table.
+        let legacy = "discover_depth = 4\n[ui]\nlocale = \"en\"\n";
+        let s: Settings = toml::from_str(legacy).unwrap();
+        assert_eq!(s.ui.tools.merge_tool, None);
+        assert_eq!(s.ui.tools.diff_tool, None);
+        // Round-trip keeps the defaults loadable.
+        let text = toml::to_string_pretty(&s).unwrap();
+        let back: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(back.ui.tools.merge_tool, None);
+        // Set + clear round-trips.
+        let mut s = Settings::default();
+        s.ui.tools.merge_tool = Some("kdiff3".into());
+        let text = toml::to_string_pretty(&s).unwrap();
+        let back: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(back.ui.tools.merge_tool.as_deref(), Some("kdiff3"));
+    }
+
+    #[test]
+    fn editor_profiles_roundtrip_and_legacy_default() {
+        // settings.toml written before named editors existed has no `ui.editor_profiles`.
+        let legacy = "discover_depth = 4\n[ui]\nlocale = \"en\"\n";
+        let s: Settings = toml::from_str(legacy).unwrap();
+        assert!(s.ui.editor_profiles.is_empty());
+        // Profiles set → round-trip through TOML (array of tables).
+        let mut s = Settings::default();
+        s.ui.editor_profiles = vec![
+            EditorProfile { name: "VS Code".into(), program: "code.cmd".into() },
+            EditorProfile { name: "Notepad++".into(), program: "C:\\tools\\notepad++.exe".into() },
+        ];
+        let text = toml::to_string_pretty(&s).unwrap();
+        let back: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(back.ui.editor_profiles, s.ui.editor_profiles);
+        // Clearing drops the entries.
+        let mut cleared = back;
+        cleared.ui.editor_profiles.clear();
+        let text2 = toml::to_string_pretty(&cleared).unwrap();
+        assert!(!text2.contains("notepad++"));
+        let back2: Settings = toml::from_str(&text2).unwrap();
+        assert!(back2.ui.editor_profiles.is_empty());
+    }
+
+    #[test]
+    fn oauth_client_ids_roundtrip_and_legacy_default() {
+        // settings.toml written before OAuth sign-in existed has no `oauth` table.
+        let legacy = "discover_depth = 4\n";
+        let s: Settings = toml::from_str(legacy).unwrap();
+        assert_eq!(s.oauth.github_client_id, None);
+        assert_eq!(s.oauth.gitlab_client_id, None);
+        // Both set → round-trip; clearing one drops it from the file
+        // (None serializes as absent, same as the `ui` fields).
+        let mut s = Settings::default();
+        s.oauth.github_client_id = Some("Iv1.abc".into());
+        s.oauth.gitlab_client_id = Some("gl-uid".into());
+        let text = toml::to_string_pretty(&s).unwrap();
+        let back: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(back.oauth.github_client_id.as_deref(), Some("Iv1.abc"));
+        assert_eq!(back.oauth.gitlab_client_id.as_deref(), Some("gl-uid"));
+        let mut cleared = back;
+        cleared.oauth.gitlab_client_id = None;
+        let text2 = toml::to_string_pretty(&cleared).unwrap();
+        assert!(!text2.contains("gl-uid"));
+        let back2: Settings = toml::from_str(&text2).unwrap();
+        assert_eq!(back2.oauth.github_client_id.as_deref(), Some("Iv1.abc"));
+        assert_eq!(back2.oauth.gitlab_client_id, None);
+    }
+
+    #[test]
+    fn hosting_server_urls_roundtrip_and_legacy_default() {
+        // settings.toml written before self-hosted servers existed has no `hosting` table.
+        let legacy = "discover_depth = 4\n";
+        let s: Settings = toml::from_str(legacy).unwrap();
+        assert_eq!(s.hosting.github_base_url, None);
+        assert_eq!(s.hosting.gitlab_base_url, None);
+        let mut s = Settings::default();
+        s.hosting.github_base_url = Some("https://git.corp.example".into());
+        s.hosting.gitlab_base_url = Some("https://gitlab.internal".into());
+        let text = toml::to_string_pretty(&s).unwrap();
+        let back: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(back.hosting.github_base_url.as_deref(), Some("https://git.corp.example"));
+        assert_eq!(back.hosting.gitlab_base_url.as_deref(), Some("https://gitlab.internal"));
+        let mut cleared = back;
+        cleared.hosting.gitlab_base_url = None;
+        let text2 = toml::to_string_pretty(&cleared).unwrap();
+        assert!(!text2.contains("gitlab.internal"));
+        let back2: Settings = toml::from_str(&text2).unwrap();
+        assert_eq!(back2.hosting.github_base_url.as_deref(), Some("https://git.corp.example"));
+        assert_eq!(back2.hosting.gitlab_base_url, None);
+    }
+
+    #[test]
+    fn jira_settings_roundtrip_and_legacy_default() {
+        // settings.toml written before Jira support has no `jira` table.
+        let legacy = "discover_depth = 4\n";
+        let s: Settings = toml::from_str(legacy).unwrap();
+        assert_eq!(s.jira.site_url, None);
+        assert_eq!(s.jira.email, None);
+        let mut s = Settings::default();
+        s.jira.site_url = Some("https://acme.atlassian.net".into());
+        s.jira.email = Some("mia@acme.example".into());
+        let text = toml::to_string_pretty(&s).unwrap();
+        let back: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(back.jira.site_url.as_deref(), Some("https://acme.atlassian.net"));
+        assert_eq!(back.jira.email.as_deref(), Some("mia@acme.example"));
+        // Disconnect clears both (None serializes as absent).
+        let mut cleared = back;
+        cleared.jira.site_url = None;
+        cleared.jira.email = None;
+        let text2 = toml::to_string_pretty(&cleared).unwrap();
+        assert!(!text2.contains("acme"));
+        let back2: Settings = toml::from_str(&text2).unwrap();
+        assert_eq!(back2.jira.site_url, None);
+        assert_eq!(back2.jira.email, None);
+    }
+
+    #[test]
+    fn trello_settings_roundtrip_and_legacy_default() {
+        // settings.toml written before Trello support has no `trello` table.
+        let legacy = "discover_depth = 4\n";
+        let s: Settings = toml::from_str(legacy).unwrap();
+        assert_eq!(s.trello.api_key, None);
+        let mut s = Settings::default();
+        s.trello.api_key = Some("apiKEY123".into());
+        let text = toml::to_string_pretty(&s).unwrap();
+        let back: Settings = toml::from_str(&text).unwrap();
+        assert_eq!(back.trello.api_key.as_deref(), Some("apiKEY123"));
+        // Disconnect clears the key (None serializes as absent).
+        let mut cleared = back;
+        cleared.trello.api_key = None;
+        let text2 = toml::to_string_pretty(&cleared).unwrap();
+        assert!(!text2.contains("apiKEY123"));
+        let back2: Settings = toml::from_str(&text2).unwrap();
+        assert_eq!(back2.trello.api_key, None);
+    }
+
+    /// 7f: `GUD_CONFIG_DIR` redirects the config dir; unset or
+    /// blank falls back to the platform config dir. Single sequential test —
+    /// no other test in this crate touches env or the filesystem, so the
+    /// set/remove cannot race (cargo runs each crate's tests in one process).
+    #[test]
+    fn config_dir_env_override() {
+        std::env::remove_var("GUD_CONFIG_DIR");
+        let fallback = dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("GitGud");
+        assert_eq!(Settings::dir(), fallback, "unset falls back");
+
+        std::env::set_var("GUD_CONFIG_DIR", r"Z:\tmp\gg7f-store");
+        assert_eq!(Settings::dir(), PathBuf::from(r"Z:\tmp\gg7f-store"));
+        assert_eq!(Settings::path(), PathBuf::from(r"Z:\tmp\gg7f-store\settings.toml"));
+
+        std::env::set_var("GUD_CONFIG_DIR", "   ");
+        assert_eq!(Settings::dir(), fallback, "blank falls back");
+
+        std::env::remove_var("GUD_CONFIG_DIR");
+        assert_eq!(Settings::dir(), fallback);
+    }
+}

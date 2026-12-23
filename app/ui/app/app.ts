@@ -1,0 +1,336 @@
+import type { Backend } from './backend';
+import { Commands } from './commands';
+import { Drafts } from './drafts';
+import { resolveLocale, translator } from './i18n';
+import { Store } from './store';
+import { Sync, type Fetched } from './sync';
+import type { UiSettings } from './types';
+import { Workspace, type RepoTab } from './workspace';
+import { confirmDialog, showToast } from '../features/overlays/overlays';
+import type { RepoLibrary } from '../features/repositories/library';
+import type { FocusItem } from '../features/pull-requests/FocusFeed';
+import type { PullRequest } from '../shared/hosting';
+import type { Shell } from '../shared/shell';
+
+export type Profile = { id: string; name: string; color: string; git_name: string; git_email: string };
+export type ProfileDraft = Omit<Profile, 'id'>;
+export type SettingsTab = 'profile' | 'general' | 'edit' | 'tools' | 'ai' | 'integrations';
+export type RepoDialogTab = 'find' | 'clone';
+
+type Session = { tabs: RepoTab[]; active: string | null };
+type Settings = { ui: UiSettings; ai?: { active: string | null }; session?: Session | null };
+type ProfileList = { active: string; profiles: Profile[] };
+
+export type AppState = {
+  /** False until settings, profile and tabs are restored. */
+  ready: boolean;
+  ui: UiSettings | null;
+  locale: string;
+  profiles: Profile[];
+  profile: string;
+  switching: boolean;
+  library: RepoLibrary;
+  settingsTab: SettingsTab | null;
+  repoDialog: RepoDialogTab | null;
+  focusMode: boolean;
+  terminalOpen: boolean;
+  outputOpen: boolean;
+  reflogOpen: boolean;
+  /** Bumped when accounts or servers change, so panels reload. */
+  revision: number;
+  /** Bumped when lists from a hosting provider should look for news. */
+  poll: number;
+  /** Per repository, how the last look at its remotes went. */
+  fetched: Record<string, Fetched>;
+  /** Name of the AI provider in use. */
+  ai: string | null;
+  /** Which trackers this profile is connected to. */
+  trackers: { jira: boolean; trello: boolean };
+  pullJump: { repoPath: string; pr: PullRequest } | null;
+  version: string | null;
+  update: { version: string; url: string | null; installable: boolean } | null;
+  /** How far the download of the update is, in percent. */
+  downloading: number | null;
+};
+
+const EMPTY_LIBRARY: RepoLibrary = { favorites: [], recent: [], discovered: null };
+
+/** Application state and the services behind the interface. */
+export class App {
+  readonly store = new Store<AppState>({
+    ready: false, ui: null, locale: resolveLocale(null), profiles: [], profile: 'default', switching: false,
+    library: EMPTY_LIBRARY, settingsTab: null, repoDialog: null, focusMode: false, terminalOpen: false, outputOpen: false,
+    reflogOpen: false, revision: 0, poll: 0, fetched: {}, ai: null, trackers: { jira: false, trello: false }, pullJump: null, version: null, update: null, downloading: null,
+  });
+  readonly workspace: Workspace;
+  readonly drafts = new Drafts();
+  readonly commands: Commands;
+  readonly sync: Sync;
+  /** Bumped per profile: answers for the previous one are dropped. */
+  private generation = 0;
+  /** Version the backend holds ready to install. */
+  private downloaded: string | null = null;
+  private sessionTimer: ReturnType<typeof setTimeout> | undefined;
+  private savedSession = '';
+  private translate = translator(this.store.get().locale);
+
+  constructor(readonly backend: Backend) {
+    this.workspace = new Workspace(backend, this.notify);
+    this.commands = new Commands({
+      backend, workspace: this.workspace, drafts: this.drafts, notify: this.notify, t: () => this.translate, ui: () => this.store.get().ui, fetched: path => this.sync.fetched(path),
+      ai: () => this.store.get().ai, shell: this.shell,
+      showPull: (path, pr) => this.store.set(({ poll }) => ({ poll: poll + 1, pullJump: { repoPath: path, pr } })),
+    });
+    this.sync = new Sync({
+      backend, workspace: this.workspace,
+      minutes: () => this.store.get().switching ? 0 : this.store.get().ui?.sync.minutes ?? 0,
+      report: (path, fetched) => this.store.set(state => ({ fetched: { ...state.fetched, [path]: fetched } })),
+      poll: () => this.store.set(({ poll }) => ({ poll: poll + 1 })),
+    });
+    this.workspace.store.subscribe(() => this.queueSession());
+  }
+
+  get t() { return this.translate; }
+  notify = (message: string, isError = false): void => showToast(message, isError, this.translate);
+  fail = (error: unknown): void => this.notify(String(error), true);
+
+  /** Capabilities for the self-contained panels. */
+  shell = (): Shell => ({
+    t: this.translate, invoke: this.backend.invoke, toast: this.notify,
+    confirm: options => confirmDialog(options, this.translate),
+    openSettings: tab => this.store.set({ settingsTab: tab as SettingsTab }),
+    formatTime: iso => this.formatTime(new Date(iso).getTime() / 1000),
+  });
+
+  formatTime = (seconds: number): string => {
+    const date = new Date((Number.isFinite(seconds) ? seconds : 0) * 1000);
+    if (this.store.get().ui?.display.author_date === 'absolute') return date.toLocaleString();
+    const minutes = Math.floor((Date.now() - date.getTime()) / 60000);
+    if (minutes < 1) return this.t('common.justNow');
+    if (minutes < 60) return this.t('common.mAgo', { n: minutes });
+    if (minutes < 60 * 24) return this.t('common.hAgo', { n: Math.floor(minutes / 60) });
+    const days = Math.floor(minutes / (60 * 24));
+    return days < 30 ? this.t('common.dAgo', { n: days }) : date.toLocaleDateString();
+  };
+
+  // ---- start ----
+
+  async start(): Promise<void> {
+    const { listen, invoke } = this.backend;
+    void listen<{ path: string }>('gud://fs-changed', payload => { if (payload?.path) void this.workspace.refresh(payload.path); });
+    void listen<{ path: string }>('cli://open-repo', payload => { if (payload?.path) void this.openRepo(payload.path); });
+    try {
+      const { active, profiles } = await invoke<ProfileList>('list_profiles');
+      this.store.set({ profiles, profile: active });
+    } catch (error) { this.fail(error); }
+    await this.loadProfile();
+    this.store.set({ ready: true });
+    this.sync.start();
+    // Launched with a repository (command line or gitgud:// link).
+    const pending = await invoke<string | null>('take_pending_open').catch(() => null);
+    if (pending) await this.openRepo(pending);
+    const crashes = await invoke<number>('crash_reports_count').catch(() => 0);
+    if (crashes > 0) this.notify(this.t('settings.general.crashBootToast', { count: crashes, s: crashes === 1 ? '' : 's' }));
+  }
+
+  /** Loads the active profile's preferences, repositories and tabs. */
+  private async loadProfile(): Promise<void> {
+    const generation = ++this.generation;
+    let session: Session | null = null;
+    try {
+      const settings = await this.backend.invoke<Settings>('get_settings');
+      if (generation !== this.generation) return;
+      this.applyUi(settings.ui);
+      this.store.set({ ai: settings.ai?.active ?? null });
+      session = settings.session ?? null;
+    } catch (error) { this.fail(error); }
+    this.savedSession = JSON.stringify(session);
+    void this.loadSaved();
+    void this.loadTrackers();
+    if (!session) return;
+    const opened = await Promise.all(session.tabs.map(async tab => {
+      try {
+        return { ...tab, path: (await this.backend.invoke<{ path: string }>('open_repo', { path: tab.path, remember: false })).path };
+      } catch { return null; } // moved or deleted since
+    }));
+    if (generation !== this.generation) return;
+    const tabs = opened.filter(tab => tab !== null);
+    for (const tab of tabs) this.workspace.addTab(tab);
+    const active = opened[session.tabs.findIndex(tab => tab.path === session.active)]?.path;
+    if (active) void this.workspace.open(active);
+    if (tabs.length < session.tabs.length) this.notify(this.t('toasts.tabsMissing', { n: session.tabs.length - tabs.length }), true);
+  }
+
+  private queueSession(): void {
+    if (!this.store.get().ready || this.store.get().switching) return;
+    clearTimeout(this.sessionTimer);
+    this.sessionTimer = setTimeout(() => void this.saveSession(), 400);
+  }
+
+  private async saveSession(): Promise<void> {
+    clearTimeout(this.sessionTimer);
+    const { tabs, active } = this.workspace.store.get();
+    const session: Session = { tabs, active };
+    const text = JSON.stringify(session);
+    if (text === this.savedSession) return;
+    this.savedSession = text;
+    await this.backend.invoke('set_session', { session, profile: this.store.get().profile }).catch(this.fail);
+  }
+
+  // ---- preferences ----
+
+  private applyUi(ui: UiSettings): void {
+    const locale = resolveLocale(ui.locale);
+    this.translate = translator(locale);
+    document.documentElement.lang = locale;
+    this.store.set({ ui, locale });
+  }
+
+  /** Applies at once and saves; a failed save puts the old value back. */
+  async updateUi(change: (ui: UiSettings) => void): Promise<void> {
+    const before = this.store.get().ui;
+    if (!before) return;
+    const ui = structuredClone(before);
+    change(ui);
+    this.applyUi(ui);
+    try {
+      await this.backend.invoke('set_ui_settings', { ui });
+    } catch (error) {
+      if (this.store.get().ui === ui) this.applyUi(before);
+      this.fail(error);
+    }
+  }
+
+  // ---- profiles ----
+
+  private async mutateProfiles(command: string, args: Record<string, unknown>): Promise<ProfileList> {
+    const list = await this.backend.invoke<ProfileList>(command, args);
+    this.store.set({ profiles: list.profiles });
+    return list;
+  }
+
+  createProfile = async (draft: ProfileDraft): Promise<void> => {
+    const known = new Set(this.store.get().profiles.map(profile => profile.id));
+    const { profiles } = await this.mutateProfiles('create_profile', { draft });
+    const created = profiles.find(profile => !known.has(profile.id));
+    if (created) await this.switchProfile(created.id);
+  };
+  updateProfile = async (id: string, draft: ProfileDraft): Promise<void> => {
+    await this.mutateProfiles('update_profile', { id, draft });
+  };
+  deleteProfile = async (id: string): Promise<void> => {
+    await this.mutateProfiles('delete_profile', { id });
+  };
+
+  switchProfile = async (id: string): Promise<void> => {
+    if (id === this.store.get().profile || this.store.get().switching) return;
+    await this.saveSession();
+    this.store.set({ switching: true });
+    try {
+      await this.backend.invoke('switch_profile', { id });
+      this.generation++;
+      await this.workspace.reset();
+      this.store.set(({ revision }) => ({
+        profile: id, library: EMPTY_LIBRARY, focusMode: false, terminalOpen: false, outputOpen: false, reflogOpen: false,
+        repoDialog: null, pullJump: null, trackers: { jira: false, trello: false }, revision: revision + 1,
+      }));
+      await this.loadProfile();
+    } catch (error) {
+      this.fail(error);
+    } finally {
+      this.store.set({ switching: false });
+      this.queueSession();
+    }
+  };
+
+  // ---- repositories ----
+
+  openRepo = async (path: string): Promise<boolean> => {
+    // Not after loading: whatever is opened meanwhile has to stay.
+    const opened = await this.workspace.open(path, null, () => this.store.set({ repoDialog: null, focusMode: false, settingsTab: null }));
+    void this.loadSaved();
+    return opened;
+  };
+
+  pickRepo = async (): Promise<void> => {
+    const picked = await this.backend.invoke<string | null>('pick_folder').catch(error => { this.fail(error); return null; });
+    if (picked) await this.openRepo(picked);
+  };
+
+  private async loadSaved(): Promise<void> {
+    const generation = this.generation;
+    try {
+      const [recent, favorites] = await Promise.all([this.backend.invoke<string[]>('list_recent'), this.backend.invoke<string[]>('list_favorites')]);
+      if (generation === this.generation) this.store.set(({ library }) => ({ library: { ...library, recent, favorites } }));
+    } catch (error) { this.fail(error); }
+  }
+
+  /** Looks for repositories on disk, next to the ones already known. */
+  findRepos = async (): Promise<void> => {
+    const generation = this.generation;
+    const discovered = await this.backend.invoke<RepoLibrary['discovered']>('list_repos').catch(error => { this.fail(error); return []; });
+    if (generation === this.generation) this.store.set(({ library }) => ({ library: { ...library, discovered } }));
+  };
+
+  changeSaved = async (command: 'add_favorite' | 'remove_favorite' | 'remove_recent' | 'reorder_favorites', args: Record<string, unknown>): Promise<void> => {
+    await this.backend.invoke(command, args).catch(this.fail);
+    await this.loadSaved();
+  };
+  setFavorite = (path: string, favorite: boolean) => this.changeSaved(favorite ? 'add_favorite' : 'remove_favorite', { path });
+
+  // ---- integrations ----
+
+  private async loadTrackers(): Promise<void> {
+    const generation = this.generation;
+    const [jira, trello] = await Promise.all(['jira_token_status', 'trello_token_status'].map(command => this.backend.invoke<boolean>(command).catch(() => false)));
+    if (generation === this.generation) this.store.set({ trackers: { jira, trello } });
+  }
+
+  accountsChanged = (): void => {
+    this.store.set(({ revision }) => ({ revision: revision + 1 }));
+    void this.loadTrackers();
+  };
+
+  jumpToPull = async (item: FocusItem): Promise<void> => {
+    if (!await this.openRepo(item.repo_path)) return;
+    this.store.set({ focusMode: false, pullJump: { repoPath: item.repo_path, pr: item.pr } });
+  };
+
+  checkForUpdates = async (announce: boolean): Promise<void> => {
+    try {
+      const info = await this.backend.invoke<{ current: string; latest: string | null; url: string | null; installable: boolean }>('check_for_updates');
+      this.store.set({ version: info.current, update: info.latest ? { version: info.latest, url: info.url, installable: info.installable } : null });
+      if (announce && !info.latest) this.notify(this.t('settings.general.updateLatestToast', { version: info.current }));
+    } catch (error) {
+      if (announce) this.fail(error); // the check at start stays quiet when offline
+    }
+  };
+
+  /** Downloads first and asks then: work goes on meanwhile, and the restart
+   * comes when it suits. */
+  installUpdate = async (): Promise<void> => {
+    const { update, downloading } = this.store.get();
+    if (!update || downloading !== null) return;
+    if (!update.installable) { this.commands.openWeb(update.url); return; }
+    this.store.set({ downloading: 0 });
+    let stop = () => {};
+    let version = this.downloaded;
+    try {
+      if (version !== update.version) {
+        stop = await this.backend.listen<{ received: number; total: number | null }>('update-progress',
+          ({ received, total }) => { if (total) this.store.set({ downloading: Math.min(100, Math.floor(received / total * 100)) }); });
+        version = this.downloaded = await this.backend.invoke<string>('download_update');
+      }
+    } catch (error) {
+      this.fail(error);
+      return;
+    } finally {
+      stop();
+      this.store.set({ downloading: null });
+    }
+    if (!await this.commands.confirm({ title: this.t('modal.updateReady', { version }), message: this.t('modal.updateReadyHint'), confirmLabel: this.t('modal.updateInstall') })) return;
+    // The installer closes the app, and must not cut a git command short.
+    if (Object.values(this.workspace.store.get().repos).some(repo => repo.busy.length)) { this.notify(this.t('toasts.updateBusy')); return; }
+    await this.backend.invoke('install_update').catch(this.fail);
+  };
+}
