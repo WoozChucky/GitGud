@@ -111,7 +111,7 @@
       "azureCreateToken": "Crear un token…",
       "azureHint": "Conecta con un token de acceso personal (créalo en tu organización de Azure DevOps con los permisos Code (Read & write) y Work Items (Read & write), y pégalo abajo). Vive en el almacén de credenciales del sistema, nunca en archivos de configuración. Sin inicio de sesión de cuenta.",
       "bitbucketCreateToken": "Crear un token de API…",
-      "bitbucketHint": "Conecta con un token de API. En la página que se abre, elige «Create API token with scopes», luego Bitbucket, y dale read:user, read:repository, read:pullrequest y write:pullrequest. Vive en el almacén de credenciales del sistema, nunca en archivos de configuración.",
+      "bitbucketHint": "Conecta con un token de API. En la página que se abre, elige «Create API token with scopes», luego Bitbucket, y dale read:user, read:workspace, read:repository, read:pullrequest y write:pullrequest. Vive en el almacén de credenciales del sistema, nunca en archivos de configuración.",
       "connect": "Conectar",
       "createOAuthApp": "Crear una app OAuth…",
       "disconnect": "Desconectar",
@@ -927,7 +927,6 @@
     "cloneButton": "Clonar…",
     "cloned": "{name} clonado.",
     "cloning": "Iniciando…",
-    "connectAccount": "Conecta GitHub o GitLab para elegir entre tus repositorios",
     "filterAccount": "Filtrar tus repositorios",
     "find": "Buscar",
     "folder": "Nombre de la carpeta",
@@ -936,7 +935,13 @@
     "openPath": "Abrir {path}",
     "parent": "Clonar en",
     "private": "privado",
-    "url": "URL del repositorio"
+    "url": "URL del repositorio",
+    "source": "Clonar desde",
+    "connectHint": "Conecta tu cuenta para elegir aquí entre tus repositorios de {name}.",
+    "noRepos": "Esta cuenta no tiene repositorios.",
+    "more": "{n} más. Escribe para acotar la lista.",
+    "showRepos": "Mostrar repositorios",
+    "organizationHint": "Aquella para la que se creó el token, por nombre o dirección. GitGud solo lo pregunta una vez."
   },
   "statusbar": {
     "lastFailed": "El último comando falló",

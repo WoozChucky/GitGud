@@ -17,7 +17,8 @@ use serde_json::{json, Value};
 use crate::adapter::{HostingAdapter, MAX_BRANCHES};
 use crate::error::{snippet, IntegrationsError};
 use crate::models::{
-    Comment, Issue, IssueState, MergeMethod, NewPullRequest, PrState, PullRequest, RepoInfo, RepoRef, UserRef,
+    AccountRepo, Comment, Issue, IssueState, MergeMethod, NewPullRequest, PrState, PullRequest, RepoInfo,
+    RepoRef, UserRef,
 };
 
 /// Bitbucket Cloud REST API root (the versioned path is part of the
@@ -140,6 +141,31 @@ impl BitbucketAdapter {
         serde_json::from_str(&text)
             .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}: {}", snippet(&text))))
     }
+
+    /// Reads a list page by page, up to `limit` entries.
+    async fn pages<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(String, String)],
+        limit: usize,
+        what: &str,
+    ) -> Result<Vec<T>, IntegrationsError> {
+        let mut found: Vec<T> = Vec::new();
+        for page in 1.. {
+            let mut query = query.to_vec();
+            query.extend([("pagelen".into(), MAX_PER_PAGE.to_string()), ("page".into(), page.to_string())]);
+            let mut v = self.call(reqwest::Method::GET, path, &query, None, what).await?;
+            let values: Vec<T> = serde_json::from_value(v["values"].take())
+                .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))?;
+            let empty = values.is_empty();
+            found.extend(values);
+            if empty || found.len() >= limit || !v["next"].is_string() {
+                break;
+            }
+        }
+        found.truncate(limit);
+        Ok(found)
+    }
 }
 
 /// The scopes Bitbucket asks for in a refusal and the token does not have.
@@ -204,6 +230,51 @@ impl BbUser {
 
     fn avatar(&self) -> Option<String> {
         self.links.as_ref().and_then(|l| l.avatar.as_ref()).map(|a| a.href.clone())
+    }
+}
+
+/// More than anybody is a member of.
+const MAX_WORKSPACES: usize = 100;
+
+#[derive(Debug, Deserialize)]
+struct BbWorkspaceAccess {
+    workspace: BbWorkspace,
+}
+
+#[derive(Debug, Deserialize)]
+struct BbWorkspace {
+    slug: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct BbRepo {
+    full_name: String,
+    is_private: bool,
+    description: Option<String>,
+    links: BbRepoLinks,
+}
+
+#[derive(Debug, Deserialize)]
+struct BbRepoLinks {
+    #[serde(default)]
+    clone: Vec<BbCloneLink>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BbCloneLink {
+    name: String,
+    href: String,
+}
+
+impl BbRepo {
+    fn into_account_repo(self) -> Option<AccountRepo> {
+        let https = self.links.clone.into_iter().find(|link| link.name == "https")?;
+        Some(AccountRepo {
+            full_name: self.full_name,
+            clone_url: https.href,
+            private: self.is_private,
+            description: self.description.filter(|text| !text.is_empty()),
+        })
     }
 }
 
@@ -358,6 +429,23 @@ impl HostingAdapter for BitbucketAdapter {
             IntegrationsError::BadResponse("/user without display_name or account_id".into())
         })?;
         Ok(UserRef { login, avatar_url: user.avatar() })
+    }
+
+    /// Bitbucket no longer lists across workspaces, so each one is asked for
+    /// its most recently changed repositories, up to `limit`.
+    async fn list_account_repos(&self, limit: usize) -> Result<Vec<AccountRepo>, IntegrationsError> {
+        let workspaces: Vec<BbWorkspaceAccess> =
+            self.pages("/user/workspaces", &[], MAX_WORKSPACES, "workspaces").await?;
+        let query =
+            [("role".to_string(), "member".to_string()), ("sort".to_string(), "-updated_on".to_string())];
+        let mut repos = Vec::new();
+        for BbWorkspaceAccess { workspace } in workspaces {
+            let what = format!("repositories of {}", workspace.slug);
+            let found: Vec<BbRepo> =
+                self.pages(&format!("/repositories/{}", qv(&workspace.slug)), &query, limit, &what).await?;
+            repos.extend(found.into_iter().filter_map(BbRepo::into_account_repo));
+        }
+        Ok(repos)
     }
 
     async fn list_prs(

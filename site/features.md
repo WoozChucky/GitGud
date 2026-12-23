@@ -7,7 +7,7 @@ title: Features
 ## Repositories
 
 - Repositories open in tabs, which come back when you restart.
-- Find one on your disk, open a folder, or clone. With GitHub or GitLab connected, pick from your own
+- Find one on your disk, open a folder, or clone. With an account connected, pick from your own
   repositories.
 - The left panel has the branches, remotes, stashes, tags, worktrees, submodules, pull requests and issues
   of the open repository, with one filter for all of them.

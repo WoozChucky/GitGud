@@ -2052,7 +2052,36 @@ async fn azure_connect(
     let vault = state.vault()?;
     let user = adapter.whoami().await.map_err(|e| e.to_string())?;
     state.store_token(&vault, "azure-devops", &token)?;
+    remember_azure_organization(&state, &vault, &adapter)?;
     Ok(user.login)
+}
+
+fn remember_azure_organization(
+    state: &AppInner,
+    vault: &gud_store::Vault,
+    adapter: &gud_integrations::AzureDevOpsAdapter,
+) -> Result<(), String> {
+    let organization = adapter.organization().map(String::from);
+    state.update_settings(vault.profile(), |s| s.hosting.azure_organization = organization)
+}
+
+/// The organization the stored token belongs to. Unknown when it was
+/// connected before GitGud 0.1.3.
+#[tauri::command]
+fn azure_organization(state: State<'_, AppInner>) -> Result<Option<String>, String> {
+    Ok(state.settings.lock().map_err(|e| e.to_string())?.hosting.azure_organization.clone())
+}
+
+/// Names the organization of a token that is stored already.
+#[tauri::command]
+async fn azure_set_organization(state: State<'_, AppInner>, organization: String) -> Result<(), String> {
+    let vault = state.vault()?;
+    let token = vault.token("azure-devops").ok_or("Azure DevOps is not connected")?;
+    let adapter = gud_integrations::AzureDevOpsAdapter::new(&token)
+        .and_then(|adapter| adapter.for_organization(&organization))
+        .map_err(|e| e.to_string())?;
+    adapter.whoami().await.map_err(|e| e.to_string())?;
+    remember_azure_organization(&state, &vault, &adapter)
 }
 
 #[tauri::command]
@@ -2571,8 +2600,8 @@ fn hosting_set_server(state: State<'_, AppInner>, provider: String, url: String)
     s.save().map_err(|e| e.to_string())
 }
 
-/// Repositories of a connected account, to pick one to clone. `github`,
-/// `gitlab` or `codeberg`; self-hosted servers are used when configured.
+/// Repositories of a connected account, to pick one to clone. Self-hosted
+/// servers are used when configured.
 #[tauri::command]
 async fn list_account_repos(
     state: State<'_, AppInner>,
@@ -2581,14 +2610,23 @@ async fn list_account_repos(
     let p = match provider.as_str() {
         "github" => gud_integrations::Provider::GitHub,
         "gitlab" => gud_integrations::Provider::GitLab,
+        "bitbucket" => gud_integrations::Provider::Bitbucket,
+        "azure" => gud_integrations::Provider::AzureDevOps,
         "codeberg" => gud_integrations::Provider::Codeberg,
-        other => return Err(format!("unknown provider: {other} (expected github, gitlab or codeberg)")),
+        other => return Err(format!("unknown provider: {other}")),
     };
     let token = state
         .vault()?
         .token(provider_key(p))
         .ok_or_else(|| format!("{} is not connected", provider_name(p)))?;
-    let adapter = hosting_connect_adapter(&state, p, &token)?;
+    let adapter: Box<dyn HostingAdapter> = if p == gud_integrations::Provider::AzureDevOps {
+        let organization = azure_organization(state.clone())?.unwrap_or_default();
+        let adapter = gud_integrations::AzureDevOpsAdapter::new(&token)
+            .and_then(|adapter| adapter.for_organization(&organization));
+        Box::new(adapter.map_err(|e| e.to_string())?)
+    } else {
+        hosting_connect_adapter(&state, p, &token)?
+    };
     adapter.list_account_repos(300).await.map_err(|e| format!("{}: {e}", provider_name(p)))
 }
 
@@ -3393,6 +3431,8 @@ fn main() {
             azure_connect,
             azure_disconnect,
             azure_token_status,
+            azure_organization,
+            azure_set_organization,
             codeberg_connect,
             codeberg_disconnect,
             codeberg_token_status,

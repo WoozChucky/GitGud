@@ -706,9 +706,18 @@ async fn cmd_hosting(parsed: &args::ParsedArgs, provider: HostProvider) -> i32 {
                     return 1;
                 }
             };
-            if let Err(e) = gud_store::Settings::load().vault().set_token(key, &token) {
+            let mut settings = gud_store::Settings::load();
+            if let Err(e) = settings.vault().set_token(key, &token) {
                 eprintln!("gud: {e}");
                 return 1;
+            }
+            // The app lists the organization's repositories with it.
+            if let (HostProvider::Azure, Some(organization)) = (provider, &parsed.org) {
+                settings.hosting.azure_organization = Some(organization.clone());
+                if let Err(e) = settings.save() {
+                    eprintln!("gud: {e}");
+                    return 1;
+                }
             }
             if parsed.json {
                 return emit_json(&serde_json::json!({ "login": login }));

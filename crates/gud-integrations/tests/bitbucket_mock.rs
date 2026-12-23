@@ -496,3 +496,34 @@ async fn repo_info_and_branches() {
         "/repositories/workspace/repo/refs/branches?pagelen=100&page=1"
     );
 }
+
+#[tokio::test]
+async fn account_repos_come_from_every_workspace_and_page() {
+    let repo = |name: &str, next: &str| -> &'static str {
+        let body = format!(
+            r#"{{"values":[{{"full_name":"{name}","is_private":true,"description":"","links":{{"clone":[
+                {{"name":"ssh","href":"git@bitbucket.org:{name}.git"}},{{"name":"https","href":"https://ann@bitbucket.org/{name}.git"}}]}}}}]{next}}}"#
+        );
+        Box::leak(body.into_boxed_str())
+    };
+    let workspaces = r#"{"values":[{"workspace":{"slug":"one"}},{"workspace":{"slug":"two"}}]}"#;
+    let (base, mut rx) = mock_server(vec![
+        ("200 OK", workspaces, vec![]),
+        ("200 OK", repo("one/a", r#","next":"https://x""#), vec![]),
+        ("200 OK", repo("one/b", ""), vec![]),
+        ("200 OK", repo("two/c", ""), vec![]),
+    ])
+    .await;
+    let repos = adapter(&base).list_account_repos(300).await.unwrap();
+    let names: Vec<_> = repos.iter().map(|repo| repo.full_name.as_str()).collect();
+    assert_eq!(names, ["one/a", "one/b", "two/c"]);
+    assert_eq!(repos[0].clone_url, "https://ann@bitbucket.org/one/a.git");
+    assert_eq!((repos[0].private, &repos[0].description), (true, &None));
+    let mut paths = Vec::new();
+    for _ in 0..4 {
+        paths.push(rx.recv().await.unwrap().path);
+    }
+    assert!(paths[0].starts_with("/user/workspaces?"), "{paths:?}");
+    assert!(paths[1].starts_with("/repositories/one?role=member&sort=-updated_on&"), "{paths:?}");
+    assert!(paths[2].ends_with("page=2") && paths[3].starts_with("/repositories/two?"), "{paths:?}");
+}

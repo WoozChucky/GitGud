@@ -284,7 +284,7 @@
       "serverHint": "URL base de um GitHub Enterprise Server ou de um GitLab próprio. Deixe vazio para usar a nuvem.",
       "serverSaved": "Servidor próprio guardado.",
       "serverCleared": "Servidor próprio removido — só nuvem.",
-      "bitbucketHint": "Ligue com um token de API. Na página que se abre, escolha «Create API token with scopes», depois Bitbucket, e dê-lhe read:user, read:repository, read:pullrequest e write:pullrequest. Fica no gestor de credenciais do sistema, nunca em ficheiros de definições.",
+      "bitbucketHint": "Ligue com um token de API. Na página que se abre, escolha «Create API token with scopes», depois Bitbucket, e dê-lhe read:user, read:workspace, read:repository, read:pullrequest e write:pullrequest. Fica no gestor de credenciais do sistema, nunca em ficheiros de definições.",
       "bitbucketCreateToken": "Criar um token de API…",
       "azureHint": "Ligue com um token de acesso pessoal (crie um na sua organização do Azure DevOps com os âmbitos Code (Read & write) e Work Items (Read & write) e cole-o abaixo). Fica no gestor de credenciais do sistema, nunca em ficheiros de definições. Sem início de sessão na conta.",
       "azureCreateToken": "Criar um token…",
@@ -927,7 +927,6 @@
     "cloneButton": "Clonar…",
     "cloned": "{name} clonado.",
     "cloning": "A iniciar…",
-    "connectAccount": "Ligue o GitHub ou o GitLab para escolher entre os seus repositórios",
     "filterAccount": "Filtrar os seus repositórios",
     "find": "Procurar",
     "folder": "Nome da pasta",
@@ -936,7 +935,13 @@
     "openPath": "Abrir {path}",
     "parent": "Clonar para",
     "private": "privado",
-    "url": "URL do repositório"
+    "url": "URL do repositório",
+    "source": "Clonar de",
+    "connectHint": "Ligue a sua conta para escolher aqui entre os seus repositórios no {name}.",
+    "noRepos": "Esta conta não tem repositórios.",
+    "more": "Mais {n}. Escreva para reduzir a lista.",
+    "showRepos": "Mostrar repositórios",
+    "organizationHint": "Aquela para a qual o token foi criado, pelo nome ou endereço. O GitGud só pergunta uma vez."
   },
   "statusbar": {
     "lastFailed": "O último comando falhou",

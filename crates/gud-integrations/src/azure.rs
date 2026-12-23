@@ -28,8 +28,8 @@ use crate::adapter::{HostingAdapter, MAX_BRANCHES};
 use crate::error::{snippet, IntegrationsError};
 use crate::html::html_to_markdown;
 use crate::models::{
-    Comment, Issue, IssueState, Label, MergeMethod, NewPullRequest, PrState, PullRequest, RepoInfo, RepoRef,
-    UserRef,
+    AccountRepo, Comment, Issue, IssueState, Label, MergeMethod, NewPullRequest, PrState, PullRequest,
+    RepoInfo, RepoRef, UserRef,
 };
 
 /// Azure DevOps Services REST API root. Every repo call hangs off
@@ -137,6 +137,11 @@ impl AzureDevOpsAdapter {
         Ok(self)
     }
 
+    /// The organization's plain name, once it has been given.
+    pub fn organization(&self) -> Option<&str> {
+        self.organization.as_deref()
+    }
+
     /// Split the folded owner (`org/project`) back into its segments.
     fn split_owner(owner: &str) -> Result<(&str, &str), IntegrationsError> {
         owner.split_once('/').ok_or_else(|| {
@@ -221,6 +226,28 @@ impl AzureDevOpsAdapter {
         serde_json::from_str(&text)
             .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}: {}", snippet(&text))))
     }
+}
+
+#[derive(Debug, Deserialize)]
+struct AzRepoList {
+    value: Vec<AzRepo>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AzRepo {
+    name: String,
+    remote_url: String,
+    /// Cannot be cloned.
+    #[serde(default)]
+    is_disabled: bool,
+    project: AzProject,
+}
+
+#[derive(Debug, Deserialize)]
+struct AzProject {
+    name: String,
+    visibility: Option<String>,
 }
 
 /// Work items per batch request, and so per list.
@@ -673,6 +700,32 @@ impl HostingAdapter for AzureDevOpsAdapter {
         .ok_or_else(|| IntegrationsError::BadResponse("connectionData without a user name".into()))?;
         let avatar_url = first_str(&v, &["/user/imageUrl"]).filter(|s| s.starts_with("http"));
         Ok(UserRef { login, avatar_url })
+    }
+
+    /// All of the organization's, by name: Azure answers in one go and says
+    /// nothing about activity. `full_name` is `project/repository`.
+    async fn list_account_repos(&self, _limit: usize) -> Result<Vec<AccountRepo>, IntegrationsError> {
+        let Some(organization) = &self.organization else {
+            return Err(IntegrationsError::Config("the Azure DevOps organization is not known".into()));
+        };
+        let what = format!("repositories of {organization}");
+        let path = format!("/{}/_apis/git/repositories", qv(organization));
+        let v = self.call(reqwest::Method::GET, &path, &[], None, &what).await?;
+        let list: AzRepoList =
+            serde_json::from_value(v).map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))?;
+        let mut repos: Vec<AccountRepo> = list
+            .value
+            .into_iter()
+            .filter(|repo| !repo.is_disabled)
+            .map(|repo| AccountRepo {
+                full_name: format!("{}/{}", repo.project.name, repo.name),
+                clone_url: repo.remote_url,
+                private: repo.project.visibility.as_deref() != Some("public"),
+                description: None,
+            })
+            .collect();
+        repos.sort_by_cached_key(|repo| repo.full_name.to_lowercase());
+        Ok(repos)
     }
 
     async fn list_prs(

@@ -713,3 +713,20 @@ async fn repo_info_and_branches() {
         "/myorg/myproject/_apis/git/repositories/myrepo/refs?filter=heads%2F&$top=1000&api-version=7.1"
     );
 }
+
+#[tokio::test]
+async fn account_repos_are_those_of_the_organization_by_project() {
+    let (base, mut rx) = mock_server(vec![ok(r#"{"count":3,"value":[
+        {"id":"1","name":"web","remoteUrl":"https://myorg@dev.azure.com/myorg/Shop/_git/web","project":{"name":"Shop","visibility":"private"}},
+        {"id":"2","name":"old","remoteUrl":"https://x","isDisabled":true,"project":{"name":"Shop","visibility":"private"}},
+        {"id":"3","name":"docs","remoteUrl":"https://myorg@dev.azure.com/myorg/My%20Site/_git/docs","project":{"name":"My Site","visibility":"public"}}]}"#)])
+    .await;
+    let repos = in_organization(&base).list_account_repos(1).await.unwrap();
+    let r = rx.recv().await.unwrap();
+    assert_eq!(r.path, "/myorg/_apis/git/repositories?api-version=7.1");
+    let found: Vec<_> = repos.iter().map(|repo| (repo.full_name.as_str(), repo.private)).collect();
+    assert_eq!(found, [("My Site/docs", false), ("Shop/web", true)]);
+    assert_eq!(repos[1].clone_url, "https://myorg@dev.azure.com/myorg/Shop/_git/web");
+    // Without the organization there is nothing to ask for.
+    assert!(matches!(adapter(&base).list_account_repos(1).await, Err(IntegrationsError::Config(_))));
+}

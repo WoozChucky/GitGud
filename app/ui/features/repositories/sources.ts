@@ -1,0 +1,13 @@
+/** Hosts an account can be connected to, as the backend's commands name them. */
+export const HOST_NAMES = { github: 'GitHub', gitlab: 'GitLab', bitbucket: 'Bitbucket', azure: 'Azure DevOps', codeberg: 'Codeberg' } as const;
+export type HostId = keyof typeof HOST_NAMES;
+export type CloneSource = 'url' | HostId;
+
+const KEY = 'gg.clone.source';
+
+/** Where the clone dialog looks: the place used last. */
+export function cloneSource(): CloneSource {
+  const saved = localStorage.getItem(KEY);
+  return saved !== null && saved in HOST_NAMES ? saved as HostId : 'url';
+}
+export const setCloneSource = (source: CloneSource): void => localStorage.setItem(KEY, source);

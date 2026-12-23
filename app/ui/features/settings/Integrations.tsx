@@ -3,6 +3,7 @@ import { useApp } from '../../app/context';
 import { azureTokens } from '../../app/links';
 import { Icon, type IconName } from '../../shared/Icon';
 import { useAsync } from '../../shared/useAsync';
+import { setCloneSource, type HostId } from '../repositories/sources';
 import { confirmDialog, openForm, promptDialog } from '../overlays/overlays';
 import type { FormField, FormValues } from '../overlays/FormDialog';
 import { Section } from './parts';
@@ -46,8 +47,10 @@ export function Integrations() {
   if (!data) return <p className="hint">{t('common.loading')}</p>;
   const changed = () => { setRevision(current => current + 1); app.accountsChanged(); };
 
-  /** The Azure DevOps organization of the open repository. */
+  /** The Azure DevOps organization used last, or that of the open repository. */
   async function organization(): Promise<string> {
+    const known = await invoke<string | null>('azure_organization').catch(() => null);
+    if (known) return known;
     const { active } = app.workspace.store.get();
     if (!active) return '';
     const at = await invoke<{ provider: string | null; repo: { owner: string } | null }>('integrations_status', { path: active }).catch(() => null);
@@ -103,6 +106,7 @@ export function Integrations() {
   const card = (service: Service) => {
     const connected = data.connected[service.id];
     const oauth = service.appUrl ? { client: data.clients[service.id as keyof Pair], server: data.servers[service.id as keyof Pair] } : null;
+    const host = HOSTS.includes(service);
     const detail = oauth?.server ?? (service.id === 'jira' && connected ? data.jira.site_url : null);
     return <div className="set-card" key={service.id}>
       <Icon name={(service.id === 'jira' || service.id === 'trello' ? service.id : 'cloud') as IconName}/>
@@ -110,6 +114,7 @@ export function Integrations() {
         <span className={connected ? 'connected' : 'hint'}>{t(connected ? 'settings.integrations.connected' : 'settings.integrations.notConnected')}{detail && <span className="hint"> · {detail}</span>}</span></div>
       {oauth && <button className="btn-ghost" onClick={() => void setServer(service, oauth.server)}>{t('settings.integrations.server')}</button>}
       {!connected && oauth && <button onClick={() => void signIn(service, oauth.client)}>{t('settings.integrations.browser')}</button>}
+      {connected && host && <button onClick={() => { setCloneSource(service.id as HostId); app.store.set({ repoDialog: 'clone' }); }}>{t('repoDialog.cloneButton')}</button>}
       {connected ? <button className="btn-danger" onClick={() => void disconnect(service)}>{t('settings.integrations.disconnect')}</button>
         : <button className="btn-primary" onClick={() => void connect(service)}>{t('settings.integrations.connect')}</button>}
     </div>;

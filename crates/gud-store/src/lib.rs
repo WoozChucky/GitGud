@@ -128,6 +128,9 @@ pub struct OAuthSettings {
 pub struct HostingSettings {
     pub github_base_url: Option<String>,
     pub gitlab_base_url: Option<String>,
+    /// The Azure DevOps organization the stored token was made for. Its
+    /// repositories can only be listed by naming it.
+    pub azure_organization: Option<String>,
 }
 
 /// Preferences subset (settings view). The view replaces this

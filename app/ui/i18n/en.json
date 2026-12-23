@@ -284,7 +284,7 @@
       "serverHint": "Root URL of a GitHub Enterprise Server or self-hosted GitLab. Leave empty for the cloud.",
       "serverSaved": "Self-hosted server saved.",
       "serverCleared": "Self-hosted server cleared — cloud only.",
-      "bitbucketHint": "Connect with an API token. On the page that opens, choose \"Create API token with scopes\", then Bitbucket, and give it read:user, read:repository, read:pullrequest and write:pullrequest. It lives in the OS credential store, never in settings files.",
+      "bitbucketHint": "Connect with an API token. On the page that opens, choose \"Create API token with scopes\", then Bitbucket, and give it read:user, read:workspace, read:repository, read:pullrequest and write:pullrequest. It lives in the OS credential store, never in settings files.",
       "bitbucketCreateToken": "Create an API token…",
       "azureHint": "Connect with a personal access token (create one in your Azure DevOps organization with the scopes Code (Read & write) and Work Items (Read & write), then paste it below). It lives in the OS credential store, never in settings files. No account login.",
       "azureCreateToken": "Create a token…",
@@ -927,7 +927,6 @@
     "cloneButton": "Clone…",
     "cloned": "Cloned {name}.",
     "cloning": "Starting…",
-    "connectAccount": "Connect GitHub or GitLab to pick from your repositories",
     "filterAccount": "Filter your repositories",
     "find": "Find",
     "folder": "Folder name",
@@ -936,7 +935,13 @@
     "openPath": "Open {path}",
     "parent": "Clone into",
     "private": "private",
-    "url": "Repository URL"
+    "url": "Repository URL",
+    "source": "Clone from",
+    "connectHint": "Connect your account to pick from your {name} repositories here.",
+    "noRepos": "This account has no repositories.",
+    "more": "{n} more. Type to narrow the list.",
+    "showRepos": "Show repositories",
+    "organizationHint": "The one your token was created for, by name or address. GitGud asks only once."
   },
   "statusbar": {
     "lastFailed": "Last command failed",

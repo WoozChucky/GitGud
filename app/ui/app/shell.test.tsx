@@ -704,6 +704,61 @@ describe('cloning', () => {
     expect(activeTab()).toBe('tool');
     expect($('#repo-dialog')).toBeNull();
   });
+
+  const from = async (host: string) => { await click([...document.querySelectorAll('.clone-sources button')].find(item => item.textContent === host)!); await settle(); };
+  const start = async () => { await boot(); await act(async () => app.store.set({ repoDialog: 'clone' })); await settle(); };
+  const repo = (full_name: string) => ({ full_name, clone_url: `https://x/${full_name}.git`, private: true, description: null });
+
+  it('offers the repositories of a connected account by owner, and starts there next time', async () => {
+    fake.handlers.github_token_status = () => true;
+    fake.handlers.list_account_repos = ({ provider }) => provider === 'github' ? [repo('ann/web'), repo('team/api'), repo('ann/docs')] : [];
+    await start();
+    await from('GitHub');
+    expect(texts('.clone-from h3')).toEqual(['ann', 'team']);
+    expect(texts('.clone-from .repo-item-name')).toEqual(['web', 'docs', 'api']);
+    await type($<HTMLInputElement>('.clone-from input'), 'API');
+    await click($('.clone-from .repo-open'));
+    const submit = $<HTMLButtonElement>('.clone-actions [type="submit"]');
+    expect([texts('.clone-from .repo-item-name'), document.querySelector<HTMLInputElement>('.clone-target label:last-child input')!.value, submit.disabled]).toEqual([['api'], 'api', false]);
+    await from('Codeberg');
+    expect([$('.clone-from .empty-state-action').textContent, submit.disabled]).toEqual(['Connect to Codeberg', true]);
+    await from('GitHub');
+    act(() => app.store.set({ repoDialog: null }));
+    await act(async () => app.store.set({ repoDialog: 'clone' }));
+    await settle();
+    expect(texts('.clone-from .repo-item-name')).toHaveLength(3);
+  });
+
+  it('asks once for the organization of an Azure DevOps token that came without', async () => {
+    let organization: string | null = null;
+    fake.handlers.azure_token_status = () => true;
+    fake.handlers.azure_organization = () => organization;
+    fake.handlers.azure_set_organization = args => { if (args.organization !== 'contoso') throw 'not accepted'; organization = args.organization; };
+    fake.handlers.list_account_repos = () => [repo('Shop/web')];
+    await start();
+    await from('Azure DevOps');
+    const input = $<HTMLInputElement>('.clone-organization input');
+    await type(input, 'wrong');
+    await press(input, 'Enter');
+    await settle();
+    expect($('.clone-organization [role="alert"]').textContent).toBe('not accepted');
+    await type(input, 'contoso');
+    await click($('.clone-organization button'));
+    await settle();
+    expect(texts('.clone-from .repo-item-name')).toEqual(['web']);
+  });
+
+  it('says why the list could not be loaded, and tries again', async () => {
+    fake.handlers.gitlab_token_status = () => true;
+    fake.handlers.list_account_repos = () => { throw 'GitLab: offline'; };
+    await start();
+    await from('GitLab');
+    expect($('.clone-from [role="alert"]').textContent).toBe('GitLab: offline');
+    fake.handlers.list_account_repos = () => [];
+    await click($('.clone-from button'));
+    await settle();
+    expect($('.clone-from .repo-list').textContent).toBe('This account has no repositories.');
+  });
 });
 
 describe('going to a remote branch', () => {
@@ -987,6 +1042,7 @@ describe('connecting Azure DevOps', () => {
     fake.handlers.hosting_servers = fake.handlers.oauth_client_ids = () => ({ github: null, gitlab: null });
     fake.handlers.jira_status = () => ({ site_url: null, email: null });
     fake.handlers.trello_status = () => ({ api_key: null });
+    fake.handlers.azure_organization = () => null;
     await boot();
     await open('/src/alpha');
     act(() => app.store.set({ settingsTab: 'integrations' }));
