@@ -8,6 +8,8 @@ Notable changes to GitGud. Versions follow [Semantic Versioning](https://semver.
   your branch, new pull requests and issues in the open repositories, and past
   errors. The list survives restarts, and the settings choose what it tells about.
 - GitGud looks for new versions every few hours, not only when it starts.
+- Azure DevOps repositories are recognised by their short address too, which is
+  used when a repository is named like its project.
 - The clone dialog lists your repositories at Azure DevOps and Bitbucket too, by
   owner, and the settings of a connected account lead there.
 

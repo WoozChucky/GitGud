@@ -279,24 +279,28 @@ fn azure_ssh_path(path: &str) -> Option<RepoRef> {
 /// `DefaultCollection/{project}/_git/{repo}`), `None` for the
 /// `dev.azure.com` form (`{org}/{project}/_git/{repo}`).
 fn azure_https_path(org: Option<&str>, path: &str) -> Option<RepoRef> {
-    let (prefix, repo) = path.split_once("/_git/")?;
+    let (prefix, repo) = match path.strip_prefix("_git/") {
+        Some(repo) => ("", repo),
+        None => path.split_once("/_git/")?,
+    };
     let repo = trim_azure_repo(repo);
-    let parts: Vec<&str> = prefix.split('/').map(str::trim).filter(|p| !p.is_empty()).collect();
-    if repo.is_empty() || parts.is_empty() {
+    if repo.is_empty() {
         return None;
     }
-    let owner = match org {
-        // VSTS: the last prefix segment is the project (DefaultCollection
-        // is stripped when present).
-        Some(org) => format!("{org}/{}", parts.last()?),
-        // dev.azure.com: exactly {org}/{project}.
-        None => {
-            if parts.len() != 2 {
-                return None;
-            }
-            format!("{}/{}", parts[0], parts[1])
+    let mut parts = prefix.split('/').map(str::trim).filter(|p| !p.is_empty()).peekable();
+    let org = match org {
+        Some(org) => {
+            parts.next_if(|part| part.eq_ignore_ascii_case("DefaultCollection"));
+            org
         }
+        None => parts.next()?,
     };
+    // Azure leaves the project out when the repository has the same name.
+    let project = parts.next().unwrap_or(repo);
+    if parts.next().is_some() {
+        return None;
+    }
+    let owner = format!("{org}/{project}");
     // Names with spaces arrive as `My%20Project`.
     Some(RepoRef::new(percent_decode(&owner), percent_decode(repo)))
 }
@@ -511,6 +515,19 @@ fn root_matches_host(root: &str, host: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn azure_repo_named_like_its_project_has_a_short_address() {
+        for url in [
+            "https://dev.azure.com/org/_git/shop",
+            "https://org@dev.azure.com/org/_git/shop",
+            "https://org.visualstudio.com/_git/shop",
+            "https://org.visualstudio.com/DefaultCollection/_git/shop",
+        ] {
+            assert_eq!(parse_azure_repo(url), Some(RepoRef::new("org/shop", "shop")), "{url}");
+        }
+        assert_eq!(parse_azure_repo("https://dev.azure.com/_git/shop"), None);
+    }
 
     #[test]
     fn azure_names_with_spaces_are_decoded() {
