@@ -57,3 +57,14 @@ export function pullRequestUrl(remote: Remote, base: string | null, head: string
   if (host === 'bitbucket.org') return `${root}/pull-requests/new?source=${from}` + (into === null ? '' : `&dest=${into}`);
   return root;
 }
+
+/** GitGud's own pages. */
+export const PROJECT = 'https://github.com/WoozChucky/GitGud';
+export const WEBSITE = 'https://woozchucky.github.io/GitGud/';
+export const FEATURE_REQUEST = `${PROJECT}/issues/new?template=feature_request.yml`;
+
+/** The bug form, with the fields filled in that GitGud knows the answer to. */
+export function bugReport(about: { version: string; system: string } | null): string {
+  const known: Record<string, string> = about ? { version: about.version, system: about.system } : {};
+  return `${PROJECT}/issues/new?` + new URLSearchParams({ template: 'bug_report.yml', ...known });
+}

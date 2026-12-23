@@ -56,6 +56,39 @@ fn explain(error: Error) -> String {
     }
 }
 
+/// What a bug report should say about this computer.
+#[derive(Serialize)]
+pub struct About {
+    pub version: &'static str,
+    /// Such as `Windows 11 24H2 (26100), Git 2.56.1.windows.2`.
+    pub system: String,
+}
+
+pub async fn about(git: &gud_git::GitExecutor) -> About {
+    let answer = git.run(&std::env::temp_dir(), &["--version"]).await.ok();
+    let git = answer.as_ref().and_then(|run| run.stdout.trim().strip_prefix("git version "));
+    let parts = [windows_version(), git.map(|version| format!("Git {version}"))];
+    About {
+        version: env!("CARGO_PKG_VERSION"),
+        system: parts.into_iter().flatten().collect::<Vec<_>>().join(", "),
+    }
+}
+
+/// The registry still calls Windows 11 "Windows 10"; the build tells.
+#[cfg(windows)]
+fn windows_version() -> Option<String> {
+    let key = winreg::HKLM.open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion").ok()?;
+    let build: String = key.get_value("CurrentBuild").ok()?;
+    let release: String = key.get_value("DisplayVersion").unwrap_or_default();
+    let name = if build.parse::<u32>().ok()? >= 22000 { "Windows 11" } else { "Windows 10" };
+    Some(format!("{name} {release} ({build})").replace("  ", " "))
+}
+
+#[cfg(not(windows))]
+fn windows_version() -> Option<String> {
+    None
+}
+
 async fn find<R: Runtime>(app: &AppHandle<R>) -> Result<Option<Update>, String> {
     let updater = app.updater_builder().timeout(Duration::from_secs(15)).build().map_err(explain)?;
     updater.check().await.map_err(explain)
@@ -182,6 +215,14 @@ mod tests {
     #[test]
     fn a_build_from_source_does_not_count_as_installed() {
         assert!(!is_installed());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn about_names_windows_and_git() {
+        let about = about(&gud_git::GitExecutor::system()).await;
+        assert!(about.system.starts_with("Windows 1"), "{}", about.system);
+        assert!(about.system.contains("), Git 2."), "{}", about.system);
     }
 
     /// The updater compares these, and the release workflow checks the tag.

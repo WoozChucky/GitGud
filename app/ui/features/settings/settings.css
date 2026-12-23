@@ -3,6 +3,7 @@
 #settings-nav button { display: flex; align-items: center; gap: 9px; padding: 7px 10px; border-color: transparent; background: none; text-align: left; }
 #settings-nav button:hover { background: var(--wash-row); }
 #settings-nav .set-tab.active { background: var(--wash-selected); }
+#settings-nav .set-about { margin-top: auto; }
 #settings-nav svg { width: 14px; height: 14px; color: var(--fg-dim); }
 .set-scope { margin: 12px 10px 6px; color: var(--fg-faint); font-size: var(--fs-sm); }
 #settings-body { flex: 1; min-width: 0; padding: 22px 32px 48px; overflow-y: auto; }

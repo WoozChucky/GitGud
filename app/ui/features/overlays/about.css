@@ -1,0 +1,11 @@
+#about { gap: 16px; }
+#about header { display: flex; align-items: center; gap: 12px; }
+#about header svg { flex: none; width: 48px; height: 48px; border-radius: var(--radius-lg); background: var(--bg); color: var(--accent); }
+#about h3 { margin: 0; font-size: 16px; }
+#about p { margin: 2px 0 0; color: var(--fg-dim); font-size: var(--fs-md); user-select: text; }
+.about-links { display: flex; flex-direction: column; gap: 6px; }
+.about-links button { display: flex; align-items: center; gap: 12px; padding: 9px 12px; text-align: left; }
+.about-links button svg { flex: none; width: 18px; height: 18px; color: var(--accent); }
+.about-links button > span { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.about-links button > span > span { color: var(--fg-dim); font-size: var(--fs-md); white-space: normal; }
+#about .gg-modal-actions { align-items: center; justify-content: space-between; }

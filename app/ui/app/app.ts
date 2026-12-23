@@ -6,7 +6,7 @@ import { Store } from './store';
 import { Sync, type Fetched } from './sync';
 import type { UiSettings } from './types';
 import { Workspace, type RepoTab } from './workspace';
-import { confirmDialog, showToast } from '../features/overlays/overlays';
+import { confirmDialog, openAbout, showToast } from '../features/overlays/overlays';
 import type { RepoLibrary } from '../features/repositories/library';
 import type { FocusItem } from '../features/pull-requests/FocusFeed';
 import type { PullRequest } from '../shared/hosting';
@@ -47,7 +47,9 @@ export type AppState = {
   /** Which trackers this profile is connected to. */
   trackers: { jira: boolean; trello: boolean };
   pullJump: { repoPath: string; pr: PullRequest } | null;
+  /** Set once the update check has answered. */
   version: string | null;
+  about: { version: string; system: string } | null;
   update: { version: string; url: string | null; installable: boolean } | null;
   /** How far the download of the update is, in percent. */
   downloading: number | null;
@@ -60,7 +62,7 @@ export class App {
   readonly store = new Store<AppState>({
     ready: false, ui: null, locale: resolveLocale(null), profiles: [], profile: 'default', switching: false,
     library: EMPTY_LIBRARY, settingsTab: null, repoDialog: null, focusMode: false, terminalOpen: false, outputOpen: false,
-    reflogOpen: false, revision: 0, poll: 0, fetched: {}, ai: null, trackers: { jira: false, trello: false }, pullJump: null, version: null, update: null, downloading: null,
+    reflogOpen: false, revision: 0, poll: 0, fetched: {}, ai: null, trackers: { jira: false, trello: false }, pullJump: null, version: null, about: null, update: null, downloading: null,
   });
   readonly workspace: Workspace;
   readonly drafts = new Drafts();
@@ -119,6 +121,7 @@ export class App {
     const { listen, invoke } = this.backend;
     void listen<{ path: string }>('gud://fs-changed', payload => { if (payload?.path) void this.workspace.refresh(payload.path); });
     void listen<{ path: string }>('cli://open-repo', payload => { if (payload?.path) void this.openRepo(payload.path); });
+    void invoke<AppState['about']>('about').then(about => this.store.set({ about }), () => {});
     try {
       const { active, profiles } = await invoke<ProfileList>('list_profiles');
       this.store.set({ profiles, profile: active });
@@ -295,6 +298,8 @@ export class App {
     if (!await this.openRepo(item.repo_path)) return;
     this.store.set({ focusMode: false, pullJump: { repoPath: item.repo_path, pr: item.pr } });
   };
+
+  showAbout = (): void => openAbout(this.store.get().about, this.commands.openWeb, this.t);
 
   checkForUpdates = async (announce: boolean): Promise<void> => {
     try {

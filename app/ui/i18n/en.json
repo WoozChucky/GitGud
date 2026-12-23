@@ -424,6 +424,19 @@
     "tabIntegrations": "Integrations",
     "tabTools": "External tools"
   },
+  "about": {
+    "title": "About GitGud",
+    "settings": "About and feedback",
+    "problem": "Report a problem",
+    "problemHint": "Opens a form on GitHub, with your GitGud, Windows and Git versions filled in.",
+    "feature": "Suggest a feature",
+    "featureHint": "Tell what you are missing, or what could work better.",
+    "website": "Website",
+    "websiteHint": "What GitGud can do, and how.",
+    "source": "Source code",
+    "sourceHint": "GitGud is open source, on GitHub.",
+    "licence": "MIT licence"
+  },
   "shortcuts": {
     "escape": "Close menus, dialogs and panels",
     "favorites": "Open a favorite repository",

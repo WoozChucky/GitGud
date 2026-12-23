@@ -18,7 +18,7 @@ body:
     id: version
     attributes:
       label: GitGud version
-      description: At the right end of the status bar.
+      description: At the right end of the status bar. Filled in when you start from About → Report a problem.
     validations: { required: true }
   - type: input
     id: system

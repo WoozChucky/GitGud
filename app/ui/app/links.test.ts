@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { branchUrl, commitUrl, pullRequestUrl, splitRemoteRef, webRoot } from './links';
+import { branchUrl, bugReport, commitUrl, pullRequestUrl, splitRemoteRef, webRoot } from './links';
 
 const remote = (url: string) => ({ name: 'origin', url });
 
@@ -23,4 +23,11 @@ it('links commits, branches and pull requests per host', () => {
 it('splits remote refs at the first slash only', () => {
   expect(splitRemoteRef('origin/feat/x')).toEqual({ remote: 'origin', branch: 'feat/x' });
   expect(splitRemoteRef('main')).toEqual({ remote: null, branch: 'main' });
+});
+
+it('fills in the bug form with what is known', () => {
+  const form = (about: Parameters<typeof bugReport>[0]) => Object.fromEntries(new URL(bugReport(about)).searchParams);
+  expect(form({ version: '0.1.0', system: 'Windows 11 24H2 (26100), Git 2.56.1' }))
+    .toEqual({ template: 'bug_report.yml', version: '0.1.0', system: 'Windows 11 24H2 (26100), Git 2.56.1' });
+  expect(form(null)).toEqual({ template: 'bug_report.yml' });
 });

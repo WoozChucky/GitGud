@@ -26,7 +26,7 @@ export function StatusBar() {
   const active = useStore(app.workspace.store, state => state.active);
   const busy = useStore(app.workspace.store, state => state.active === null ? undefined : state.repos[state.active]?.busy[0]);
   const log = useStore(app.workspace.store, state => state.log);
-  const { outputOpen, version, update, downloading, settingsTab } = useAppState(state => state);
+  const { outputOpen, about, update, downloading, settingsTab } = useAppState(state => state);
   return <>
     {outputOpen && log && <section id="output-panel" aria-label={t('statusbar.output')}>
       <header className="pane-head"><span className={'pane-title' + (log.failed ? ' failed' : '')}>{log.title}</span>
@@ -40,9 +40,9 @@ export function StatusBar() {
       {log && <button className={'status-button' + (log.failed ? ' failed' : '')} aria-expanded={outputOpen} title={log.title} onClick={() => app.store.set({ outputOpen: !outputOpen })}>
         <Icon name={log.failed ? 'cross' : 'terminal'}/>{t(log.failed ? 'statusbar.lastFailed' : 'statusbar.output')}</button>}
       <button className="status-button" title={t('shortcuts.title')} onClick={() => openShortcuts(t)}>{t('statusbar.shortcuts')}</button>
-      {update ? <button className="status-button update" disabled={downloading !== null} onClick={() => void app.installUpdate()}>
-        {downloading !== null ? t('settings.general.downloading', { percent: downloading }) : t('settings.general.updateAvailableShort', { version: update.version })}</button>
-        : version && <span>v{version}</span>}
+      {update && <button className="status-button update" disabled={downloading !== null} onClick={() => void app.installUpdate()}>
+        {downloading !== null ? t('settings.general.downloading', { percent: downloading }) : t('settings.general.updateAvailableShort', { version: update.version })}</button>}
+      <button className="status-button" title={t('about.title')} onClick={app.showAbout}>{about ? 'v' + about.version : t('about.title')}</button>
     </footer>
   </>;
 }

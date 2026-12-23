@@ -943,3 +943,38 @@ describe('updating', () => {
     expect(fake.calls('download_update')).toEqual([]);
   });
 });
+
+describe('about', () => {
+  const choices = () => [...document.querySelectorAll<HTMLElement>('.about-links button')];
+  const version = () => [...document.querySelectorAll('#statusbar .status-button')].at(-1)!;
+
+  it('opens from the version, offline too, and leads to the right pages', async () => {
+    fake.handlers.check_for_updates = () => { throw 'offline'; };
+    fake.handlers.open_in_browser = () => null;
+    await boot();
+    await act(() => app.checkForUpdates(false));
+    expect(version().textContent).toBe('v0.1.0');
+    await click(version());
+    expect($('#about header').textContent).toBe('GitGud 0.1.0Windows 11 24H2 (26100), Git 2.56.1');
+    for (const choice of choices()) await click(choice);
+    expect(fake.calls('open_in_browser').map(call => call.url.split('&')[0])).toEqual([
+      'https://github.com/WoozChucky/GitGud/issues/new?template=bug_report.yml',
+      'https://github.com/WoozChucky/GitGud/issues/new?template=feature_request.yml',
+      'https://woozchucky.github.io/GitGud/',
+      'https://github.com/WoozChucky/GitGud',
+    ]);
+    await press(document.activeElement!, 'Escape');
+    expect($('#about')).toBeNull();
+  });
+
+  it('opens from the settings, and works without details about the computer', async () => {
+    fake.handlers.about = () => { throw 'no'; };
+    await boot();
+    await act(async () => app.store.set({ settingsTab: 'general' }));
+    await click($('.set-about'));
+    expect(choices()).toHaveLength(4);
+    expect($('#about h3').textContent).toBe('GitGud');
+    await press(document.activeElement!, 'Escape');
+    expect([$('#about'), app.store.get().settingsTab]).toEqual([null, 'general']);
+  });
+});

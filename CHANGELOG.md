@@ -7,6 +7,9 @@ Notable changes to GitGud. Versions follow [Semantic Versioning](https://semver.
 - A branch that is both here and on a remote can be deleted here, on the remote,
   or in both places at once, after a warning about commits that would be lost.
 - Deleting a remote branch that the server no longer has works.
+- An About window, opened from the version in the status bar or from the
+  settings, to report a problem, suggest a feature, or find the website and the
+  source code.
 
 ## [0.1.0]
 

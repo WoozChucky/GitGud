@@ -27,6 +27,7 @@ export function SettingsView({ tab }: { tab: SettingsTab }) {
       <p className="set-scope">{t('profiles.settingsOf', { name })}</p>
       {TABS.map(({ id, icon, label }) => <button key={id} className={'set-tab' + (id === tab ? ' active' : '')} aria-current={id === tab ? 'page' : undefined}
         onClick={() => app.store.set({ settingsTab: id })}><Icon name={icon}/>{t(label)}</button>)}
+      <button className="set-about" onClick={app.showAbout}><Icon name="info"/>{t('about.settings')}</button>
     </nav>
     {/* A new profile starts with fresh forms. */}
     <main id="settings-body" key={profile}>

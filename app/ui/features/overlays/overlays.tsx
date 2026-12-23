@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { mount, unmount } from '../../mount';
 import type { ConfirmOptions, Translate } from '../../shared/shell';
 import { CreatePull, type CreatePullOptions } from '../pull-requests/CreatePull';
+import { About, type AboutInfo } from './About';
 import { AiExplanation, type AnswerOptions, type AnswerState } from './AiExplanation';
 import { ContextMenu, type MenuItem } from './ContextMenu';
 import { Dialog, type DialogProps } from './Dialog';
@@ -100,6 +101,11 @@ export function openCreatePull(options: CreatePullOptions): void {
 export function openShortcuts(t: Translate): void {
   const layer = openLayer();
   layer.render(<ShortcutsOverlay t={t} onClose={() => layer.close()}/>);
+}
+
+export function openAbout(info: AboutInfo | null, onLink: (url: string) => void, t: Translate): void {
+  const layer = openLayer();
+  layer.render(<About info={info} t={t} onLink={onLink} onClose={() => layer.close()}/>);
 }
 
 export type ExplanationHandle = { readonly open: boolean; answer: (text: string) => void; fail: (message: string) => void; close: () => void };

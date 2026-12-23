@@ -395,6 +395,11 @@ struct ShellList {
 // ---- update check + crash reports (Phase 5 part 5e) ----
 
 #[tauri::command]
+async fn about(state: State<'_, AppInner>) -> Result<updating::About, String> {
+    Ok(updating::about(&state.executor).await)
+}
+
+#[tauri::command]
 async fn check_for_updates(app: AppHandle) -> Result<updating::UpdateInfo, String> {
     updating::check(&app).await
 }
@@ -3296,6 +3301,7 @@ fn main() {
             check_for_updates,
             download_update,
             install_update,
+            about,
             crash_reports_count,
             open_crash_reports,
             pick_folder,

@@ -432,6 +432,19 @@
     "closeTitle": "Cerrar pestaña",
     "nChanges": "Archivos sin confirmar: {n}"
   },
+  "about": {
+    "title": "Acerca de GitGud",
+    "settings": "Acerca de y comentarios",
+    "problem": "Informar de un problema",
+    "problemHint": "Abre un formulario en GitHub, con tus versiones de GitGud, Windows y Git ya rellenadas.",
+    "feature": "Sugerir una función",
+    "featureHint": "Cuenta qué echas en falta o qué podría funcionar mejor.",
+    "website": "Sitio web",
+    "websiteHint": "Qué puede hacer GitGud y cómo.",
+    "source": "Código fuente",
+    "sourceHint": "GitGud es de código abierto, en GitHub.",
+    "licence": "Licencia MIT"
+  },
   "shortcuts": {
     "escape": "Cerrar menús, diálogos y paneles",
     "favorites": "Abrir un repositorio favorito",
