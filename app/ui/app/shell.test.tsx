@@ -729,6 +729,23 @@ describe('cloning', () => {
     expect(texts('.clone-from .repo-item-name')).toHaveLength(3);
   });
 
+  it('refreshes the list on request, keeping it, the filter and the choice meanwhile', async () => {
+    fake.handlers.github_token_status = () => true;
+    fake.handlers.list_account_repos = () => [repo('ann/web')];
+    await start();
+    await from('GitHub');
+    await type($<HTMLInputElement>('.clone-filter input'), 'ann');
+    await click($('.clone-from .repo-open'));
+    const answer = deferred<unknown>(), button = () => $<HTMLButtonElement>('.clone-filter button');
+    fake.handlers.list_account_repos = () => answer.promise;
+    await click(button());
+    await settle();
+    expect([texts('.clone-from .repo-item-name'), button().disabled]).toEqual([['web'], true]);
+    await act(async () => answer.resolve([repo('ann/new'), repo('ann/web'), repo('team/api')]));
+    await settle();
+    expect([texts('.clone-from .repo-item-name'), texts('.clone-from .selected .repo-item-name'), button().disabled]).toEqual([['new', 'web'], ['web'], false]);
+  });
+
   it('asks once for the organization of an Azure DevOps token that came without', async () => {
     let organization: string | null = null;
     fake.handlers.azure_token_status = () => true;

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useApp, useAppState } from '../../app/context';
 import { EmptyState } from '../../shared/EmptyState';
+import { Icon } from '../../shared/Icon';
 import { useAsync } from '../../shared/useAsync';
 import { HOST_NAMES, type HostId } from './sources';
 
@@ -17,7 +18,7 @@ export function AccountRepos({ host, disabled, picked, onPick }: { host: HostId;
   const [reload, setReload] = useState(0);
   const [filter, setFilter] = useState('');
   const name = HOST_NAMES[host];
-  const { data, error } = useAsync(async () => {
+  const { data, error, loading } = useAsync(async () => {
     if (!await invoke<boolean>(host + '_token_status')) return { state: 'disconnected' as const };
     // Tokens stored by earlier versions came without their organization.
     if (host === 'azure' && !await invoke<string | null>('azure_organization')) return { state: 'unnamed' as const };
@@ -36,8 +37,9 @@ export function AccountRepos({ host, disabled, picked, onPick }: { host: HostId;
   const owners = new Map<string, AccountRepo[]>();
   for (const repo of matches.slice(0, SHOWN)) owners.set(ownerOf(repo), [...owners.get(ownerOf(repo)) ?? [], repo]);
   return <>
-    <input type="text" autoFocus spellCheck={false} placeholder={t('repoDialog.filterAccount')} aria-label={t('repoDialog.filterAccount')} value={filter} onChange={event => setFilter(event.target.value)}
+    <div className="clone-filter"><input type="text" autoFocus spellCheck={false} placeholder={t('repoDialog.filterAccount')} aria-label={t('repoDialog.filterAccount')} value={filter} onChange={event => setFilter(event.target.value)}
       onKeyDown={event => { if (event.key === 'Enter' && !picked) event.preventDefault(); }}/>
+      <button type="button" className="icon-btn" title={t('common.refreshTitle')} aria-label={t('common.refreshTitle')} aria-busy={loading} disabled={loading || disabled} onClick={() => setReload(reload + 1)}><Icon name="fetch"/></button></div>
     <div className="repo-list">
       {[...owners].map(([owner, repos]) => <section key={owner} aria-label={owner}><h3>{owner}</h3>
         {repos.map(repo => <div className={'repo-item' + (repo.clone_url === picked ? ' selected' : '')} key={repo.clone_url}>

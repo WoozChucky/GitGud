@@ -2,6 +2,10 @@
 
 Notable changes to GitGud. Versions follow [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+- The list of repositories in the clone dialog can be refreshed.
+
 ## [0.1.3]
 
 - A bell at the top lists what happened: new versions, commits that arrived for
