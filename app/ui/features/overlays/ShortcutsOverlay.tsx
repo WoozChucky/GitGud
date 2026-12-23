@@ -13,7 +13,7 @@ const SHORTCUTS = [
   ['Space', 'stage'],
   ['Ctrl + Enter', 'commit'],
   ['Ctrl + `', 'terminal'],
-  ['← / →', 'splitter'],
+  ['← / → / ↑ / ↓', 'splitter'],
   ['Esc', 'escape'],
 ] as const;
 

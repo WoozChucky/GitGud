@@ -10,7 +10,7 @@ import { Reflog } from '../reflog/Reflog';
 import { Sidebar } from '../sidebar/Sidebar';
 import { TerminalDrawer } from '../terminal/TerminalDrawer';
 import { RightPane } from './RightPane';
-import { Splitter, usePaneWidth } from './Splitter';
+import { Splitter, usePaneSize } from './Splitter';
 import { Toolbar } from './Toolbar';
 
 export function RepoView({ path }: { path: string }) {
@@ -18,10 +18,10 @@ export function RepoView({ path }: { path: string }) {
   const repo = useRepo(path);
   const terminalOpen = useAppState(state => state.terminalOpen);
   const reflogOpen = useAppState(state => state.reflogOpen);
-  const left = usePaneWidth('gg.split.l', 260, 180, 480), right = usePaneWidth('gg.split.r', 420, 300, 720);
+  const left = usePaneSize('gg.split.l', 260, 180, 480), right = usePaneSize('gg.split.r', 420, 300, 720);
   if (!repo) return null;
   return <div id="repo-view">
-    <div className="pane" style={{ width: left.width }}><Guard shows={path} t={t}><Sidebar key={path} path={path} repo={repo}/></Guard></div>
+    <div className="pane" style={{ width: left.size }}><Guard shows={path} t={t}><Sidebar key={path} path={path} repo={repo}/></Guard></div>
     <Splitter pane={left} side="left" label={t('repoHeader.resizeLeft')}/>
     <div id="center-pane">
       <Toolbar path={path} repo={repo}/>
@@ -29,7 +29,7 @@ export function RepoView({ path }: { path: string }) {
       {terminalOpen && <TerminalDrawer sessions={terminals} path={path} name={app.workspace.label(path)} t={t} onHide={() => app.store.set({ terminalOpen: false })}/>}
     </div>
     <Splitter pane={right} side="right" label={t('repoHeader.resizeRight')}/>
-    <div className="pane" style={{ width: right.width }}><Guard shows={path} t={t}><RightPane path={path} repo={repo}/></Guard></div>
+    <div className="pane" style={{ width: right.size }}><Guard shows={path} t={t}><RightPane path={path} repo={repo}/></Guard></div>
     {reflogOpen && <Reflog path={path} repo={repo}/>}
   </div>;
 }

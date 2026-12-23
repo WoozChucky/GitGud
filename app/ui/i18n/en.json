@@ -551,6 +551,7 @@
       "readyToContinue": "No conflicts left. Continue when ready.",
       "stageAndCommit": "Stage all and commit ({n})",
       "unstageAll": "Unstage all",
+      "resizeLists": "Resize the unstaged and staged files",
       "unstagedSection": "Unstaged",
       "conflictsHintRebase": "Ours is the branch you are rebasing onto, theirs is your own commit. Resolve every file to continue.",
       "stageResolved": "Mark resolved",

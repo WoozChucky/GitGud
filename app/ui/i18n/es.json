@@ -574,6 +574,7 @@
       "readyToContinue": "No quedan conflictos. Continúa cuando quieras.",
       "stageAndCommit": "Preparar todo y confirmar ({n})",
       "unstageAll": "Quitar todos",
+      "resizeLists": "Cambiar la altura de los archivos sin preparar y preparados",
       "unstagedSection": "Sin preparar",
       "conflictsHintRebase": "Ours es la rama sobre la que haces rebase y theirs tu propio commit. Resuelve todos los archivos para continuar.",
       "stageResolved": "Marcar resuelto",

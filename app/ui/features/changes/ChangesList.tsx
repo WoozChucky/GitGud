@@ -1,8 +1,9 @@
-import { type KeyboardEvent } from 'react';
+import { type CSSProperties, type KeyboardEvent } from 'react';
 import { EmptyState } from '../../shared/EmptyState';
 import { FileTree } from '../../shared/FileTree';
 import { Icon } from '../../shared/Icon';
 import type { Translate } from '../../shared/shell';
+import { Splitter, usePaneSize } from '../layout/Splitter';
 import './changes.css';
 
 export type ChangeSide = 'unstaged' | 'staged';
@@ -56,11 +57,12 @@ function ChangeRow({ entry, side, depth, props }: { entry: ChangeEntry; side: Ch
 
 export function ChangesList(props: ChangesListProps) {
   const { t, unstaged, staged } = props;
+  const upper = usePaneSize('gg.split.changes', 50, 10, 90);
   if (!unstaged.length && !staged.length) return <EmptyState icon="check" title={t('empty.changesTitle')} hint={t('empty.changesHint')} compact/>;
-  const section = (entries: ChangeEntry[], side: ChangeSide) => {
+  const section = (entries: ChangeEntry[], side: ChangeSide, style?: CSSProperties) => {
     const row = (entry: ChangeEntry, depth: number) => <ChangeRow key={entry.path} entry={entry} side={side} depth={depth} props={props}/>;
     const movable = entries.filter(entry => entry.kind !== 'conflicted');
-    return <section aria-label={t(side === 'staged' ? 'tabs.changes.stagedFiles' : 'tabs.changes.unstagedFiles', { n: entries.length })}>
+    return <section style={style} aria-label={t(side === 'staged' ? 'tabs.changes.stagedFiles' : 'tabs.changes.unstagedFiles', { n: entries.length })}>
       <div className="rp-section-head"><span>{t(side === 'staged' ? 'tabs.changes.stagedFiles' : 'tabs.changes.unstagedFiles', { n: entries.length })}</span>
         {side === 'unstaged' && movable.length > 0 && <>
           <button className="stage-all-btn btn-ghost" onClick={() => props.onDiscard(movable)}>{t('tabs.changes.discardAll')}</button>
@@ -74,5 +76,9 @@ export function ChangesList(props: ChangesListProps) {
         : entries.map(entry => row(entry, 0))}
     </section>;
   };
-  return <>{section(unstaged, 'unstaged')}{section(staged, 'staged')}</>;
+  return <>
+    {section(unstaged, 'unstaged', { flex: `0 1 ${upper.size}%` })}
+    <Splitter pane={upper} side="top" label={t('tabs.changes.resizeLists')}/>
+    {section(staged, 'staged')}
+  </>;
 }

@@ -6,7 +6,9 @@ Notable changes to GitGud. Versions follow [Semantic Versioning](https://semver.
 
 - Azure DevOps can be connected with a token made for one organization, which
   was always refused. The form and `gud azure connect` now ask for the
-  organization.
+  organization, and "Create a token…" opens its token page.
+- The border between unstaged and staged files can be moved, and stays there.
+  Both lists scroll by themselves.
 
 ## [0.1.1]
 

@@ -41,6 +41,7 @@
 
 /* The line sits in the middle; the rest of the width is only a wider grip. */
 .splitter { flex: none; width: 5px; background: linear-gradient(90deg, transparent 2px, var(--border) 2px 3px, transparent 3px); cursor: col-resize; touch-action: none; }
+.splitter[aria-orientation="horizontal"] { width: auto; height: 5px; background: linear-gradient(transparent 4px, var(--border) 4px); cursor: row-resize; }
 .splitter:hover, .splitter.active, .splitter:focus-visible { background: var(--accent-line); outline: none; }
 
 #toolbar { flex: none; display: flex; align-items: center; gap: 2px; min-height: 44px; padding: 0 8px 0 12px; border-bottom: 1px solid var(--border); }
@@ -66,7 +67,10 @@
 
 #right-pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 #rp-changes { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-#changes-list { flex: 1; min-height: 0; overflow-y: auto; }
+#changes-list { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
+/* Each half scrolls by itself and keeps its heading and a file in view. */
+#changes-list > section { flex: 1 1 0; min-height: 58px; overflow-y: auto; }
+#changes-list > .splitter + section .rp-section-head { border-top: none; }
 .pane-head { flex: none; display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 12px; background: var(--bg-alt); border-bottom: 1px solid var(--border); }
 .pane-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--fw-medium); }
 #operation-banner { flex: none; display: flex; align-items: center; gap: 8px; padding: 9px 12px; background: var(--bg-alt); border-bottom: 1px solid var(--border); box-shadow: inset 3px 0 var(--amber); }

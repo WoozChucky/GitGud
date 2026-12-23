@@ -80,3 +80,42 @@ describe('working changes list', () => {
     expect(texts('.empty-state-title')).toEqual(['empty.changesTitle']);
   });
 });
+
+describe('the border between unstaged and staged files', () => {
+  const border = () => $('[role="separator"]');
+  const share = () => $('section').style.flexBasis;
+  const pointer = (type: string, clientY: number) => act(() => { border().dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientY })); });
+  afterEach(() => localStorage.clear());
+
+  it('moves with the mouse, stays there next time, and goes back on a double click', () => {
+    render();
+    expect(share()).toBe('50%');
+    border().setPointerCapture = () => {};
+    Object.defineProperty(host.host, 'clientHeight', { configurable: true, value: 400 });
+    Object.defineProperty($('section'), 'clientHeight', { configurable: true, value: 200 });
+    pointer('pointerdown', 300);
+    pointer('pointermove', 180);
+    expect(share()).toBe('20%');
+    pointer('pointermove', -900);
+    expect(share()).toBe('10%');
+    pointer('pointermove', 200);
+    pointer('pointerup', 200);
+    pointer('pointermove', 350);
+    expect(share()).toBe('25%');
+
+    host.dispose();
+    host = createHost();
+    render();
+    expect(share()).toBe('25%');
+    act(() => { border().dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); });
+    expect(share()).toBe('50%');
+  });
+
+  it('moves with the arrow keys', async () => {
+    render();
+    await press(border(), 'ArrowDown');
+    await press(border(), 'ArrowUp', { shiftKey: true });
+    await press(border(), 'ArrowLeft');
+    expect(share()).toBe('44%');
+  });
+});
