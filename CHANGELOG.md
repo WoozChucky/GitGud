@@ -2,7 +2,7 @@
 
 Notable changes to GitGud. Versions follow [Semantic Versioning](https://semver.org).
 
-## Unreleased
+## [0.1.2]
 
 - Azure DevOps can be connected with a token made for one organization, which
   was always refused. The form and `gud azure connect` now ask for the
@@ -38,5 +38,6 @@ First public version, for Windows 10 and 11.
 - Built-in terminal, and `gud` for the command line.
 - Updates itself from GitHub Releases, after asking.
 
+[0.1.2]: https://github.com/WoozChucky/GitGud/releases/tag/v0.1.2
 [0.1.1]: https://github.com/WoozChucky/GitGud/releases/tag/v0.1.1
 [0.1.0]: https://github.com/WoozChucky/GitGud/releases/tag/v0.1.0

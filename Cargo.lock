@@ -1501,7 +1501,7 @@ dependencies = [
 
 [[package]]
 name = "gitgud-app"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.23.1",
  "gud-ai",
@@ -1640,7 +1640,7 @@ dependencies = [
 
 [[package]]
 name = "gud-ai"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "reqwest",
  "serde",
@@ -1651,7 +1651,7 @@ dependencies = [
 
 [[package]]
 name = "gud-askpass"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "gud-ipc",
  "serde_json",
@@ -1661,7 +1661,7 @@ dependencies = [
 
 [[package]]
 name = "gud-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "clap",
  "clap_complete",
@@ -1678,7 +1678,7 @@ dependencies = [
 
 [[package]]
 name = "gud-editor"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "gud-git",
  "gud-ipc",
@@ -1690,7 +1690,7 @@ dependencies = [
 
 [[package]]
 name = "gud-git"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "gud-graph",
@@ -1704,14 +1704,14 @@ dependencies = [
 
 [[package]]
 name = "gud-graph"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "gud-integrations"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -1726,7 +1726,7 @@ dependencies = [
 
 [[package]]
 name = "gud-ipc"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "gud-store",
  "serde",
@@ -1736,7 +1736,7 @@ dependencies = [
 
 [[package]]
 name = "gud-repos"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "walkdir 3.1.1",
@@ -1744,7 +1744,7 @@ dependencies = [
 
 [[package]]
 name = "gud-seqeditor"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "gud-ipc",
  "serde_json",
@@ -1755,7 +1755,7 @@ dependencies = [
 
 [[package]]
 name = "gud-store"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "dirs",
  "keyring",
@@ -1766,7 +1766,7 @@ dependencies = [
 
 [[package]]
 name = "gud-terminal"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "portable-pty",
@@ -1777,7 +1777,7 @@ dependencies = [
 
 [[package]]
 name = "gud-unzip"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "tempfile",
  "zip",
@@ -1785,7 +1785,7 @@ dependencies = [
 
 [[package]]
 name = "gud-watch"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "notify",
 ]
