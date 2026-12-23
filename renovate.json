@@ -77,6 +77,12 @@
       "prBodyNotes": [
         "**This pull request isn't complete as Renovate opens it.** Renovate changes only the version in `app/frontend/vendor/README.md`. Replace the files too, as described there, and update the link in the same row. Then run GitGud and look at a commit's diff, a conflict and the terminal."
       ]
+    },
+    {
+      "description": "Have to be the versions Tauri uses; its types are passed to them.",
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["webview2-com", "windows-core"],
+      "enabled": false
     }
   ],
   "customManagers": [
