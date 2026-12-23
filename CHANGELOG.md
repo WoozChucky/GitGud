@@ -2,7 +2,7 @@
 
 Notable changes to GitGud. Versions follow [Semantic Versioning](https://semver.org).
 
-## Unreleased
+## [0.1.3]
 
 - A bell at the top lists what happened: new versions, commits that arrived for
   your branch, new pull requests and issues in the open repositories, and past
@@ -49,6 +49,7 @@ First public version, for Windows 10 and 11.
 - Built-in terminal, and `gud` for the command line.
 - Updates itself from GitHub Releases, after asking.
 
+[0.1.3]: https://github.com/WoozChucky/GitGud/releases/tag/v0.1.3
 [0.1.2]: https://github.com/WoozChucky/GitGud/releases/tag/v0.1.2
 [0.1.1]: https://github.com/WoozChucky/GitGud/releases/tag/v0.1.1
 [0.1.0]: https://github.com/WoozChucky/GitGud/releases/tag/v0.1.0
