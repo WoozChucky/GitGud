@@ -6,6 +6,7 @@ import './dialog.css';
 const SHORTCUTS = [
   ['Ctrl + O', 'open'],
   ['Ctrl + Tab', 'nextTab'],
+  ['Alt + ← / →', 'history'],
   ['Alt + 1…9', 'favorites'],
   ['Ctrl + F', 'find'],
   ['Ctrl + Alt + F', 'filter'],

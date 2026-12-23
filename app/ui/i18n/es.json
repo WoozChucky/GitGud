@@ -468,7 +468,8 @@
     "moveRows": "Moverse por commits, archivos y ramas",
     "nextTab": "Repositorio siguiente / anterior",
     "open": "Abrir o clonar un repositorio",
-    "stage": "Preparar o quitar el archivo seleccionado"
+    "stage": "Preparar o quitar el archivo seleccionado",
+    "history": "Atrás / adelante, como los botones laterales del ratón"
   },
   "sidebar": {
     "filterPlaceholder": "Filtrar ramas, etiquetas, stashes…",

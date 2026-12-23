@@ -460,7 +460,8 @@
     "moveRows": "Percorrer commits, ficheiros e branches",
     "nextTab": "Repositório seguinte / anterior",
     "open": "Abrir ou clonar um repositório",
-    "stage": "Preparar ou retirar o ficheiro selecionado"
+    "stage": "Preparar ou retirar o ficheiro selecionado",
+    "history": "Retroceder / avançar, como os botões laterais do rato"
   },
   "sidebar": {
     "filterPlaceholder": "Filtrar branches, tags, stashes…",

@@ -1193,3 +1193,90 @@ describe('notifications', () => {
     } finally { vi.useRealTimers(); }
   });
 });
+
+describe('going back and forward', () => {
+  const mouse = async (button: number, target: Element = document.body) => {
+    await act(async () => { for (const kind of ['mousedown', 'mouseup']) target.dispatchEvent(new MouseEvent(kind, { button, bubbles: true, cancelable: true })); });
+    await settle();
+  };
+  const back = () => mouse(3), forward = () => mouse(4);
+  let clock: number;
+  const later = async (step: () => unknown) => { clock += 1000; await act(async () => { await step(); }); await settle(); };
+  const repo = () => app.workspace.repo(app.workspace.store.get().active!)!;
+  const commit = () => { const { selection } = repo(); return selection.kind === 'commit' ? selection.row.oid : null; };
+  const select = (n: number) => app.workspace.selectCommit('/src/alpha', oid(n));
+
+  beforeEach(async () => {
+    clock = 1_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    fake.state.entries = [{ Untracked: { path: 'src/new.ts' } }];
+    // What the opened files and settings hold is not looked at here.
+    for (const command of ['commit_file_sides', 'repo_diff_hunks', 'ai_get_config']) fake.handlers[command] = () => { throw 'not needed'; };
+    await boot();
+    await later(() => app.openRepo('/src/alpha'));
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('returns to commits, their files, other repositories and pages', async () => {
+    await later(() => select(2));
+    await later(() => app.workspace.update('/src/alpha', { commitFile: 'src/a.ts' }));
+    await later(() => app.openRepo('/src/beta'));
+    await later(() => app.store.set({ settingsTab: 'ai' }));
+    await back();
+    expect([app.store.get().settingsTab, activeTab()]).toEqual([null, 'beta']);
+    await back();
+    expect([activeTab(), commit(), repo().commitFile]).toEqual(['alpha', oid(2), 'src/a.ts']);
+    await back();
+    expect([commit(), repo().commitFile]).toEqual([oid(2), null]);
+    await back();
+    expect(commit()).toBeNull();
+    await forward();
+    await forward();
+    await forward();
+    await forward();
+    expect(app.store.get().settingsTab).toBe('ai');
+    await forward();
+    expect(app.store.get().settingsTab).toBe('ai');
+    await press(document.body, 'ArrowLeft', { altKey: true });
+    expect([app.store.get().settingsTab, activeTab()]).toEqual([null, 'beta']);
+  });
+
+  it('forgets what was ahead once something else is opened', async () => {
+    await later(() => select(2));
+    await back();
+    await later(() => select(1));
+    await forward();
+    expect(commit()).toBe(oid(1));
+    await back();
+    expect(commit()).toBeNull();
+  });
+
+  it('counts commits passed with a held arrow key as one step', async () => {
+    await later(() => select(1));
+    await later(() => select(2));
+    await act(async () => { select(3); });
+    await back();
+    expect(commit()).toBe(oid(1));
+  });
+
+  it('skips closed repositories and files without changes', async () => {
+    await later(() => app.workspace.update('/src/alpha', { changedFile: { path: 'src/new.ts', side: 'unstaged' } }));
+    await later(() => app.openRepo('/src/beta'));
+    await later(() => app.openRepo('/src/gamma'));
+    await later(() => app.workspace.close('/src/beta'));
+    await back();
+    expect([activeTab(), repo().changedFile?.path]).toEqual(['alpha', 'src/new.ts']);
+    await forward();
+    fake.state.entries = [];
+    await later(() => app.workspace.refresh('/src/alpha'));
+    await back();
+    expect([activeTab(), repo().changedFile]).toEqual(['alpha', null]);
+  });
+
+  it('leaves menus and dialogs alone', async () => {
+    await later(() => select(2));
+    act(() => app.store.set({ repoDialog: 'find' }));
+    await back();
+    expect([commit(), $('#repo-dialog')]).toEqual([oid(2), expect.anything()]);
+  });
+});

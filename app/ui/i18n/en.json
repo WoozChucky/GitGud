@@ -460,7 +460,8 @@
     "moveRows": "Move through commits, files and branches",
     "nextTab": "Next / previous repository",
     "open": "Open or clone a repository",
-    "stage": "Stage or unstage the selected file"
+    "stage": "Stage or unstage the selected file",
+    "history": "Back / forward, like the side buttons of the mouse"
   },
   "sidebar": {
     "filterPlaceholder": "Filter branches, tags, stashes…",

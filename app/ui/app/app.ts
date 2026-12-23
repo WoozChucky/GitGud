@@ -1,6 +1,7 @@
 import type { Backend } from './backend';
 import { Commands } from './commands';
 import { Drafts } from './drafts';
+import { History } from './history';
 import { resolveLocale, translator } from './i18n';
 import { News } from './news';
 import { Notices, type Notice } from './notices';
@@ -73,6 +74,7 @@ export class App {
     reflogOpen: false, revision: 0, poll: 0, fetched: {}, ai: null, trackers: { jira: false, trello: false }, pullJump: null, version: null, about: null, update: null, downloading: null,
   });
   readonly workspace: Workspace;
+  readonly history: History;
   readonly drafts = new Drafts();
   readonly notices = new Notices();
   readonly news: News;
@@ -88,6 +90,7 @@ export class App {
 
   constructor(readonly backend: Backend) {
     this.workspace = new Workspace(backend, this.notify);
+    this.history = new History(this.store, this.workspace);
     this.commands = new Commands({
       backend, workspace: this.workspace, drafts: this.drafts, notify: this.notify, t: () => this.translate, ui: () => this.store.get().ui, fetched: path => this.sync.fetched(path),
       ai: () => this.store.get().ai, shell: this.shell,
@@ -261,6 +264,7 @@ export class App {
       await this.backend.invoke('switch_profile', { id });
       this.generation++;
       await this.workspace.reset();
+      this.history.clear();
       this.store.set(({ revision }) => ({
         profile: id, library: EMPTY_LIBRARY, focusMode: false, terminalOpen: false, outputOpen: false, reflogOpen: false,
         repoDialog: null, pullJump: null, trackers: { jira: false, trello: false }, revision: revision + 1,

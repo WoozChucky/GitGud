@@ -48,7 +48,13 @@ export function Shell() {
         if (open.length < 2) return;
         const index = open.findIndex(tab => tab.path === path);
         void workspace.open(open[(index + (event.shiftKey ? open.length - 1 : 1)) % open.length].path);
-      } else if (isField(event.target) || settings) {
+      } else if (event.key === 'BrowserBack' || event.key === 'BrowserForward') {
+        if (event.key === 'BrowserBack') app.history.back(); else app.history.forward();
+      } else if (isField(event.target)) {
+        return;
+      } else if (event.altKey && !event.ctrlKey && !event.shiftKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+        if (event.key === 'ArrowLeft') app.history.back(); else app.history.forward();
+      } else if (settings) {
         return;
       } else if (event.altKey && !event.ctrlKey && /^[1-9]$/.test(event.key)) {
         const favorite = library.favorites[Number(event.key) - 1];
@@ -59,9 +65,23 @@ export function Shell() {
       } else return;
       event.preventDefault();
     };
+    // The side buttons. Pressed over an open menu they only close it.
+    const onMouse = (event: MouseEvent) => {
+      if (event.button !== 3 && event.button !== 4) return;
+      event.preventDefault();
+      if (event.type !== 'mousedown' || overlayOpen()) return;
+      if (event.button === 3) app.history.back(); else app.history.forward();
+    };
+    window.addEventListener('mousedown', onMouse, true);
+    window.addEventListener('mouseup', onMouse, true);
     window.addEventListener('focus', onFocus);
     window.addEventListener('keydown', onKey);
-    return () => { window.removeEventListener('focus', onFocus); window.removeEventListener('keydown', onKey); };
+    return () => {
+      window.removeEventListener('mousedown', onMouse, true);
+      window.removeEventListener('mouseup', onMouse, true);
+      window.removeEventListener('focus', onFocus);
+      window.removeEventListener('keydown', onKey);
+    };
   }, [app]);
 
   return <>
