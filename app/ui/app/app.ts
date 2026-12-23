@@ -2,6 +2,8 @@ import type { Backend } from './backend';
 import { Commands } from './commands';
 import { Drafts } from './drafts';
 import { resolveLocale, translator } from './i18n';
+import { News } from './news';
+import { Notices, type Notice } from './notices';
 import { Store } from './store';
 import { Sync, type Fetched } from './sync';
 import type { UiSettings } from './types';
@@ -55,6 +57,12 @@ export type AppState = {
   downloading: number | null;
 };
 
+const MINUTE = 60_000, UPDATE_WAIT = 4 * 60 * MINUTE;
+/** The version last told about, so that it is told once. */
+const TOLD_KEY = 'gg.update.told';
+/** More than this at once become a single notice. */
+const LISTED = 5;
+
 const EMPTY_LIBRARY: RepoLibrary = { favorites: [], recent: [], discovered: null };
 
 /** Application state and the services behind the interface. */
@@ -66,6 +74,8 @@ export class App {
   });
   readonly workspace: Workspace;
   readonly drafts = new Drafts();
+  readonly notices = new Notices();
+  readonly news: News;
   readonly commands: Commands;
   readonly sync: Sync;
   /** Bumped per profile: answers for the previous one are dropped. */
@@ -81,19 +91,35 @@ export class App {
     this.commands = new Commands({
       backend, workspace: this.workspace, drafts: this.drafts, notify: this.notify, t: () => this.translate, ui: () => this.store.get().ui, fetched: path => this.sync.fetched(path),
       ai: () => this.store.get().ai, shell: this.shell,
-      showPull: (path, pr) => this.store.set(({ poll }) => ({ poll: poll + 1, pullJump: { repoPath: path, pr } })),
+      showPull: (path, pr) => { this.news.known(path, 'pulls', pr.number); this.store.set(({ poll }) => ({ poll: poll + 1, pullJump: { repoPath: path, pr } })); },
+    });
+    const minutes = () => this.store.get().switching ? 0 : this.store.get().ui?.sync.minutes ?? 0;
+    this.news = new News({
+      backend,
+      profile: () => minutes() ? this.store.get().profile : null,
+      paths: () => this.workspace.store.get().tabs.map(tab => tab.path),
+      wants: kind => this.store.get().ui!.notify[kind],
+      found: (path, kind, items) => {
+        const about = { path, repo: this.workspace.label(path) };
+        if (items.length > LISTED) this.notices.add({ kind, ...about, count: items.length });
+        else for (const { number, title, author, url } of items) this.notices.add({ kind: kind === 'pulls' ? 'pull' : 'issue', ...about, number, title, author: author.login, url });
+      },
     });
     this.sync = new Sync({
-      backend, workspace: this.workspace,
-      minutes: () => this.store.get().switching ? 0 : this.store.get().ui?.sync.minutes ?? 0,
+      backend, workspace: this.workspace, minutes,
       report: (path, fetched) => this.store.set(state => ({ fetched: { ...state.fetched, [path]: fetched } })),
-      poll: () => this.store.set(({ poll }) => ({ poll: poll + 1 })),
+      poll: () => { this.store.set(({ poll }) => ({ poll: poll + 1 })); void this.news.look(); },
+      arrived: (path, upstream, count) => { if (this.store.get().ui?.notify.commits) this.notices.add({ kind: 'commits', path, repo: this.workspace.label(path), upstream, count }); },
     });
-    this.workspace.store.subscribe(() => this.queueSession());
+    this.workspace.store.subscribe(() => { this.queueSession(); this.settleCommits(); });
   }
 
   get t() { return this.translate; }
-  notify = (message: string, isError = false): void => showToast(message, isError, this.translate);
+  /** Errors can be read again later; they were seen, so they do not count as unread. */
+  notify = (message: string, isError = false): void => {
+    showToast(message, isError, this.translate);
+    if (isError) this.notices.add({ kind: 'error', text: message }, true);
+  };
   fail = (error: unknown): void => this.notify(String(error), true);
 
   /** Capabilities for the self-contained panels. */
@@ -139,6 +165,7 @@ export class App {
   /** Loads the active profile's preferences, repositories and tabs. */
   private async loadProfile(): Promise<void> {
     const generation = ++this.generation;
+    this.notices.load(this.store.get().profile);
     let session: Session | null = null;
     try {
       const settings = await this.backend.invoke<Settings>('get_settings');
@@ -161,6 +188,7 @@ export class App {
     for (const tab of tabs) this.workspace.addTab(tab);
     const active = opened[session.tabs.findIndex(tab => tab.path === session.active)]?.path;
     if (active) void this.workspace.open(active);
+    void this.news.look();
     if (tabs.length < session.tabs.length) this.notify(this.t('toasts.tabsMissing', { n: session.tabs.length - tabs.length }), true);
   }
 
@@ -301,13 +329,56 @@ export class App {
 
   showAbout = (): void => openAbout(this.store.get().about, this.commands.openWeb, this.t);
 
-  checkForUpdates = async (announce: boolean): Promise<void> => {
+  /** Commits that have been pulled are no news any more. */
+  private settleCommits(): void {
+    const { repos } = this.workspace.store.get();
+    this.notices.setRead(true, notice => {
+      if (notice.kind !== 'commits') return false;
+      const status = repos[notice.path]?.status;
+      return status?.upstream === notice.upstream && status.behind === 0;
+    });
+  }
+
+  openNotice = async (notice: Notice): Promise<void> => {
+    this.notices.setRead(true, item => item.id === notice.id);
+    if (notice.kind === 'error') return;
+    if (notice.kind === 'update') return this.installUpdate();
+    if (notice.kind === 'issue') return this.commands.openWeb(notice.url);
+    if (!await this.openRepo(notice.path) || notice.kind !== 'pull') return;
+    // Merged or closed since: its page tells more than the list of open ones.
+    const open = await this.backend.invoke<PullRequest[]>('repo_pulls', { path: notice.path, stateFilter: 'open', limit: 50 }).catch(() => []);
+    const pr = open.find(other => other.number === notice.number);
+    if (pr) this.store.set({ pullJump: { repoPath: notice.path, pr } });
+    else this.commands.openWeb(notice.url);
+  };
+
+  /** Looks soon after the start and then every few hours, because many people
+   * leave GitGud open for days. */
+  watchForUpdates(): void {
+    let last = -Infinity;
+    const look = async () => {
+      if (!navigator.onLine || this.store.get().downloading !== null || Date.now() - last < UPDATE_WAIT) return;
+      if (await this.checkForUpdates(false)) last = Date.now();
+    };
+    setTimeout(look, 3000);
+    setInterval(look, 10 * MINUTE);
+  }
+
+  /** False when there was no answer. */
+  checkForUpdates = async (announce: boolean): Promise<boolean> => {
     try {
       const info = await this.backend.invoke<{ current: string; latest: string | null; url: string | null; installable: boolean }>('check_for_updates');
       this.store.set({ version: info.current, update: info.latest ? { version: info.latest, url: info.url, installable: info.installable } : null });
+      this.notices.setRead(true, notice => notice.kind === 'update' && notice.version !== info.latest);
+      if (info.latest && localStorage.getItem(TOLD_KEY) !== info.latest) {
+        localStorage.setItem(TOLD_KEY, info.latest);
+        this.notices.add({ kind: 'update', version: info.latest });
+      }
       if (announce && !info.latest) this.notify(this.t('settings.general.updateLatestToast', { version: info.current }));
+      return true;
     } catch (error) {
-      if (announce) this.fail(error); // the check at start stays quiet when offline
+      if (announce) this.fail(error); // nobody asked for the others, so they stay quiet
+      return false;
     }
   };
 

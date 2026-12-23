@@ -33,6 +33,10 @@ export function GeneralSettings() {
         </select>
       </Row>
     </Section>
+    <Section title={t('notices.title')} hint={t(ui.sync.minutes ? 'settings.general.notifyHint' : 'settings.general.notifyOff')}>
+      {(['commits', 'pulls', 'issues'] as const).map(kind => <Check key={kind} label={t('settings.general.notify.' + kind)} checked={ui.notify[kind]}
+        onChange={checked => void app.updateUi(next => { next.notify[kind] = checked; })}/>)}
+    </Section>
     <Section title={t('settings.edit.display')}>
       <Row label={t('settings.edit.authorDate')}>
         <select value={ui.display.author_date} onChange={event => void app.updateUi(next => { next.display.author_date = event.target.value; })}>

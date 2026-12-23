@@ -48,4 +48,6 @@ export type UiSettings = {
   editor_profiles: Array<{ name: string; program: string }>;
   /** Minutes between looks at the remotes; 0 = never. */
   sync: { minutes: number };
+  /** What the bell tells about. */
+  notify: { commits: boolean; pulls: boolean; issues: boolean };
 };

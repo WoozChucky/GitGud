@@ -376,7 +376,7 @@
       "languageHint": "Auto follows Windows' language; the app falls back to English.",
       "updateAvailableShort": "Update available: v{version}.",
       "updateLatestToast": "You're on the latest version (v{version}).",
-      "updateSourceHint": "Updates come from GitHub Releases. GitGud looks for one when it starts, and asks before installing it.",
+      "updateSourceHint": "Updates come from GitHub Releases. GitGud looks for them when it starts and every few hours, and asks before installing.",
       "updateUpToDate": "Up to date (v{version}).",
       "updates": "Updates",
       "viewCrashReports": "View crash reports ({count})",
@@ -389,7 +389,14 @@
       "syncNever": "Never",
       "install": "Install v{version}",
       "downloading": "Downloading update… {percent}%",
-      "releaseNotes": "What is new"
+      "releaseNotes": "What is new",
+      "notifyHint": "The bell at the top tells about these in your open repositories, and about new versions of GitGud.",
+      "notifyOff": "GitGud does not look for news in the background now, see above. The bell still tells about new versions.",
+      "notify": {
+        "commits": "New commits for the current branch",
+        "pulls": "New pull requests",
+        "issues": "New issues"
+      }
     },
     "tools": {
       "addEditor": "Add editor",
@@ -964,5 +971,26 @@
     "checking": "Looking for new commits…",
     "needsBase": "Choose a target branch first.",
     "needsTitle": "It needs a title first."
+  },
+  "notices": {
+    "title": "Notifications",
+    "bell": "Notifications, {n} unread",
+    "all": "All",
+    "unread": "Unread",
+    "readAll": "Mark all as read",
+    "clear": "Delete all",
+    "settings": "Choose what to be notified about",
+    "markRead": "Mark as read",
+    "markUnread": "Mark as unread",
+    "none": "Nothing yet. New versions, commits, pull requests and issues show up here.",
+    "noneUnread": "Nothing unread.",
+    "error": "Error",
+    "update": "GitGud {version} is available.",
+    "commit": "{upstream} has 1 commit you do not have yet.",
+    "commits": "{upstream} has {count} commits you do not have yet.",
+    "pull": "{author} opened pull request #{number}: {title}",
+    "pulls": "{count} new pull requests",
+    "issue": "{author} opened issue #{number}: {title}",
+    "issues": "{count} new issues"
   }
 }

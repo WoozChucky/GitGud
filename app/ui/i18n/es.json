@@ -11,7 +11,7 @@
       "languageHint": "Automático sigue el idioma de Windows; la app recurre al inglés como alternativa.",
       "updateAvailableShort": "Actualización disponible: v{version}.",
       "updateLatestToast": "Tienes la última versión (v{version}).",
-      "updateSourceHint": "Las actualizaciones vienen de GitHub Releases. GitGud las busca al iniciar y pregunta antes de instalarlas.",
+      "updateSourceHint": "Las actualizaciones vienen de GitHub Releases. GitGud las busca al iniciar y cada pocas horas, y pregunta antes de instalar.",
       "updateUpToDate": "Estás al día (v{version}).",
       "updates": "Actualizaciones",
       "viewCrashReports": "Ver informes de error ({count})",
@@ -24,7 +24,14 @@
       "syncNever": "Nunca",
       "install": "Instalar v{version}",
       "downloading": "Descargando actualización… {percent}%",
-      "releaseNotes": "Novedades"
+      "releaseNotes": "Novedades",
+      "notifyHint": "La campana de arriba avisa de esto en tus repositorios abiertos, y de las versiones nuevas de GitGud.",
+      "notifyOff": "Ahora GitGud no busca novedades en segundo plano, ver más arriba. La campana sigue avisando de versiones nuevas.",
+      "notify": {
+        "commits": "Commits nuevos para la rama actual",
+        "pulls": "Pull requests nuevos",
+        "issues": "Issues nuevas"
+      }
     },
     "tools": {
       "addEditor": "Añadir editor",
@@ -964,5 +971,26 @@
     "checking": "Buscando commits nuevos…",
     "needsBase": "Elige primero una rama de destino.",
     "needsTitle": "Primero necesita un título."
+  },
+  "notices": {
+    "title": "Notificaciones",
+    "bell": "Notificaciones, {n} sin leer",
+    "all": "Todas",
+    "unread": "Sin leer",
+    "readAll": "Marcar todo como leído",
+    "clear": "Eliminar todas",
+    "settings": "Elegir qué se notifica",
+    "markRead": "Marcar como leída",
+    "markUnread": "Marcar como no leída",
+    "none": "Todavía nada. Aquí aparecen versiones, commits, pull requests e issues nuevos.",
+    "noneUnread": "Nada sin leer.",
+    "error": "Error",
+    "update": "GitGud {version} está disponible.",
+    "commit": "{upstream} tiene 1 commit que aún no tienes.",
+    "commits": "{upstream} tiene {count} commits que aún no tienes.",
+    "pull": "{author} abrió el pull request #{number}: {title}",
+    "pulls": "{count} pull requests nuevos",
+    "issue": "{author} abrió la issue #{number}: {title}",
+    "issues": "{count} issues nuevas"
   }
 }

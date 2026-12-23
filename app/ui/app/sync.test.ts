@@ -8,7 +8,7 @@ let fake: ReturnType<typeof fakeBackend>;
 let workspace: Workspace;
 let minutes: number;
 let sync: Sync;
-const report = vi.fn(), poll = vi.fn();
+const report = vi.fn(), poll = vi.fn(), arrived = vi.fn();
 const fetches = () => fake.calls('fetch_in_background').map(args => args.path);
 const pass = async (time: number) => { vi.advanceTimersByTime(time); sync.tick(); await vi.advanceTimersByTimeAsync(0); };
 
@@ -16,10 +16,11 @@ beforeEach(async () => {
   vi.useFakeTimers();
   report.mockClear();
   poll.mockClear();
+  arrived.mockClear();
   minutes = 1;
   fake = fakeBackend();
   workspace = new Workspace(fake.backend, () => {});
-  sync = new Sync({ backend: fake.backend, workspace, minutes: () => minutes, report, poll });
+  sync = new Sync({ backend: fake.backend, workspace, minutes: () => minutes, report, poll, arrived });
   await workspace.open('/src/alpha');
 });
 afterEach(() => vi.useRealTimers());
@@ -64,6 +65,22 @@ describe('background sync', () => {
     expect(fetches()).toEqual([]);
     await pass(30_000);
     expect(fetches()).toHaveLength(1);
+  });
+
+  it('tells when the fetch brought commits for the current branch, and only then', async () => {
+    const status = fake.handlers.repo_status({ path: '/src/alpha' }) as object;
+    const now = (change: object) => { fake.handlers.repo_status = () => ({ ...status, ...change }); };
+    await pass(0);
+    expect(arrived).not.toHaveBeenCalled();
+    now({ behind: 2 });
+    await pass(MINUTE);
+    await pass(MINUTE);
+    expect(arrived.mock.calls).toEqual([['/src/alpha', 'origin/main', 2]]);
+    expect(workspace.repo('/src/alpha')?.status?.behind).toBe(2);
+    // Something else than the fetch changed it.
+    now({ behind: 9, head_oid: 'other' });
+    await pass(MINUTE);
+    expect(arrived).toHaveBeenCalledOnce();
   });
 
   it('tells the reason of a failure and tries less often until one works', async () => {

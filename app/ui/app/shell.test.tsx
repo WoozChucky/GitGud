@@ -1023,3 +1023,100 @@ describe('connecting Azure DevOps', () => {
     await press(input('token'), 'Escape');
   });
 });
+
+describe('notifications', () => {
+  const bell = () => $('#notice-bell > button');
+  const count = () => $('.notice-count')?.textContent ?? null;
+  const show = async () => { await click(bell()); };
+  const pull = (number: number) => ({ number, title: 'Fix it', state: 'open', draft: false, author: { login: 'ann', avatar_url: null }, body: '', source_branch: 'fix/bug', target_branch: 'main', created_at: '', updated_at: '', url: 'https://x/' + number, labels: [] });
+  const about = { path: '/src/alpha', repo: 'alpha' };
+
+  it('are listed under the bell, kept over a restart, and can be read, filtered and deleted', async () => {
+    await boot();
+    expect([count(), bell().title]).toEqual([null, 'Notifications']);
+    act(() => { app.notices.add({ kind: 'issue', ...about, number: 4, title: 'Broken', author: 'bob', url: 'https://x/4' }); app.notices.add({ kind: 'commits', ...about, upstream: 'origin/main', count: 1 }); });
+    act(() => app.fail('git broke'));
+    expect([count(), bell().title]).toEqual(['2', 'Notifications, 2 unread']);
+    act(() => unmount(host.host));
+    await boot();
+    await show();
+    expect(texts('.notice-text')).toEqual(['git broke', 'origin/main has 1 commit you do not have yet.', 'bob opened issue #4: Broken']);
+    await click($('[aria-label="Mark as read"]'));
+    expect(count()).toBe('1');
+    await click([...document.querySelectorAll('.notice-filter')][1]);
+    expect(texts('.notice-text')).toEqual(['bob opened issue #4: Broken']);
+    await click(labelled('Mark all as read'));
+    expect([count(), $('#notices .hint').textContent]).toEqual([null, 'Nothing unread.']);
+    await click([...document.querySelectorAll('.notice-filter')][0]);
+    await click($('.notice [aria-label="Delete"]'));
+    expect(texts('.notice-text')).toHaveLength(2);
+    await click(labelled('Delete all'));
+    expect(texts('.notice-text')).toEqual([]);
+    await press(document.body, 'Escape');
+    expect($('#notices')).toBeNull();
+  });
+
+  it('lead to the pull request, or to its page once it is no longer open', async () => {
+    fake.handlers.open_url = () => null;
+    await boot();
+    fake.handlers.repo_pulls = () => [pull(12)];
+    act(() => { for (const number of [11, 12]) app.notices.add({ kind: 'pull', ...about, number, title: 'Fix it', author: 'ann', url: 'https://x/' + number }); });
+    await show();
+    await click($('.notice-body'));
+    await settle();
+    expect([activeTab(), app.store.get().pullJump?.pr.number, count(), $('#notices')]).toEqual(['alpha', 12, '1', null]);
+    const web = vi.spyOn(app.commands, 'openWeb').mockImplementation(() => {});
+    await show();
+    await click([...document.querySelectorAll('.notice-body')][1]);
+    await settle();
+    expect(web).toHaveBeenCalledWith('https://x/11');
+  });
+
+  it('count new commits as read once they are pulled', async () => {
+    await boot();
+    await open('/src/alpha');
+    const status = app.workspace.repo('/src/alpha')!.status!;
+    act(() => app.workspace.update('/src/alpha', { status: { ...status, behind: 3 } }));
+    act(() => app.notices.add({ kind: 'commits', ...about, upstream: 'origin/main', count: 3 }));
+    expect(count()).toBe('1');
+    act(() => app.workspace.update('/src/alpha', { status: { ...status, behind: 0 } }));
+    expect(count()).toBeNull();
+  });
+
+  it('come from the open repositories, as one line when there are many', async () => {
+    fake.state.sessions.default = { tabs: [{ path: '/src/alpha', alias: null }], active: '/src/alpha' };
+    localStorage.setItem('gg.news.default', '{"/src/alpha":{"pulls":1,"issues":0}}');
+    fake.handlers.repo_pulls = () => [2, 3, 4, 5, 6, 7].map(pull);
+    fake.handlers.repo_issues = () => [pull(8)];
+    await boot();
+    await show();
+    expect(texts('.notice-text')).toEqual(['ann opened issue #8: Fix it', '6 new pull requests']);
+  });
+
+  it('belong to the profile', async () => {
+    await boot();
+    act(() => app.notices.add({ kind: 'commits', ...about, upstream: 'origin/main', count: 3 }));
+    await act(() => app.switchProfile(fake.state.profiles.profiles[1].id));
+    await settle();
+    expect(count()).toBeNull();
+  });
+
+  it('tell about a new version once, also when it comes out while the app is open', async () => {
+    const versions = (latest: string | null) => { fake.handlers.check_for_updates = () => ({ current: '0.1.0', latest, url: 'https://x', installable: true }); };
+    await boot();
+    versions(null);
+    vi.useFakeTimers();
+    try {
+      app.watchForUpdates();
+      const pass = (hours: number) => act(() => vi.advanceTimersByTimeAsync(hours * 3_600_000));
+      await pass(1);
+      expect([fake.calls('check_for_updates').length, count()]).toEqual([1, null]);
+      versions('0.2.0');
+      await pass(4);
+      expect([fake.calls('check_for_updates').length, count()]).toEqual([2, '1']);
+      act(() => app.notices.clear());
+      await pass(8);
+      expect(count()).toBeNull();
+    } finally { vi.useRealTimers(); }
+  });
+});

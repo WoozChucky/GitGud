@@ -60,7 +60,7 @@ branch from an issue.
   of a commit, by any provider with an OpenAI-compatible API, or by a local model
   through Ollama or LM Studio.
 - **News without asking**: remotes, pull requests and issues are looked up in the
-  background.
+  background, and a bell lists what is new.
 - **A terminal** in every repository.
 - English, Spanish and European Portuguese.
 

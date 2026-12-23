@@ -24,7 +24,7 @@ const lists = ['list_recent', 'list_remotes', 'list_remote_branches', 'repo_tags
 const backend = {
   ...Object.fromEntries(lists.map(name => [name, () => []])),
   list_profiles: () => ({ active: 'default', profiles: [{ id: 'default', name: 'Default', color: '#45c4b0', git_name: '', git_email: '' }] }),
-  get_settings: () => ({ ui: { locale: 'en', display: { author_date: 'relative', graph_avatars: false }, confirm: {}, tools: {}, editor_profiles: [] }, session: { tabs: [{ path: '/src/a', alias: null }], active: '/src/a' } }),
+  get_settings: () => ({ ui: { locale: 'en', display: { author_date: 'relative', graph_avatars: false }, confirm: {}, tools: {}, editor_profiles: [], sync: { minutes: 0 }, notify: { commits: true, pulls: true, issues: true } }, session: { tabs: [{ path: '/src/a', alias: null }], active: '/src/a' } }),
   list_repos: () => [{ path: '/src/b', name: 'b' }], list_favorites: () => ['/src/b'],
   open_repo: ({ path }) => ({ path, report: null }), take_pending_open: () => null, crash_reports_count: () => 0, about: () => ({ version: '0.1.0', system: 'Windows 11' }),
   repo_status: () => ({ head_oid: oid, branch: 'main', upstream: null, ahead: 0, behind: 0, entries: [{ Untracked: { path: 'new.txt' } }] }),

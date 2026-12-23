@@ -3,6 +3,7 @@ import { changeCount } from '../../app/changes';
 import { useApp, useAppState } from '../../app/context';
 import { useStore } from '../../app/store';
 import { Icon } from '../../shared/Icon';
+import { NoticeBell } from '../notices/NoticeBell';
 import { openMenu } from '../overlays/overlays';
 import { ProfileSwitcher } from '../profiles/ProfileSwitcher';
 import { repoName } from '../repositories/library';
@@ -74,6 +75,7 @@ export function TopBar() {
     <IconButton icon="plus" label={t('repoDialog.open')} onClick={() => app.store.set({ repoDialog: 'find' })}/>
     <span className="spacer"/>
     <button className="tool" title={t('tabs.focusTitle')} aria-pressed={focusMode && !settings} disabled={!tabs.length} onClick={() => app.store.set({ focusMode: settings || !focusMode, settingsTab: null })}><Icon name="focus"/><span className="tool-label">{t('tabLabels.focus')}</span></button>
+    <NoticeBell/>
     <button className="icon-btn" title={t('repoHeader.settingsTitle')} aria-label={t('repoHeader.settingsTitle')} aria-pressed={settings} onClick={() => app.store.set({ settingsTab: settings ? null : 'general' })}><Icon name="sliders"/></button>
   </header>;
 }

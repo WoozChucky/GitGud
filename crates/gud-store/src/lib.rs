@@ -161,6 +161,8 @@ pub struct UiSettings {
     pub editor_profiles: Vec<EditorProfile>,
     /// Looking for news on the remotes without being asked.
     pub sync: SyncSettings,
+    /// What the notification list tells about.
+    pub notify: NotifySettings,
 }
 
 /// `minutes` between background fetches of the open repository, which also
@@ -174,6 +176,22 @@ pub struct SyncSettings {
 impl Default for SyncSettings {
     fn default() -> Self {
         Self { minutes: 1 }
+    }
+}
+
+/// News found in the background that is worth a notification.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotifySettings {
+    /// Commits on the upstream of the checked-out branch.
+    pub commits: bool,
+    pub pulls: bool,
+    pub issues: bool,
+}
+
+impl Default for NotifySettings {
+    fn default() -> Self {
+        Self { commits: true, pulls: true, issues: true }
     }
 }
 

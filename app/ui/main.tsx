@@ -26,4 +26,4 @@ const splash = document.getElementById('splash');
 const uncover = () => splash?.remove();
 setTimeout(uncover, 10_000);
 void app.start().finally(uncover);
-setTimeout(() => void app.checkForUpdates(false), 3000);
+app.watchForUpdates();

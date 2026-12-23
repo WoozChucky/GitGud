@@ -30,7 +30,7 @@ export function fakeBackend() {
     create_profile: ({ draft }) => state.profiles = { ...state.profiles, profiles: [...state.profiles.profiles, { id: 'new', ...draft }] },
     switch_profile: ({ id }) => state.profiles = { ...state.profiles, active: id },
     get_settings: () => ({
-      ui: { locale: 'en', display: { author_date: 'relative', graph_avatars: false }, confirm: {}, tools: {}, editor_profiles: [], sync: { minutes: 1 } },
+      ui: { locale: 'en', display: { author_date: 'relative', graph_avatars: false }, confirm: {}, tools: {}, editor_profiles: [], sync: { minutes: 1 }, notify: { commits: true, pulls: true, issues: true } },
       session: state.sessions[state.profiles.active] ?? null,
     }),
     set_session: ({ session, profile: id }) => { state.sessions[id] = session; },
@@ -55,6 +55,7 @@ export function fakeBackend() {
     checkout_branch: () => done, fetch_remote: () => done, fetch_in_background: () => true, repo_stash_pop: () => done, delete_branch: () => null, delete_remote_branch: () => done, commits_only_on: () => 0,
     pull_targets: () => ({ provider: 'github', targets: [{ repo: { owner: 'o', name: 'r' }, default_branch: 'main', branches: ['feat/search', 'fix/bug', 'main'], remote: 'origin' }] }),
     pull_commits: () => ({ total: 1, commits: [{ subject: 'Add search', body: 'Across files' }] }), push_repo: () => done, repo_merge: () => done,
+    repo_pulls: () => [], repo_issues: () => [],
     repo_reflog: () => [{ oid: oid(1), selector: 'HEAD@{0}', subject: 'commit', date: '' }],
     jira_token_status: () => false, trello_token_status: () => false, github_token_status: () => false, gitlab_token_status: () => false, codeberg_token_status: () => false,
     integrations_status: () => ({ provider: null, repo: null, has_token: false }),

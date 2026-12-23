@@ -1,4 +1,5 @@
 import type { Backend } from './backend';
+import type { Status } from './types';
 import { failureReason, type Workspace } from './workspace';
 
 /** What the last look at a repository's remotes gave. */
@@ -12,6 +13,8 @@ type Host = {
   report: (path: string, fetched: Fetched) => void;
   /** Time for the lists that come from a hosting provider to reload. */
   poll: () => void;
+  /** The branch upstream has moved on; `count` commits are not here yet. */
+  arrived: (path: string, upstream: string, count: number) => void;
 };
 
 const TICK = 5_000, MINUTE = 60_000;
@@ -58,14 +61,26 @@ export class Sync {
   private async fetch(path: string): Promise<void> {
     this.running = true;
     const failures = this.tries.get(path)?.failures ?? 0;
+    const before = this.host.workspace.repo(path)?.status;
     try {
       // False: the user's own command is talking to the remotes right now.
-      if (await this.host.backend.invoke<boolean>('fetch_in_background', { path })) this.fetched(path);
+      if (await this.host.backend.invoke<boolean>('fetch_in_background', { path })) {
+        this.fetched(path);
+        if (before?.upstream) await this.compare(path, before);
+      }
     } catch (error) {
       this.tries.set(path, { at: Date.now(), failures: failures + 1 });
       this.host.report(path, { at: Date.now(), error: failureReason(String(error).replace(/^git exited with [^:]*: /, '')) });
     } finally {
       this.running = false;
     }
+  }
+
+  private async compare(path: string, before: Status): Promise<void> {
+    const after = await this.host.backend.invoke<Status>('repo_status', { path }).catch(() => null);
+    // On another branch or commit, being behind says nothing about the fetch.
+    if (!after?.upstream || after.upstream !== before.upstream || after.head_oid !== before.head_oid || after.behind <= before.behind) return;
+    await this.host.workspace.refresh(path);
+    this.host.arrived(path, after.upstream, after.behind);
   }
 }

@@ -2,6 +2,13 @@
 
 Notable changes to GitGud. Versions follow [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+- A bell at the top lists what happened: new versions, commits that arrived for
+  your branch, new pull requests and issues in the open repositories, and past
+  errors. The list survives restarts, and the settings choose what it tells about.
+- GitGud looks for new versions every few hours, not only when it starts.
+
 ## [0.1.2]
 
 - Azure DevOps can be connected with a token made for one organization, which
