@@ -3,11 +3,13 @@
 Everything the web interface in `app/ui` does gets an id here once the native one
 in `app/native` does it too, with the test that shows it. What only eyes can
 judge says **look**: start a debug build with `--gallery` (or `--gallery=form` to
-begin at a page) and compare it with the web interface.
+begin at a page) and compare it with the web interface. **pair** is a state in
+`tools/native-shots`; `tools/native-shots.ps1` takes the same picture of both.
 
 What is different on purpose is in [native-differences.md](native-differences.md).
 
-Tests without a file name are in `app/native/tests`.
+A file without a folder is in `app/native/tests`; `src/` is that of `app/native`, and
+`core/` stands for `crates/gud-ui-core/tests/it`.
 
 ## Look
 
@@ -76,5 +78,78 @@ Tests are in `overlay.rs`.
 | `window.place` | Size, position and maximized come back, from the `window.json` both interfaces share | `crates/gud-app/src/placement.rs`; by hand: close it and start it again |
 | `window.first` | It appears dark and complete, with a dark title bar | by hand |
 | `window.close` | It goes at once; settings are still saved, and the port file is removed, also when Windows ends | by hand |
-| `answers.late` | An answer for a closed tab or another profile is dropped | `bridge.rs`: `an_answer_only_arrives_while_it_is_for_something`, `nothing_of_the_last_profile_arrives_in_the_next` |
+| `answers.late` | An answer for a closed tab or another profile is dropped, and so is an older one after a newer | `bridge.rs`: `an_answer_only_arrives_while_it_is_for_something`, `nothing_of_the_last_profile_arrives_in_the_next`; `model.rs`: `nothing_is_read_into_a_closed_tab`, `what_opens_too_late_is_not_watched`, `more_commits_stay_when_an_older_answer_arrives` |
+| `settings.unread` | Settings that cannot be read are told about once and tried again; nothing is saved over them, and GitGud can be used | `model.rs`: `settings_that_cannot_be_read_are_not_replaced` |
+| `settings.damaged` | A damaged file is told about, with the place of its copy, and stays unread behind the bell | `model.rs`: `a_damaged_file_is_told_about` |
+| `panel.failed` | A part that cannot be drawn says so in its place and can be made again | `src/shell/guard.rs`: `a_part_that_fails_can_be_made_again` |
 | `events.order` | What a shell prints arrives whole and in order | `bridge.rs`: `events_arrive_in_order_and_with_few_updates` |
+
+## Tabs, profiles and the start page
+
+| Id | Behaviour | Checked by |
+|---|---|---|
+| `tabs.open` | A repository opens once, comes to the front, and the one asked for last wins | `bridge.rs`: `tabs_are_opened_once_and_closed`; `core/tabs.rs`: `only_the_last_one_asked_for_is_shown`, `a_repository_opens_once_and_submodules_follow_it` |
+| `tabs.asked` | What starts of GitGud and `gud` ask for opens in that order, the last one in front, and also while the profile changes; one that does not answer holds up the next for 10 seconds | `model.rs`: `what_is_asked_for_from_outside_opens_in_order_and_in_the_next_profile`; the 10 seconds by hand |
+| `tabs.close` | Button, middle button and menu close a tab; the neighbour comes to the front; submodules go along; what is still opening does not bring it back | `shell.rs`: `tabs_open_and_close`; `model.rs`: `a_tab_that_is_closed_while_it_opens_stays_closed`; `core/tabs.rs`: `closing_shows_the_neighbour`, `closing_the_others_keeps_what_belongs_together` |
+| `tabs.move` | Dragging puts a tab elsewhere, with its submodules | `core/tabs.rs`: `moving_keeps_submodules_with_their_repository`; dragging by hand |
+| `tabs.name` | The name of the folder, or the one it was given | `core/tabs.rs`: `a_tab_has_the_name_of_its_folder_or_the_one_it_was_given` |
+| `tabs.session` | Tabs and the one in front come back; every change is saved at once, and again when that failed; of two paths to one repository the second goes, and if it was in front the first one is | `model.rs`: `the_tabs_of_the_last_time_are_there_at_once`, `a_folder_inside_of_an_open_repository_shows_that_one`, `the_tabs_are_remembered`; `core/tabs.rs`: `tries_again_and_tells_only_once`, `saves_the_rest_before_the_end` |
+| `tabs.look` | Badge, close button, menu | pair: `changes`, `menu-tab` |
+| `profile.switch` | Menu, new profile; another one brings its own tabs, and nothing of the last one is shown, asked or said | `bridge.rs`: `nothing_of_the_last_profile_arrives_in_the_next`; `model.rs`: `each_profile_keeps_its_own_tabs`, `a_flow_ends_with_its_profile`, `a_form_does_nothing_in_the_next_profile`; `core/tabs.rs`: `another_profile_starts_without_tabs`; pair: `menu-profile`, `form` |
+| `home.find` | Favorites, recent and discovered, each once; every word has to be there; a path can be opened | `shell.rs`: `the_start_page_finds_a_repository`; `src/shell/home.rs`; pair: `home`, `home-search`, `home-nothing`, `find` |
+| `home.dialog` | The dialog closes when a repository shows, whoever asked for it, and with its profile | `shell.rs`: `the_dialog_closes_when_a_repository_shows` |
+| `clone.url` | A clone takes the name from the address and opens when it is done; in another profile it only says so; a press beside the dialog does not lose what is typed for it | `shell.rs`: `a_clone_opens_when_it_is_done`, `how_a_clone_ended_is_told_in_the_next_profile_too`, `a_press_beside_the_dialog_only_loses_what_was_not_typed`; `src/shell/clone.rs`; pair: `clone`, `clone-typed` |
+
+## A repository
+
+| Id | Behaviour | Checked by |
+|---|---|---|
+| `repo.states` | No commits, detached, a folder that is gone or goes while it is open: each has a screen and recovers | `model.rs`: `every_state_of_a_repository_can_be_read`; `shell.rs`: `every_kind_of_repository_has_a_screen`; pair: `empty`, `stopped` |
+| `repo.refresh` | A change in the folder is seen; one refresh at a time and one more for all who asked meanwhile; the same answer draws nothing | `model.rs`: `a_change_of_files_is_seen_and_repeats_draw_nothing`; `core/repo.rs`: `one_at_a_time_and_one_more_for_all_that_asked_meanwhile` |
+| `repo.behind` | Of a repository that is not in front only the changed files are read | `model.rs`: `a_change_of_files_is_seen_and_repeats_draw_nothing` |
+| `repo.toolbar` | Fetch, pull and push with their counts, branch, stash, pop, terminal, more; what is not possible is disabled; it folds at 680 and 480 pixels | `shell.rs`: `the_toolbar_offers_what_is_possible`; pair: `changes`, `menu-more`, `small`, `small-menu` |
+| `repo.operation` | It runs to its end, also when the tab is closed, and is shown while it runs | `model.rs`: `an_operation_ends_although_nobody_looks_any_more`; `core/repo.rs`: `are_told_apart` |
+| `repo.failure` | The words of Git, or better ones, and a way on: stash first, combine after a diverged pull, force; after a no nothing more is said | `model.rs`: `a_checkout_in_the_way_of_changes_offers_to_stash_them`, `a_refusal_of_git_is_asked_about_and_a_no_is_enough`, `a_merge_that_stops_says_where_to_go_on`; `core/repo.rs`: `a_diverged_pull_offers_to_combine_or_says_why_it_stopped`; `core/menus.rs`: `a_refusal_of_git_leads_to_a_second_question` |
+| `repo.stash` | Pop, apply and delete take the stash that was meant, also when others came or went meanwhile | `model.rs`: `a_stash_is_the_one_that_was_meant` |
+| `repo.push` | Publishes a branch the first time, then goes where it follows | `core/repo.rs`: `publishes_a_branch_the_first_time`, `goes_where_the_branch_follows` |
+| `repo.stopped` | A stopped rebase or cherry-pick can go on or be aborted, without a question | `shell.rs`: `a_stopped_rebase_has_a_way_on_and_a_way_back`; pair: `stopped` |
+| `repo.forms` | Branch, tag, remote, worktree, stash, patch; an error stays in the form | `model.rs`: `a_form_makes_a_branch_and_shows_why_it_cannot`; pair: `branch`; the others by hand |
+| `repo.panes` | The widths are the same for all repositories, and remembered | `shell.rs`: `the_width_of_a_pane_is_remembered` |
+| `repo.terminal` | Only the repository in front gets a terminal, the first time it is seen with the panel open | `shell.rs`: `only_what_is_in_front_gets_a_terminal` |
+| `history.steps` | Back and forward lead through commits, files, repositories and the start page | `model.rs`: `back_and_forward_lead_through_places`; `core/history.rs` |
+| `drafts.repo` | A message stays with its repository, outlives the program, and both interfaces read it | `model.rs`: `drafts_stay_with_their_repository`; `core/drafts.rs` |
+| `sync.fetch` | Fetches in the background once per interval, less often after failures, never beside a command | `core/sync.rs` |
+
+## Git asks, and GitGud tells
+
+| Id | Behaviour | Checked by |
+|---|---|---|
+| `ask.credentials` | Name, password and passphrase, above everything else, one after the other; secrets are dots; one press answers one question; it can be remembered only when it belongs to something | `shell.rs`: `a_name_and_a_password_are_asked_for_one_after_the_other` |
+| `ask.gone` | A question nobody waits for closes with a message; what was written for a commit can still be copied | `shell.rs`: `a_question_goes_when_git_does_not_wait_any_more`; the copying by hand |
+| `ask.message` | The message of a merge or an amended commit goes to Git, or is cancelled | `shell.rs`: `a_message_goes_to_git_or_is_cancelled`, `git_is_answered_above_everything_else` |
+| `ask.rebase` | The steps of a rebase in another order, with another action | `shell.rs`: `the_steps_of_a_rebase_can_be_put_in_another_order`, down to the file of Git |
+| `bell.keeps` | What went wrong and what is new stays, at most a hundred, by profile, read and deleted | `shell.rs`: `the_bell_keeps_what_went_wrong`; `core/notices.rs`; pair: `bell` |
+| `news.ask` | New versions and reviews are told once, oldest first | `core/news.rs`; nothing asks for them yet |
+| `status.line` | Path, last fetch, last command with its output, shortcuts, version | pair: `fetched`, `output`, `shortcuts`, `about` |
+| `keys.window` | Ctrl+O, Ctrl+Tab, Alt+Left and Right, Alt+1 to 9, Ctrl+F, Ctrl+Alt+F, Ctrl+`, ?, the browser keys; Alt+Left, Alt+digit and ? not where something is written; AltGr is not Ctrl+Alt; in a terminal Ctrl+F is for the shell | `shell.rs`: `shortcuts_work_where_nothing_else_wants_them`; `src/shell/keys.rs`: `what_is_looked_for_depends_on_where_the_focus_is`; Ctrl and the key left of the 1 on a Portuguese keyboard by hand |
+
+## What views decide
+
+Rules that are there already, for the views that will use them.
+
+| Id | Behaviour | Checked by |
+|---|---|---|
+| `menus.items` | Menus have the entries, questions and texts of the web interface in the same situations | `core/menus.rs`: `are_those_of_the_web_interface`, with `app/ui/app/menu-cases.json` |
+| `changes.lists` | Each file is on the sides where it changed; folders first | `core/changes.rs` |
+| `composer.button` | What the button says and when a commit is ready | `core/composer.rs` |
+| `links.hosts` | Addresses of commits, branches and pull requests for each host, without credentials | `core/links.rs` |
+
+## Graph
+
+## Changes and composer
+
+## Code
+
+## Terminal
+
+## Sidebar

@@ -55,7 +55,7 @@ what you fixed or added.
 | `app/ui` | React frontend: `app` is the shell, `features` the screens |
 | `app/frontend` | Page the bundle loads into, and vendored Monaco and xterm.js |
 | `app/src-tauri` | Desktop app and the commands the frontend calls |
-| `app/native` | The same interface drawn with GPUI, without a browser. Not shipped yet: try it with `cargo run -p gitgud-native -- --gallery` |
+| `app/native` | The same interface drawn with GPUI, without a browser. Not shipped yet: see `app/native/README.md`, and try it with `cargo run -p gitgud-native` |
 | `crates/gud-app` | What GitGud does, whichever interface shows it: no Tauri, no window |
 | `crates/gud-ui-core` | What the native interface decides, without drawing: menus, tabs, drafts, notices |
 | `crates/gud-update` | Finds, verifies and starts updates |
