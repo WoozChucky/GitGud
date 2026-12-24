@@ -249,7 +249,7 @@ impl CodeView {
             None => return,
             Some(Open::Changed { file, kind }) => match kind {
                 Kind::Untracked if file.path.ends_with('/') => {
-                    self.say(cx.t("tabs.changes.untrackedNoDiff"), window, cx);
+                    self.say(cx.t("tabs.changes.untrackedNoDiff"), cx);
                     return;
                 }
                 Kind::Conflicted => Wanted::Conflict { file: file.path.clone() },
@@ -308,14 +308,14 @@ impl CodeView {
                 return;
             }
             Part::Sheet(sheet) => {
-                self.take_sheet(sheet, window, cx);
+                self.take_sheet(sheet, cx);
                 Body::Code
             }
             Part::Message { text, is_cut: true } => {
                 let text = format!("{text}\n\n{}", say(Word::IsCut, cx));
-                return self.say(text.into(), window, cx);
+                return self.say(text.into(), cx);
             }
-            Part::Message { text, .. } | Part::Failed(text) => return self.say(text.into(), window, cx),
+            Part::Message { text, .. } | Part::Failed(text) => return self.say(text.into(), cx),
             Part::Binary => Body::Hint(cx.t("tabs.changes.binaryNoHunks")),
             Part::Nothing => Body::Hint(cx.t("tabs.changes.noTextChanges")),
         };
@@ -327,12 +327,12 @@ impl CodeView {
     }
 
     /// Shows a text in place of code. It can be selected, as it is mostly an error.
-    fn say(&mut self, text: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+    fn say(&mut self, text: SharedString, cx: &mut Context<Self>) {
         // What is said again stays selected.
         if !matches!(&self.body, Body::Message(old) if *old == text) {
             let label = self.label();
             let sheet = Arc::new(Sheet::message(&text));
-            self.pane.update(cx, |pane, cx| pane.show(label, sheet, window, cx));
+            self.pane.update(cx, |pane, cx| pane.show(label, sheet, cx));
             self.body = Body::Message(text);
         }
         cx.notify();
@@ -343,7 +343,7 @@ impl CodeView {
         self.open.as_ref().map_or("", Open::path).to_owned().into()
     }
 
-    fn take_sheet(&mut self, sheet: Arc<Sheet>, window: &mut Window, cx: &mut Context<Self>) {
+    fn take_sheet(&mut self, sheet: Arc<Sheet>, cx: &mut Context<Self>) {
         let action = match &self.open {
             Some(Open::Changed { kind: Kind::Untracked, .. }) | None => None,
             Some(Open::Changed { file, .. }) => Some(match file.side {
@@ -362,8 +362,8 @@ impl CodeView {
             }
             match pane.sheet().filter(|_| is_there) {
                 Some(old) if same_hunks(old, &sheet) => return true,
-                Some(_) => pane.replace(sheet, window, cx),
-                None => pane.show(label, sheet, window, cx),
+                Some(_) => pane.replace(sheet, cx),
+                None => pane.show(label, sheet, cx),
             }
             false
         });

@@ -430,6 +430,45 @@ fn text_is_found_also_where_it_is_hidden(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_search_goes_on_when_the_layout_changes(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("one");
+    let old = lines(1..=60, "\n");
+    commit(&path, "b.txt", &old, "Lines");
+    let oid = commit(&path, "b.txt", &old.replace("line 30\n", "line thirty\n"), "Change");
+    write(&path, "c.txt", "line\n");
+    let mut all = open(&place, &path, cx);
+    all.commit(&oid, "b.txt");
+    all.focus("b.txt");
+    all.ui.press("ctrl-home");
+    all.ui.press("ctrl-f");
+    // It looks for the word at the caret already.
+    all.has("? of 61");
+    all.ui.press("enter");
+    all.has("1 of 61");
+    all.ui.click("Inline");
+    all.has("1 of 60");
+    all.ui.click("Next match");
+    all.ui.click("Next match");
+    assert!(all.ui.has("3 of 60"), "{:?}", all.names());
+    all.ui.click("Side by side");
+    all.has("3 of 61");
+    all.ui.click("Next match");
+    all.ui.press("f3");
+    assert!(all.ui.has("5 of 61"), "{:?}", all.names());
+    // Two sides are chosen, but a file on the disk has none.
+    all.ui.click("Inline");
+    all.has("5 of 60");
+    all.repo.update(all.ui.cx, |repo, cx| repo.select(None, cx));
+    all.changed("c.txt", Side::Unstaged);
+    all.has("? of 1");
+    all.ui.click("Next match");
+    assert!(all.ui.has("1 of 1"));
+    all.ui.press("escape");
+    assert_eq!(all.copied(&[]), "line");
+}
+
+#[gpui_kit::test]
 fn two_sides_stand_next_to_each_other(cx: &mut TestAppContext) {
     let place = Place::new(cx);
     let path = place.repo("one");

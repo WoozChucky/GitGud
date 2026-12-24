@@ -26,6 +26,16 @@ actions!(code_find, [Next, Previous, Close, Case, WholeWord, Regex, Within]);
 const CONTEXT: &str = "CodeFind";
 /// How high the box is. The text moves down by it, so that nothing is covered.
 pub const HEIGHT: f64 = 34.;
+/// Beside it is the scrollbar.
+const RIGHT: f32 = 18.;
+const GAP: f32 = 3.;
+/// How wide the field is, and what stands beside it: the buttons with the
+/// count, which is one of them, or only the button that closes the box.
+const LONGEST: f32 = 200.;
+const SHORTEST: f32 = 60.;
+const BESIDE_FIELD: f32 = 271.;
+const BESIDE_LINE: f32 = 48.;
+const COUNT: f32 = 66.;
 
 pub fn init(cx: &mut App) {
     let field = format!("{CONTEXT} > Input");
@@ -58,6 +68,23 @@ struct Bar {
     _changes: Subscription,
 }
 
+/// Where to go in what is found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// To the first match from the start of the selection on.
+    Here,
+    Next,
+    Previous,
+}
+
+/// A search that goes on.
+struct Work {
+    cancel: Arc<AtomicBool>,
+    _task: Task<()>,
+    /// What to do once it is known what there is.
+    steps: Vec<Step>,
+}
+
 /// What is searched and what was found.
 #[derive(Default)]
 pub struct Search {
@@ -65,11 +92,14 @@ pub struct Search {
     query: Query,
     /// Only in what was selected when this was asked for.
     within: Option<Selection>,
+    /// The side that was searched last, perhaps still without an end.
+    asked: Option<Side>,
+    /// The side that the matches are of.
     side: Option<Side>,
     matches: Arc<Vec<Range<Place>>>,
     /// The pattern cannot be read.
     is_bad: bool,
-    work: Option<(Arc<AtomicBool>, Task<()>)>,
+    work: Option<Work>,
 }
 
 impl Search {
@@ -80,9 +110,23 @@ impl Search {
     }
 
     fn stop(&mut self) {
-        if let Some((cancel, _)) = self.work.take() {
-            cancel.store(true, Ordering::Relaxed);
+        if let Some(work) = self.work.take() {
+            work.cancel.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// What was asked for while it was still searched.
+    pub fn steps(&self) -> Vec<Step> {
+        self.work.as_ref().map(|work| work.steps.clone()).unwrap_or_default()
+    }
+
+    /// Whether what is found is marked, but in another layout than this one.
+    pub fn is_of_other_layout(&self, is_split: bool) -> bool {
+        self.is_marking() && self.asked.is_some() != is_split
+    }
+
+    fn is_marking(&self) -> bool {
+        self.bar.as_ref().is_some_and(|bar| bar.asks == Asks::Text)
     }
 
     /// Whether the keys are for the box.
@@ -90,22 +134,41 @@ impl Search {
         self.bar.as_ref().is_some_and(|bar| bar.focus.contains_focused(window, cx))
     }
 
+    #[cfg(test)]
+    pub fn set_text(&mut self, text: &str) {
+        self.query.text = text.to_owned();
+    }
+
+    #[cfg(test)]
+    pub fn count(&self) -> usize {
+        self.matches.len()
+    }
+
+    /// What is marked is what there is to find.
+    #[cfg(test)]
+    pub fn is_right(&self, sheet: &Sheet, is_split: bool, after: &[(u32, u32)]) {
+        assert!(self.work.is_none());
+        if self.is_marking() {
+            assert_eq!((self.side.is_some(), self.asked), (is_split, self.side), "{after:?}");
+            let found = find(sheet, &self.query, self.within, self.side, &AtomicBool::new(false));
+            assert_eq!(*self.matches, found.unwrap_or_default(), "{after:?}");
+        }
+    }
+
     pub fn is_open(&self) -> bool {
         self.bar.is_some()
     }
 
-    /// Whether what is selected is something that was found.
-    pub fn is_match(&self, selected: Option<&Range<Place>>) -> bool {
-        let start = |range: &Range<Place>| range.start;
-        selected.is_some_and(|range| {
-            let at = self.matches.binary_search_by_key(&range.start, start);
-            at.is_ok_and(|at| self.matches.get(at) == Some(range))
-        })
+    /// Which of the matches is selected, if it is one.
+    pub fn chosen(&self, selected: Option<Selection>) -> Option<usize> {
+        let selected = selected.filter(|selected| selected.side == self.side)?.range();
+        let at = self.matches.binary_search_by_key(&selected.start, |range| range.start).ok()?;
+        (self.matches.get(at) == Some(&selected)).then_some(at)
     }
 
     /// The matches that a line has a part of.
     pub fn matches_in(&self, flat: u32, side: Option<Side>) -> impl Iterator<Item = Range<Place>> + '_ {
-        let is_shown = self.bar.as_ref().is_some_and(|bar| bar.asks == Asks::Text) && self.side == side;
+        let is_shown = self.is_marking() && self.side == side;
         let first = self.matches.partition_point(|range| range.end.flat < flat);
         let rest = self.matches.get(first..).unwrap_or(&[]).iter();
         rest.take_while(move |range| is_shown && range.start.flat <= flat).cloned()
@@ -180,7 +243,7 @@ impl Pane {
             self.finder.query.text = text;
         }
         self.open_bar(Asks::Text, self.finder.query.text.clone(), window, cx);
-        self.search(false, cx);
+        self.search(Vec::new(), cx);
     }
 
     pub fn open_go_to(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -197,7 +260,8 @@ impl Pane {
                         window,
                         cx,
                     );
-                    let total = self.sheet().map_or(0, |sheet| sheet.new.len());
+                    let of = self.side().unwrap_or(Side::New);
+                    let total = self.sheet().map_or(0, |sheet| sheet.text(of).len());
                     let hint = match asks {
                         Asks::Text => say(Word::Find, cx),
                         Asks::Line => fill(Word::LineNumber, &[("total", total.to_string())], cx),
@@ -211,7 +275,7 @@ impl Pane {
                         let text = field.read(cx).text(cx).to_string();
                         if text != this.finder.query.text {
                             this.finder.query.text = text;
-                            this.search(true, cx);
+                            this.search(vec![Step::Here], cx);
                         }
                     }
                 });
@@ -241,7 +305,10 @@ impl Pane {
 
     pub fn close_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.finder.bar = None;
-        self.finder.within = None;
+        if self.finder.within.is_some() {
+            // F3 goes on in all of it.
+            self.finder.end();
+        }
         window.focus(&gpui::Focusable::focus_handle(self, cx), cx);
         cx.notify();
     }
@@ -261,18 +328,19 @@ impl Pane {
         text.filter(|text| !text.is_empty() && text.len() < 1000).map(str::to_owned)
     }
 
-    /// The text is another one, but the box is still open.
-    pub fn search_again(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    /// The text or the layout is another one, but the box is still open.
+    pub fn search_again(&mut self, steps: Vec<Step>, cx: &mut Context<Self>) {
         if self.finder.is_open() {
-            self.search(false, cx);
+            self.search(steps, cx);
         }
     }
 
-    /// Searches everything again. With `follow` the next match is selected.
-    fn search(&mut self, follow: bool, cx: &mut Context<Self>) {
+    /// Searches everything again, and then goes where `steps` lead.
+    pub(super) fn search(&mut self, steps: Vec<Step>, cx: &mut Context<Self>) {
         self.finder.stop();
         let side = self.side();
         let Some(sheet) = self.sheet().cloned() else { return };
+        self.finder.asked = side;
         let (query, within) = (self.finder.query.clone(), self.finder.within);
         let cancel = Arc::new(AtomicBool::new(false));
         let of = cancel.clone();
@@ -280,18 +348,29 @@ impl Pane {
         let task = cx.spawn(async move |this, cx| {
             let found = work.await;
             let _ = this.update(cx, |this, cx| {
-                this.finder.work = None;
+                let steps = this.finder.steps();
                 this.finder.is_bad = found.is_none();
                 this.finder.matches = Arc::new(found.unwrap_or_default());
                 this.finder.side = side;
-                if follow {
-                    let from = this.selection().map(|selection| selection.range().start).unwrap_or_default();
-                    this.choose(from, true, cx);
-                }
+                steps.into_iter().for_each(|step| this.step(step, cx));
+                // Last, because it is this task.
+                this.finder.work = None;
                 cx.notify();
             });
         });
-        self.finder.work = Some((cancel, task));
+        self.finder.work = Some(Work { cancel, _task: task, steps });
+    }
+
+    fn step(&mut self, step: Step, cx: &mut Context<Self>) {
+        let start = self.selection().map(|selection| selection.range().start).unwrap_or_default();
+        let from = match step {
+            // The next one can begin where this one ends.
+            Step::Next if self.finder.chosen(self.selection()).is_some() => {
+                Place { byte: start.byte + 1, ..start }
+            }
+            _ => start,
+        };
+        self.choose(from, step != Step::Previous, cx);
     }
 
     /// Selects the first match from a place on, or the last one before it.
@@ -308,6 +387,7 @@ impl Pane {
     }
 
     pub fn next_match(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let step = if down { Step::Next } else { Step::Previous };
         match self.finder.bar.as_ref().map(|bar| (bar.asks, bar.field.clone())) {
             Some((Asks::Line, field)) => {
                 if let Ok(number) = field.read(cx).text(cx).trim().parse() {
@@ -326,23 +406,25 @@ impl Pane {
                 if self.finder.query.text.is_empty() {
                     return;
                 }
-                if self.finder.matches.is_empty() {
-                    self.search(true, cx);
+                if self.finder.matches.is_empty() && self.finder.work.is_none() {
+                    self.search(vec![step], cx);
                     return;
                 }
             }
         }
-        let range = self.selection().map(|selection| selection.range()).unwrap_or_default();
-        let is_on_one = self.finder.matches.contains(&range);
-        let from = match (down, is_on_one) {
-            // The next one can begin where this one ends.
-            (true, true) => Place { byte: range.start.byte + 1, ..range.start },
-            _ => range.start,
-        };
-        self.choose(from, down, cx);
+        if self.finder.asked != self.side() {
+            // The other side was pressed, or there is another number of them.
+            let steps = self.finder.steps().into_iter().chain([step]).collect();
+            self.search(steps, cx);
+        } else if let Some(work) = &mut self.finder.work {
+            // What is there now was found for something else.
+            work.steps.push(step);
+        } else {
+            self.step(step, cx);
+        }
     }
 
-    fn set_option(&mut self, word: Word, cx: &mut Context<Self>) {
+    pub(super) fn set_option(&mut self, word: Word, cx: &mut Context<Self>) {
         let query = &mut self.finder.query;
         match word {
             Word::Case => query.case = !query.case,
@@ -353,7 +435,7 @@ impl Pane {
                 self.finder.within = if self.finder.within.is_some() { None } else { selection };
             }
         }
-        self.search(true, cx);
+        self.search(vec![Step::Here], cx);
         cx.notify();
     }
 
@@ -374,9 +456,7 @@ impl Pane {
         } else if total == 0 {
             say(Word::NoResults, cx)
         } else {
-            let range = self.selection().map(|selection| selection.range());
-            let at = range
-                .and_then(|range| self.finder.matches.binary_search_by_key(&range.start, |of| of.start).ok());
+            let at = self.finder.chosen(self.selection());
             let at = at.map_or("?".to_owned(), |at| (at + 1).to_string());
             let more = if total >= gud_diff::MOST_MATCHES { "+" } else { "" };
             fill(Word::Of, &[("n", at), ("total", format!("{total}{more}"))], cx)
@@ -401,6 +481,15 @@ impl Pane {
                 .child(look)
                 .into_any_element()
         };
+        // As Monaco does in little room: the field gives way, then the count.
+        let width = f32::from(self.scroll.view().size.width);
+        let room = if width > 0. { width - RIGHT } else { f32::MAX };
+        let has_count = room >= BESIDE_FIELD + SHORTEST;
+        let beside = match asks {
+            Asks::Line => BESIDE_LINE,
+            Asks::Text if has_count => BESIDE_FIELD,
+            Asks::Text => BESIDE_FIELD - COUNT - GAP,
+        };
         let mut parts = Vec::new();
         if asks == Asks::Text {
             for (word, on, look, key) in options {
@@ -408,19 +497,19 @@ impl Pane {
                     mono(div(), cx).text_size(px(11.)).when(word == Word::Whole, |this| this.underline());
                 parts.push(option(word, on, key, text.child(look).into_any_element(), cx));
             }
-            parts.push(
+            parts.extend(has_count.then(|| {
                 div()
                     .id("count")
                     .role(Role::Status)
                     .aria_label(count.clone())
                     .test_support()
-                    .min_w(px(66.))
+                    .min_w(px(COUNT))
                     .text_size(tokens.text_md)
                     .text_color(if is_wrong { tokens.red } else { tokens.fg_dim })
                     .whitespace_nowrap()
                     .child(count)
-                    .into_any_element(),
-            );
+                    .into_any_element()
+            }));
             let step = |id: &'static str, icon, word, down, cx: &mut Context<Self>| {
                 let press =
                     cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, window: &mut Window, cx| {
@@ -469,17 +558,17 @@ impl Pane {
                 .occlude()
                 .absolute()
                 .top_0()
-                .right(px(18.))
+                .right(px(RIGHT))
                 .h(px(HEIGHT as f32))
                 .flex()
                 .items_center()
-                .gap(px(3.))
+                .gap(px(GAP))
                 .px(px(6.))
                 .bg(tokens.bg_alt)
                 .border_1()
                 .border_color(tokens.border)
                 .rounded_b(tokens.radius_sm)
-                .child(div().w(px(200.)).mr(px(3.)).child(field))
+                .child(div().w(px((room - beside).clamp(SHORTEST, LONGEST))).mr(px(GAP)).child(field))
                 .children(parts),
         )
     }
@@ -505,7 +594,7 @@ impl Pane {
             MenuItem::new(label, move |window, cx| this.update(cx, |this, cx| act(this, window, cx)))
         };
         let mut items = vec![item(cx.t("edit.copy"), |this, _, cx| this.copy(false, cx)).disabled(!has_text)];
-        if sheet.is_diff() && !self.lanes().is_split() {
+        if sheet.is_diff() && !self.is_split() {
             items.push(item(say(Word::CopyRemoved, cx), |this, _, cx| this.copy(true, cx)).disabled(!mixes));
         }
         items.push(item(cx.t("edit.selectAll"), |this, _, cx| this.select_all(cx)));

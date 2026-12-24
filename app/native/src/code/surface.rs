@@ -971,7 +971,7 @@ impl Brush<'_> {
             let is_chosen = selected.as_ref() == Some(&range);
             add(&range, hsla(if is_chosen { CURRENT_MATCH } else { MATCH }));
         }
-        let is_found = self.pane.finder.is_open() && self.pane.finder.is_match(selected.as_ref());
+        let is_found = self.pane.finder.is_open() && self.pane.finder.chosen(one.selection).is_some();
         if let Some(range) = selected.filter(|_| !is_found) {
             let colour = match (self.pane.has_caret(), self.is_focused) {
                 (false, _) => self.tokens.accent_selection,

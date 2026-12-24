@@ -230,13 +230,7 @@ impl Pane {
     // ---- what is shown ----
 
     /// Shows something else, from its beginning.
-    pub fn show(
-        &mut self,
-        label: SharedString,
-        sheet: Arc<Sheet>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn show(&mut self, label: SharedString, sheet: Arc<Sheet>, cx: &mut Context<Self>) {
         self.label = label;
         self.staging.clear();
         self.pressed_hunk = None;
@@ -245,21 +239,24 @@ impl Pane {
         (self.selection, self.goal, self.drag, self.aim) = (None, None, None, None);
         self.before = 0.;
         self.scroll.0.at.set((0., 0.));
-        self.search_again(window, cx);
+        self.search_again(Vec::new(), cx);
     }
 
     /// Shows a newer version of the same, at the same place.
-    pub fn replace(&mut self, sheet: Arc<Sheet>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn replace(&mut self, sheet: Arc<Sheet>, cx: &mut Context<Self>) {
         // What was selected may be something else now.
         (self.selection, self.drag) = (None, None);
+        let steps = self.finder.steps();
         self.finder.end();
         self.follow_staging(&sheet);
         self.set_sheet(sheet, cx);
-        self.search_again(window, cx);
+        self.search_again(steps, cx);
     }
 
     fn set_sheet(&mut self, sheet: Arc<Sheet>, cx: &mut Context<Self>) {
-        let layout = if self.wants_split { Layout::SideBySide } else { Layout::Inline };
+        // As it will most likely be drawn. If not, `fit` changes it.
+        let is_split = self.wants_split && !self.is_too_narrow();
+        let layout = if is_split { Layout::SideBySide } else { Layout::Inline };
         let rows = Arranged::new(sheet, layout, [u32::MAX; 2]);
         self.shown = Some(Shown { rows, old: Colours::default(), new: Colours::default() });
         cx.notify();
@@ -359,8 +356,14 @@ impl Pane {
         width > 0. && width < SPLIT
     }
 
+    /// Those of the last picture.
     pub fn lanes(&self) -> &Lanes {
         &self.lanes
+    }
+
+    /// Whether there are two sides, also before they are drawn.
+    pub fn is_split(&self) -> bool {
+        self.shown.as_ref().is_some_and(|shown| shown.rows.is_split())
     }
 
     pub fn selection(&self) -> Option<Selection> {
@@ -422,16 +425,16 @@ impl Pane {
                     .and_then(|region| rows.sheet.flat_of(Side::New, region.hidden_new().start)),
             };
             rows.set_layout(layout, room);
-            // What is selected belongs to one of two texts now, or to both.
-            if let Some(selection) = &mut self.selection {
-                let is_old = rows.sheet.flat(selection.head.flat).new == NONE;
-                selection.side = is_split.then_some(if is_old { Side::Old } else { Side::New });
-            }
             if y > 0. {
                 y = flat.map_or(0., |flat| rows.top(rows.row_of(flat))) + into + top;
             }
         } else if rows.set_room(room, window.scale_factor()) && y > top {
             y = rows.top(first) + into + top;
+        }
+        // What is selected belongs to one of two texts now, or to both.
+        if let Some(selection) = self.selection.as_mut().filter(|one| one.side.is_some() != is_split) {
+            let is_old = rows.sheet.flat(selection.head.flat).new == NONE;
+            selection.side = is_split.then_some(if is_old { Side::Old } else { Side::New });
         }
 
         let height = f64::from(view.size.height);
@@ -493,6 +496,10 @@ impl Pane {
             // The button above says whether there is room for two sides.
             let this = cx.entity().downgrade();
             cx.defer(move |cx| drop(this.update(cx, |_, cx| cx.notify())));
+        }
+        if self.finder.is_of_other_layout(is_split) {
+            // Between the lines of one text the removed ones are found too.
+            self.search_again(self.finder.steps(), cx);
         }
         self.keep_dragging(window, cx);
     }
@@ -789,10 +796,7 @@ impl Pane {
 
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
         let Some(sheet) = self.sheet() else { return };
-        let side = self
-            .selection
-            .and_then(|selection| selection.side)
-            .or(self.lanes.is_split().then_some(Side::New));
+        let side = self.side();
         self.selection = Some(Selection { anchor: sheet.first(side), head: sheet.last(side), side });
         cx.notify();
     }
@@ -855,7 +859,7 @@ impl Pane {
 
     /// Goes to a line by its number, which counts from 1.
     pub fn go_to_line(&mut self, number: u32, cx: &mut Context<Self>) {
-        let side = self.selection.and_then(|selection| selection.side);
+        let side = self.side();
         let Some(sheet) = self.sheet() else { return };
         let of = side.unwrap_or(Side::New);
         let line = number.clamp(1, sheet.text(of).len().max(1)) - 1;
@@ -868,16 +872,13 @@ impl Pane {
     /// To the next change, or the one before.
     pub fn go_to_change(&mut self, down: bool, cx: &mut Context<Self>) {
         let Some(sheet) = self.sheet().filter(|sheet| sheet.is_diff()) else { return };
-        let side = self.selection.and_then(|selection| selection.side);
+        let side = self.side();
         let start = |change: &gud_diff::Change| {
-            let new = (Side::New, change.new.start, !change.new.is_empty());
-            let old = (Side::Old, change.old.start, !change.old.is_empty() && !sheet.diff.is_new);
-            let wanted = match side {
-                Some(Side::New) => [new, new],
-                Some(Side::Old) => [old, old],
-                None => [old, new],
-            };
-            wanted.into_iter().find(|wanted| wanted.2).and_then(|(side, line, _)| sheet.flat_of(side, line))
+            let has_old = !change.old.is_empty() && !sheet.diff.is_new;
+            let of = side.unwrap_or(if has_old { Side::Old } else { Side::New });
+            let lines = if of == Side::Old { &change.old } else { &change.new };
+            // Where this side has nothing of it, to the line after the place.
+            sheet.flat_of(of, lines.start.min(sheet.text(of).len().saturating_sub(1)))
         };
         let mut starts = sheet.diff.changes.iter().filter_map(start);
         let now = self.selection.map(|selection| selection.head.flat);
@@ -960,7 +961,7 @@ impl Pane {
     }
 
     fn go(&mut self, step: motion::Step, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let side = self.lanes.is_split().then_some(Side::New);
+        let side = self.side();
         let old = self.selection.unwrap_or_else(|| {
             let start = self.sheet().map(|sheet| sheet.first(side)).unwrap_or_default();
             Selection { anchor: start, head: start, side }
@@ -996,7 +997,7 @@ impl Pane {
     /// The side that a click or a search belongs to.
     pub fn side(&self) -> Option<Side> {
         let chosen = self.selection.and_then(|selection| selection.side);
-        self.lanes.is_split().then(|| chosen.unwrap_or(Side::New))
+        self.is_split().then(|| chosen.unwrap_or(Side::New))
     }
 }
 
@@ -1029,6 +1030,7 @@ mod tests {
     use gud_diff::Text;
 
     use super::*;
+    use crate::code::words::Word;
 
     struct Holder(Entity<Pane>);
 
@@ -1039,13 +1041,21 @@ mod tests {
     }
 
     fn open(sheet: Sheet, cx: &mut TestAppContext) -> (WindowHandle<Holder>, Entity<Pane>) {
+        open_as_wide(400., sheet, cx)
+    }
+
+    fn open_as_wide(
+        width: f32,
+        sheet: Sheet,
+        cx: &mut TestAppContext,
+    ) -> (WindowHandle<Holder>, Entity<Pane>) {
         cx.update(|cx| {
             crate::ui::init(cx);
             crate::texts::init(Some("en"), cx);
         });
-        let window = cx.open_window(size(px(400.), px(300.)), |window, cx| {
+        let window = cx.open_window(size(px(width), px(300.)), |window, cx| {
             let pane = cx.new(|cx| Pane::new(window, cx));
-            pane.update(cx, |pane, cx| pane.show("a".into(), Arc::new(sheet), window, cx));
+            pane.update(cx, |pane, cx| pane.show("a".into(), Arc::new(sheet), cx));
             Holder(pane)
         });
         let pane = window.read_with(cx, |holder, _| holder.0.clone()).unwrap();
@@ -1117,12 +1127,12 @@ mod tests {
         };
         let sheet = |all: &[u32]| Sheet::hunks(all.iter().map(|&n| hunk(n)).collect(), true);
         let (window, pane) = open(sheet(&[1, 2, 3]), cx);
-        cx.update_window(window.into(), |_, window, cx| {
+        cx.update_window(window.into(), |_, _, cx| {
             pane.update(cx, |pane, cx| {
                 let first = pane.start_staging(0, cx);
                 pane.start_staging(2, cx);
                 pane.end_staging(first);
-                pane.replace(Arc::new(sheet(&[2, 3])), window, cx);
+                pane.replace(Arc::new(sheet(&[2, 3])), cx);
                 // The first is gone, and the other one moved.
                 assert_eq!([0, 1].map(|n| pane.is_staging(n)), [false, true]);
                 pane.settle_staging(cx);
@@ -1130,5 +1140,348 @@ mod tests {
             });
         })
         .unwrap();
+    }
+
+    fn compare(old: &str, new: &str) -> Sheet {
+        let (old, new) = (Text::new(old), Text::new(new));
+        let go_on = std::sync::atomic::AtomicBool::new(false);
+        let diff = gud_diff::diff(&old, &new, &Default::default(), &go_on).unwrap();
+        Sheet::diff(old, new, diff)
+    }
+
+    fn lines(range: Range<u32>, changed: &[u32], word: &str) -> String {
+        let word = |n: &u32| if changed.contains(n) { word } else { "same" };
+        range.map(|n| format!("let {} {n}\n", word(&n))).collect()
+    }
+
+    /// Changes something, and then draws until nothing more comes.
+    fn after<R>(
+        window: WindowHandle<Holder>,
+        cx: &mut TestAppContext,
+        act: impl FnOnce(&mut Pane, &mut Window, &mut Context<Pane>) -> R,
+    ) -> R {
+        let mut act = Some(act);
+        let mut result = None;
+        for _ in 0..3 {
+            cx.update_window(window.into(), |view, window, cx| {
+                if let Some(act) = act.take() {
+                    let pane = view.downcast::<Holder>().unwrap().read(cx).0.clone();
+                    result = Some(pane.update(cx, |pane, cx| act(pane, window, cx)));
+                }
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+        result.unwrap()
+    }
+
+    /// How many matches are marked in what is seen of each lane, and which of
+    /// how many is the selected one.
+    fn found(pane: &Pane) -> (Vec<usize>, Option<usize>, usize) {
+        let rows = &pane.shown.as_ref().unwrap().rows;
+        let marked = pane.lanes().all().iter().map(|lane| {
+            let of = |row: usize| match rows.get(row) {
+                Content::Line(old, new) => {
+                    if lane.side == Some(Side::Old) {
+                        old
+                    } else {
+                        new
+                    }
+                }
+                Content::Bar(_) => None,
+            };
+            let flats = pane.visible().filter_map(of);
+            flats.map(|flat| pane.finder.matches_in(flat, lane.side).count()).sum()
+        });
+        (marked.collect(), pane.finder.chosen(pane.selection()), pane.finder.count())
+    }
+
+    fn look_for(pane: &mut Pane, text: &str, window: &mut Window, cx: &mut Context<Pane>) {
+        pane.finder.set_text(text);
+        pane.open_finder(window, cx);
+    }
+
+    #[gpui_kit::test]
+    fn the_search_follows_the_number_of_sides(cx: &mut TestAppContext) {
+        let sheet = compare(&lines(0..8, &[4, 5], "old"), &lines(0..8, &[4], "new"));
+        // Eight lines, and two removed ones between them.
+        let (window, _) = open_as_wide(1000., sheet, cx);
+        after(window, cx, |pane, window, cx| look_for(pane, "let", window, cx));
+        after(window, cx, |pane, window, cx| pane.next_match(true, window, cx));
+        after(window, cx, |pane, window, cx| pane.next_match(true, window, cx));
+        assert_eq!(after(window, cx, |pane, _, _| found(pane)), (vec![10], Some(1), 10));
+
+        after(window, cx, |pane, _, cx| pane.set_split(true, cx));
+        let (marked, chosen, count) = after(window, cx, |pane, _, _| found(pane));
+        assert_eq!((marked, chosen, count), (vec![0, 8], Some(1), 8), "the same one");
+        after(window, cx, |pane, window, cx| pane.next_match(true, window, cx));
+        assert_eq!(after(window, cx, |pane, _, _| found(pane).1), Some(2));
+
+        after(window, cx, |pane, _, cx| pane.set_split(false, cx));
+        assert_eq!(after(window, cx, |pane, _, _| found(pane)), (vec![10], Some(2), 10));
+        // A removed line is one of the old file, so that is where it goes on.
+        for _ in 0..2 {
+            after(window, cx, |pane, window, cx| pane.next_match(true, window, cx));
+        }
+        let head =
+            after(window, cx, |pane, _, _| pane.sheet().unwrap().flat(pane.selection().unwrap().head.flat));
+        assert_eq!((head.old, head.new), (4, NONE));
+        after(window, cx, |pane, _, cx| pane.set_split(true, cx));
+        assert_eq!(after(window, cx, |pane, _, _| found(pane)), (vec![8, 0], Some(4), 8));
+    }
+
+    #[gpui_kit::test]
+    fn the_search_is_right_when_the_room_changes(cx: &mut TestAppContext) {
+        let sheet = compare(&lines(0..8, &[4], "old"), &lines(0..8, &[4], "new"));
+        let (window, _) = open_as_wide(SPLIT, sheet, cx);
+        after(window, cx, |pane, window, cx| {
+            pane.set_split(true, cx);
+            look_for(pane, "let", window, cx);
+            pane.next_match(true, window, cx);
+        });
+        assert_eq!(after(window, cx, |pane, _, _| found(pane)), (vec![0, 8], Some(0), 8));
+        for (width, marked) in [(SPLIT - 1., vec![9]), (SPLIT, vec![0, 8])] {
+            cx.simulate_window_resize(window.into(), size(px(width), px(300.)));
+            after(window, cx, |_, _, _| ());
+            let all = marked.iter().sum();
+            assert_eq!(after(window, cx, |pane, _, _| found(pane)), (marked, Some(0), all), "{width}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_search_is_right_in_another_kind_of_file(cx: &mut TestAppContext) {
+        let diff = || compare("let a\nold\n", "let a\nlet b\n");
+        let hunk = gud_app::diffs::HunkView {
+            header: "@@ -1 +1 @@".into(),
+            lines: vec!["-let a".into(), "+let b".into(), "+let c".into()],
+        };
+        let (window, _) = open_as_wide(1000., diff(), cx);
+        after(window, cx, |pane, window, cx| {
+            pane.set_split(true, cx);
+            look_for(pane, "let", window, cx);
+        });
+        assert_eq!(after(window, cx, |pane, _, _| found(pane).0), [0, 2]);
+        let hunks = Arc::new(Sheet::hunks(vec![hunk], true));
+        after(window, cx, |pane, _, cx| {
+            pane.show("b".into(), hunks, cx);
+            assert_eq!(pane.side(), None, "also before it is drawn");
+        });
+        assert_eq!(after(window, cx, |pane, _, _| found(pane)), (vec![3], None, 3));
+        after(window, cx, |pane, window, cx| pane.next_match(true, window, cx));
+        assert_eq!(after(window, cx, |pane, _, _| found(pane).1), Some(0));
+        // And back, where the keys are faster than the picture.
+        after(window, cx, |pane, window, cx| {
+            pane.show("a".into(), Arc::new(diff()), cx);
+            pane.next_match(true, window, cx);
+            pane.next_match(true, window, cx);
+        });
+        assert_eq!(after(window, cx, |pane, _, _| found(pane)), (vec![0, 2], Some(1), 2));
+    }
+
+    #[gpui_kit::test]
+    fn each_side_is_searched_on_its_own(cx: &mut TestAppContext) {
+        let sheet = compare(&lines(0..8, &[2, 4], "old"), &lines(0..8, &[4], "new"));
+        let (window, _) = open_as_wide(1000., sheet, cx);
+        after(window, cx, |pane, window, cx| {
+            pane.set_split(true, cx);
+            look_for(pane, "let", window, cx);
+        });
+        let of = |line: u32, side| {
+            move |pane: &mut Pane, _: &mut Window, _: &mut Context<Pane>| {
+                let flat = pane.sheet().unwrap().flat_of(side, line).unwrap();
+                let place = |byte| Place { flat, byte };
+                pane.selection = Some(Selection { anchor: place(0), head: place(3), side: Some(side) });
+                found(pane)
+            }
+        };
+        assert_eq!(after(window, cx, of(1, Side::New)).1, Some(1));
+        // The same place of the other file is none of what is marked.
+        assert_eq!(after(window, cx, of(1, Side::Old)), (vec![0, 8], None, 8));
+        after(window, cx, |pane, window, cx| pane.next_match(true, window, cx));
+        assert_eq!(after(window, cx, |pane, _, _| found(pane)), (vec![8, 0], Some(2), 8));
+        after(window, cx, |pane, window, cx| pane.next_match(false, window, cx));
+        assert_eq!(after(window, cx, |pane, _, _| found(pane).1), Some(1));
+    }
+
+    #[gpui_kit::test]
+    fn a_search_in_a_part_ends_with_its_box(cx: &mut TestAppContext) {
+        let (window, _) = open_as_wide(1000., Sheet::file(Text::new(lines(0..8, &[], ""))), cx);
+        after(window, cx, |pane, window, cx| {
+            let place = |flat, byte| Place { flat, byte };
+            pane.selection = Some(Selection { anchor: place(1, 0), head: place(2, 5), side: None });
+            look_for(pane, "let", window, cx);
+            pane.set_option(Word::Within, cx);
+        });
+        assert_eq!(after(window, cx, |pane, _, _| found(pane)), (vec![2], Some(0), 2));
+        after(window, cx, |pane, window, cx| pane.close_bar(window, cx));
+        for _ in 0..3 {
+            after(window, cx, |pane, window, cx| pane.next_match(true, window, cx));
+        }
+        let selection = after(window, cx, |pane, _, _| pane.selection().unwrap());
+        assert_eq!(selection.head.flat, 4, "it goes on behind what was selected");
+    }
+
+    #[gpui_kit::test]
+    fn what_is_typed_is_found_in_newer_hunks_too(cx: &mut TestAppContext) {
+        let hunk = |n: u32| gud_app::diffs::HunkView {
+            header: "@@ -1 +1 @@".into(),
+            lines: vec![format!("+let {n}")],
+        };
+        let (window, _) = open(Sheet::hunks(vec![hunk(1)], true), cx);
+        after(window, cx, |pane, window, cx| look_for(pane, "let", window, cx));
+        after(window, cx, |pane, _, cx| {
+            // Typed, and the file changes before the first search has ended.
+            pane.search(vec![finder::Step::Here], cx);
+            pane.replace(Arc::new(Sheet::hunks(vec![hunk(1), hunk(2)], true)), cx);
+        });
+        assert_eq!(after(window, cx, |pane, _, _| found(pane)), (vec![2], Some(0), 2));
+    }
+
+    #[gpui_kit::test]
+    fn keys_go_to_changes_and_lines_of_one_side(cx: &mut TestAppContext) {
+        // One line is changed, one is gone, and so is the last one.
+        let old = "a\nb\nc\nd\ne\nf\ng\n";
+        let (window, _) = open_as_wide(1000., compare(old, "a\nB\nc\ne\nf"), cx);
+        after(window, cx, |pane, _, cx| pane.set_split(true, cx));
+        let mut goes = |act: &dyn Fn(&mut Pane, &mut Context<Pane>)| {
+            after(window, cx, |pane, _, cx| act(pane, cx));
+            after(window, cx, |pane, _, _| {
+                let selection = pane.selection().unwrap();
+                (selection.side, pane.sheet().unwrap().at(selection.head.flat, selection.side).to_owned())
+            })
+        };
+        let new = |line: &str| (Some(Side::New), line.to_owned());
+        assert_eq!(goes(&|pane, cx| pane.go_to_change(true, cx)), new("B"));
+        assert_eq!(goes(&|pane, cx| pane.go_to_change(true, cx)), new("e"), "after the one that is gone");
+        assert_eq!(goes(&|pane, cx| pane.go_to_change(true, cx)), new("f"), "there is nothing after it");
+        assert_eq!(goes(&|pane, cx| pane.go_to_change(true, cx)), new("B"));
+        assert_eq!(goes(&|pane, cx| pane.go_to_line(4, cx)), new("e"));
+    }
+
+    #[gpui_kit::test]
+    fn the_box_for_searching_fits(cx: &mut TestAppContext) {
+        for (width, field, has_count) in [(290., 70., false), (400., 111., true), (1000., 200., true)] {
+            let (window, _) = open_as_wide(width, Sheet::file(Text::new("let a\n")), cx);
+            after(window, cx, |pane, window, cx| look_for(pane, "let", window, cx));
+            let all = cx.update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                assert_eq!(!window.find_all_by_label("? of 1").is_empty(), has_count, "{width}");
+                let of = |label| window.find_by_label(label).bounds();
+                // The box and the text in its field have the same name.
+                let all = window.find_all_by_label("Find").into_iter().map(|one| one.bounds());
+                let text = all.min_by_key(|bounds| f32::from(bounds.size.width) as i32).unwrap();
+                (text, of("Match case"), of("Previous match"), of("Close the search"))
+            });
+            let (text, case, previous, close) = all.unwrap();
+            assert_eq!(text.size.width, px(field - 20.), "{width}");
+            assert!(text.left() > px(0.), "{width}: the field is seen");
+            let count = if has_count { 69. } else { 0. };
+            assert_eq!(previous.left() - case.left(), px(69. + count), "{width}: no button is squeezed");
+            assert_eq!(close.right(), px(width - 18. - 7.), "{width}: beside the scrollbar");
+        }
+    }
+
+    /// What a user may do in any order, and what is true whenever nothing moves.
+    #[gpui_kit::test]
+    fn everything_fits_together_in_any_order(cx: &mut TestAppContext) {
+        let old = lines(0..90, &[10, 11, 40, 70], "old");
+        let new = lines(0..90, &[10, 40, 41], "new").replace("let same 60\n", "") + &"let long ".repeat(40);
+        let sheets = move |n: u32| {
+            Arc::new(match n {
+                0..=4 => compare(&old, &new),
+                5 => compare("", "let a\nlet b\n"),
+                6 => Sheet::file(Text::new(new.clone())),
+                7 => Sheet::message("let it be\nfatal"),
+                _ => {
+                    let hunk = |n: u32| gud_app::diffs::HunkView {
+                        header: format!("@@ -{n} +{n} @@"),
+                        lines: vec![format!("-let {n}"), format!("+let new {n}")],
+                    };
+                    Sheet::hunks((1..=n).map(hunk).collect(), true)
+                }
+            })
+        };
+        let mut seed = 7u32;
+        let mut any = |most: u32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) % most
+        };
+        let (window, _) = open_as_wide(900., Arc::into_inner(sheets(0)).unwrap(), cx);
+        let mut done = Vec::new();
+        for _ in 0..500 {
+            let (what, n) = (any(18), any(60));
+            done.push((what, n));
+            if what == 0 {
+                let width = [300., 599., 600., 900., 1200.][n as usize % 5];
+                cx.simulate_window_resize(window.into(), size(px(width), px(300.)));
+            }
+            let sheet = sheets(n % 10);
+            after(window, cx, |pane, window, cx| match what {
+                1 => pane.show("a".into(), sheet, cx),
+                2 => {
+                    if matches!(sheet.kind, Kind::Hunks(_)) {
+                        pane.replace(sheet, cx);
+                    }
+                }
+                3 | 4 => pane.set_split(n % 3 > 0, cx),
+                5 => look_for(pane, ["let", "new", "nothing", "l.*g"][n as usize % 4], window, cx),
+                6 => pane.close_bar(window, cx),
+                7 | 8 => pane.next_match(n % 3 > 0, window, cx),
+                9 => {
+                    let words = [Word::Case, Word::Whole, Word::Regex, Word::Within];
+                    pane.set_option(words[n as usize % 4], cx);
+                }
+                10 => pane.go_to_change(n % 3 > 0, cx),
+                11 => pane.go_to_line(n * 2, cx),
+                12 => pane.select_all(cx),
+                13 => pane.show_more(n % 3, n % 2 == 0, window, cx),
+                14 => pane.fold_region(n % 3, window, cx),
+                15 | 16 => {
+                    let at = point(px(7. * n as f32), px(290. - 3. * n as f32));
+                    if what == 15 {
+                        let click_count = n as usize % 3 + 1;
+                        pane.mouse_down(
+                            &MouseDownEvent { position: at, click_count, ..Default::default() },
+                            window,
+                            cx,
+                        );
+                    } else {
+                        pane.pull_edge(n % 3, n % 2 == 0, px(150.), cx);
+                    }
+                    pane.mouse_move(at + point(px(40.), px(60.)), window, cx);
+                    pane.mouse_up(cx);
+                }
+                17 => {
+                    let step =
+                        [motion::Step::Left, motion::Step::Rows(9), motion::Step::RowEnd][n as usize % 3];
+                    pane.go(step, n % 2 == 0, window, cx);
+                }
+                _ => {}
+            });
+            after(window, cx, |pane, _, _| {
+                let last = &done[done.len().saturating_sub(6)..];
+                let rows = &pane.shown.as_ref().unwrap().rows;
+                let is_split = pane.lanes().is_split();
+                assert_eq!(rows.is_split(), is_split, "{last:?}");
+                let selection = pane.selection();
+                assert!(selection.is_none_or(|one| one.side.is_some() == is_split), "{selection:?} {last:?}");
+                pane.finder.is_right(&rows.sheet, is_split, last);
+                pane.copied(false);
+                let goes = match what {
+                    7 | 8 => pane.finder.is_open() && pane.finder.count() > 0,
+                    10 => rows.sheet.is_diff(),
+                    11 => true,
+                    _ => false,
+                };
+                let Some(head) = selection.map(|one| one.head).filter(|_| goes) else { return };
+                let row = rows.row_of(head.flat);
+                assert!(!rows.is_hidden(head.flat), "{last:?}");
+                assert!(pane.visible().contains(&row), "{head:?} is out of sight {last:?}");
+                if matches!(what, 7 | 8) {
+                    assert!(pane.finder.chosen(selection).is_some(), "{last:?}");
+                }
+            });
+        }
     }
 }
