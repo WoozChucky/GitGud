@@ -272,6 +272,18 @@
       "providers": "Fornecedores",
       "usage": "Utilização"
     },
+    "remembered": {
+      "title": "Palavras-passe memorizadas",
+      "hint": "O que respondeu quando o Git perguntou, com «Memorizar» assinalado. Fica no gestor de credenciais do sistema e é eliminado quando um servidor deixa de o aceitar.",
+      "none": "Não há nada memorizado.",
+      "forget": "Esquecer",
+      "forgetOne": "Esquecer {target}",
+      "kind": {
+        "u": "Nome de utilizador",
+        "pw": "Palavra-passe",
+        "p": "Frase de acesso"
+      }
+    },
     "integrations": {
       "githubHint": "Ligue com um token de acesso pessoal (clássico com o âmbito repo, ou um token fine-grained com leitura e escrita de pull requests). O token fica no gestor de credenciais do sistema, nunca em ficheiros de definições. Sem início de sessão na conta.",
       "notConnected": "Não ligado.",

@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use gud_git::{GitExecutor, GitScope};
@@ -19,7 +19,7 @@ use tokio::sync::oneshot;
 
 use crate::editor::EditorHub;
 use crate::events::EventSink;
-use crate::prompts::PromptHub;
+use crate::prompts::{GitWatcher, PromptHub};
 use crate::rebase::RebaseHub;
 use crate::repos::Watchers;
 use crate::run::{Queue, RunningList};
@@ -45,6 +45,15 @@ pub struct Core(Arc<Inner>);
 
 type Change = Box<dyn Fn(&mut Settings) + Send>;
 
+/// The core for what the core itself keeps, which would otherwise keep the
+/// core.
+pub(crate) struct WeakCore(Weak<Inner>);
+
+impl WeakCore {
+    pub fn upgrade(&self) -> Option<Core> {
+        self.0.upgrade().map(Core)
+    }
+}
 struct Inner {
     /// Tells the interface what it did not ask for.
     events: Arc<dyn EventSink>,
@@ -211,7 +220,7 @@ impl Core {
         }
         git.set_scope(scope(&profiles));
 
-        Self(Arc::new(Inner {
+        Self(Arc::new_cyclic(|core| Inner {
             opening: Arc::new(Opening::new(options.events.clone())),
             events: options.events,
             runtime: options.runtime,
@@ -225,7 +234,7 @@ impl Core {
             sign_in: Mutex::new(None),
             remote_turns: Mutex::default(),
             helpers: options.helpers,
-            git,
+            git: git.with_watcher(Arc::new(GitWatcher(WeakCore(core.clone())))),
             executor: OnceLock::new(),
             ipc: Mutex::new(None),
             hub: Arc::new(PromptHub::new()),
@@ -346,8 +355,19 @@ impl Core {
         about: impl Into<String>,
         change: impl Fn(&mut Settings) + Send + 'static,
     ) -> Result<(), String> {
-        let about = about.into();
         let profiles = self.profiles().lock().map_err(|e| e.to_string())?;
+        self.note_with(&profiles, profile, about, change)
+    }
+
+    /// The same for whoever has the list of profiles.
+    pub(crate) fn note_with(
+        &self,
+        profiles: &Profiles,
+        profile: &str,
+        about: impl Into<String>,
+        change: impl Fn(&mut Settings) + Send + 'static,
+    ) -> Result<(), String> {
+        let about = about.into();
         self.loaded()?;
         if profiles.get(profile).is_none() {
             return Err("this profile no longer exists".into());

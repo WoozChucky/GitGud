@@ -378,6 +378,11 @@ impl Settings {
         }
     }
 
+    /// Notes that a credential is not in the OS store any more.
+    pub fn note_forgotten(&mut self, kind: &str, target: &str) {
+        self.remembered.retain(|entry| (&*entry.kind, &*entry.target) != (kind, target));
+    }
+
     /// Removes the settings file and every secret of a deleted profile.
     pub fn erase(self) -> Result<(), StoreError> {
         let vault = self.vault();

@@ -105,6 +105,18 @@
       "display": "Visualización",
       "graphAvatars": "mostrar fotos de los autores (se buscan en gravatar.com)"
     },
+    "remembered": {
+      "title": "Contraseñas recordadas",
+      "hint": "Lo que respondiste cuando Git preguntó, con «Recordar» marcado. Se guarda en el almacén de credenciales del sistema y se borra cuando un servidor ya no lo acepta.",
+      "none": "No hay nada recordado.",
+      "forget": "Olvidar",
+      "forgetOne": "Olvidar {target}",
+      "kind": {
+        "u": "Nombre de usuario",
+        "pw": "Contraseña",
+        "p": "Frase de paso"
+      }
+    },
     "integrations": {
       "azureCreateToken": "Crear un token…",
       "azureHint": "Conecta con un token de acceso personal (créalo en tu organización de Azure DevOps con los permisos Code (Read & write) y Work Items (Read & write), y pégalo abajo). Vive en el almacén de credenciales del sistema, nunca en archivos de configuración. Sin inicio de sesión de cuenta.",

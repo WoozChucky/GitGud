@@ -9,7 +9,8 @@ pub mod ops;
 pub mod resolve;
 
 pub use executor::{
-    AskpassConfig, EditorConfig, GitError, GitExecutor, GitRun, GitScope, SequenceEditorConfig,
+    AskpassConfig, CommandWatcher, EditorConfig, GitError, GitExecutor, GitRun, GitScope,
+    SequenceEditorConfig,
 };
 pub use ops::{
     apply_edits, apply_patch_file, blame_file, branches, checkout, cherry_pick, cherry_pick_abort,

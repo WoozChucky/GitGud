@@ -8,21 +8,28 @@
 //! Fast path: when a credential is already stored in the OS credential
 //! store for this (kind, target), the prompt is answered automatically
 //! without bothering the user (remembered credentials are reused).
-//! Wrong/stale stored secrets can be cleared with `forget_credential`.
+//!
+//! Only what works is remembered: an answer with "Remember" is kept until its
+//! git command ends, stored when that succeeded and nobody refused the answer,
+//! and dropped otherwise. When a sign-in with a stored credential is refused,
+//! the credential is deleted, so that the next prompt asks. Settings list what
+//! is stored and can forget it.
 //!
 //! Prompts time out after [`PROMPT_TIMEOUT`] instead of living forever, so an ignored modal
 //! fails the git command instead of hanging it indefinitely.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use gud_git::CommandWatcher;
 use gud_ipc::protocol::{AskPassRequest, PromptKind, Response, DOMAIN_ASK_PASS};
 use gud_store::{Vault, DEFAULT_PROFILE};
 use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::sync::{oneshot, Mutex};
 
+use crate::core::WeakCore;
 use crate::events::{Event, EventSink};
 use crate::Core;
 
@@ -67,12 +74,50 @@ fn vault_of(command_id: Option<&str>) -> Option<Vault> {
     (!profile.is_empty()).then(|| Vault::new(profile))
 }
 
-/// A credential that was stored, for the profile's settings to note.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Stored {
-    pub profile: String,
-    pub kind: &'static str,
-    pub target: String,
+/// An answer git was given. Not to be printed.
+#[derive(Clone)]
+struct Answer {
+    kind: &'static str,
+    target: String,
+    secret: String,
+}
+
+impl Answer {
+    /// Whether git says in `stderr` that this did not let it in.
+    fn was_refused(&self, stderr: &str) -> bool {
+        // What a server prints about servers of its own does not count.
+        let mut lines = stderr.split(['\n', '\r']).filter(|line| !line.starts_with("remote:"));
+        if self.kind == PromptKind::Passphrase.as_str() {
+            // ssh and ssh-keygen.
+            return lines
+                .any(|line| line.contains("Permission denied (") || line.contains("incorrect passphrase"));
+        }
+        lines.any(|line| {
+            // Git names the repository, but no proxy that refused.
+            line.contains("error: 407") || line.contains("response 407") || {
+                let refused = line.split_once("Authentication failed for '").and_then(|(_, url)| server(url));
+                refused.is_some_and(|refused| {
+                    server(&self.target).is_some_and(|asked| asked.eq_ignore_ascii_case(refused))
+                })
+            }
+        })
+    }
+}
+
+/// Host and port of an address, without the user in front of them.
+fn server(url: &str) -> Option<&str> {
+    let (_, rest) = url.split_once("://")?;
+    let authority = rest.split(['/', '\'']).next()?;
+    Some(authority.rsplit_once('@').map_or(authority, |(_, server)| server))
+}
+
+/// What a git command that still runs was given.
+#[derive(Default)]
+struct Given {
+    /// Typed, and to be remembered if it works.
+    typed: Vec<Answer>,
+    /// Remembered from before.
+    stored: Vec<Answer>,
 }
 
 struct Pending {
@@ -82,6 +127,8 @@ struct Pending {
 
 pub struct PromptHub {
     pending: Mutex<HashMap<String, Pending>>,
+    /// By command id, from the start of the command to its end.
+    given: std::sync::Mutex<HashMap<String, Given>>,
     timeout: Duration,
 }
 
@@ -93,13 +140,13 @@ impl Default for PromptHub {
 
 impl PromptHub {
     pub fn new() -> Self {
-        Self { pending: Mutex::new(HashMap::new()), timeout: PROMPT_TIMEOUT }
+        Self { pending: Mutex::default(), given: Default::default(), timeout: PROMPT_TIMEOUT }
     }
 
     /// Test seam: shorter timeout.
     #[cfg(test)]
     fn with_timeout(timeout: Duration) -> Self {
-        Self { pending: Mutex::new(HashMap::new()), timeout }
+        Self { timeout, ..Self::new() }
     }
 
     /// Prompts awaiting an answer (UI rehydration on startup).
@@ -128,34 +175,55 @@ impl PromptHub {
         }
     }
 
-    /// User answered. When `remember` is set and the prompt has an
-    /// addressable target, persist to the OS credential store.
-    pub async fn answer(
-        &self,
-        session_id: &str,
-        value: String,
-        remember: bool,
-    ) -> Result<Option<Stored>, String> {
-        let (kind, target, vault) = {
-            let pending = self.pending.lock().await;
-            match pending.get(session_id) {
-                Some(p) => {
-                    (p.info.kind.as_str(), p.info.url_or_key.clone(), vault_of(p.info.command_id.as_deref()))
-                }
-                None => return Err(format!("no pending prompt for session {session_id}")),
-            }
-        };
-        self.resolve(session_id, Outcome::Answered(value.clone())).await?;
-        let (Some(target), Some(vault), true) = (target, vault, remember) else { return Ok(None) };
-        // Best-effort: the answer already reached git; a store failure just
-        // means the credential isn't remembered.
-        match vault.set(kind, &target, &value) {
-            Ok(()) => Ok(Some(Stored { profile: vault.profile().to_string(), kind, target })),
-            Err(e) => {
-                eprintln!("GitGud: could not store credential: {e}");
-                Ok(None)
+    fn given(&self) -> MutexGuard<'_, HashMap<String, Given>> {
+        self.given.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// From here on, what the command is given is kept.
+    fn git_started(&self, command_id: &str) {
+        self.given().insert(command_id.into(), Given::default());
+    }
+
+    /// What the command was given. Nothing is kept about it any more.
+    fn take_given(&self, command_id: &str) -> Option<Given> {
+        self.given().remove(command_id)
+    }
+
+    /// User answered. With `remember`, and if the prompt has an addressable
+    /// target, the answer is stored once the git command has succeeded.
+    pub async fn answer(&self, session_id: &str, value: String, remember: bool) -> Result<(), String> {
+        let prompt = self.pending.lock().await.remove(session_id);
+        let prompt = prompt.ok_or_else(|| format!("no pending prompt for session {session_id}"))?;
+        // Before git hears it: the command can end right after.
+        if let (true, Some(target), Some(command)) =
+            (remember, prompt.info.url_or_key, &prompt.info.command_id)
+        {
+            if let Some(given) = self.given().get_mut(command) {
+                given.typed.push(Answer { kind: prompt.info.kind.as_str(), target, secret: value.clone() });
             }
         }
+        let _ = prompt.tx.send(Outcome::Answered(value)); // receiver may be gone (timeout)
+        Ok(())
+    }
+
+    /// The answer to a question nobody has to be asked. A command that asks
+    /// twice, such as a fetch from two remotes on one server, gets what was
+    /// typed the first time.
+    fn known(&self, req: &AskPassRequest) -> Option<String> {
+        let (kind, target) = (req.kind.as_str(), req.url_or_key.as_deref()?);
+        let Some(command) = req.command_id.as_deref() else {
+            return vault_of(None)?.get(kind, target);
+        };
+        let same = |answer: &&Answer| (answer.kind, &*answer.target) == (kind, target);
+        let typed = self.given().get(command).and_then(|given| given.typed.iter().find(same).cloned());
+        if let Some(answer) = typed {
+            return Some(answer.secret);
+        }
+        let secret = vault_of(Some(command))?.get(kind, target)?;
+        if let Some(given) = self.given().get_mut(command) {
+            given.stored.push(Answer { kind, target: target.into(), secret: secret.clone() });
+        }
+        Some(secret)
     }
 
     /// User cancelled (or the modal was dismissed).
@@ -167,10 +235,8 @@ impl PromptHub {
     /// emit + await the UI (with timeout).
     async fn request_inner(&self, emit: impl FnOnce(&PromptInfo), req: AskPassRequest) -> Outcome {
         // Fast path: remembered credential answers the prompt silently.
-        if let (Some(target), Some(vault)) = (&req.url_or_key, vault_of(req.command_id.as_deref())) {
-            if let Some(secret) = vault.get(req.kind.as_str(), target) {
-                return Outcome::Answered(secret);
-            }
+        if let Some(secret) = self.known(&req) {
+            return Outcome::Answered(secret);
         }
 
         let info = PromptInfo {
@@ -233,30 +299,93 @@ impl gud_ipc::server::DomainHandler for AskPassHandler {
     }
 }
 
+/// Tells the core which git commands run and how they end.
+pub(crate) struct GitWatcher(pub WeakCore);
+
+impl std::fmt::Debug for GitWatcher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GitWatcher")
+    }
+}
+
+impl CommandWatcher for GitWatcher {
+    fn started(&self, command_id: &str) {
+        if let Some(core) = self.0.upgrade() {
+            core.hub().git_started(command_id);
+        }
+    }
+
+    fn ended(&self, command_id: &str, code: Option<i32>, stderr: &str) {
+        let Some(core) = self.0.upgrade() else { return };
+        let given = core.hub().take_given(command_id);
+        if let (Some(given), Some(vault)) = (given, vault_of(Some(command_id))) {
+            core.remember_or_forget(&vault, given, code == Some(0), stderr);
+        }
+    }
+}
+
 impl Core {
+    /// Stores what was typed and worked, and deletes what was stored and does
+    /// not work any more. Best effort: neither is worth failing the command.
+    /// Nothing is stored for a profile that is gone, nor while there are no
+    /// settings to note it in: deleting the profile would leave it behind.
+    fn remember_or_forget(&self, vault: &Vault, given: Given, succeeded: bool, stderr: &str) {
+        let Given { mut typed, mut stored } = given;
+        // A command can succeed although a server refused: a commit does not
+        // care about what its hook fetches.
+        typed.retain(|answer| succeeded && !answer.was_refused(stderr));
+        stored.retain(|answer| answer.was_refused(stderr));
+        if typed.is_empty() && stored.is_empty() {
+            return;
+        }
+        // Kept to the end, so that nobody deletes the profile meanwhile.
+        let Ok(profiles) = self.profiles().lock() else { return };
+        let noted = |result: Result<(), String>| {
+            if let Err(e) = result {
+                eprintln!("GitGud: could not note which credentials are stored: {e}");
+            }
+        };
+        if profiles.get(vault.profile()).is_some() && self.loaded().is_ok() {
+            for Answer { kind, target, secret } in typed {
+                match vault.set(kind, &target, &secret) {
+                    Ok(()) => {
+                        noted(self.note_with(&profiles, vault.profile(), about(kind, &target), move |s| {
+                            s.note_remembered(kind, &target)
+                        }))
+                    }
+                    Err(e) => eprintln!("GitGud: could not store credential: {e}"),
+                }
+            }
+        }
+        for Answer { kind, target, secret } in stored {
+            // Another command may have stored a better one meanwhile.
+            if vault.get(kind, &target).is_some_and(|now| now != secret) {
+                continue;
+            }
+            match vault.forget(kind, &target) {
+                Ok(()) => noted(self.note_with(&profiles, vault.profile(), about(kind, &target), move |s| {
+                    s.note_forgotten(kind, &target)
+                })),
+                Err(e) => eprintln!("GitGud: could not delete credential: {e}"),
+            }
+        }
+    }
+
     /// Pending credential prompts (UI rehydration on startup).
     pub async fn prompt_pending(&self) -> Result<Vec<PromptInfo>, String> {
         Ok(self.hub().pending_list().await)
     }
 
-    /// User answered a prompt. `remember` persists the credential to the OS
-    /// credential store (auto-answered on future prompts for the same target).
-    /// Not while there are no settings to note it in: deleting the profile
-    /// would leave it behind.
+    /// User answered a prompt. With `remember` the credential goes to the OS
+    /// credential store once git has succeeded with it, and answers future
+    /// prompts for the same target.
     pub async fn prompt_answer(
         &self,
         session_id: String,
         value: String,
         remember: Option<bool>,
     ) -> Result<(), String> {
-        let remember = remember.unwrap_or(false) && self.loaded().is_ok();
-        if let Some(stored) = self.hub().answer(&session_id, value, remember).await? {
-            let profile = stored.profile.clone();
-            let about = format!("{} for {}", stored.kind, stored.target);
-            let _ = self
-                .note_in_settings(&profile, about, move |s| s.note_remembered(stored.kind, &stored.target));
-        }
-        Ok(())
+        self.hub().answer(&session_id, value, remember.unwrap_or(false)).await
     }
 
     /// User cancelled a prompt (the git command fails cleanly).
@@ -264,11 +393,19 @@ impl Core {
         self.hub().cancel(&session_id).await
     }
 
-    /// Escape hatch: delete a stored credential (kind: `u`/`pw`/`p`, target:
-    /// the URL or key path). Wrong/stale secrets otherwise auto-answer forever.
+    /// Deletes a credential the active profile remembers (kind: `u`/`pw`/`p`,
+    /// target: the URL or key path), so that git asks for it again.
     pub fn forget_credential(&self, kind: String, target: String) -> Result<(), String> {
-        self.vault()?.delete(&kind, &target).map_err(|e| e.to_string())
+        let mut settings = self.settings().lock().map_err(|e| e.to_string())?;
+        self.loaded()?;
+        settings.vault().forget(&kind, &target).map_err(|e| e.to_string())?;
+        self.change_settings(&mut settings, |s| s.note_forgotten(&kind, &target))
     }
+}
+
+/// What a note about a stored credential is about. The last one counts.
+fn about(kind: &str, target: &str) -> String {
+    format!("{kind} for {target}")
 }
 
 #[cfg(test)]
@@ -363,6 +500,54 @@ mod tests {
         let outcome = request(&hub, req("s-fast", PromptKind::Password, Some(&target))).await;
         let _ = Vault::new(DEFAULT_PROFILE).delete("pw", &target);
         assert!(matches!(outcome, Outcome::Answered(v) if v == "stored-secret"));
+    }
+
+    #[tokio::test]
+    async fn nothing_is_kept_about_a_command_that_is_over() {
+        gud_store::credentials::use_memory();
+        let hub = Arc::new(PromptHub::new());
+        hub.git_started("cmd-1");
+        let question = req("s-given", PromptKind::Password, Some("https://given.invalid"));
+        let waiter = spawn_and_wait(hub.clone(), question).await;
+        hub.answer("s-given", "hunter2".into(), true).await.unwrap();
+        waiter.await.unwrap();
+        assert_eq!(hub.take_given("cmd-1").map(|given| given.typed.len()), Some(1));
+        assert!(hub.given().is_empty(), "every git command would leave something behind");
+    }
+
+    #[test]
+    fn a_refused_answer_is_one_for_the_server_that_refused() {
+        let refused = |kind, target: &str, stderr: &str| {
+            Answer { kind, target: target.into(), secret: String::new() }.was_refused(stderr)
+        };
+        let text = "remote: Denied\nfatal: Authentication failed for 'https://Git.test:8443/a/b.git/'\n";
+        for target in
+            ["https://git.test:8443", "https://ann@git.test:8443", "https://a@b.c@git.test:8443/a/b"]
+        {
+            assert!(refused("pw", target, text), "{target}");
+        }
+        for target in ["https://git.test", "https://other.test:8443", "git.test:8443", ""] {
+            assert!(!refused("pw", target, text), "{target}");
+        }
+        let two = "fatal: Authentication failed for 'https://a.test/x/'\nfatal: Authentication failed for 'https://b.test/x/'";
+        assert!(refused("u", "https://b.test", two));
+        for other in
+            ["", "fatal: unable to access 'https://git.test:8443/a/': error: 403", "! [rejected] main"]
+        {
+            assert!(!refused("pw", "https://git.test:8443", other), "{other}");
+        }
+        assert!(refused("pw", "http://ann@proxy:8080", "CONNECT tunnel failed, response 407"));
+
+        // The server's own words, which git only passes on.
+        assert!(!refused(
+            "pw",
+            "https://git.test:8443",
+            "remote: mirror: The requested URL returned error: 407"
+        ));
+
+        assert!(refused("p", "C:/keys/id", "git@git.test: Permission denied (publickey).\n"));
+        assert!(!refused("p", "C:/keys/id", text));
+        assert!(!refused("pw", "https://git.test", "git@git.test: Permission denied (publickey).\n"));
     }
 
     #[test]

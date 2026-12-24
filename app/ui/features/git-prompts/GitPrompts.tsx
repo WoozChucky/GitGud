@@ -37,31 +37,34 @@ export function GitPrompts({ bridge, t }: { bridge: GitPromptBridge; t: Translat
       onCancel={() => void messages.settle('editor_cancel')}/>}
     {credentials.current && <CredentialPrompt key={'credential' + credentials.current.revision} request={credentials.current.item} busy={credentials.busy} t={t}
       remember={remember} onRemember={setRemember}
-      onAnswer={value => void credentials.settle('prompt_answer', { value, remember })}
+      onAnswer={(value, remember) => void credentials.settle('prompt_answer', { value, remember })}
       onCancel={() => void credentials.settle('prompt_cancel')}/>}
   </PromptLayer>;
 }
 
 function CredentialPrompt(props: {
   request: CredentialRequest; busy: boolean; t: Translate; remember: boolean;
-  onRemember: (remember: boolean) => void; onAnswer: (value: string) => void; onCancel: () => void;
+  onRemember: (remember: boolean) => void; onAnswer: (value: string, remember: boolean) => void; onCancel: () => void;
 }) {
   const { request, busy, t } = props;
   const [value, setValue] = useState('');
   const title = t(CREDENTIAL_TITLES[request.kind] ?? 'prompts.credentialRequired');
+  // Without an address or a key there is nothing to find it again by.
+  const target = request.url_or_key;
+  const answer = () => props.onAnswer(value, !!target && props.remember);
   return <Modal overlayId="prompt-overlay" cardId="prompt-modal" label={title} onEscape={props.onCancel}>
     <h3 id="prompt-title">{title}</h3>
-    <p id="prompt-target" className="hint">{request.url_or_key ? t('prompts.forTarget', { target: request.url_or_key }) : ''}</p>
+    <p id="prompt-target" className="hint">{target ? t('prompts.forTarget', { target }) : ''}</p>
     <input id="prompt-input" type={request.kind === 'u' ? 'text' : 'password'} autoComplete="off" spellCheck={false} data-autofocus
       aria-label={title} value={value} onChange={event => setValue(event.target.value)}
-      onKeyDown={event => { if (event.key === 'Enter') props.onAnswer(value); }}/>
-    <label id="prompt-remember-label">
+      onKeyDown={event => { if (event.key === 'Enter') answer(); }}/>
+    {target && <label id="prompt-remember-label">
       <input type="checkbox" id="prompt-remember" checked={props.remember} onChange={event => props.onRemember(event.target.checked)}/>
       <span>{t('prompts.remember')}</span>
-    </label>
+    </label>}
     <div id="prompt-actions">
       <button id="prompt-cancel" disabled={busy} onClick={props.onCancel}>{t('common.cancel')}</button>
-      <button id="prompt-answer" disabled={busy} onClick={() => props.onAnswer(value)}>{t('prompts.answer')}</button>
+      <button id="prompt-answer" disabled={busy} onClick={answer}>{t('prompts.answer')}</button>
     </div>
   </Modal>;
 }

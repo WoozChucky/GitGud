@@ -272,6 +272,18 @@
       "providers": "Providers",
       "usage": "Usage"
     },
+    "remembered": {
+      "title": "Remembered passwords",
+      "hint": "What you answered when Git asked, with \"Remember\" ticked. It is kept in the OS credential store, and deleted when a server no longer accepts it.",
+      "none": "Nothing is remembered.",
+      "forget": "Forget",
+      "forgetOne": "Forget {target}",
+      "kind": {
+        "u": "Username",
+        "pw": "Password",
+        "p": "Passphrase"
+      }
+    },
     "integrations": {
       "githubHint": "Connect with a personal access token (classic with the repo scope, or a fine-grained token with pull-request read/write). The token lives in the OS credential store, never in settings files. No account login.",
       "notConnected": "Not connected.",

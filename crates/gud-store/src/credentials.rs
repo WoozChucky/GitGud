@@ -130,6 +130,14 @@ impl Vault {
         self.entry(kind, target)?.delete_credential()
     }
 
+    /// The same, but one that is gone already is no error.
+    pub fn forget(&self, kind: &str, target: &str) -> KeyringResult<()> {
+        match self.delete(kind, target) {
+            Err(keyring::v1::Error::NoEntry) => Ok(()),
+            result => result,
+        }
+    }
+
     /// An AI provider's API key; `None` when absent (Ollama, LM Studio and
     /// other local providers legitimately have none).
     pub fn ai_key(&self, provider: &str) -> Option<String> {

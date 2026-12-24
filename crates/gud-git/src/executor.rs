@@ -93,6 +93,16 @@ pub struct EditorConfig {
     pub socket_port: Option<u16>,
 }
 
+/// Hears about every git command of an executor and its clones, on the task
+/// that waits for it and before the result is handed on.
+pub trait CommandWatcher: std::fmt::Debug + Send + Sync {
+    fn started(&self, command_id: &str);
+    /// The last word about a command. `code` is `None` when git was stopped or
+    /// could not be started, and when nobody waits for it any more, in which
+    /// case it may still run.
+    fn ended(&self, command_id: &str, code: Option<i32>, stderr: &str);
+}
+
 /// Who git runs for: the active profile. Shared by every clone of an
 /// executor, so switching profile applies to all of them at once.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -139,6 +149,7 @@ pub struct GitExecutor {
     editor: Option<EditorConfig>,
     extra_env: Vec<(String, String)>,
     scope: Arc<RwLock<Option<GitScope>>>,
+    watcher: Option<Arc<dyn CommandWatcher>>,
 }
 
 /// Result of one git invocation, correlated by `command_id`.
@@ -149,6 +160,28 @@ pub struct GitRun {
     pub code: Option<i32>,
     pub stdout: String,
     pub stderr: String,
+}
+
+/// One command, from its start until the watcher has heard of its end.
+struct Watched {
+    watcher: Option<Arc<dyn CommandWatcher>>,
+    command_id: String,
+}
+
+impl Watched {
+    fn end(mut self, code: Option<i32>, stderr: &[u8]) {
+        if let Some(watcher) = self.watcher.take() {
+            watcher.ended(&self.command_id, code, &String::from_utf8_lossy(stderr));
+        }
+    }
+}
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        if let Some(watcher) = self.watcher.take() {
+            watcher.ended(&self.command_id, None, "");
+        }
+    }
 }
 
 fn succeeded(run: GitRun) -> Result<GitRun, GitError> {
@@ -171,6 +204,7 @@ impl GitExecutor {
             editor: None,
             extra_env: Vec::new(),
             scope: Arc::default(),
+            watcher: None,
         }
     }
 
@@ -183,6 +217,7 @@ impl GitExecutor {
             editor: None,
             extra_env: Vec::new(),
             scope: Arc::default(),
+            watcher: None,
         }
     }
 
@@ -224,6 +259,11 @@ impl GitExecutor {
     /// instead (Phase 3 part 2).
     pub fn with_env(mut self, key: &str, value: impl Into<String>) -> Self {
         self.extra_env.push((key.to_string(), value.into()));
+        self
+    }
+
+    pub fn with_watcher(mut self, watcher: Arc<dyn CommandWatcher>) -> Self {
+        self.watcher = Some(watcher);
         self
     }
 
@@ -334,6 +374,38 @@ impl GitExecutor {
         cmd
     }
 
+    fn watched(&self, command_id: &str) -> Watched {
+        if let Some(watcher) = &self.watcher {
+            watcher.started(command_id);
+        }
+        Watched { watcher: self.watcher.clone(), command_id: command_id.to_string() }
+    }
+
+    /// Runs git to its end. `input` is all it can read.
+    async fn output(
+        &self,
+        cwd: &Path,
+        args: &[&str],
+        command_id: &str,
+        input: Option<&[u8]>,
+    ) -> Result<std::process::Output, GitError> {
+        let stdin = if input.is_some() { Stdio::piped() } else { Stdio::null() };
+        let mut cmd = self.build_command(cwd, args, command_id, stdin);
+        let watched = self.watched(command_id);
+        let mut child = cmd.spawn().map_err(GitError::Spawn)?;
+        if let Some(input) = input {
+            use tokio::io::AsyncWriteExt;
+            let mut stdin = child
+                .stdin
+                .take()
+                .ok_or_else(|| GitError::Io(std::io::Error::other("stdin pipe missing")))?;
+            stdin.write_all(input).await.map_err(GitError::Io)?;
+        } // Dropping stdin closes the pipe so git sees EOF.
+        let output = child.wait_with_output().await.map_err(GitError::Spawn)?;
+        watched.end(output.status.code(), &output.stderr);
+        Ok(output)
+    }
+
     /// Decode a finished run into [`GitRun`]. `lossy` swaps invalid bytes
     /// for U+FFFD instead of failing — display-only ops use it (Phase 6
     /// part 6b: `git blame` emits raw file bytes).
@@ -367,8 +439,7 @@ impl GitExecutor {
     /// [`run_ok`](Self::run_ok)).
     pub async fn run(&self, cwd: &Path, args: &[&str]) -> Result<GitRun, GitError> {
         let command_id = self.command_id();
-        let mut cmd = self.build_command(cwd, args, &command_id, Stdio::null());
-        let output = cmd.output().await.map_err(GitError::Spawn)?;
+        let output = self.output(cwd, args, &command_id, None).await?;
         self.finish(command_id, args, output, false)
     }
 
@@ -379,8 +450,7 @@ impl GitExecutor {
     /// contents that are written back.
     pub async fn run_lossy(&self, cwd: &Path, args: &[&str]) -> Result<GitRun, GitError> {
         let command_id = self.command_id();
-        let mut cmd = self.build_command(cwd, args, &command_id, Stdio::null());
-        let output = cmd.output().await.map_err(GitError::Spawn)?;
+        let output = self.output(cwd, args, &command_id, None).await?;
         self.finish(command_id, args, output, true)
     }
 
@@ -404,17 +474,7 @@ impl GitExecutor {
 
     async fn feed(&self, cwd: &Path, args: &[&str], input: &[u8], lossy: bool) -> Result<GitRun, GitError> {
         let command_id = self.command_id();
-        let mut cmd = self.build_command(cwd, args, &command_id, Stdio::piped());
-        let mut child = cmd.spawn().map_err(GitError::Spawn)?;
-        {
-            use tokio::io::AsyncWriteExt;
-            let mut stdin = child
-                .stdin
-                .take()
-                .ok_or_else(|| GitError::Io(std::io::Error::other("stdin pipe missing")))?;
-            stdin.write_all(input).await.map_err(GitError::Io)?;
-        } // Dropping stdin closes the pipe so git sees EOF.
-        let output = child.wait_with_output().await.map_err(GitError::Spawn)?;
+        let output = self.output(cwd, args, &command_id, Some(input)).await?;
         self.finish(command_id, args, output, lossy)
     }
 
@@ -443,14 +503,17 @@ impl GitExecutor {
         let command_id = self.command_id();
         let mut cmd = self.build_command(cwd, args, &command_id, Stdio::null());
         cmd.stdout(Stdio::null()).kill_on_drop(true);
+        let watched = self.watched(&command_id);
         let mut child = cmd.spawn().map_err(GitError::Spawn)?;
         let mut stderr =
             child.stderr.take().ok_or_else(|| GitError::Io(std::io::Error::other("stderr pipe missing")))?;
+        let mut said = Vec::new();
         let read = async {
             let mut line = Vec::new();
             let mut chunk = [0u8; 4096];
             loop {
                 let n = stderr.read(&mut chunk).await.map_err(GitError::Io)?;
+                said.extend_from_slice(&chunk[..n]);
                 for &byte in &chunk[..n] {
                     if byte != b'\r' && byte != b'\n' {
                         line.push(byte);
@@ -477,6 +540,7 @@ impl GitExecutor {
             }
         }
         let status = child.wait().await.map_err(GitError::Spawn)?;
+        watched.end(status.code(), &said);
         Ok(Some(status.code()))
     }
 
@@ -539,8 +603,7 @@ impl GitExecutor {
         args: &[&str],
     ) -> Result<(Option<i32>, Vec<u8>, String), GitError> {
         let command_id = self.command_id();
-        let mut cmd = self.build_command(cwd, args, &command_id, Stdio::null());
-        let output = cmd.output().await.map_err(GitError::Spawn)?;
+        let output = self.output(cwd, args, &command_id, None).await?;
         Ok((output.status.code(), output.stdout, String::from_utf8_lossy(&output.stderr).into_owned()))
     }
 }

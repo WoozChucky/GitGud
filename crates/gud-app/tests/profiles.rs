@@ -349,13 +349,14 @@ async fn settings_that_cannot_be_opened_stay_as_they_are() {
     release.join().unwrap();
 }
 
-/// Has Git note the id of the command it runs for, which names the profile.
+/// Has Git note the id of the command it runs for, which names the profile. It
+/// goes on when nobody holds it.
 #[cfg(windows)]
 fn note_ids(repo: &Path) -> impl Fn() -> String {
     let hooks = repo.parent().unwrap().join("hooks");
     std::fs::create_dir(&hooks).unwrap();
     for hook in ["post-commit", "post-checkout"] {
-        std::fs::write(hooks.join(hook), "#!/bin/sh\necho $GUD_COMMAND_ID > ../id\n").unwrap();
+        std::fs::write(hooks.join(hook), "#!/bin/sh\necho $GUD_COMMAND_ID > ../id\nfor n in $(seq 200); do test -e ../hold || exit 0; sleep 0.1; done\n").unwrap();
     }
     common::git(repo, &["config", "core.hooksPath", &text(&hooks)]);
     let id = repo.parent().unwrap().join("id");
@@ -376,17 +377,34 @@ async fn ask(core: &Core, id: &str, target: &str) -> Option<String> {
     Some(answer.result?.as_str()?.into())
 }
 
-/// The same, answered by the user, who wants the password to be remembered.
+/// The same while Git runs, answered by the user, who wants the password to be
+/// remembered. Git needs `note_ids` in the repository.
 #[cfg(windows)]
-async fn ask_user(core: &Core, id: &str, target: &str, meanwhile: impl FnOnce()) -> Option<String> {
-    let mut asked = Box::pin(ask(core, id, target));
-    tokio::select! {
-        answer = &mut asked => panic!("nobody was asked: {answer:?}"),
-        () = async { while core.prompt_pending().await.unwrap().is_empty() { tokio::task::yield_now().await } } => {}
-    }
-    meanwhile();
-    core.prompt_answer(id.into(), "typed".into(), Some(true)).await.unwrap();
-    asked.await
+async fn ask_user(core: &Core, repo: &Path, target: &str, meanwhile: impl FnOnce()) -> Option<String> {
+    let [id, hold] = ["id", "hold"].map(|name| repo.parent().unwrap().join(name));
+    let _ = std::fs::remove_file(&id);
+    std::fs::write(&hold, "").unwrap();
+    let asking = async {
+        let id = loop {
+            match std::fs::read_to_string(&id) {
+                Ok(id) if id.ends_with('\n') => break id.trim().to_string(),
+                _ => tokio::time::sleep(std::time::Duration::from_millis(5)).await,
+            }
+        };
+        let mut asked = Box::pin(ask(core, &id, target));
+        tokio::select! {
+            answer = &mut asked => panic!("nobody was asked: {answer:?}"),
+            () = async { while core.prompt_pending().await.unwrap().is_empty() { tokio::task::yield_now().await } } => {}
+        }
+        meanwhile();
+        core.prompt_answer(id.clone(), "typed".into(), Some(true)).await.unwrap();
+        let answer = asked.await;
+        std::fs::remove_file(&hold).unwrap();
+        answer
+    };
+    let (answer, done) = tokio::join!(asking, core.checkout_branch(text(repo), "HEAD".into()));
+    done.unwrap();
+    answer
 }
 
 /// The list of profiles says who that is, and whose passwords Git may have.
@@ -412,14 +430,14 @@ async fn git_runs_for_the_active_profile_also_without_its_settings() {
     assert!(id().starts_with("work/"), "{}", id());
     assert_eq!(ask(&core, &id(), known).await, Some(work.clone()));
     // A password the settings cannot note would stay when the profile goes.
-    assert_eq!(ask_user(&core, &id(), new, || ()).await.as_deref(), Some("typed"));
+    assert_eq!(ask_user(&core, &repo, new, || ()).await.as_deref(), Some("typed"));
     assert_eq!(Vault::new(&work).get("pw", new), None);
 
     drop(lock);
     core.list_profiles().unwrap();
     commit(&core, &repo).await.unwrap();
     assert_eq!(last_commit(&repo), ANN);
-    assert_eq!(ask_user(&core, &id(), new, || ()).await.as_deref(), Some("typed"));
+    assert_eq!(ask_user(&core, &repo, new, || ()).await.as_deref(), Some("typed"));
     assert_eq!(Vault::new(&work).get("pw", new).as_deref(), Some("typed"));
     assert_eq!(Settings::load_profile(&work).unwrap().remembered.len(), 1);
 }
@@ -431,10 +449,11 @@ async fn nothing_is_committed_for_an_unknown_profile() {
     let _turn = turn().await;
     let (tmp, (core, _)) = (TempDir::new().unwrap(), common::core());
     let repo = init_repo(&tmp);
-    let id = note_ids(&repo);
+    let _ = note_ids(&repo);
     let home = core.list_profiles().unwrap().active;
     let work = work_as_ann(&core);
-    let (known, new) = ("https://known.invalid/two", "https://new.invalid/two");
+    let (known, new, later) =
+        ("https://known.invalid/two", "https://new.invalid/two", "https://later.invalid/two");
     for profile in [&home, &work] {
         Vault::new(profile).set("pw", known, profile).unwrap();
     }
@@ -470,22 +489,31 @@ async fn nothing_is_committed_for_an_unknown_profile() {
     // The rest works, but with nobody's passwords, also when they are known by
     // the time the user answers.
     core.open_repo(path(), None).await.unwrap();
-    core.checkout_branch(path(), "HEAD".into()).await.unwrap();
-    let asked = id();
-    assert_eq!(ask_user(&core, &asked, known, || ()).await.as_deref(), Some("typed"));
+    assert_eq!(ask_user(&core, &repo, known, || ()).await.as_deref(), Some("typed"));
 
     // The list is enough to go on.
     drop(list);
     let load = || drop(core.list_profiles().unwrap_err());
-    assert_eq!(ask_user(&core, &asked, new, load).await.as_deref(), Some("typed"));
+    assert_eq!(ask_user(&core, &repo, new, load).await.as_deref(), Some("typed"));
     commit(&core, &repo).await.unwrap();
     assert_eq!(last_commit(&repo), ANN);
 
     drop(settings);
     let load = || drop(core.list_profiles().unwrap());
-    assert_eq!(ask_user(&core, &asked, new, load).await.as_deref(), Some("typed"));
+    assert_eq!(ask_user(&core, &repo, later, load).await.as_deref(), Some("typed"));
+    assert_eq!(Vault::new(&work).get("pw", later).as_deref(), Some("typed"));
     commit(&core, &repo).await.unwrap();
     assert_eq!(last_commit(&repo), ANN);
+
+    // Neither when everything is known by then.
+    let list = locked("profiles.toml");
+    let (core, _) = common::core();
+    let load = || {
+        drop(list);
+        core.list_profiles().unwrap();
+        core.get_settings().unwrap();
+    };
+    assert_eq!(ask_user(&core, &repo, new, load).await.as_deref(), Some("typed"));
     for profile in [&home, &work] {
         assert_eq!(Vault::new(profile).get("pw", known).as_ref(), Some(profile));
         assert_eq!(Vault::new(profile).get("pw", new), None);

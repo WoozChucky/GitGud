@@ -46,6 +46,16 @@ describe('credential prompts', () => {
     expect($('#prompt-overlay')).toBeNull();
   });
 
+  it('offers to remember only what belongs to an address or a key', async () => {
+    await render();
+    await emit('gud://prompt', { session_id: 'a', kind: 'p', url_or_key: null });
+    expect($('#prompt-remember')).toBeNull();
+    await press($('#prompt-input'), 'Enter');
+    expect(answers()).toEqual([['prompt_answer', { sessionId: 'a', value: '', remember: false }]]);
+    await emit('gud://prompt', { session_id: 'b', kind: 'p', url_or_key: 'C:/keys/id' });
+    expect($<HTMLInputElement>('#prompt-remember').checked).toBe(true);
+  });
+
   it('does not answer the next prompt on a double click', async () => {
     const pending = deferred<void>();
     invoke.mockImplementation(command => command.endsWith('_pending') ? Promise.resolve([]) : pending.promise);

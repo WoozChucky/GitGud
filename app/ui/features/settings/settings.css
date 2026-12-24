@@ -28,6 +28,7 @@
 .set-card { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; padding: 10px 12px; background: var(--bg-alt); border: 1px solid var(--border); border-radius: var(--radius-md); }
 .set-card > svg { flex: none; width: 18px; height: 18px; color: var(--fg-dim); }
 .set-card-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.set-card-main strong { overflow: hidden; text-overflow: ellipsis; }
 .set-card-main .hint, .set-card-main .connected { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-md); }
 .set-card .connected { color: var(--green); }
 .set-card button { flex: none; }

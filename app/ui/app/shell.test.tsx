@@ -1717,6 +1717,38 @@ describe('connecting Azure DevOps', () => {
   });
 });
 
+describe('remembered passwords', () => {
+  const rows = () => texts('#remembered .set-card-main');
+  it('are listed in the settings and can be forgotten', async () => {
+    const settings = fake.handlers.get_settings({}) as object;
+    let remembered = [{ kind: 'u', target: 'https://git.test' }, { kind: 'pw', target: 'https://ann@git.test' }];
+    fake.handlers.get_settings = () => ({ ...settings, remembered });
+    fake.handlers.bitbucket_token_status = fake.handlers.azure_token_status = () => false;
+    fake.handlers.hosting_servers = fake.handlers.oauth_client_ids = () => ({ github: null, gitlab: null });
+    fake.handlers.jira_status = () => ({ site_url: null, email: null });
+    fake.handlers.trello_status = () => ({ api_key: null });
+    await boot();
+    act(() => app.store.set({ settingsTab: 'integrations' }));
+    await settle();
+    expect(rows()).toEqual(['https://git.testUsername', 'https://ann@git.testPassword']);
+
+    fake.handlers.forget_credential = () => { throw 'the store is locked'; };
+    await click(labelled('Forget https://ann@git.test'));
+    await settle();
+    expect(document.body.textContent).toContain('the store is locked');
+    expect(rows()).toHaveLength(2);
+
+    fake.handlers.forget_credential = ({ kind }) => { remembered = remembered.filter(entry => entry.kind !== kind); };
+    await click(labelled('Forget https://ann@git.test'));
+    await settle();
+    expect(fake.calls('forget_credential').at(-1)).toEqual({ kind: 'pw', target: 'https://ann@git.test' });
+    expect(rows()).toEqual(['https://git.testUsername']);
+    await click(labelled('Forget https://git.test'));
+    await settle();
+    expect($('#remembered').textContent).toContain('Nothing is remembered.');
+  });
+});
+
 describe('notifications', () => {
   const bell = () => $('#notice-bell > button');
   const count = () => $('.notice-count')?.textContent ?? null;
