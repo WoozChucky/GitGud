@@ -279,10 +279,15 @@ impl Settings {
     /// (hermetic test/smoke runs and portable installs),
     /// else the platform config dir + `GitGud`.
     pub fn dir() -> PathBuf {
-        match std::env::var("GUD_CONFIG_DIR") {
-            Ok(dir) if !dir.trim().is_empty() => PathBuf::from(dir),
-            _ => dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("GitGud"),
+        match Self::own_dir() {
+            Some(dir) => PathBuf::from(dir),
+            None => dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("GitGud"),
         }
+    }
+
+    /// The folder in `GUD_CONFIG_DIR`, if one is set.
+    fn own_dir() -> Option<String> {
+        std::env::var("GUD_CONFIG_DIR").ok().filter(|dir| !dir.trim().is_empty())
     }
 
     /// The active profile's settings file.
@@ -662,23 +667,32 @@ mod tests {
     }
 
     /// 7f: `GUD_CONFIG_DIR` redirects the config dir; unset or
-    /// blank falls back to the platform config dir. Single sequential test —
-    /// no other test in this crate touches env or the filesystem, so the
-    /// set/remove cannot race (cargo runs each crate's tests in one process).
+    /// blank falls back to the platform config dir, and the credential names
+    /// follow. Single sequential test — the only others that depend on the
+    /// variable are those of the credential store, which take the same lock.
     #[test]
     fn config_dir_env_override() {
+        let _store = credentials::tests::STORE_LOCK.lock().unwrap();
+        let before = std::env::var_os("GUD_CONFIG_DIR");
+        let name = || Vault::new(DEFAULT_PROFILE).name("int", "github");
         std::env::remove_var("GUD_CONFIG_DIR");
         let fallback = dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("GitGud");
         assert_eq!(Settings::dir(), fallback, "unset falls back");
+        assert_eq!(name(), "int:github");
 
         std::env::set_var("GUD_CONFIG_DIR", r"Z:\tmp\gg7f-store");
         assert_eq!(Settings::dir(), PathBuf::from(r"Z:\tmp\gg7f-store"));
         assert_eq!(Settings::path(), PathBuf::from(r"Z:\tmp\gg7f-store\settings.toml"));
+        assert!(name().starts_with("test-") && name().ends_with("/int:github"), "{}", name());
 
         std::env::set_var("GUD_CONFIG_DIR", "   ");
         assert_eq!(Settings::dir(), fallback, "blank falls back");
+        assert_eq!(name(), "int:github");
 
         std::env::remove_var("GUD_CONFIG_DIR");
         assert_eq!(Settings::dir(), fallback);
+        if let Some(before) = before {
+            std::env::set_var("GUD_CONFIG_DIR", before);
+        }
     }
 }

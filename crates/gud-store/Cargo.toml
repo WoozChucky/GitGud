@@ -13,6 +13,15 @@ toml = "1"
 dirs = "7"
 thiserror.workspace = true
 keyring = "4.2"
+sha2.workspace = true
+
+[features]
+# For tests: see `credentials::use_memory`.
+memory-credentials = []
+
+[[test]]
+name = "memory"
+required-features = ["memory-credentials"]
 
 [lints]
 workspace = true

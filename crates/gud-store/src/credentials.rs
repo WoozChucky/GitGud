@@ -18,10 +18,16 @@
 //! plain entry names; the others prefix them with the profile id. A vault
 //! never looks into another one: a token stored for work must not be used
 //! from the personal profile, not even as a fallback.
+//!
+//! A GitGud with a config folder of its own (`GUD_CONFIG_DIR`) has entries of
+//! its own too: `test-<start of the folder's SHA-256>/` comes before the rest
+//! of the name. Trying something out never changes a saved login.
 
 use keyring::v1::{Entry, Result as KeyringResult};
+use sha2::{Digest, Sha256};
 
 use crate::profiles::DEFAULT_PROFILE;
+use crate::Settings;
 
 /// Service name visible in the OS credential store (Credential Manager
 /// "Generic Credential" entries).
@@ -36,6 +42,26 @@ pub const PROVIDERS: [&str; 7] =
 /// provider id). Neither ever touches a settings file.
 const AI: &str = "ai";
 const INTEGRATION: &str = "int";
+
+/// The secrets, once they are kept in memory.
+#[cfg(feature = "memory-credentials")]
+mod memory {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+
+    pub static ENTRIES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+
+    pub fn entries() -> Option<MutexGuard<'static, HashMap<String, String>>> {
+        Some(ENTRIES.get()?.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+}
+
+/// Keeps all secrets of this process in memory from now on, so that nothing
+/// is read from or written to Windows. For tests; call it before anything else.
+#[cfg(feature = "memory-credentials")]
+pub fn use_memory() {
+    memory::ENTRIES.get_or_init(Default::default);
+}
 
 /// One profile's secrets.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,11 +78,21 @@ impl Vault {
         &self.profile
     }
 
-    fn name(&self, kind: &str, target: &str) -> String {
+    pub(crate) fn name(&self, kind: &str, target: &str) -> String {
+        self.name_in(Settings::own_dir().as_deref(), kind, target)
+    }
+
+    /// `own_dir` is the folder in `GUD_CONFIG_DIR`, if one is set.
+    fn name_in(&self, own_dir: Option<&str>, kind: &str, target: &str) -> String {
+        let copy = own_dir.map_or(String::new(), |dir| {
+            let digest = Sha256::digest(dir.as_bytes());
+            let start: String = digest.iter().take(4).map(|byte| format!("{byte:02x}")).collect();
+            format!("test-{start}/")
+        });
         if self.profile == DEFAULT_PROFILE {
-            format!("{kind}:{target}")
+            format!("{copy}{kind}:{target}")
         } else {
-            format!("{}/{kind}:{target}", self.profile)
+            format!("{copy}{}/{kind}:{target}", self.profile)
         }
     }
 
@@ -68,16 +104,29 @@ impl Vault {
     /// prompt); store errors also yield `None` so a broken keyring degrades
     /// to "ask the user" instead of failing the git operation.
     pub fn get(&self, kind: &str, target: &str) -> Option<String> {
+        #[cfg(feature = "memory-credentials")]
+        if let Some(entries) = memory::entries() {
+            return entries.get(&self.name(kind, target)).cloned();
+        }
         self.entry(kind, target).ok()?.get_password().ok()
     }
 
     /// Store (or replace) a credential.
     pub fn set(&self, kind: &str, target: &str, secret: &str) -> KeyringResult<()> {
+        #[cfg(feature = "memory-credentials")]
+        if let Some(mut entries) = memory::entries() {
+            entries.insert(self.name(kind, target), secret.to_string());
+            return Ok(());
+        }
         self.entry(kind, target)?.set_password(secret)
     }
 
     /// Remove a stored credential (escape hatch for wrong/stale secrets).
     pub fn delete(&self, kind: &str, target: &str) -> KeyringResult<()> {
+        #[cfg(feature = "memory-credentials")]
+        if let Some(mut entries) = memory::entries() {
+            return entries.remove(&self.name(kind, target)).map(drop).ok_or(keyring::v1::Error::NoEntry);
+        }
         self.entry(kind, target)?.delete_credential()
     }
 
@@ -110,13 +159,14 @@ impl Vault {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Credential Manager calls from parallel test threads race (a read
     /// right after a write can miss — observed under full-workspace
-    /// load); serialize every test that touches the store.
-    static STORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// load); serialize every test that touches the store, or the variable
+    /// its names depend on.
+    pub(crate) static STORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn vault() -> Vault {
         Vault::new(DEFAULT_PROFILE)
@@ -125,8 +175,17 @@ mod tests {
     /// Entry names are a contract with existing installations.
     #[test]
     fn entry_names() {
-        assert_eq!(vault().name("int", "github"), "int:github");
-        assert_eq!(Vault::new("work").name("int", "github"), "work/int:github");
+        assert_eq!(vault().name_in(None, "int", "github"), "int:github");
+        assert_eq!(Vault::new("work").name_in(None, "int", "github"), "work/int:github");
+    }
+
+    /// `printf 'C:\\GitGud test' | sha256sum` starts with e896e873.
+    #[test]
+    fn a_config_folder_of_its_own_has_entries_of_its_own() {
+        let name = |vault: Vault| vault.name_in(Some(r"C:\GitGud test"), "int", "github");
+        assert_eq!(name(vault()), "test-e896e873/int:github");
+        assert_eq!(name(Vault::new("work")), "test-e896e873/work/int:github");
+        assert_ne!(vault().name_in(Some(r"C:\other"), "int", "github"), name(vault()));
     }
 
     #[test]

@@ -21,7 +21,8 @@ directly, run `npm run build:frontend` first and again after every change to
 `app/ui`, or the app shows the old interface.
 
 To keep your own settings out of it, set `GUD_CONFIG_DIR` to an empty folder.
-Tokens are not separated: they stay in the same Windows Credential Manager.
+Tokens and passwords are kept apart as well: in the Windows Credential Manager
+their names then start with `test-` and a part that stands for the folder.
 
 ## Before you open a pull request
 

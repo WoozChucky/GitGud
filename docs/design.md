@@ -24,7 +24,8 @@ hosting servers, Jira, Trello and every stored secret.
 profile id. `default` keeps today's entry names (`int:github`); others are
 prefixed (`<id>/int:github`). No fallback between profiles: a work token must
 never be used from the personal profile. Remembered git credentials follow the
-same rule.
+same rule. With `GUD_CONFIG_DIR` set, `test-<start of the folder's SHA-256>/`
+comes before the name, so a test copy never sees or changes a saved login.
 
 **Git identity**: when set, it is passed to git as command-level `user.name` /
 `user.email` config. Empty means git's own configuration applies.
