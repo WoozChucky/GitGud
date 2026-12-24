@@ -1,0 +1,10 @@
+[?9001h[?1004h[m]0;C:\WINDOWS\system32\cmd.exe[?25h]0;C:\WINDOWS\system32\cmd.exe - chcp  65001 
+$ ]0;C:\WINDOWS\system32\cmd.exegit branch -avv --color
+]0;C:\WINDOWS\system32\cmd.exe - git  branch -avv --color[?1h=[?1l>* [32mmain        [m3b24f4b Merge branch 'topic/older'
+  topic/older 19dca75 Add another file
+[K]0;C:\WINDOWS\system32\cmd.exe
+$ git stash list
+]0;C:\WINDOWS\system32\cmd.exe - git  stash list]0;C:\WINDOWS\system32\cmd.exe
+$ git remote -v
+]0;C:\WINDOWS\system32\cmd.exe - git  remote -v]0;C:\WINDOWS\system32\cmd.exe
+$ 

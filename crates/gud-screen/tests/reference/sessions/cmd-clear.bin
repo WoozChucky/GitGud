@@ -1,0 +1,36 @@
+[?9001h[?1004h[m]0;C:\WINDOWS\system32\cmd.exe[?25h
+$ dir /b
+[?25lattributes.txt
+code.c
+colours.txt
+long.txt
+new.txt
+other.txt
+poem.txt
+tabs.txt
+wide.txt[13;1H$ [?25hcls
+[?25l[H[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[14;1H]0;C:\WINDOWS\system32\cmd.exe - cls[?25h[3J[?25l[2;1H$ ]0;C:\WINDOWS\system32\cmd.exe[?25hecho after
+[?25lafter[5;1H$ [?25h

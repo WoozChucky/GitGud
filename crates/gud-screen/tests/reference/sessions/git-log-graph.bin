@@ -1,0 +1,18 @@
+[?9001h[?1004h[m]0;C:\WINDOWS\system32\cmd.exe[?25h]0;C:\WINDOWS\system32\cmd.exe - chcp  65001 
+$ ]0;C:\WINDOWS\system32\cmd.exegit --no-pager log --color --graph --oneline --decorate --all
+]0;C:\WINDOWS\system32\cmd.exe - git  --no-pager log --color --graph --oneline --decorate --all*[?25l   [33m3b24f4b ([36m[1mHEAD[33m[22m -> [32m[1mmain[33m[22m) [mMerge branch 'topic/older'[31m
+|[32m\  [31m
+| [m* [33m19dca75 ([32m[1mtopic/older[33m[22m) [mAdd another file
+* [32m| [33meb70d85 [mChange line 12 of the poem
+* [32m| [33m00eca30 [mChange line 11 of the poem
+* [32m| [33mac282e6 [mChange line 10 of the poem
+* [32m| [33mbdca978 [mChange line 9 of the poem
+* [32m| [33me9121e2 [mChange line 8 of the poem
+* [32m| [33m5add718 [mChange line 7 of the poem[32m
+|/  [m
+* [33mac0cc27 ([1mtag: v1.0[22m) [mChange line 6 of the poem
+* [33m546e9fb [mChange line 5 of the poem
+* [33mfe016c1 [mChange line 4 of the poem
+* [33m1f71d45 [mChange line 3 of the poem
+* [33m63bc388 [mChange line 2 of the poem
+* [33mbfe2273 [mChange line 1 of the poem[20;1H$ ]0;C:\WINDOWS\system32\cmd.exe[?25h

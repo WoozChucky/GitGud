@@ -1,0 +1,14 @@
+[?9001h[?1004h[m]0;C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe[?25hPS> [?25l[93mG[?25h[?25l[m[1;3H> [93mGet-ChildItem [90m-Name [37m| [93mWhere-Object [37m{ [92m$_ [90m-like [36m'*.txt' [37m}[?25h[m[?25l[1;57H[?25h[?25l[93m[1;5HGet-ChildItem [90m-Name [37m| [93mWhere-Object [37m{ [92m$_ [90m-like [36m'*.txtx' [37m}[1;58H[?25h[m[?25l[93m[1;5HGet-ChildItem [90m-Name [37m| [93mWhere-Object [37m{ [92m$_ [90m-like [36m'*.txt' [37m} [1;57H[?25h[m[3C
+attributes.txt
+colours.txt
+long.txt
+new.txt
+other.txt
+poem.txt
+tabs.txt
+wide.txt
+PS> [?25l[93mGet-ChildItem [90m-Name [37m| [93mWhere-Object [37m{ [92m$_ [90m-like [36m'*.txt' [37m}[?25h[m[?25l[10;5H[55X[?25h[?25l[91m[10;3H> [97m1[90m..[97m3 [37m| [93m% [37m{ [36m"n $[?25h[?25l[m[10;3H> [97m1[90m..[97m3 [37m| [93m% [37m{ [36m"n [92m$_[36m" [37m}
+[?25h[mn 1
+n 2
+n 3
+PS> 

@@ -16,6 +16,7 @@ members = [
   "crates/gud-cli",
   "crates/gud-watch",
   "crates/gud-terminal",
+  "crates/gud-screen",
   "crates/gud-integrations",
   "crates/gud-update",
   "crates/gud-app",

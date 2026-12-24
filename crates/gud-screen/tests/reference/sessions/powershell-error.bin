@@ -1,0 +1,14 @@
+[?9001h[?1004h[m]0;C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe[?25hPS> [?25l[1;3H> [93mGet-Nothing [36m'at all'
+[?25h[m[38;5;9mGet-Nothing : The term 'Get-Nothing' is not recognized as the name of a 
+[m[38;5;9mcmdlet, function, script file, or operable program. Check the spelling of the 
+name, or if a path was included, verify that the path is correct and try again.
+At line:1 char:1
++ Get-Nothing 'at all'
++ ~~~~~~~~~~~
+    + CategoryInfo          : ObjectNotFound: (Get-Nothing:String) [], Command 
+   NotFoundException
+    + FullyQualifiedErrorId : CommandNotFoundException
+ 
+[mPS> [?25l[93mW[?25h[m[93mWrite-Host [90m-ForegroundColor [37mGreen [90m-BackgroundColor [37mDarkBlue yes
+[m[38;5;10m[48;5;4myes[m
+PS> 

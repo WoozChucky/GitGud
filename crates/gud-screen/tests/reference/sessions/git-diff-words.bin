@@ -1,0 +1,49 @@
+[?9001h[?1004h[m]0;C:\WINDOWS\system32\cmd.exe[?25h]0;C:\WINDOWS\system32\cmd.exe - chcp  65001 
+$ ]0;C:\WINDOWS\system32\cmd.exegit --no-pager diff --color --color-words
+]0;C:\WINDOWS\system32\cmd.exe - git  --no-pager diff --color --color-words[1mdiff --git a/poem.txt b/poem.txt
+index 1d806f7..ebcd75a 100644
+[22m[1m--- a/poem.txt
++++ b/poem.txt[36m[22m
+@@ -1,40 +1,40 @@[m
+This is line 1 of a poem
+This is line 2 of a poem[31m
+Another[32mThis is [mline [31m3[32mthree [mof a poem
+This is line 4 of a poem[31m
+This is[32mAnother [mline 5 of a poem
+This is line 6 of a poem
+This is line 7 of a poem
+This is line 8 of a poem
+This is line 9 of a poem
+This is line 10 of a poem
+This is line 11 of a poem[31m
+Another[32mThis is [mline 12 of a poem
+This is line 13 of a poem[31m
+This is[32mAnother [mline 14 of a poem
+This is line 15 of a poem
+This is line 16 of a poem
+This is line 17 of a poem
+This is line 18 of a poem
+This is line 19 of a poem
+This is line 20 of a poem
+[31mAnother[32mThis is [mline 21 of a poem[K
+This is line 22 of a poem
+[31mThis is[32mAnother [mline 23 of a poem[K
+This is line 24 of a poem
+This is line 25 of a poem
+This is line 26 of a poem
+This is line 27 of a poem
+This is line 28 of a poem
+This is line 29 of a poem
+[31mAnother[32mThis is [mline [31m30[32mthirty [mof a poem[K
+This is line 31 of a poem
+[31mThis is[32mAnother [mline 32 of a poem[K
+This is line 33 of a poem
+This is line 34 of a poem
+This is line 35 of a poem
+This is line 36 of a poem
+This is line 37 of a poem
+This is line 38 of a poem
+[31mAnother[32mThis is [mline 39 of a poem[K
+This is line 40 of a poem
+]0;C:\WINDOWS\system32\cmd.exe
+$[1C

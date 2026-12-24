@@ -1,0 +1,11 @@
+[?9001h[?1004h[m]0;C:\WINDOWS\system32\cmd.exe[?25h
+$ type attributes.txt
+[?25l[1mattribute 1[22m plain[2m
+attribute 2[22m plain[3m
+attribute 3[23m plain[4m
+attribute 4[24m plain[7m
+attribute 7[27m plain[8m
+attribute 8[28m plain[9m
+attribute 9[29m plain[21m
+attribute 21[24m plain[31m[44m[1m[4m[3m[9m
+all[22mless[24m[29mless[mnone[13;1H$ [?25h

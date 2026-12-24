@@ -1,0 +1,78 @@
+[?9001h[?1004h[m]0;C:\WINDOWS\system32\cmd.exe[?25h]0;C:\WINDOWS\system32\cmd.exe - chcp  65001 
+$ ]0;C:\WINDOWS\system32\cmd.exevim -u NONE -N -n code.c
+]0;C:\WINDOWS\system32\cmd.exe - vim  -u NONE -N -n code.c[?1049h[22;0;0t[?1h=[?2004h[?1004h[?12h[?12l[22;2t[22;1t[2J[?25l[H[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+"code.c" [unix] 120L, 1893B[K[53C[?4m[H/* number 1 */
+int f1(int x) {[K
+    return x + 1; // "text"[K
+}
+/* number 2 */
+int f2(int x) {
+    return x + 2; // "text"
+}
+/* number 3 */
+int f3(int x) {
+    return x + 3; // "text"
+}
+/* number 4 */
+int f4(int x) {
+    return x + 4; // "text"
+}
+/* number 5 */
+int f5(int x) {
+    return x + 5; // "text"
+}
+/* number 6 */
+int f6(int x) {
+    return x + 6; // "text"[24;63H1,1[11CTop[H[?25h[?25lThis is line 1 of a poem[7m[16C|[27m
+This is line 2 of a poem[7m[16C|[27m
+This is line three of a poem[7m[12C|[27m
+This is line 4 of a poem[7m[16C|[27m
+Another line 5 of a poem[7m[16C|[27m
+This is line 6 of a poem[7m[16C|[27m
+This is line 7 of a poem   [7m[13C|[27m
+This is line 8 of a poem[7m[16C|[27m
+This is line 9 of a poem[7m[16C|[27m
+This is line 10 of a poem[7m[15C|[27m
+This is line 11 of a poem  [7m[13C|[27m
+This is line 12 of a poem[7m[15C|[27m
+This is line 13 of a poem[7m[15C|[27m
+Another line 14 of a poem[7m[15C|[27m
+This is line 15 of a poem  [7m[13C|[27m
+This is line 16 of a poem[7m[15C|[27m
+This is line 17 of a poem[7m[15C|[27m
+This is line 18 of a poem[7m[15C|[27m
+This is line 19 of a poem  [24;1H"poem.txt" [unix] 40L, 1039B[K[52C[1;42H/* number 1 */[2;42Hint f1(int x) {[3;46Hreturn x + 1; // "text"[4;42H}[5;42H/* number 2 */[6;42Hint f2(int x) {[7;46Hreturn x + 2; // "text"[8;42H}[9;42H/* number 3 */[10;42Hint f3(int x) {[11;46Hreturn x + 3; // "text"[12;42H}[13;42H/* number 4 */[14;42Hint f4(int x) {[15;46Hreturn x + 4; // "text"[16;42H}[17;42H/* number 5 */[18;42Hint f5(int x) {[7m[19;41H|[27m[4Creturn x + 5; // "text"
+This is line 20 of a poem[7m[15C|[27m}
+This is line 21 of a poem[7m[15C|[27m/* number 6 */
+This is line 22 of a poem[7m[15C|[27mint f6(int x) {[1m[7m
+poem.txt              1,1            Top [22mcode.c               1,1            Top[H[?25h[27m[?25l[1m[7m[12;1Hpoem.txt              1,1            Top[22m[27m[13;15H of a poem 
+This is line 2 of a poem [15;14Hthree of a poem[16;14H4 of a poem 
+Another line 5 of a poem [18;14H6 of a poem [19;14H7 of a poem [20;14H8 of a poem [21;14H9 of a poem [22;14H10[7m
+poem.txt              1,1            Top [27m
+:split[K[H[?25h[?25l[7m[12;1Hpoem.txt              1,1            Top|[1m[23;1Hpoem.txt              1,1            Top [22m[27m[24;70H   [13;1H[?25h[?25l[13C6[14;14H7[15;14H8 of a poem    [16;14H9
+This is line 10 of a poem[18;14H11 of a poem[19;14H12 of a poem[20;14H13 of a poem
+Another line 14 of a poem[22;15H5[1m[7m[23;23H6,[13C16% [22m[27m
+[K[13;1H[?25h[?25l[7m[23;1Hpoem.txt              6,1            16% [1mcode.c               1,1            Top[22m[27m[24;70H   [1;42H[?25h[?25l}                                      [2;42H/* number 2 */                         [3;42Hint f2(int x) {                        [4;42H    return x + 2; // "text"            [5;42H}                                      [6;42H/* number 3 */                         [7;42Hint f3(int x) {                        [8;42H    return x + 3; // "text"            [9;42H}                                      [10;42H/* number 4 */                         [11;42Hint f4(int x) {                        [12;42H    return x + 4; // "text"            [13;42H}                                      [14;42H/* number 5 */                         [15;42Hint f5(int x) {                        [16;42H    return x + 5; // "text"            [17;42H}                                      [18;42H/* number 6 */                         [19;42Hint f6(int x) {                        [20;42H    return x + 6; // "text"            [21;42H}                                      [22;42H/* number 7 */                         [1m[7m[23;63H4,[13C 3%[22m[27m[24;70H   [1;42H[?25h[?25l[1m[24;1H-- INSERT --[22m[1;42Hhello[2;42H                                       [3;42Hx}                                     [4;42H/* number 2 */                         [5;42Hint f2(int x) {                        [6;42H    return x + 2; // "text"            [7;42H}                                      [8;42H/* number 3 */                         [9;42Hint f3(int x) {                        [10;42H    return x + 3; // "text"            [11;42H}                                      [12;42H/* number 4 */                         [13;42Hint f4(int x) {                        [14;42H    return x + 4; // "text"            [15;42H}                                      [16;42H/* number 5 */                         [17;42Hint f5(int x) {                        [18;42H    return x + 5; // "text"            [19;42H}                                      [20;42H/* number 6 */                         [21;42Hint f6(int x) {                        [22;42H    return x + 6; // "text"            [1m[7m[23;49H[+][11C6,2 [27m
+-- INSERT --[22m                                                         ^[[K[3;42H[?25h
