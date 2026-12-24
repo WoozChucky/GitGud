@@ -1,7 +1,7 @@
 //! The shortcuts that work everywhere in the window. They come last: a field
 //! or a terminal that wants a key stops it on its way here.
 
-use gpui::{Context, KeyDownEvent, MouseButton, MouseDownEvent, NavigationDirection, Window};
+use gpui::{Context, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, NavigationDirection, Window};
 use gud_ui_core::history::Step;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MapVirtualKeyW, MAPVK_VK_TO_CHAR, MAPVK_VSC_TO_VK};
 
@@ -22,6 +22,13 @@ fn key_left_of_one() -> Option<String> {
 /// Whether the focus is in something with this key context.
 fn is_in(context: &str, window: &Window) -> bool {
     window.context_stack().iter().any(|around| around.contains(context))
+}
+
+/// Ctrl with the key that opens and closes the terminal. AltGr is Ctrl and Alt
+/// together, and writes something.
+pub(crate) fn opens_terminal(stroke: &Keystroke) -> bool {
+    let held = stroke.modifiers;
+    held.control && !held.alt && (stroke.key == "`" || key_left_of_one().as_deref() == Some(&stroke.key))
 }
 
 /// Whether what has the focus is for writing.
@@ -54,8 +61,7 @@ impl Shell {
         let digit = key.parse::<usize>().ok().filter(|digit| (1..=9).contains(digit));
         let model = self.model.clone();
         let go = |step, cx: &mut Context<Self>| model.update(cx, |model, cx| model.go(step, cx));
-        // AltGr is Ctrl and Alt together, and writes something.
-        if ctrl && !alt && (key == "`" || key_left_of_one().as_deref() == Some(key)) {
+        if opens_terminal(&event.keystroke) {
             if model.read(cx).active().is_none() {
                 return;
             }
@@ -106,8 +112,6 @@ impl Shell {
 
 #[cfg(test)]
 mod tests {
-    use gpui::Keystroke;
-
     use super::*;
 
     #[test]

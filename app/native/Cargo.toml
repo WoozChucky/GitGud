@@ -31,6 +31,7 @@ gud-app = { path = "../../crates/gud-app" }
 gud-git = { path = "../../crates/gud-git" }
 gud-i18n = { path = "../../crates/gud-i18n" }
 gud-repos = { path = "../../crates/gud-repos" }
+gud-screen = { path = "../../crates/gud-screen" }
 gud-store = { path = "../../crates/gud-store" }
 gud-ui-core = { path = "../../crates/gud-ui-core" }
 # For the views: the graph, and the code.

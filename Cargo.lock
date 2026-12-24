@@ -2830,6 +2830,7 @@ dependencies = [
  "gud-i18n",
  "gud-ipc",
  "gud-repos",
+ "gud-screen",
  "gud-store",
  "gud-ui-core",
  "log",

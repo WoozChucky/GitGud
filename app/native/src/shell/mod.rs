@@ -42,6 +42,7 @@ use crate::app::AppModel;
 use crate::memory;
 use crate::ui::{PaneSize, PaneSizeEvent, Side};
 
+pub(crate) use keys::opens_terminal;
 pub use parts::{pane_head, pane_title};
 pub use right_pane::view_toggle;
 

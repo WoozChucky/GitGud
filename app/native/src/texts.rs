@@ -5,19 +5,24 @@ use std::sync::Arc;
 use gpui::{App, Global, SharedString};
 use gud_i18n::{resolve_locale, Texts};
 
-struct Current(Arc<Texts>);
+struct Current(&'static str, Arc<Texts>);
 
 impl Global for Current {}
 
 /// `saved` is the language from the settings, if one is.
 pub fn init(saved: Option<&str>, cx: &mut App) {
-    let texts = Texts::new(resolve_locale(saved, &system_language()));
-    cx.set_global(Current(Arc::new(texts)));
+    let locale = resolve_locale(saved, &system_language());
+    cx.set_global(Current(locale, Arc::new(Texts::new(locale))));
+}
+
+/// The language they are in, such as `pt-PT`.
+pub fn locale(cx: &App) -> &'static str {
+    cx.global::<Current>().0
 }
 
 /// For texts with something put in, and for times.
 pub fn texts(cx: &App) -> Arc<Texts> {
-    cx.global::<Current>().0.clone()
+    cx.global::<Current>().1.clone()
 }
 
 /// `cx.t("common.cancel")`. The key stands there as a whole: a test of the
@@ -28,7 +33,7 @@ pub trait Translate {
 
 impl Translate for App {
     fn t(&self, key: &'static str) -> SharedString {
-        self.global::<Current>().0.get(key).to_owned().into()
+        self.global::<Current>().1.get(key).to_owned().into()
     }
 }
 
