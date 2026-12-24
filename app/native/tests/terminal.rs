@@ -1,0 +1,433 @@
+//! The terminal below the graph, with real shells.
+
+mod common;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use common::place::{commit, git, until, wait, Place};
+use common::Ui;
+use gitgud_native::app::AppModel;
+use gitgud_native::memory;
+use gitgud_native::shell::{self, Shell};
+use gitgud_native::terminal::TerminalView;
+use gpui_kit::test::{ClickOptions, ElementSnapshot, TestEventExt as _, TestWindowExt as _};
+use gpui_kit::{
+    point, px, ClipboardItem, Entity, InputEvent as _, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
+    Pixels, Point, Role, ScrollDelta, ScrollEvent, TestAppContext, WeakEntity,
+};
+use gud_store::{Session, SessionTab, UiSettings};
+
+/// The program with these repositories, the last one in front, and a shell that
+/// starts at once.
+struct Program<'a> {
+    ui: Ui<'a>,
+    model: Entity<AppModel>,
+    views: Rc<RefCell<Vec<WeakEntity<TerminalView>>>>,
+}
+
+fn start<'a>(place: &Place, open: &[&str], cx: &'a mut TestAppContext) -> Program<'a> {
+    start_with(place, open, "cmd.exe", cx)
+}
+
+fn start_with<'a>(place: &Place, open: &[&str], shell: &str, cx: &'a mut TestAppContext) -> Program<'a> {
+    // The folder of a test is as long as a line here.
+    std::env::set_var("PROMPT", "$G");
+    // A test that was started in the background would hand on that it ignores
+    // Ctrl+C.
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetConsoleCtrlHandler(handler: *const std::ffi::c_void, add: i32) -> i32;
+    }
+    // SAFETY: without a handler it only sets that this process does not ignore it.
+    unsafe { SetConsoleCtrlHandler(std::ptr::null(), 0) };
+    let model = place.model(cx);
+    let core = model.read_with(cx, |model, _| model.bridge().core().clone());
+    let tab = |path: &&str| SessionTab { path: (*path).into(), alias: None, parent: None };
+    let session =
+        Session { tabs: open.iter().map(tab).collect(), active: open.last().map(|path| (*path).to_owned()) };
+    core.set_session(session, core.list_profiles().unwrap().active).unwrap();
+    let ui = core.get_settings().unwrap().ui;
+    core.set_ui_settings(UiSettings { terminal_shell: Some(shell.into()), ..ui }).unwrap();
+    let views = Rc::<RefCell<Vec<_>>>::default();
+    let made = views.clone();
+    cx.update(|cx| {
+        let seen = cx.observe_new::<TerminalView>(move |_, _, cx| made.borrow_mut().push(cx.weak_entity()));
+        seen.detach();
+    });
+    let of = model.clone();
+    let (mut ui, _) = Ui::open(cx, |window, cx| Shell::new(&of, window, cx));
+    ui.cx.update(shell::init);
+    ui.with(|_, cx| model.update(cx, |model, cx| model.start(cx)));
+    until(ui.cx, "a repository is there", |cx| model.read_with(cx, |model, _| model.active().is_some()));
+    ui.with(|_, _| ());
+    Program { ui, model, views }
+}
+
+impl Program<'_> {
+    fn grid(&mut self) -> ElementSnapshot {
+        let mut elements = self.ui.elements().into_iter();
+        elements.find(|element| element.role() == Some(Role::Terminal)).expect("no terminal")
+    }
+
+    fn is_shown(&mut self) -> bool {
+        self.ui.elements().iter().any(|element| element.role() == Some(Role::Terminal))
+    }
+
+    /// What is visible in the terminal.
+    fn text(&mut self) -> String {
+        self.ui.with(|_, _| ());
+        let views = self.views.borrow();
+        let text = |view: &WeakEntity<TerminalView>| {
+            view.upgrade().map(|view| view.read_with(self.ui.cx, |view, cx| view.text(cx)))
+        };
+        views.iter().filter_map(text).flatten().next().unwrap_or_default()
+    }
+
+    fn sees(&mut self, text: &str) {
+        self.waits(text, |shown| shown.contains(text));
+    }
+
+    fn waits(&mut self, what: &str, mut is_it: impl FnMut(&str) -> bool) {
+        let start = Instant::now();
+        loop {
+            let text = self.text();
+            if is_it(&text) {
+                return;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20), "{what}, but there is:\n{text}");
+            wait(self.ui.cx, 10);
+        }
+    }
+
+    fn run(&mut self, line: &str) {
+        self.ui.write(line);
+        self.ui.press("enter");
+    }
+
+    fn toggle(&mut self) {
+        self.ui.press("ctrl-`");
+    }
+
+    fn is_open(&mut self) -> bool {
+        self.model.read_with(self.ui.cx, |model, _| model.is_terminal_open())
+    }
+
+    fn copied(&mut self) -> Option<String> {
+        self.ui.cx.read_from_clipboard().and_then(|item| item.text())
+    }
+
+    /// The middle of the first of these letters.
+    fn place_of(&mut self, text: &str) -> Point<Pixels> {
+        let shown = self.text();
+        let (row, line) =
+            shown.lines().enumerate().filter(|(_, line)| line.contains(text)).last().expect("it is there");
+        let column = line.find(text).unwrap();
+        let bounds = self.grid().bounds();
+        let (width, height) = self.cell();
+        bounds.origin + point(px(6. + width * (column as f32 + 0.25)), px(4. + height * (row as f32 + 0.5)))
+    }
+
+    /// The size of a cell of Consolas at 13 pixels.
+    fn cell(&mut self) -> (f32, f32) {
+        self.ui.with(|window, _| {
+            let text = window.text_system();
+            let id = text.resolve_font(&gpui_kit::font("Consolas"));
+            let height = text.ascent(id, px(13.)) + text.descent(id, px(13.)).abs();
+            (text.ch_advance(id, px(13.)).unwrap().into(), window.pixel_snap(height).into())
+        })
+    }
+
+    fn click(&mut self, at: Point<Pixels>, button: MouseButton, click_count: usize, modifiers: Modifiers) {
+        self.ui.move_to(at);
+        self.ui.with(|window, cx| {
+            let down = MouseDownEvent { button, position: at, modifiers, click_count, first_mouse: false };
+            window.dispatch_event(down.to_platform_input(), cx);
+        });
+        self.ui.with(|window, cx| {
+            let up = MouseUpEvent { button, position: at, modifiers, click_count };
+            window.dispatch_event(up.to_platform_input(), cx);
+        });
+    }
+
+    fn wheel(&mut self, at: Point<Pixels>, lines: f32) {
+        self.ui.move_to(at);
+        self.ui.with(|window, cx| {
+            let delta = ScrollDelta::Lines(point(0., lines));
+            let event = ScrollEvent { position: at, delta, ..ScrollEvent::default() };
+            window.dispatch_event(event.to_platform_input(), cx);
+        });
+    }
+
+    fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
+        let ui = &mut self.ui;
+        ui.with(|window, cx| window.pointer_move(from, None, cx));
+        ui.with(|window, cx| window.pointer_down(from, MouseButton::Left, cx));
+        ui.with(|window, cx| window.pointer_move(to, Some(MouseButton::Left), cx));
+        ui.with(|window, cx| window.pointer_up(to, MouseButton::Left, cx));
+    }
+}
+
+#[gpui_kit::test]
+fn a_shell_runs_what_is_typed(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("one");
+    let mut program = start(&place, &[&path], cx);
+    assert!(!program.is_shown());
+
+    program.toggle();
+    // Typed while the shell is on its way, which takes a while.
+    program.run("echo a%NUMBER_OF_PROCESSORS:~0,0%b");
+    program.sees("\nab");
+    program.run("cd");
+    program.waits("it is in the folder of the repository", |text| text.contains("\\one\n"));
+    assert_eq!(program.ui.focused(), ["Terminal"]);
+
+    // Tab completes the name of a file, and does not leave the terminal.
+    program.ui.write("type a.t");
+    program.ui.press("tab");
+    program.sees("type a.txt");
+    program.ui.press("enter");
+    program.sees("\none");
+    assert_eq!(program.ui.focused(), ["Terminal"]);
+
+    // Nothing is selected, so this ends the program.
+    program.run("ping -n 60 127.0.0.1");
+    program.sees("127.0.0.1:");
+    program.ui.press("ctrl-c");
+    program.sees("^C");
+    program.run("echo again");
+    program.sees("\nagain");
+}
+
+#[gpui_kit::test]
+fn hiding_keeps_the_shell_and_closing_ends_it(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("one");
+    let mut program = start(&place, &[&path], cx);
+    program.toggle();
+    program.run("set KEPT=yes");
+    program.run("echo %KEPT%");
+    program.sees("\nyes");
+
+    // From inside of the terminal too.
+    program.toggle();
+    assert!(!program.is_open() && !program.is_shown());
+    program.toggle();
+    assert_eq!(program.ui.focused(), ["Terminal"]);
+    program.run("echo still %KEPT%");
+    program.sees("\nstill yes");
+    program.ui.click("Hide (Ctrl+`), keep running");
+    assert!(!program.is_open());
+    program.toggle();
+    program.sees("still yes");
+
+    program.ui.click("End this terminal");
+    assert!(!program.is_open());
+    program.toggle();
+    program.run("echo now %KEPT%.");
+    program.sees("\nnow %KEPT%.");
+    assert!(!program.text().contains("still"), "nothing is left of the first");
+}
+
+#[gpui_kit::test]
+fn a_shell_that_ended_says_so_and_is_followed_by_another(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("one");
+    let mut program = start(&place, &[&path], cx);
+    program.toggle();
+    program.run("echo before");
+    program.sees("\nbefore");
+    program.run("exit");
+    program.sees("[process ended]");
+    program.run("echo nobody");
+    assert_eq!(program.text().matches("[process ended]").count(), 1);
+    assert!(!program.text().contains("nobody"));
+
+    program.toggle();
+    program.toggle();
+    program.run("echo after");
+    program.sees("\nafter");
+    let middle = program.grid().bounds().center();
+    program.wheel(middle, 99.);
+    assert!(program.text().contains("\nbefore"), "what was there stays:\n{}", program.text());
+}
+
+#[gpui_kit::test]
+fn a_shell_that_cannot_start_says_why(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("one");
+    let mut program = start_with(&place, &[&path], "no-such-shell.exe", cx);
+    program.toggle();
+    let start = Instant::now();
+    loop {
+        let alerts: Vec<_> = program.ui.elements();
+        let alerts = alerts.iter().filter(|element| element.role() == Some(Role::Alert));
+        if alerts.filter_map(|alert| alert.label()).any(|text| text.contains("no-such-shell.exe")) {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "nothing says why");
+        wait(program.ui.cx, 10);
+    }
+}
+
+#[gpui_kit::test]
+fn every_repository_has_a_shell_of_its_own(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (one, two) = (place.repo("one"), place.repo("two"));
+    let mut program = start(&place, &[&one, &two], cx);
+    program.toggle();
+    program.run("echo in two");
+    program.sees("\nin two");
+    let model = program.model.clone();
+    program.ui.with(|_, cx| model.update(cx, |model, cx| model.open(&one, cx)));
+    program.waits("the other shell", |text| !text.contains("in two"));
+    program.run("echo in one");
+    program.sees("\nin one");
+    program.ui.with(|_, cx| model.update(cx, |model, cx| model.open(&two, cx)));
+    program.sees("\nin two");
+    assert!(!program.text().contains("in one"));
+    assert_eq!(program.ui.focused(), ["Terminal"]);
+}
+
+#[gpui_kit::test]
+fn what_is_selected_is_copied(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("one");
+    let mut program = start(&place, &[&path], cx);
+    program.toggle();
+    program.run("echo first second");
+    program.sees("\nfirst second");
+
+    let from = program.place_of("second");
+    let (width, _) = program.cell();
+    program.drag(from, from + point(px(width * 5.), px(0.)));
+    program.ui.press("ctrl-c");
+    until(program.ui.cx, "it is copied", |cx| {
+        cx.read_from_clipboard().and_then(|item| item.text()).as_deref() == Some("secon")
+    });
+    // It is not selected any more: now it interrupts.
+    program.ui.write("rest");
+    program.ui.press("ctrl-c");
+    program.waits("a new line", |text| text.contains(">rest\n") && text.ends_with('>'));
+
+    let from = program.place_of("first");
+    program.click(from, MouseButton::Left, 2, Modifiers::default());
+    program.ui.press("ctrl-shift-c");
+    assert_eq!(program.copied().as_deref(), Some("first"));
+
+    // The menu does the same.
+    program.click(from, MouseButton::Right, 1, Modifiers::default());
+    program.ui.click("Select all");
+    program.click(from, MouseButton::Right, 1, Modifiers::default());
+    program.ui.click("Copy");
+    assert!(program.copied().is_some_and(|text| text.contains("echo first second")));
+}
+
+#[gpui_kit::test]
+fn several_lines_are_pasted_only_when_wanted(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("one");
+    let mut program = start(&place, &[&path], cx);
+    program.toggle();
+    program.waits("the shell is there", |text| text.ends_with('>'));
+
+    program.ui.cx.write_to_clipboard(ClipboardItem::new_string("echo one line".into()));
+    program.ui.press("ctrl-v");
+    program.sees(">echo one line");
+    assert!(!program.ui.is_open());
+    program.ui.press("enter");
+    program.sees("\none line");
+
+    program.ui.cx.write_to_clipboard(ClipboardItem::new_string("echo 1st\necho 2nd\n".into()));
+    program.ui.press("ctrl-v");
+    assert!(program.ui.is_open() && program.ui.has("Paste 2 lines?"));
+    program.ui.press("escape");
+    assert!(!program.ui.is_open());
+    assert_eq!(program.ui.focused(), ["Terminal"]);
+    program.ui.press("ctrl-v");
+    program.ui.press("enter");
+    program.sees("\n2nd");
+    assert_eq!(program.text().matches("\n1st").count(), 1, "the first time it was not wanted");
+}
+
+#[gpui_kit::test]
+fn the_wheel_and_the_scrollbar_show_what_was_before(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("one");
+    let mut program = start(&place, &[&path], cx);
+    program.toggle();
+    program.run("for /l %i in (1,1,300) do @echo line %i.");
+    program.sees("line 300.");
+    let middle = program.grid().bounds().center();
+    program.wheel(middle, 10.);
+    assert!(!program.text().contains("line 300."));
+    assert!(program.text().contains("line 285."));
+
+    // Typing leads back to the end.
+    program.ui.write("x");
+    program.sees("line 300.");
+    program.ui.press("shift-pageup");
+    assert!(!program.text().contains("line 300."));
+    program.ui.press("shift-pagedown");
+    assert!(program.text().contains("line 300."));
+
+    let bounds = program.grid().bounds();
+    let bottom = point(bounds.right() - px(8.), bounds.bottom() - px(8.));
+    program.drag(bottom, point(bottom.x, bounds.top()));
+    assert!(program.text().contains("Microsoft"), "to the first line:\n{}", program.text());
+}
+
+#[gpui_kit::test]
+fn the_height_is_remembered(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("one");
+    let mut program = start(&place, &[&path], cx);
+    program.toggle();
+    let before = program.grid().bounds().size.height;
+    let strip = program.ui.find("Resize the terminal").bounds().center();
+    program.drag(strip, strip - point(px(0.), px(50.)));
+    assert_eq!(program.grid().bounds().size.height, before + px(50.));
+    let height =
+        |program: &mut Program| program.ui.with(|_, cx| memory::get("gg.terminal.height", cx).unwrap());
+    assert_eq!(height(&mut program), 310);
+
+    // Never so high that nothing else is left, never too low to be used.
+    let strip = program.ui.find("Resize the terminal").bounds().center();
+    program.drag(strip, point(strip.x, px(0.)));
+    assert_eq!(height(&mut program), 700 - 260);
+    let strip = program.ui.find("Resize the terminal").bounds().center();
+    program.drag(strip, point(strip.x, px(699.)));
+    assert_eq!(height(&mut program), 120);
+
+    let double = ClickOptions::new().with_count(2);
+    program.ui.with(|window, cx| window.click_with_options("terminal-resize", double, cx));
+    assert_eq!(height(&mut program), 260);
+}
+
+#[gpui_kit::test]
+fn a_program_can_use_the_mouse(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("one");
+    // Windows tells a terminal about the mouse only when a program reads its keys
+    // as those of Git's shell do. That one prints what it gets.
+    commit(&path, "mouse.sh", "stty raw -echo; printf '\\033[?1000h\\033[?1006hready '; cat -v", "Mouse");
+    git(&path, &["config", "alias.mouse", "!sh mouse.sh"]);
+    let mut program = start(&place, &[&path], cx);
+    program.toggle();
+    program.run("git mouse");
+    program.sees("\nready");
+    let at = program.place_of("ready");
+    program.ui.cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
+    program.click(at, MouseButton::Left, 2, Modifiers::default());
+    program.ui.press("ctrl-shift-c");
+    assert_eq!(program.copied().as_deref(), Some("before"), "nothing is selected");
+    program.sees("ready ^[[<0;1;");
+
+    // With Shift the mouse belongs to the terminal.
+    let shift = Modifiers { shift: true, ..Modifiers::default() };
+    program.click(at, MouseButton::Left, 2, shift);
+    program.ui.press("ctrl-shift-c");
+    assert!(program.copied().is_some_and(|text| text.starts_with("ready")));
+}
