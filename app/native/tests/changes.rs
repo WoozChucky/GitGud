@@ -888,6 +888,48 @@ fn a_question_does_not_make_old_lists_count(cx: &mut TestAppContext) {
     assert_eq!(committed_files(&path), "b.txt");
 }
 
+/// Nor does it make a failure one that the user knew of when the button was
+/// pressed.
+#[gpui_kit::test]
+fn a_failure_during_a_question_counts(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    git(&path, &["checkout", "-q", "--detach"]);
+    write(&path, "b.txt", "new\n");
+    write(&path, "c.txt", "new\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    let commits = || git(&path, &["rev-list", "--count", "HEAD"]);
+    ui.click(SUMMARY);
+    ui.write("Only b");
+    to_lists(&mut ui);
+    let turn = busy(&mut ui, &repo);
+    ui.press("space");
+    ui.click(SUMMARY);
+    ui.press("ctrl-enter");
+    assert!(ui.is_open());
+    let other = taken(&path, "b.txt");
+    drop(turn);
+    fails(&mut ui, &repo, "");
+    assert!(ui.is_open(), "the question is still there");
+    drop(other);
+    ui.press("enter");
+    fails(&mut ui, &repo, "Nothing was committed, because the step before it failed: ");
+    assert_eq!(commits(), "1");
+    assert_eq!(git(&path, &["status", "--short"]), "?? b.txt\n?? c.txt");
+    assert_eq!(text(&mut ui, SUMMARY), "Only b");
+
+    // The user knows of it now, and tries again.
+    ui.click("+ b.txt");
+    ui.press("space");
+    ui.click(SUMMARY);
+    ui.press("ctrl-enter");
+    ui.press("enter");
+    until(ui.cx, "it is committed", |_| commits() == "2");
+    is_quiet(&mut ui, &repo);
+    assert_eq!(committed_files(&path), "b.txt");
+}
+
 /// The commit box alone in a window, to type into it as Windows does.
 struct Alone {
     composer: Entity<Composer>,
@@ -1582,6 +1624,154 @@ fn conflicted(place: &Place, name: &str, text: &str) -> String {
 }
 
 // ---- with the history ----
+
+/// The rows of the history that can be seen, without author and time, and
+/// whether each is selected.
+fn history(ui: &mut Ui) -> Vec<(String, bool)> {
+    let says = |row: &serde_json::Value| {
+        let name = row["label"].as_str().unwrap();
+        (name.rsplitn(3, ", ").last().unwrap().to_owned(), row["selected"] == true)
+    };
+    ui.told_rows().iter().map(says).collect()
+}
+
+fn press_row(ui: &mut Ui, row: usize) {
+    let list = ui.with(|window, _| window.find("commits").bounds());
+    ui.click_at(list.origin + point(list.size.width - px(100.), px(28. * row as f32 + 14.)));
+}
+
+/// Whether the message of the next commit can be written, or a commit is shown.
+fn sides(ui: &mut Ui) -> (bool, bool) {
+    (ui.has(SUMMARY), ui.has("Back to changes"))
+}
+
+#[gpui_kit::test]
+fn the_history_and_the_right_pane_show_the_same(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    commit(&path, "b.txt", "new\n", "Second");
+    write(&path, "c.txt", "new\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    ui.be_heard();
+    let row = |text: &str, selected: bool| (text.to_owned(), selected);
+    const CHANGES: &str = "Uncommitted changes (1)";
+    let before = [row(CHANGES, true), row("Second, HEAD: main", false), row("First", false)];
+    assert_eq!(history(&mut ui), before);
+    assert_eq!(sides(&mut ui), (true, false));
+
+    press_row(&mut ui, 1);
+    assert_eq!(sides(&mut ui), (false, true));
+    sees(&mut ui, "A b.txt");
+    ui.press("down");
+    sees(&mut ui, "A a.txt");
+    assert_eq!(history(&mut ui)[2], row("First", true));
+    press_row(&mut ui, 0);
+    assert_eq!(sides(&mut ui), (true, false));
+    assert_eq!(both(&mut ui), [vec!["+ c.txt"], vec![]]);
+    press_row(&mut ui, 1);
+    ui.press("up");
+    assert_eq!(sides(&mut ui), (true, false));
+
+    // Nothing is selected by a commit, and the next message can be written.
+    ui.click(SUMMARY);
+    ui.write("Third");
+    ui.press("ctrl-enter");
+    committed(&mut ui, &repo, &path, "Third");
+    let after = [row("Third, HEAD: main", false), row("Second", false), row("First", false)];
+    assert_eq!(history(&mut ui), after);
+    assert_eq!(sides(&mut ui), (true, false));
+    ui.write("Fourth");
+    assert_eq!(text(&mut ui, SUMMARY), "Fourth");
+
+    // A commit that is looked at stays so when another one is made elsewhere,
+    // and goes when that takes its place.
+    press_row(&mut ui, 0);
+    let made = commit(&path, "d.txt", "new\n", "From a terminal");
+    refresh(&mut ui, &repo);
+    until(ui.cx, "it is there", |cx| repo.read_with(cx, |repo, _| repo.has_commit(&made)));
+    assert_eq!(history(&mut ui)[..2], [row("From a terminal, HEAD: main", false), row("Third", true)]);
+    assert_eq!(sides(&mut ui), (false, true));
+    sees(&mut ui, "A c.txt");
+    press_row(&mut ui, 0);
+    git(&path, &["commit", "-q", "--amend", "-m", "Better"]);
+    refresh(&mut ui, &repo);
+    until(ui.cx, "it is gone", |cx| repo.read_with(cx, |repo, _| !repo.has_commit(&made)));
+    assert_eq!(history(&mut ui)[..2], [row("Better, HEAD: main", false), row("Third", false)]);
+    assert_eq!(sides(&mut ui), (true, false));
+    assert_eq!(text(&mut ui, SUMMARY), "Fourth");
+}
+
+#[gpui_kit::test]
+fn ctrl_f_only_opens_the_search_of_the_history(cx: &mut TestAppContext) {
+    const FIND: &str = "Message, author, branch or SHA";
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    commit(&path, "b.txt", "new\n", "Second");
+    write(&path, "c.txt", "new\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    let selected = |ui: &mut Ui| repo.read_with(ui.cx, |repo, _| repo.view().commit().map(str::to_owned));
+    ui.click(SUMMARY);
+    ui.write("A message");
+    for field in [SUMMARY, DESCRIPTION] {
+        ui.click(field);
+        let before = names(ui.elements());
+        ui.press("ctrl-f");
+        assert_eq!(ui.focused(), [FIND]);
+        assert!(!ui.is_open());
+        ui.press("escape");
+        assert!(!ui.has(FIND));
+        assert_eq!(names(ui.elements()), before, "nothing else has changed");
+        assert_eq!(ui.focused(), ["Commits"]);
+    }
+    // From the history itself, and a second time in the field.
+    ui.press("ctrl-f");
+    ui.write("sec");
+    ui.press("ctrl-f");
+    assert_eq!(text(&mut ui, FIND), "sec");
+    ui.write("fir");
+    assert_eq!(text(&mut ui, FIND), "fir", "all of it was selected");
+    let first = git(&path, &["rev-parse", "HEAD~"]);
+    let start = Instant::now();
+    while selected(&mut ui).as_ref() != Some(&first) {
+        assert!(start.elapsed() < PATIENCE, "it is not found");
+        ui.wait(50);
+    }
+    sees(&mut ui, "A a.txt");
+    assert_eq!(ui.focused(), [FIND], "the keyboard stays there");
+    ui.click("Back to changes");
+    assert_eq!(text(&mut ui, SUMMARY), "A message");
+
+    // A file above the history has a search of its own.
+    ui.press("escape");
+    ui.click("+ c.txt");
+    ui.press("ctrl-f");
+    assert!(!ui.has(FIND));
+}
+
+#[gpui_kit::test]
+fn a_message_can_be_written_while_the_repository_is_read_again(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    for (at, field) in [SUMMARY, DESCRIPTION].into_iter().enumerate() {
+        ui.click(field);
+        ui.write("one three");
+        for _ in 0.."three".len() {
+            ui.press("left");
+        }
+        let made = commit(&path, "b.txt", &at.to_string(), "From a terminal");
+        write(&path, &format!("{at}.txt"), "new\n");
+        refresh(&mut ui, &repo);
+        until(ui.cx, "it is there", |cx| repo.read_with(cx, |repo, _| repo.has_commit(&made)));
+        sees(&mut ui, &format!("+ {at}.txt"));
+        assert_eq!(ui.focused(), [field]);
+        ui.write("two ");
+        assert_eq!(text(&mut ui, field), "one two three");
+    }
+}
 
 /// So many that reading them takes a while. What has to be there before the end
 /// is tried a few times, as the computer may be busy with others.

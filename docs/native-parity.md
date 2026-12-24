@@ -152,7 +152,7 @@ Tests are in `graph.rs`; `graph/` stands for `crates/gud-graph/src`.
 
 | Id | Behaviour | Checked by |
 |---|---|---|
-| `graph.read` | The history is read in the background and only when labels, HEAD or what is hidden have changed; it ends when nobody waits for it, and goes on at the end of a very long one | `the_history_is_only_read_again_when_it_has_changed`, `a_tab_that_is_closed_reads_no_further`, `a_very_long_history_goes_on_at_its_end`; `crates/gud-git/tests/graph_stream.rs`; `crates/gud-app/tests/repos.rs` |
+| `graph.read` | The history is read in the background and only when labels, HEAD or what is hidden have changed; it ends when nobody waits for it, and goes on at the end of a very long one | `the_history_is_only_read_again_when_it_has_changed`, `a_tab_that_is_closed_reads_no_further`, `a_very_long_history_goes_on_at_its_end`, `more_is_on_its_way_until_it_is_there`; `crates/gud-git/tests/graph_stream.rs`; `crates/gud-app/tests/repos.rs` |
 | `graph.quiet` | What the graph does not show does not draw it again | `nothing_is_drawn_again_for_what_is_not_shown` |
 | `graph.rows` | Labels, lanes, subject, author and time of the visible rows, and of no others; a row for uncommitted changes | `all_that_is_visible_is_shown_and_nothing_else`, `changes_are_a_row_of_their_own` |
 | `graph.band` | Lines, dots, the ring of HEAD and the dashes to the changes are those of the web interface, also a million rows down | `graph/paint.rs`; `graph/geometry.rs`; looked at next to the web interface at 100, 125 and 150 percent |
@@ -160,21 +160,21 @@ Tests are in `graph.rs`; `graph/` stands for `crates/gud-graph/src`.
 | `graph.time` | Relative or whole times, as the settings say | `times_are_those_of_the_settings_and_of_now` |
 | `graph.states` | No commit, only changes, a detached HEAD, a folder that goes and comes back, and a history that cannot be read | `no_commit_and_no_branch_can_be_shown`, `a_repository_that_vanishes_does_no_harm`, `a_history_that_cannot_be_read_says_why` |
 | `graph.scroll` | Wheel, touchpad, scrollbar, and Space for a page; exact to the pixel with a million rows | `src/graph/scroll.rs`; `all_that_is_visible_is_shown_and_nothing_else`, `the_space_bar_scrolls_by_a_page`; a touchpad by hand |
-| `graph.scroll.place` | What is read stays in place when commits come, however many, and each repository stays where it was | `what_is_read_stays_in_place_when_commits_come`, `what_is_read_stays_in_place_when_very_many_commits_come`, `every_repository_stays_where_it_was` |
+| `graph.scroll.place` | What is read stays in place when commits come, however many, and each repository stays where it was | `what_is_read_stays_in_place_when_commits_come`, `what_is_read_stays_in_place_when_very_many_commits_come`, `a_view_is_filled_before_it_is_shown_again`, `every_repository_stays_where_it_was` |
 | `graph.pan` | Shift with the wheel or two fingers move lanes that do not fit | `lanes_without_room_are_moved_sideways` |
 | `graph.select.click` | A press selects a commit or the changes | `a_click_and_the_arrows_select`, `changes_are_a_row_of_their_own` |
 | `graph.select.keys` | Up, Down, Page Up, Page Down, Home and End select and keep the row in view | `a_click_and_the_arrows_select` |
 | `graph.select.far` | A commit far down can be selected and stays so when the history is read again, until it is certain that it is gone | `a_commit_far_down_can_be_selected_and_stays_so`, `nothing_is_given_up_before_all_is_read`, `a_commit_that_is_gone_is_not_there` |
-| `graph.reveal` | A commit asked for elsewhere comes to the middle, unless it is in view | `a_commit_somebody_asks_for_comes_into_view` |
+| `graph.reveal` | A commit asked for elsewhere comes to the middle, unless it is in view, also when the history is still being read again | `a_commit_somebody_asks_for_comes_into_view`, `a_commit_that_is_still_to_come_can_be_shown` |
 | `graph.columns` | The edges are moved with the mouse, by 8 pixels with the arrows and by 32 with Shift; a double click resets; both interfaces remember the same widths | `columns_are_made_wider_and_remembered`; `src/graph/header.rs` |
-| `graph.find` | Message, author, label or the beginning of an id; Enter and Shift+Enter go round; Escape closes; not while a file covers the graph | `commits_are_found`, `a_file_above_the_graph_is_searched_itself`; `src/graph/find.rs` |
+| `graph.find` | Message, author, label or the beginning of an id; Enter and Shift+Enter go round; Escape closes; not while a file covers the graph | `commits_are_found`, `a_file_above_the_graph_is_searched_itself`; `changes.rs`: `ctrl_f_only_opens_the_search_of_the_history`; `src/graph/find.rs` |
 | `graph.labels` | One label and a number; all of them under the mouse, above the graph | `all_that_is_visible_is_shown_and_nothing_else`, `all_labels_unfold_under_the_mouse` |
 | `graph.labels.checkout` | A double click checks a label out, unless it is already | `a_double_click_on_a_label_checks_it_out` |
 | `graph.menus` | A commit, a branch, a remote branch and a tag have their menus | `rows_and_labels_have_their_menus`, `a_remote_branch_has_its_menu` |
 | `graph.drop` | A branch dropped on another or on a commit offers what can be done; five pixels make a drag; tags and a detached HEAD stay; Escape ends it | `a_label_is_dropped_on_another`; `src/graph/drag.rs` |
 | `graph.pictures` | Authors have their pictures, each asked for once, and never when the settings do not want them, are not read yet, or change while some still wait | `authors_have_their_pictures`, `only_a_few_pictures_are_asked_for_at_once`, `nobody_is_asked_for_pictures_that_are_not_wanted`, `nobody_is_asked_any_more_when_pictures_are_switched_off`, `nobody_is_asked_before_the_settings_are_read`; `crates/gud-integrations/src/pictures.rs`; `src/graph/avatars.rs` |
 | `graph.tooltip` | Text that is cut is shown whole under the mouse | `only_text_that_is_cut_has_a_tooltip`; the tooltip itself by hand |
-| `graph.told` | Screen readers know the visible commits with labels, HEAD, author and time, where they are on the screen, and the selected one wherever it is; they can select a commit and bring it into view | `screen_readers_are_told_the_rows`; looked at in a release build through UI Automation; Narrator still by hand |
+| `graph.told` | Screen readers know the visible commits with labels, HEAD, author and time, where they are on the screen, and the selected one wherever it is; they can select a commit and bring it into view | `screen_readers_are_told_the_rows`; `src/graph/told.rs`: `the_list_says_which_row_is_selected`; looked at in a release build through UI Automation; Narrator still by hand |
 
 Measured with 100,000 commits in 9 lanes, three times, with everything above in
 place but without pictures: a release build, a window of 1600 by 1000 at 125
@@ -215,10 +215,11 @@ Tests are in `changes.rs`.
 | `composer.look` | The box empty, with text, with too long a first line and while amending | by eye, next to the web interface |
 | `composer.commit` | What is staged is committed, or everything when nothing is, as the button says; Ctrl+Enter in both fields | `a_commit_is_written_and_made` |
 | `composer.settle` | A commit waits for files that are still being staged or unstaged. It never stages a file that the button did not count, and says so when nothing is left to commit | `a_commit_waits_for_what_is_being_staged`, `a_question_does_not_make_old_lists_count`, `a_no_stages_nothing` |
-| `composer.failed` | When something a commit waits for fails, such as staging a file, nothing is staged or committed, the message stays and the reason is told; a fetch does not count | `nothing_is_committed_when_staging_before_it_fails`, `a_commit_does_not_wait_for_a_fetch` |
+| `composer.failed` | When something a commit waits for fails, such as staging a file, nothing is staged or committed, the message stays and the reason is told, also when it fails while a question is open; a fetch does not count | `nothing_is_committed_when_staging_before_it_fails`, `a_failure_during_a_question_counts`, `a_commit_does_not_wait_for_a_fetch` |
 | `composer.compose` | Ctrl+Enter does nothing while half a character is typed, in both fields | `nothing_is_committed_while_something_is_composed` |
 | `composer.grow` | The description grows with its text up to 10 lines, and shrinks again | `the_description_grows_with_its_text` |
 | `composer.head` | In a narrow pane the label breaks and the button stays at the right | `the_button_of_the_commit_box_keeps_its_place` |
+| `composer.read` | While the repository is read again the message, the focus and the cursor stay, and nobody waits for a long history, neither to write nor to commit | `a_message_can_be_written_while_the_repository_is_read_again`, `nobody_waits_for_a_long_history` |
 | `composer.signoff` | "Sign off" adds the line and stays ticked | `a_commit_is_written_and_made` |
 | `composer.draft` | Each repository keeps its message, whatever is typed, undone or answers late | `a_message_stays_with_its_repository` |
 | `composer.amend` | Amending brings the message of the last commit into an empty box; when another commit came meanwhile it is off again, and the message is gone unless it was changed | `the_last_commit_is_amended`; `core/drafts.rs` |
@@ -226,6 +227,7 @@ Tests are in `changes.rs`.
 | `composer.ask` | The questions before a commit; a no leaves everything as it was | `a_no_stages_nothing` |
 | `composer.refused` | When a hook refuses, the message stays | `a_hook_that_refuses_keeps_the_message` |
 | `composer.outlives` | A commit is finished while its tab closes or the profile changes, and its message is gone then | `a_commit_is_made_while_its_tab_closes_or_the_profile_changes` |
+| `commit.selected` | The right pane shows the commit that is selected in the history, or the changes. After a commit nothing is selected; a commit that is looked at stays so when others come, until it is gone | `the_history_and_the_right_pane_show_the_same` |
 | `commit.look` | Message, author, parents and files of a commit | by eye, next to the web interface |
 | `commit.files` | The files of a commit as paths or in folders, with the mouse and the keyboard; a parent leads to its commit | `a_commit_shows_its_message_and_files`, `the_files_of_a_large_commit_change_at_once` |
 | `commit.parents` | A merge has all of its parents | `a_merge_leads_to_both_of_its_parents` |
