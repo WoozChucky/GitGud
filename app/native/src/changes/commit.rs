@@ -86,9 +86,11 @@ pub struct CommitView {
     row: Option<GraphRow>,
     message: Option<Message>,
     known: Known,
-    /// The lines, once they are made, and whether they are in folders.
+    /// The lines, once they are made, and whether those are in folders.
     files: Files,
-    in_folders: Option<bool>,
+    in_folders: bool,
+    /// How they are wanted, or None while there are no files.
+    asked: Option<bool>,
     making: Epoch,
     closed: HashSet<String>,
     open: Option<String>,
@@ -119,7 +121,8 @@ impl CommitView {
             message: None,
             known: Known::Reading,
             files: Files::default(),
-            in_folders: None,
+            in_folders: false,
+            asked: None,
             making: Epoch::default(),
             closed: HashSet::new(),
             open: None,
@@ -163,7 +166,7 @@ impl CommitView {
                 }
                 Err(error) => Known::Not(error.into()),
             };
-            this.in_folders = None;
+            this.asked = None;
             this.list.remeasure_items(0..1);
             this.follow(cx);
             cx.notify();
@@ -184,21 +187,21 @@ impl CommitView {
             cx.notify();
         }
         let Known::Files(files, _) = &self.known else { return };
-        if self.in_folders == Some(in_folders) {
+        if self.asked == Some(in_folders) {
             return;
         }
-        self.in_folders = Some(in_folders);
+        self.asked = Some(in_folders);
         let ticket = self.making.next();
         let (paths, closed): (Arc<dyn Paths>, _) = (files.clone(), self.closed.clone());
         if !in_folders || paths.count() <= MANY {
-            return self.show(Files::new(vec![paths], in_folders, &closed), cx);
+            return self.show(Files::new(vec![paths], in_folders, &closed), in_folders, cx);
         }
         let made = cx.background_executor().spawn(async move { Files::new(vec![paths], true, &closed) });
         cx.spawn(async move |this, cx| {
             let files = made.await;
             let _ = this.update(cx, |this, cx| {
                 if ticket.holds() {
-                    this.show(files, cx);
+                    this.show(files, true, cx);
                     this.files.close(&this.closed); // perhaps others by now
                     this.has_lines(cx);
                 }
@@ -208,9 +211,10 @@ impl CommitView {
         cx.notify();
     }
 
-    fn show(&mut self, files: Files, cx: &mut Context<Self>) {
+    fn show(&mut self, files: Files, in_folders: bool, cx: &mut Context<Self>) {
         self.hand.at = self.hand.at.as_ref().and_then(|at| files.find(0, &at.key));
         self.files = files;
+        self.in_folders = in_folders;
         self.has_lines(cx);
     }
 
@@ -418,7 +422,7 @@ impl CommitView {
     /// None for the room at the end.
     fn line(&self, line: usize, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let row = self.files.row(0, line)?;
-        let in_folders = self.in_folders == Some(true);
+        let in_folders = self.in_folders;
         let active = self.hand.at.as_ref().is_some_and(|at| at.line == line);
         let ringed = active && self.focus.is_focused(window) && window.last_input_was_keyboard();
         let marks = Marks { selected: false, active, ringed };
@@ -476,7 +480,7 @@ impl CommitView {
 impl Render for CommitView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.has_bar = self.list.max_offset_for_scrollbar().y > px(0.);
-        let role = if self.in_folders == Some(true) { Role::Tree } else { Role::ListBox };
+        let role = if self.in_folders { Role::Tree } else { Role::ListBox };
         div()
             .id("commit-files")
             .test_support()

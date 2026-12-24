@@ -104,6 +104,11 @@ impl Composer {
         this
     }
 
+    /// The first line of the message, for a test that types as Windows does.
+    pub fn summary(&self) -> &Entity<TextField> {
+        &self.summary
+    }
+
     fn draft<'a>(&self, cx: &'a App) -> &'a CommitDraft {
         drafts(cx).read(cx).get(self.repo.read(cx).path())
     }
@@ -299,7 +304,9 @@ impl Render for Composer {
             .mb(px(6.))
             .text_size(tokens.text_md)
             .text_color(tokens.fg_dim)
-            .child(div().flex_1().child(cx.t("tabs.changes.commitMessage")))
+            // It breaks before the button goes to another line, as long as
+            // there is room for its longest word.
+            .child(div().flex_1().min_w(px(60.)).child(cx.t("tabs.changes.commitMessage")))
             .child(ai);
         let counter = mono(div(), cx)
             .id("counter")

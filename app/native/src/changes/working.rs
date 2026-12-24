@@ -369,6 +369,7 @@ impl ChangesView {
             _ => vec![button("unstage-all", cx.t("tabs.changes.unstageAll"))
                 .on_click(all(|listing| to_unstage(listing.all()).map(Action::Unstage)))],
         };
+        let text = heading(listing, list, cx);
         div()
             .flex_none()
             .flex()
@@ -383,7 +384,18 @@ impl ChangesView {
             .when(list == UNSTAGED, |this| this.border_t_1())
             .border_color(tokens.border)
             .text_color(tokens.fg_dim)
-            .child(caps(heading(listing, list, cx), cx).flex_1().min_w_0())
+            .child(
+                // In a narrow pane the number goes to a second line instead of
+                // being cut off.
+                div().flex_1().min_w_0().flex().flex_wrap().gap_x(px(3.)).children(
+                    match text.rsplit_once(' ') {
+                        Some((text, number)) => vec![text, number],
+                        None => vec![text.as_ref()],
+                    }
+                    .into_iter()
+                    .map(|part| caps(part.to_owned(), cx)),
+                ),
+            )
             .children(buttons)
     }
 
