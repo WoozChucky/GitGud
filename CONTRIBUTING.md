@@ -50,6 +50,7 @@ what you fixed or added.
 | `app/ui` | React frontend: `app` is the shell, `features` the screens |
 | `app/frontend` | Page the bundle loads into, and vendored Monaco and xterm.js |
 | `app/src-tauri` | Desktop app and the commands the frontend calls |
+| `crates/gud-app` | What GitGud does, whichever interface shows it: no Tauri, no window |
 | `crates/gud-git`, `gud-graph` | Git operations; commit graph layout |
 | `crates/gud-store`, `gud-repos` | Profiles and settings; finding repositories |
 | `crates/gud-integrations` | GitHub, GitLab, Bitbucket, Azure DevOps, Codeberg, Jira, Trello |

@@ -21,14 +21,12 @@ use gud_ipc::protocol::{AskPassRequest, PromptKind, Response, DOMAIN_ASK_PASS};
 use gud_store::{Vault, DEFAULT_PROFILE};
 use serde::Serialize;
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter};
 use tokio::sync::{oneshot, Mutex};
+
+use crate::events::{Event, EventSink};
 
 /// How long to wait for a user answer before failing the git command.
 pub const PROMPT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
-
-/// Event name the frontend listens on for new prompts.
-pub const PROMPT_EVENT: &str = "gud://prompt";
 
 /// Prompt shown in the UI (event payload + `prompt_pending` result).
 #[derive(Debug, Clone, Serialize)]
@@ -83,6 +81,12 @@ struct Pending {
 pub struct PromptHub {
     pending: Mutex<HashMap<String, Pending>>,
     timeout: Duration,
+}
+
+impl Default for PromptHub {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl PromptHub {
@@ -193,26 +197,20 @@ impl PromptHub {
     }
 
     /// Socket-handler entry point.
-    pub async fn request(&self, app: &AppHandle, req: AskPassRequest) -> Outcome {
-        self.request_inner(
-            |info| {
-                let _ = app.emit(PROMPT_EVENT, info);
-            },
-            req,
-        )
-        .await
+    pub async fn request(&self, events: &dyn EventSink, req: AskPassRequest) -> Outcome {
+        self.request_inner(|info| events.send(Event::Prompt(info.clone())), req).await
     }
 }
 
 /// `ask_pass` domain handler: parse the request, route to the hub.
 pub struct AskPassHandler {
-    app: AppHandle,
+    events: Arc<dyn EventSink>,
     hub: Arc<PromptHub>,
 }
 
 impl AskPassHandler {
-    pub fn new(app: AppHandle, hub: Arc<PromptHub>) -> Self {
-        Self { app, hub }
+    pub fn new(events: Arc<dyn EventSink>, hub: Arc<PromptHub>) -> Self {
+        Self { events, hub }
     }
 }
 
@@ -225,7 +223,7 @@ impl gud_ipc::server::DomainHandler for AskPassHandler {
             Ok(r) => r,
             Err(e) => return Response::err(format!("bad askpass request: {e}")),
         };
-        match self.hub.request(&self.app, req).await {
+        match self.hub.request(&*self.events, req).await {
             Outcome::Answered(v) => Response::ok(json!(v)),
             Outcome::Cancelled => Response::err("credential prompt cancelled"),
             Outcome::TimedOut => Response::err("credential prompt timed out"),
@@ -247,7 +245,7 @@ mod tests {
         }
     }
 
-    /// No-op emit: hub logic without a Tauri runtime.
+    /// No-op emit: hub logic without an interface.
     async fn request(hub: &PromptHub, req: AskPassRequest) -> Outcome {
         hub.request_inner(|_| {}, req).await
     }
@@ -318,12 +316,9 @@ mod tests {
 
     #[tokio::test]
     async fn stored_credential_answers_silently() {
-        // Fast path against the real OS store; skipped when unavailable.
+        gud_store::credentials::use_memory();
         let target = format!("https://hub-fastpath-{}.invalid", std::process::id());
-        if Vault::new(DEFAULT_PROFILE).set("pw", &target, "stored-secret").is_err() {
-            eprintln!("skipping: no usable credential store");
-            return;
-        }
+        Vault::new(DEFAULT_PROFILE).set("pw", &target, "stored-secret").unwrap();
         let hub = PromptHub::new();
         let outcome = request(&hub, req("s-fast", PromptKind::Password, Some(&target))).await;
         let _ = Vault::new(DEFAULT_PROFILE).delete("pw", &target);

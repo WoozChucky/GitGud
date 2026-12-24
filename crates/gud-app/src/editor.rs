@@ -26,15 +26,13 @@ use std::time::Duration;
 use gud_ipc::protocol::{Response, SeqEditorRequest, DOMAIN_EDITOR};
 use serde::Serialize;
 use serde_json::Value;
-use tauri::{AppHandle, Emitter};
 use tokio::sync::{oneshot, Mutex};
+
+use crate::events::{Event, EventSink};
 
 /// Parity with `PROMPT_TIMEOUT`/`REBASE_TIMEOUT`: an ignored modal fails
 /// the editor (git aborts the operation) instead of hanging git forever.
 pub const EDITOR_TIMEOUT: Duration = Duration::from_secs(15 * 60);
-
-/// Event name the frontend listens on for new message-edit requests.
-pub const EDITOR_MESSAGE_EVENT: &str = "gud://editor-message";
 
 /// Message edit shown in the UI (event payload + `editor_pending`).
 #[derive(Debug, Clone, Serialize)]
@@ -67,6 +65,12 @@ struct Pending {
 pub struct EditorHub {
     pending: Mutex<HashMap<String, Pending>>,
     timeout: Duration,
+}
+
+impl Default for EditorHub {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl EditorHub {
@@ -163,26 +167,20 @@ impl EditorHub {
     }
 
     /// Socket-handler entry point.
-    pub async fn request(&self, app: &AppHandle, req: SeqEditorRequest) -> Response {
-        self.request_inner(
-            |info| {
-                let _ = app.emit(EDITOR_MESSAGE_EVENT, info);
-            },
-            req,
-        )
-        .await
+    pub async fn request(&self, events: &dyn EventSink, req: SeqEditorRequest) -> Response {
+        self.request_inner(|info| events.send(Event::EditorMessage(info.clone())), req).await
     }
 }
 
 /// `editor` domain handler: parse the request, route to the hub.
 pub struct EditorHandler {
-    app: AppHandle,
+    events: Arc<dyn EventSink>,
     hub: Arc<EditorHub>,
 }
 
 impl EditorHandler {
-    pub fn new(app: AppHandle, hub: Arc<EditorHub>) -> Self {
-        Self { app, hub }
+    pub fn new(events: Arc<dyn EventSink>, hub: Arc<EditorHub>) -> Self {
+        Self { events, hub }
     }
 }
 
@@ -195,7 +193,7 @@ impl gud_ipc::server::DomainHandler for EditorHandler {
             Ok(r) => r,
             Err(e) => return Response::err(format!("bad editor request: {e}")),
         };
-        self.hub.request(&self.app, req).await
+        self.hub.request(&*self.events, req).await
     }
 }
 
@@ -218,7 +216,7 @@ mod tests {
         }
     }
 
-    /// No-op emit: hub logic without a Tauri runtime.
+    /// No-op emit: hub logic without an interface.
     async fn request(hub: &EditorHub, req: SeqEditorRequest) -> Response {
         hub.request_inner(|_| {}, req).await
     }

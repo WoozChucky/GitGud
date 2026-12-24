@@ -7,15 +7,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commit_commands;
-mod editor;
-mod problems;
 mod profile_commands;
-mod prompts;
 mod pull_commands;
-mod rebase;
 mod repo_commands;
+mod sink;
 mod updating;
-mod uri;
+mod webview;
 mod window_state;
 
 use std::collections::HashMap;
@@ -25,8 +22,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use base64::Engine as _;
-use editor::EditorHub;
+use gud_app::editor::{self, EditorHub};
+use gud_app::prompts::{self, PromptHub};
+use gud_app::rebase::{self, RebaseHub};
+use gud_app::{problems, uri, Event, EventSink};
 use gud_git::ops;
 use gud_integrations::{
     GitHubAdapter, HostingAdapter, IssueState, IssueTrackerAdapter, MergeMethod, PrState,
@@ -35,13 +34,14 @@ use gud_ipc::{protocol, DomainHandler, Response, SocketService};
 use gud_store::{Profiles, Settings, UiSettings};
 use gud_terminal::{Output, PtySession, ShellCandidate, SpawnOpts};
 use md5::{Digest as _, Md5};
-use prompts::PromptHub;
-use rebase::RebaseHub;
 use serde::Serialize;
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, Manager, State};
+use sink::TauriSink;
+use tauri::{AppHandle, Manager, State};
 
 struct AppInner {
+    /// Tells the interface what it did not ask for.
+    events: Arc<dyn EventSink>,
     profiles: Mutex<Profiles>,
     /// Settings of the active profile.
     settings: Mutex<Settings>,
@@ -147,7 +147,7 @@ fn resolve_editor_bin() -> Option<PathBuf> {
 /// app through it). Phase 0: ping + open_repo (forwarded to the frontend as
 /// an event). The full command surface grows in Phase 1+.
 struct CliHandler {
-    app: AppHandle,
+    events: Arc<dyn EventSink>,
 }
 
 impl DomainHandler for CliHandler {
@@ -162,7 +162,7 @@ impl DomainHandler for CliHandler {
                 if path.is_empty() {
                     return Response::err("missing path");
                 }
-                let _ = self.app.emit("cli://open-repo", json!({ "path": path }));
+                self.events.send(Event::OpenRepo { path: path.into() });
                 Response::ok(json!({ "opened": path }))
             }
             other => Response::err(format!("unsupported request type: {other:?}")),
@@ -374,8 +374,12 @@ async fn check_for_updates(app: AppHandle) -> Result<updating::UpdateInfo, Strin
 }
 
 #[tauri::command]
-async fn download_update(app: AppHandle, ready: State<'_, updating::Ready>) -> Result<String, String> {
-    updating::download(&app, &ready).await
+async fn download_update(
+    state: State<'_, AppInner>,
+    app: AppHandle,
+    ready: State<'_, updating::Ready>,
+) -> Result<String, String> {
+    updating::download(&app, &*state.events, &ready).await
 }
 
 #[tauri::command]
@@ -438,7 +442,6 @@ struct RepoSummary {
 #[tauri::command]
 async fn open_repo(
     state: State<'_, AppInner>,
-    app: AppHandle,
     path: String,
     // `false` when restoring tabs: that must not reorder the recent list.
     remember: Option<bool>,
@@ -458,9 +461,9 @@ async fn open_repo(
     {
         let mut w = state.watcher.lock().map_err(|e| e.to_string())?;
         if !w.contains_key(&p) {
-            let emit_path = path.clone();
+            let (events, emit_path) = (state.events.clone(), path.clone());
             match gud_watch::spawn(p.clone(), gud_watch::DEFAULT_QUIET, move || {
-                let _ = app.emit("gud://fs-changed", json!({ "path": emit_path }));
+                events.send(Event::FsChanged { path: emit_path.clone() });
             }) {
                 Ok(watcher) => {
                     w.insert(p.clone(), watcher);
@@ -2478,15 +2481,11 @@ fn oauth_set_client_id(state: State<'_, AppInner>, provider: String, id: String)
 /// cancelled. What the user has to do meanwhile arrives as a `gud://sign-in`
 /// event: the page to open and, for GitHub, the code to type there.
 #[tauri::command]
-async fn oauth_login(
-    state: State<'_, AppInner>,
-    app: AppHandle,
-    provider: String,
-) -> Result<Option<String>, String> {
+async fn oauth_login(state: State<'_, AppInner>, provider: String) -> Result<Option<String>, String> {
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     *state.sign_in.lock().map_err(|e| e.to_string())? = Some(stop);
     tokio::select! {
-        result = sign_in(&state, &app, &provider) => result.map(Some),
+        result = sign_in(&state, &provider) => result.map(Some),
         _ = stopped => Ok(None),
     }
 }
@@ -2497,7 +2496,7 @@ fn oauth_cancel(state: State<'_, AppInner>) -> Result<(), String> {
     Ok(())
 }
 
-async fn sign_in(state: &AppInner, app: &AppHandle, provider: &str) -> Result<String, String> {
+async fn sign_in(state: &AppInner, provider: &str) -> Result<String, String> {
     use gud_integrations::{oauth, Provider};
     let (p, client_id) = {
         let s = state.settings.lock().map_err(|e| e.to_string())?;
@@ -2514,7 +2513,8 @@ async fn sign_in(state: &AppInner, app: &AppHandle, provider: &str) -> Result<St
     // that asked for it.
     let vault = state.vault()?;
     let tell = |url: &str, code: Option<&str>| {
-        let _ = app.emit("gud://sign-in", json!({ "provider": provider, "url": url, "code": code }));
+        let code = code.map(Into::into);
+        state.events.send(Event::SignIn { provider: provider.into(), url: url.into(), code });
     };
     let (token, adapter): (_, Box<dyn HostingAdapter>) = if provider == "github" {
         let device = oauth::request_device_code(&client_id).await.map_err(|e| e.to_string())?;
@@ -3071,9 +3071,8 @@ async fn repo_submodule_update(
 // Embedded terminal (Phase 4 part 2).
 //
 // Sessions live in `AppInner::terms`, keyed by an app-assigned id. Each open
-// also spawns an emitter thread that pumps PTY output to the frontend as
-// base64 (PTY chunks can split UTF-8 sequences; base64 keeps the event
-// transport binary-safe) until the shell exits.
+// also spawns an emitter thread that pumps PTY output to the frontend until
+// the shell exits.
 // ---------------------------------------------------------------------------
 
 static NEXT_TERM_ID: AtomicU64 = AtomicU64::new(1);
@@ -3085,21 +3084,17 @@ fn lookup_term(state: &State<'_, AppInner>, id: &str) -> Result<Arc<PtySession>,
 
 /// Pump one session's output to the frontend until the shell exits, then
 /// emit `gud://terminal-exit` and drop the session from the map. Runs on a
-/// plain std thread (blocking `recv`); `AppHandle::emit` is thread-safe.
-fn spawn_terminal_emitter(app: AppHandle, id: String, session: Arc<PtySession>) {
+/// plain std thread (blocking `recv`); a sink can be used from any thread.
+fn spawn_terminal_emitter(app: AppHandle, events: Arc<dyn EventSink>, id: String, session: Arc<PtySession>) {
     thread::spawn(move || {
-        let engine = base64::engine::general_purpose::STANDARD;
         loop {
             match session.recv(Duration::from_millis(100)) {
-                Some(Output::Data(bytes)) => {
-                    let data = engine.encode(&bytes);
-                    let _ = app.emit("gud://terminal-output", json!({ "id": id, "data": data }));
-                }
+                Some(Output::Data(data)) => events.send(Event::TerminalOutput { id: id.clone(), data }),
                 Some(Output::Eof) => break,
                 None => {} // timeout; keep polling until EOF
             }
         }
-        let _ = app.emit("gud://terminal-exit", json!({ "id": id }));
+        events.send(Event::TerminalExit { id: id.clone() });
         if let Some(state) = app.try_state::<AppInner>() {
             if let Ok(mut terms) = state.terms.lock() {
                 terms.remove(&id);
@@ -3145,7 +3140,7 @@ fn terminal_open(
         terms.insert(id.clone(), (repo_path.unwrap_or_default(), Arc::clone(&session)));
         id
     };
-    spawn_terminal_emitter(app, id.clone(), session);
+    spawn_terminal_emitter(app, state.events.clone(), id.clone(), session);
     Ok(id)
 }
 
@@ -3251,20 +3246,20 @@ fn main() {
     let profiles = Profiles::load();
     executor.set_scope(profile_commands::scope(&profiles));
 
+    let sink = Arc::new(TauriSink::default());
+    let events: Arc<dyn EventSink> = sink.clone();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(updating::Ready::default())
-        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(move |app, argv, _cwd| {
             // Second instance: forward its arguments to the running app.
             // argv[0] is the executable path — skip it. The
             // frontend is loaded by now, so events reach its listeners
             // (unlike the first-launch path, which uses `pending_open`).
             for arg in argv.iter().skip(1) {
                 match uri::resolve_open_target(arg) {
-                    Ok(path) => {
-                        let _ = app.emit("cli://open-repo", json!({ "path": path }));
-                    }
+                    Ok(path) => events.send(Event::OpenRepo { path }),
                     Err(reason) => eprintln!("GitGud: ignoring launch argument: {reason}"),
                 }
             }
@@ -3276,6 +3271,7 @@ fn main() {
             }
         }))
         .manage(AppInner {
+            events: sink.clone(),
             settings: Mutex::new(Settings::load_profile(&profiles.active)),
             profiles: Mutex::new(profiles),
             clones: Mutex::new(HashMap::new()),
@@ -3479,10 +3475,11 @@ fn main() {
             terminal_resize,
             terminal_close
         ])
-        .setup(|app| {
+        .setup(move |app| {
+            sink.connect(app.handle());
             if let Some(window) = app.get_webview_window("main") {
                 window_state::restore(&window);
-                problems::watch(&window);
+                webview::watch(&window);
             }
 
             // `gitgud://` protocol handler for the current user:
@@ -3515,12 +3512,11 @@ fn main() {
             // Helper socket service: announce the ephemeral port
             // so the `gud` CLI and askpass/seqeditor/editor helpers can find
             // a running instance.
-            let handle = app.handle().clone();
             let svc = tauri::async_runtime::block_on(SocketService::start(AppHandler {
-                cli: CliHandler { app: handle.clone() },
-                askpass: prompts::AskPassHandler::new(handle.clone(), hub),
-                seqeditor: rebase::SeqEditorHandler::new(handle.clone(), rebase_hub),
-                editor: editor::EditorHandler::new(handle, editor_hub),
+                cli: CliHandler { events: sink.clone() },
+                askpass: prompts::AskPassHandler::new(sink.clone(), hub),
+                seqeditor: rebase::SeqEditorHandler::new(sink.clone(), rebase_hub),
+                editor: editor::EditorHandler::new(sink, editor_hub),
             }))
             .map_err(|e| e.to_string())?;
             let port = svc.port();

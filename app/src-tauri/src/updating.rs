@@ -6,8 +6,9 @@
 use std::sync::Mutex;
 use std::time::Duration;
 
+use gud_app::{Event, EventSink};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Runtime};
+use tauri::{AppHandle, Runtime};
 use tauri_plugin_updater::{Error, Update, UpdaterExt};
 
 const RELEASES: &str = "https://github.com/WoozChucky/GitGud/releases";
@@ -26,12 +27,6 @@ pub struct UpdateInfo {
     pub url: Option<String>,
     /// Only an installed copy can replace itself; others open the page.
     pub installable: bool,
-}
-
-#[derive(Clone, Serialize)]
-struct Progress {
-    received: u64,
-    total: Option<u64>,
 }
 
 fn release_page(version: &str) -> String {
@@ -103,7 +98,11 @@ pub async fn check<R: Runtime>(app: &AppHandle<R>) -> Result<UpdateInfo, String>
 
 /// Downloads the newest version and keeps it for [`install`]. Reports
 /// `update-progress` on the way and returns the version.
-pub async fn download<R: Runtime>(app: &AppHandle<R>, ready: &Ready) -> Result<String, String> {
+pub async fn download<R: Runtime>(
+    app: &AppHandle<R>,
+    events: &dyn EventSink,
+    ready: &Ready,
+) -> Result<String, String> {
     let mut update = find(app).await?.ok_or("GitGud is up to date already.")?;
     // The time limit of the check would apply to the whole download.
     update.timeout = None;
@@ -115,7 +114,7 @@ pub async fn download<R: Runtime>(app: &AppHandle<R>, ready: &Ready) -> Result<S
                 // A step of one percent is as fine as anybody sees.
                 if received - told >= total.unwrap_or(0) / 100 {
                     told = received;
-                    let _ = app.emit("update-progress", Progress { received, total });
+                    events.send(Event::UpdateProgress { received, total });
                 }
             },
             || {},

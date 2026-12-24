@@ -21,15 +21,13 @@ use gud_git::ops::rebase::{apply_edits, parse_todo, TodoLine};
 use gud_ipc::protocol::{Response, SeqEditorRequest, DOMAIN_SEQ_EDITOR};
 use serde::Serialize;
 use serde_json::Value;
-use tauri::{AppHandle, Emitter};
 use tokio::sync::{oneshot, Mutex};
+
+use crate::events::{Event, EventSink};
 
 /// Parity with `PROMPT_TIMEOUT`: an ignored modal fails the editor
 /// (git aborts the todo edit) instead of hanging git forever.
 pub const REBASE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
-
-/// Event name the frontend listens on for new todo-edit requests.
-pub const REBASE_TODO_EVENT: &str = "gud://rebase-todo";
 
 /// Todo edit shown in the UI (event payload + `rebase_todo_pending`).
 #[derive(Debug, Clone, Serialize)]
@@ -64,6 +62,12 @@ struct Pending {
 pub struct RebaseHub {
     pending: Mutex<HashMap<String, Pending>>,
     timeout: Duration,
+}
+
+impl Default for RebaseHub {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl RebaseHub {
@@ -168,26 +172,20 @@ impl RebaseHub {
     }
 
     /// Socket-handler entry point.
-    pub async fn request(&self, app: &AppHandle, req: SeqEditorRequest) -> Response {
-        self.request_inner(
-            |info| {
-                let _ = app.emit(REBASE_TODO_EVENT, info);
-            },
-            req,
-        )
-        .await
+    pub async fn request(&self, events: &dyn EventSink, req: SeqEditorRequest) -> Response {
+        self.request_inner(|info| events.send(Event::RebaseTodo(info.clone())), req).await
     }
 }
 
 /// `seq_editor` domain handler: parse the request, route to the hub.
 pub struct SeqEditorHandler {
-    app: AppHandle,
+    events: Arc<dyn EventSink>,
     hub: Arc<RebaseHub>,
 }
 
 impl SeqEditorHandler {
-    pub fn new(app: AppHandle, hub: Arc<RebaseHub>) -> Self {
-        Self { app, hub }
+    pub fn new(events: Arc<dyn EventSink>, hub: Arc<RebaseHub>) -> Self {
+        Self { events, hub }
     }
 }
 
@@ -200,7 +198,7 @@ impl gud_ipc::server::DomainHandler for SeqEditorHandler {
             Ok(r) => r,
             Err(e) => return Response::err(format!("bad seq editor request: {e}")),
         };
-        self.hub.request(&self.app, req).await
+        self.hub.request(&*self.events, req).await
     }
 }
 
@@ -223,7 +221,7 @@ mod tests {
         }
     }
 
-    /// No-op emit: hub logic without a Tauri runtime.
+    /// No-op emit: hub logic without an interface.
     async fn request(hub: &RebaseHub, req: SeqEditorRequest) -> Response {
         hub.request_inner(|_| {}, req).await
     }

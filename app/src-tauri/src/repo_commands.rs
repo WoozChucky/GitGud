@@ -2,10 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
+use gud_app::Event;
 use gud_git::ops;
 use gud_repos::RepoInfo;
-use serde_json::json;
-use tauri::{AppHandle, Emitter, State};
+use tauri::State;
 
 use crate::AppInner;
 
@@ -86,7 +86,6 @@ pub fn clone_dir(state: State<'_, AppInner>) -> Result<String, String> {
 #[tauri::command]
 pub async fn clone_repo(
     state: State<'_, AppInner>,
-    app: AppHandle,
     id: String,
     url: String,
     parent: String,
@@ -97,7 +96,7 @@ pub async fn clone_repo(
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     state.clones.lock().map_err(|e| e.to_string())?.insert(id.clone(), stop);
     let progress = |p: ops::CloneProgress| {
-        let _ = app.emit("gud://clone-progress", json!({ "id": id, "line": p.line, "percent": p.percent }));
+        state.events.send(Event::CloneProgress { id: id.clone(), line: p.line, percent: p.percent });
     };
     let cancel = async {
         if stopped.await.is_err() {

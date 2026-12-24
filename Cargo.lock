@@ -1503,8 +1503,8 @@ dependencies = [
 name = "gitgud-app"
 version = "0.1.4"
 dependencies = [
- "base64 0.23.1",
  "gud-ai",
+ "gud-app",
  "gud-git",
  "gud-integrations",
  "gud-ipc",
@@ -1650,6 +1650,21 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+]
+
+[[package]]
+name = "gud-app"
+version = "0.1.4"
+dependencies = [
+ "base64 0.23.1",
+ "gud-git",
+ "gud-ipc",
+ "gud-store",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
