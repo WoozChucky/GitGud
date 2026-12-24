@@ -106,6 +106,25 @@ fn buttons_are_pressed_with_both_and_not_while_disabled(cx: &mut TestAppContext)
     assert_eq!(ui.find("Off").disabled(), Some(true));
 }
 
+#[gpui_kit::test]
+fn one_of_several_buttons_explains_itself(cx: &mut TestAppContext) {
+    let (mut ui, _page) = open(
+        cx,
+        |_, _| ((), Vec::new()),
+        |(), _, _| {
+            div()
+                .child(Segment::new("how", ["Unified", "Split"]).tooltip(1, "Next to each other"))
+                .into_any_element()
+        },
+    );
+    for (label, says) in [("Unified", None), ("Split", Some("Next to each other")), ("Unified", None)] {
+        let at = ui.find(label).bounds().center();
+        ui.move_to(at);
+        ui.wait(600);
+        assert_eq!(ui.tooltips(), Vec::from_iter(says), "{label}");
+    }
+}
+
 /// A page with one field, which has the focus.
 fn field(
     cx: &mut TestAppContext,

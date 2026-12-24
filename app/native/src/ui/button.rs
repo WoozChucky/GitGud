@@ -446,6 +446,7 @@ struct Choices {
     chosen: usize,
     disabled: bool,
     on_choose: Option<OnChoose>,
+    tooltips: Vec<(usize, SharedString)>,
     shown: Vec<Shown>,
 }
 
@@ -457,16 +458,18 @@ impl Choices {
             chosen: 0,
             disabled: false,
             on_choose: None,
+            tooltips: Vec::new(),
             shown: Vec::new(),
         }
     }
 
     fn presses(self) -> impl Iterator<Item = (usize, bool, Press)> {
-        let Self { options, chosen, disabled, on_choose, shown, .. } = self;
+        let Self { options, chosen, disabled, on_choose, tooltips, shown, .. } = self;
         options.into_iter().enumerate().map(move |(at, label)| {
             let mut press = Press::new(at, label);
             press.disabled = disabled;
             press.pressed = Some(at == chosen);
+            press.tooltip = tooltips.iter().find(|(of, _)| *of == at).map(|(_, text)| text.clone());
             press.shown = shown.get(at).copied().unwrap_or_default();
             press.on_click = on_choose.clone().map(|on_choose| -> super::press::OnClick {
                 Box::new(move |_, window, cx| on_choose(at, window, cx))
@@ -499,6 +502,12 @@ macro_rules! choices {
             /// Told the number of the option, also of the one that is on.
             pub fn on_choose(mut self, on_choose: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
                 self.0.on_choose = Some(std::rc::Rc::new(on_choose));
+                self
+            }
+
+            /// Explains one of the options.
+            pub fn tooltip(mut self, option: usize, text: impl Into<SharedString>) -> Self {
+                self.0.tooltips.push((option, text.into()));
                 self
             }
 
