@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use gud_integrations::{GitHubAdapter, HostingAdapter, Provider};
+use gud_integrations::{oauth, GitHubAdapter, HostingAdapter, Provider};
 use gud_store::Vault;
 use serde::Serialize;
 
@@ -23,6 +23,23 @@ use crate::{Core, Event};
 pub struct OAuthClientIds {
     pub github: Option<String>,
     pub gitlab: Option<String>,
+}
+
+/// Where the browser sign-in finds GitHub.
+pub struct GitHubAddresses {
+    pub device_code: String,
+    pub token: String,
+    pub api: String,
+}
+
+impl Default for GitHubAddresses {
+    fn default() -> Self {
+        Self {
+            device_code: oauth::GITHUB_DEVICE_CODE.into(),
+            token: oauth::GITHUB_TOKEN.into(),
+            api: "https://api.github.com".into(),
+        }
+    }
 }
 
 impl Core {
@@ -48,6 +65,16 @@ impl Core {
     /// cancelled. What the user has to do meanwhile arrives as a `gud://sign-in`
     /// event: the page to open and, for GitHub, the code to type there.
     pub async fn oauth_login(&self, provider: String) -> Result<Option<String>, String> {
+        self.oauth_login_at(provider, GitHubAddresses::default()).await
+    }
+
+    /// For tests, which have a GitHub of their own.
+    #[doc(hidden)]
+    pub async fn oauth_login_at(
+        &self,
+        provider: String,
+        github: GitHubAddresses,
+    ) -> Result<Option<String>, String> {
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         *self.sign_in_stop().lock().map_err(|e| e.to_string())? = Some(stop);
         let (p, client_id) = {
@@ -68,7 +95,7 @@ impl Core {
         self.to_the_end(async move {
             let _running = core.running().add(RunningKind::SignIn, None);
             tokio::select! {
-                result = core.sign_in(&provider, p, client_id, vault) => result.map(Some),
+                result = core.sign_in(&provider, p, client_id, vault, github) => result.map(Some),
                 _ = stopped => Ok(None),
             }
         })
@@ -86,19 +113,23 @@ impl Core {
         p: Provider,
         client_id: String,
         vault: Vault,
+        github: GitHubAddresses,
     ) -> Result<String, String> {
-        use gud_integrations::oauth;
         let tell = |url: &str, code: Option<&str>| {
             let code = code.map(Into::into);
             self.events().send(Event::SignIn { provider: provider.into(), url: url.into(), code });
         };
         let (token, adapter): (_, Box<dyn HostingAdapter>) = if provider == "github" {
-            let device = oauth::request_device_code(&client_id).await.map_err(|e| e.to_string())?;
+            let device = oauth::request_device_code_at(&github.device_code, &client_id)
+                .await
+                .map_err(|e| e.to_string())?;
             // The page asks for the code, so the user opens it after seeing it.
             tell(&device.verification_uri, Some(&device.user_code));
-            let token =
-                oauth::wait_for_device(&client_id, &device).await.map_err(|e| e.to_string())?.access_token;
-            let adapter = GitHubAdapter::new(&token).map_err(|e| e.to_string())?;
+            let token = oauth::wait_for_device_at(&github.token, &client_id, &device)
+                .await
+                .map_err(|e| e.to_string())?
+                .access_token;
+            let adapter = GitHubAdapter::with_base_url(github.api, &token).map_err(|e| e.to_string())?;
             (token, Box::new(adapter))
         } else {
             let pkce = oauth::Pkce::generate();

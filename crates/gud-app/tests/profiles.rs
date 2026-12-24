@@ -172,6 +172,35 @@ async fn a_damaged_settings_file_is_told_about_once() {
     assert_eq!(core.take_damaged_settings()[0], list);
 }
 
+/// Before anybody has switched to it in this run.
+#[tokio::test]
+async fn the_first_commit_is_by_the_active_profile() {
+    let _turn = turn().await;
+    let (tmp, (core, _)) = (TempDir::new().unwrap(), common::core());
+    let repo = init_repo(&tmp);
+    let draft = ProfileDraft {
+        name: "Work".into(),
+        git_name: "Ann at Work".into(),
+        git_email: "ann@work.invalid".into(),
+        ..ProfileDraft::default()
+    };
+    let work = core.create_profile(draft).unwrap().profiles.pop().unwrap().id;
+    core.switch_profile(work).unwrap();
+    drop(core);
+
+    let (core, _) = common::core(); // the next start
+    std::fs::write(repo.join("src/a.txt"), "changed").unwrap();
+    core.stage_files(text(&repo), vec![]).await.unwrap();
+    core.commit(text(&repo), "c2".into(), None, None, None, None).await.unwrap();
+    let log = std::process::Command::new("git")
+        .args(["log", "-1", "--format=%an <%ae>, %cn"])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    let by = String::from_utf8(log.stdout).unwrap();
+    assert_eq!(by.trim(), "Ann at Work <ann@work.invalid>, Ann at Work");
+}
+
 /// Something else may have the file open just then, such as a virus scanner.
 #[tokio::test]
 async fn tabs_that_could_not_be_saved_are_saved_later() {

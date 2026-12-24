@@ -1,11 +1,14 @@
-//! Prompts as an interface meets them: they come through the sink and are
+//! What Git asks, as an interface meets it: it comes through the sink and is
 //! answered from another thread.
 
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 
+use gud_app::editor::EditorHub;
 use gud_app::prompts::{Outcome, PromptHub, PromptInfo};
+use gud_app::rebase::RebaseHub;
 use gud_app::{Event, EventSink};
-use gud_ipc::protocol::{AskPassRequest, PromptKind};
+use gud_ipc::protocol::{AskPassRequest, PromptKind, SeqEditorRequest};
 use tokio::runtime::Handle;
 
 fn request(kind: PromptKind) -> AskPassRequest {
@@ -31,11 +34,16 @@ impl EventSink for Eager {
         let (hub, runtime, session) = (self.hub.clone(), self.runtime.clone(), info.session_id.clone());
         let value = if info.kind == PromptKind::Username { "ann" } else { "hunter2" };
         self.seen.lock().unwrap().push(info);
-        std::thread::spawn(move || runtime.block_on(hub.answer(&session, value.into(), false)))
-            .join()
-            .unwrap()
-            .expect("the prompt was sent before it could be answered");
+        elsewhere(runtime, async move { hub.answer(&session, value.into(), false).await.map(drop) });
     }
+}
+
+/// Answers on another thread, and is back when that is done.
+fn elsewhere(runtime: Handle, answer: impl Future<Output = Result<(), String>> + Send + 'static) {
+    std::thread::spawn(move || runtime.block_on(answer))
+        .join()
+        .unwrap()
+        .expect("it was sent before it could be answered");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -77,4 +85,41 @@ async fn user_name_and_password_of_one_command_are_both_answered() {
     assert!(matches!(&answers, (Outcome::Answered(name), Outcome::Answered(password))
         if name == "ann" && password == "hunter2"));
     assert!(hub.pending_list().await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn editors_can_be_answered_while_they_are_sent() {
+    struct Eager(Arc<RebaseHub>, Arc<EditorHub>, Handle);
+    impl EventSink for Eager {
+        fn send(&self, event: Event) {
+            let (rebase, editor) = (self.0.clone(), self.1.clone());
+            match event {
+                Event::RebaseTodo(todo) => elsewhere(self.2.clone(), async move {
+                    rebase.apply(&todo.session_id, vec![1, 0], vec!["".into(); 2]).await
+                }),
+                Event::EditorMessage(message) => elsewhere(self.2.clone(), async move {
+                    editor.apply(&message.session_id, message.content + "more\n").await
+                }),
+                other => panic!("{other:?} is no editor"),
+            }
+        }
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("file");
+    let request = || SeqEditorRequest {
+        file_path: file.display().to_string(),
+        session_id: "one-command".into(),
+        command_id: None,
+    };
+    let sink = Eager(Arc::default(), Arc::default(), Handle::current());
+
+    std::fs::write(&file, "pick aaaaaaa one\npick bbbbbbb two\n").unwrap();
+    assert_eq!(sink.0.request(&sink, request()).await.exit_code, Some(0));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "pick bbbbbbb two\npick aaaaaaa one\n");
+    assert!(sink.0.pending_list().await.is_empty());
+
+    std::fs::write(&file, "subject\n").unwrap();
+    assert_eq!(sink.1.request(&sink, request()).await.exit_code, Some(0));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "subject\nmore\n");
+    assert!(sink.1.pending_list().await.is_empty());
 }

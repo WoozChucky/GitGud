@@ -6,7 +6,8 @@ mod common;
 use std::time::Duration;
 
 use common::{git, init_repo, text, until, SlowPush};
-use gud_app::Event;
+use gud_app::remotes::RemoteOpOutput;
+use gud_app::{Core, Event};
 use tempfile::TempDir;
 use tokio::io::AsyncReadExt;
 use tokio::time::timeout;
@@ -58,6 +59,51 @@ async fn two_remote_commands_wait_for_each_other() {
     let (first, second) = tokio::join!(first, second);
     assert_eq!((first.unwrap().code, second.unwrap().code), (Some(0), Some(0)));
     assert_eq!(repo.log(), ["start", "end", "start", "end"]);
+}
+
+#[tokio::test]
+async fn whatever_talks_to_a_remote_waits_for_its_turn() {
+    #[derive(Clone, Copy, Debug)]
+    enum Command {
+        Fetch,
+        Pull,
+        DeleteBranch,
+        PushTags,
+    }
+    async fn run(core: Core, path: String, command: Command) -> Result<RemoteOpOutput, String> {
+        let origin = || "origin".to_string();
+        match command {
+            Command::Fetch => core.fetch_remote(path, Some(origin())).await,
+            Command::Pull => core.pull_repo(path).await,
+            Command::DeleteBranch => core.delete_remote_branch(path, origin(), "old".into()).await,
+            Command::PushTags => core.repo_push_tags(path, Some(origin())).await,
+        }
+    }
+    // Two of the same, so that one shows how long the other would take.
+    let folders = [TempDir::new().unwrap(), TempDir::new().unwrap()];
+    let [busy, free] = folders.each_ref().map(|tmp| {
+        let repo = init_repo(tmp);
+        git(tmp.path(), &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+        git(&repo, &["remote", "add", "origin", "../origin.git"]);
+        git(&repo, &["push", "-q", "-u", "origin", "main", "main:old"]);
+        git(&repo, &["tag", "v1"]);
+        text(&repo)
+    });
+    let (core, _) = common::core();
+    for command in [Command::Fetch, Command::Pull, Command::DeleteBranch, Command::PushTags] {
+        let turn = core.remote_turn(&busy).await;
+        let waiting = tokio::spawn(run(core.clone(), busy.clone(), command));
+        run(core.clone(), free.clone(), command).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!waiting.is_finished(), "{command:?} did not wait");
+        drop(turn);
+        let done = timeout(Duration::from_secs(20), waiting).await.expect("its turn never came");
+        assert_eq!(done.unwrap().unwrap().code, Some(0), "{command:?}");
+    }
+    let origin = folders[0].path().join("origin.git");
+    git(&origin, &["show-ref", "--verify", "-q", "refs/tags/v1"]);
+    let refs = std::process::Command::new("git").arg("show-ref").current_dir(&origin).output().unwrap();
+    assert!(!String::from_utf8_lossy(&refs.stdout).contains("refs/heads/old"));
 }
 
 #[tokio::test]

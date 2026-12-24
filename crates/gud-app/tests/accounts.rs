@@ -10,7 +10,8 @@ use std::task::Poll;
 use std::time::Duration;
 
 use common::Events;
-use gud_app::Core;
+use gud_app::sign_in::GitHubAddresses;
+use gud_app::{Core, Event};
 use gud_store::credentials::PROVIDERS;
 use gud_store::{ProfileDraft, Vault};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -59,14 +60,19 @@ async fn listen() -> (TcpListener, String) {
     (server, address)
 }
 
-/// The next request without a body, and the connection that waits for its answer.
+/// The next request, and the connection that waits for its answer.
 async fn request(server: &TcpListener) -> (String, TcpStream) {
     let (mut connection, _) = soon(server.accept()).await.unwrap();
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
         head.push(soon(connection.read_u8()).await.unwrap());
     }
-    (String::from_utf8(head).unwrap(), connection)
+    let mut text = String::from_utf8(head).unwrap();
+    let length = text.lines().find_map(|line| line.strip_prefix("content-length: "));
+    let mut body = vec![0; length.map_or(0, |n| n.parse().unwrap())];
+    soon(connection.read_exact(&mut body)).await.unwrap();
+    text.push_str(&String::from_utf8(body).unwrap());
+    (text, connection)
 }
 
 async fn answer(mut connection: TcpStream, body: &str) {
@@ -173,6 +179,49 @@ async fn a_sign_in_belongs_to_the_profile_that_asked() {
     assert!(head.starts_with("CONNECT github.com:443 "), "{head}");
     core.oauth_cancel().unwrap();
     assert_eq!(done(sign_in).await, Ok(None));
+}
+
+#[tokio::test]
+async fn the_token_of_a_sign_in_goes_to_the_profile_that_asked() {
+    let (_turn, core, events) = fresh().await;
+    let (server, address) = listen().await;
+    let asked = core.list_profiles().unwrap().active;
+    let other = add_profile(&core, "Active by then");
+    core.oauth_set_client_id("github".into(), "client".into()).unwrap();
+    let github = GitHubAddresses {
+        device_code: format!("{address}/code"),
+        token: format!("{address}/token"),
+        api: address,
+    };
+
+    let sign_in = tokio::spawn({
+        let core = core.clone();
+        async move { core.oauth_login_at("github".into(), github).await }
+    });
+    let (asks, connection) = request(&server).await;
+    assert!(asks.starts_with("POST /code ") && asks.contains("client_id=client"), "{asks}");
+    let page = "https://github.invalid/device";
+    let code = format!(
+        r#"{{ "device_code": "secret", "user_code": "AB-12", "verification_uri": "{page}", "expires_in": 60, "interval": 0 }}"#
+    );
+    answer(connection, &code).await;
+    let (asks, connection) = request(&server).await;
+    assert!(asks.starts_with("POST /token ") && asks.contains("device_code=secret"), "{asks}");
+    assert!(
+        matches!(&events.0.lock().unwrap()[..], [Event::SignIn { url, code: Some(code), .. }]
+            if url == page && code == "AB-12"),
+        "the user has to know the code by now"
+    );
+
+    // The user approves in the browser, but shows another profile by then.
+    core.switch_profile(other.clone()).unwrap();
+    answer(connection, r#"{ "access_token": "the-token", "token_type": "bearer" }"#).await;
+    let (asks, connection) = request(&server).await;
+    assert!(asks.starts_with("GET /user ") && asks.contains("Bearer the-token"), "{asks}");
+    answer(connection, r#"{ "login": "octocat" }"#).await;
+    assert_eq!(done(sign_in).await, Ok(Some("octocat".into())));
+    assert_eq!(Vault::new(&asked).token("github").as_deref(), Some("the-token"));
+    assert_eq!(Vault::new(&other).token("github"), None);
 }
 
 #[tokio::test]

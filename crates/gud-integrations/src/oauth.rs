@@ -384,8 +384,8 @@ fn access_token(v: Value) -> Result<OAuthToken, IntegrationsError> {
 
 // ---- GitHub device flow ----
 
-const GITHUB_DEVICE_CODE: &str = "https://github.com/login/device/code";
-const GITHUB_TOKEN: &str = "https://github.com/login/oauth/access_token";
+pub const GITHUB_DEVICE_CODE: &str = "https://github.com/login/device/code";
+pub const GITHUB_TOKEN: &str = "https://github.com/login/oauth/access_token";
 /// Private repositories, pull requests and issues. Nothing GitGud does needs
 /// `read:org`.
 const GITHUB_SCOPE: &str = "repo";
