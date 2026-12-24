@@ -17,7 +17,7 @@ differs is a mistake.
 - **Colours change at once** under the mouse, without a fade of 120 ms.
 - **Scrollbars** have no arrows, do not change under the mouse and lie above the edge of the text instead of beside it.
 - **Boxes to tick** are dark while they are empty, instead of the browser's white.
-- **At 125 and 150 percent** a control can be a pixel wider or narrower: GPUI rounds each length, the browser only where something begins.
+- **At 125 and 150 percent** a control can be a pixel wider or narrower: GPUI rounds each length, the browser only where something begins. In a row of many this adds up to a few pixels, and the name of a file stands a pixel beside its folder.
 
 ## The window
 
@@ -35,7 +35,8 @@ differs is a mistake.
 
 Not there yet, so disabled or left out: the focus feed, the settings, the reflog,
 updates, repositories of an account when cloning, what is in the sidebar's sections
-for servers (it says so in English until then), and everything of the AI.
+for servers (it says so in English until then), everything of the AI, and checking
+the spelling of a commit message.
 
 ## Graph
 
@@ -60,6 +61,7 @@ for servers (it says so in English until then), and everything of the AI.
 - **"Amend last commit"** is disabled when there is no commit.
 - **A row of a conflict** is disabled while its command runs. Before one side replaces a file that is not the one that was seen, or before that is deleted, it asks.
 - **The editor for a conflict** keeps the line ends and the byte order mark of the file, stays open when saving fails, and Escape closes it only while nothing was changed. Saving asks first when the file was changed or solved elsewhere meanwhile.
+- **When the name of a file leaves no room for its folder**, dots in front of the name say that there is one.
 - **The first line of a commit message** keeps showing its end when the focus leaves it, instead of its beginning.
 
 ## Code
@@ -83,7 +85,9 @@ for servers (it says so in English until then), and everything of the AI.
 - **After a hunk was staged with the keyboard** the focus goes to the hunk that takes its place.
 - **Up and Down on the button of a bar** show 20 more lines, and the line between two sides can be moved with Left and Right.
 - **Files with little in common** are compared for a second instead of five; a line above says when the result is less exact.
-- **Blame** has colours for files with Windows line ends and more than 5,000 lines.
+- **Blame** has colours for files with Windows line ends, and shows more than 5,000 lines, where the web page stops.
+- **The strip beside the scrollbar** that shows where changes and matches are in the whole file is missing: the drawing of the text knows only what is in view.
+- **Letters that Consolas does not have**, such as Japanese ones, come from the font that Windows chooses for GPUI. It can be narrower than the browser's.
 - **A file whose line ends changed**, and nothing else, says so.
 - **What Git says about a file with conflicts** is cut after 100,000 bytes, and then says so.
 
@@ -107,7 +111,6 @@ for servers (it says so in English until then), and everything of the AI.
 - **While the sidebar is filtered**, a click on a folder does nothing, instead of closing it for later. Hiding a folder means all of it, not only what was found.
 - **The filter of the sidebar** stays when another tab was in front. Typing in it scrolls to the top; Down and Escape lead from it to the lines.
 - **A hidden branch** has a crossed eye on its button.
-- **Remotes without branches** are listed, so that they can be fetched and removed.
 - **What is in view in the sidebar** stays where it is when branches come or go above it.
 - **The line whose menu is open** stays marked, and has the focus again when the menu is closed.
 - **The arrow of a heading in the sidebar** turns at once.
