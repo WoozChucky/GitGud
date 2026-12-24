@@ -537,3 +537,68 @@ fn it_is_drawn_again_only_when_something_in_it_changed(cx: &mut TestAppContext) 
     put(&mut ui, &repo, ["new".to_owned()].into_iter());
     assert_eq!(drawn.get(), 1);
 }
+
+#[gpui_kit::test]
+fn the_end_can_be_seen(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (path, _) = full(&place);
+    let (mut ui, _) = start(&place, &path, cx);
+    for id in ["head:tags", "head:pulls", "head:worktrees"] {
+        click(&mut ui, id);
+    }
+    let list = ui.with(|window, _| window.find("sidebar-sections")).bounds();
+    ui.move_to(list.center());
+    ui.with(|window, cx| {
+        window.scroll("sidebar-sections", ScrollDelta::Pixels(point(px(0.), px(-9000.))), cx);
+    });
+    let last = ui.find("Connect Jira or Trello").bounds();
+    assert_eq!(list.bottom() - last.bottom(), px(8. + 12.));
+    assert_eq!(last.size.height, px(26.), "as high as on the web page");
+}
+
+#[gpui_kit::test]
+fn sections_for_servers_depend_on_where_the_repository_is(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("shop");
+    git(&path, &["remote", "add", "origin", "https://github.com/example/shop.git"]);
+    let (mut ui, repo) = start(&place, &path, cx);
+    assert!(ui.has("GitHub issues") && !ui.has("Jira"));
+    assert!(shown(&mut ui).contains(&"▾origin (0)".into()), "a remote without branches is there");
+    click(&mut ui, "head:issues");
+    assert!(shown(&mut ui).contains(&"▾GitHub issues".into()));
+
+    // Another address, another server.
+    git(&path, &["remote", "set-url", "origin", "https://bitbucket.org/example/shop.git"]);
+    let model = ui.with(|_, cx| AppModel::get(cx));
+    ui.with(|_, cx| model.update(cx, |model, cx| model.refresh_active(cx)));
+    wait_for(&mut ui, &repo, "the address is read", |repo| {
+        repo.data()
+            .remotes
+            .as_ref()
+            .is_some_and(|list| list.iter().all(|remote| remote.url.contains("bitbucket")))
+    });
+    for _ in 0..400 {
+        if !ui.has("GitHub issues") {
+            return;
+        }
+        wait(ui.cx, 5);
+    }
+    panic!("Bitbucket has no issues");
+}
+
+#[gpui_kit::test]
+fn a_submodule_opens_in_a_tab(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (path, lib) = (place.repo("shop"), place.repo("lib"));
+    git(&path, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", &lib, "libs/tool"]);
+    git(&path, &["commit", "-q", "-m", "Add it"]);
+    let (mut ui, _) = start(&place, &path, cx);
+    assert!(shown(&mut ui).contains(&"▸Submodules (1)".into()));
+    click(&mut ui, "head:submodules");
+    double_click(&mut ui, "submodule:libs/tool");
+    let model = ui.with(|_, cx| AppModel::get(cx));
+    until(ui.cx, "it is open", |cx| {
+        let active = |model: &AppModel, _: &_| model.tabs().active().map(|path| path.replace('\\', "/"));
+        model.read_with(cx, active).is_some_and(|path| path.ends_with("libs/tool"))
+    });
+}

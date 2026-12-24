@@ -26,7 +26,7 @@ use crate::memory;
 use crate::overlay::{self, Menu};
 use crate::texts::Translate as _;
 use crate::theme::tokens;
-use crate::ui::{FieldEvent, Icon, IconName, Press, TextField};
+use crate::ui::{tooltip, FieldEvent, Icon, IconName, Press, TextField};
 
 actions!(sidebar, [Filter, LeaveFilter, ToLines]);
 
@@ -281,6 +281,12 @@ impl SidebarView {
         self.cursor = (at, self.rows.get(at).and_then(|row| row.key(&self.data)));
     }
 
+    /// The mouse was pressed in a line, which is in view then.
+    fn press(&mut self, at: usize, cx: &mut Context<Self>) {
+        self.set_cursor(at);
+        cx.notify();
+    }
+
     fn go(&mut self, at: Option<usize>, cx: &mut Context<Self>) {
         if let Some(at) = at {
             self.set_cursor(at);
@@ -337,11 +343,9 @@ impl SidebarView {
         window.prevent_default();
     }
 
-    /// The mouse was pressed in this line.
     fn on_click(&mut self, at: usize, clicks: usize, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
-        self.set_cursor(at);
-        cx.notify();
+        self.press(at, cx);
         if self.rows.get(at).is_some_and(|row| row.open().is_some()) {
             // Also the second of two quick ones: each opens or closes.
             return self.toggle(at, cx);
@@ -529,6 +533,7 @@ impl SidebarView {
             let button = line::small_button(press, IconName::Cross, 22., window, cx);
             div().absolute().right(px(12.)).child(button)
         });
+        let focused = self.filter.focus_handle(cx).is_focused(window);
         div()
             .key_context(FILTER)
             .on_action(cx.listener(|this, _: &LeaveFilter, window, cx| {
@@ -551,7 +556,8 @@ impl SidebarView {
                 div()
                     .id("filter")
                     .w_full()
-                    .tooltip(crate::ui::tooltip("Ctrl+Alt+F"))
+                    // Whoever types knows already, and it would cover the lines.
+                    .when(!focused, |this| this.tooltip(tooltip("Ctrl+Alt+F")))
                     .child(self.filter.clone()),
             )
             .child(

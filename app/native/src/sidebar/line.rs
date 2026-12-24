@@ -153,10 +153,10 @@ impl SidebarView {
             Row::End { .. } => {
                 div().size_full().border_b_1().border_color(tokens(cx).border).into_any_element()
             }
-            Row::NoMatch => EmptyState::new(IconName::Search, cx.t("empty.filterTitle"))
-                .hint(cx.t("empty.filterHint"))
-                .compact()
-                .into_any_element(),
+            Row::NoMatch => {
+                let state = EmptyState::new(IconName::Search, cx.t("empty.filterTitle"));
+                wide(state.hint(cx.t("empty.filterHint")).compact())
+            }
             Row::Connect => connect(window, cx).into_any_element(),
         }
     }
@@ -257,9 +257,10 @@ impl SidebarView {
                 press.tooltip = Some(button.label);
                 press.disabled = button.disabled;
                 press.mouse_only = !tabbed;
-                let (repo, run) = (self.repo.clone(), button.run);
+                let (repo, run, this) = (self.repo.clone(), button.run, cx.weak_entity());
                 press.on_click = Some(Box::new(move |_, window, cx| {
                     cx.stop_propagation();
+                    let _ = this.update(cx, |this, cx| this.press(line, cx));
                     run(&repo, window, cx);
                 }));
                 small_button(press, button.icon, 24., window, cx)
@@ -276,15 +277,15 @@ impl SidebarView {
             .aria_expanded(open)
             .aria_level(1)
             .when(has_focus, |this| this.aria_active_descendant())
-            // Lines pass below it while it stays at the top.
-            .when(place.pinned, |this| this.block_mouse_except_scroll())
+            // Lines pass below it while it stays at the top. Elsewhere it would
+            // cover the line above it, where a pixel is not a whole one.
+            .when(place.pinned, |this| this.bg(tokens.bg_alt).block_mouse_except_scroll())
             .relative()
             .size_full()
             .flex()
             .items_center()
             .gap(px(2.))
             .pr(px(8.))
-            .bg(tokens.bg_alt)
             .cursor_pointer()
             .text_color(tokens.fg_dim)
             .font_weight(tokens.semibold)
@@ -601,9 +602,10 @@ impl SidebarView {
             let mut press = Press::new(("button", at), button.label.clone());
             press.tooltip = Some(button.label.clone());
             press.mouse_only = !tabbed;
-            let (repo, action) = (self.repo.clone(), button.action.clone());
+            let (repo, action, this) = (self.repo.clone(), button.action.clone(), cx.weak_entity());
             press.on_click = Some(Box::new(move |_, window, cx| {
                 cx.stop_propagation();
+                let _ = this.update(cx, |this, cx| this.press(line, cx));
                 actions::perform(&repo, action.clone(), window, cx);
             }));
             buttons.push(small_button(press, button.icon, 24., window, cx).into_any_element());
@@ -661,11 +663,12 @@ impl SidebarView {
                 } else {
                     EmptyState::new(icon, NOT_YET)
                 };
-                return state.compact().into_any_element();
+                return wide(state.compact());
             }
         };
         let tokens = tokens(cx);
         div()
+            .w_full()
             .pt(px(2.))
             .pr(px(12.))
             .pb(px(6.))
@@ -676,6 +679,11 @@ impl SidebarView {
             .child(text)
             .into_any_element()
     }
+}
+
+/// Takes the whole width: a line says itself how wide it is.
+fn wide(child: impl IntoElement) -> AnyElement {
+    div().w_full().child(child).into_any_element()
 }
 
 /// Around the line the keyboard is in.
@@ -692,14 +700,15 @@ fn connect(window: &mut Window, cx: &mut App) -> impl IntoElement {
     let button = press
         .element(1., tokens.radius_sm, window, cx)
         .gap(px(7.))
-        .px(px(12.))
-        .py(px(6.))
+        .px(px(11.))
+        .py(px(5.))
         .text_size(tokens.text_md)
         .text_color(tokens.fg_dim)
         .child(Icon::new(IconName::Plug).size(px(13.)))
         .child(label)
         .a11y_disabled(true);
-    div().flex().mx(px(6.)).my(px(8.)).child(button)
+    // Not margins: they are no part of how high the line is.
+    div().flex().px(px(6.)).py(px(8.)).child(button)
 }
 
 #[cfg(test)]

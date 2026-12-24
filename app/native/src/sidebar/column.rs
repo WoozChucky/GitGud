@@ -105,11 +105,11 @@ impl Lines {
     }
 
     /// The heading that stays, and how far below the upper edge it is: above it
-    /// while the next one pushes.
+    /// while the next one pushes. It does not cover the line below its section.
     fn pinned(&self, scrolled: f64) -> Option<(usize, f64)> {
         let next = self.sections.partition_point(|(head, _)| self.top(*head) < scrolled);
         let (head, end) = *self.sections.get(next.checked_sub(1)?)?;
-        let y = (self.top(end + 1) - scrolled - self.height(head)).min(0.);
+        let y = (self.top(end + 1) - 1. - scrolled - self.height(head)).min(0.);
         (y > -self.height(head)).then_some((head, y))
     }
 
@@ -393,8 +393,8 @@ mod tests {
         assert_eq!(lines.end(), 115. * 2. + 40. + FOOT);
         assert_eq!(lines.pinned(0.), None, "it is where it belongs");
         assert_eq!(lines.pinned(1.), Some((0, 0.)));
-        assert_eq!(lines.pinned(85.), Some((0, 0.)));
-        assert_eq!(lines.pinned(100.), Some((0, -15.)));
+        assert_eq!(lines.pinned(84.), Some((0, 0.)));
+        assert_eq!(lines.pinned(100.), Some((0, -16.)));
         assert_eq!(lines.pinned(115.), None);
         assert_eq!(lines.pinned(116.), Some((5, 0.)));
         assert_eq!(lines.pinned(235.), None, "what comes after the last section is in none");
