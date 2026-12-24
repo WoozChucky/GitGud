@@ -30,7 +30,7 @@ use super::texts::own;
 use crate::app::{actions, settings, tell_error};
 use crate::clipboard;
 use crate::overlay::{self, Menu, MenuItem};
-use crate::shell::opens_terminal;
+use crate::shell::is_never_for_a_shell;
 use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
 use crate::ui::mono;
@@ -427,8 +427,8 @@ impl ScreenView {
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let stroke = &event.keystroke;
         // Something of the keyboard types a character: that comes as text. And
-        // the key that hides the panel is not the shell's.
-        if event.prefer_character_input || opens_terminal(stroke) || keys::is_on_pad(stroke) {
+        // some keys are the window's, such as the one that hides the panel.
+        if event.prefer_character_input || is_never_for_a_shell(stroke) || keys::is_on_pad(stroke) {
             return;
         }
         let taken = if stroke.key == "menu" {

@@ -31,6 +31,16 @@ pub(crate) fn opens_terminal(stroke: &Keystroke) -> bool {
     held.control && !held.alt && (stroke.key == "`" || key_left_of_one().as_deref() == Some(&stroke.key))
 }
 
+/// Ctrl+Alt+F leads to the filter of the sidebar from everywhere.
+fn filters(stroke: &Keystroke) -> bool {
+    stroke.key == "f" && stroke.modifiers.control && stroke.modifiers.alt
+}
+
+/// What the window does also while a terminal has the focus.
+pub(crate) fn is_never_for_a_shell(stroke: &Keystroke) -> bool {
+    opens_terminal(stroke) || filters(stroke)
+}
+
 /// Whether what has the focus is for writing.
 fn is_writing(window: &Window) -> bool {
     is_in("Input", window) || is_in("Terminal", window)
@@ -44,7 +54,7 @@ fn looks_for(event: &KeyDownEvent, is_in_terminal: bool, is_writing: bool) -> Op
     if event.keystroke.key != "f" || !held.control {
         return None;
     }
-    if held.alt {
+    if filters(&event.keystroke) {
         return (!event.prefer_character_input || !is_writing).then_some(RepoEvent::Filter);
     }
     (!held.shift && !is_in_terminal).then_some(RepoEvent::Find)

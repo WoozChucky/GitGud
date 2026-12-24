@@ -6,15 +6,19 @@ mod common;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use common::place::{commit, git, until, Place};
-use common::whole::start;
+use common::place::{commit, git, until, write, Place};
+use common::whole::{shows, start};
 use common::Ui;
 use gitgud_native::app::{DraggedRef, Grip, RepoState};
 use gitgud_native::graph::{Frame, GraphView};
 use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
-use gpui_kit::{point, px, Entity, MouseButton, Pixels, Point, TestAppContext, WeakEntity};
+use gpui_kit::{point, px, Entity, MouseButton, Pixels, Point, Role, TestAppContext, WeakEntity};
 
+/// The search of the history, that of a file, and the one of the sidebar.
 const FIND: &str = "Message, author, branch or SHA";
+const FIND_IN_FILE: &str = "Find";
+const FILTER: &str = "Filter branches, tags, stashes…";
+const SUMMARY: &str = "Commit summary";
 
 /// The window with one repository, and its history to look into.
 struct Whole<'a> {
@@ -178,4 +182,74 @@ fn escape_ends_dragging_and_nothing_else(cx: &mut TestAppContext) {
     take(&mut whole.ui, topic, label);
     whole.ui.move_to(label);
     assert_eq!(dragged(&mut whole.ui), None);
+}
+
+/// Which of the searches is open, by what has the keyboard then.
+#[gpui_kit::test]
+fn a_search_is_for_what_is_in_front(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = two_branches(&place);
+    write(&path, "a.txt", "changed\n");
+    let mut whole = Whole::open(&place, &[&path], cx);
+    let head = git(&path, &["rev-parse", "main"]);
+    let topic = whole.line("branch:topic");
+    let repo = whole.repo.clone();
+    let looks = |ui: &mut Ui| [FIND, FIND_IN_FILE].map(|name| ui.has(name));
+    let filters = |ui: &mut Ui| {
+        ui.press("ctrl-alt-f");
+        assert_eq!(ui.focused(), [FILTER]);
+    };
+
+    // The history, from wherever the keyboard is.
+    let ui = &mut whole.ui;
+    for from in [SUMMARY, FILTER] {
+        ui.click(from);
+        ui.press("ctrl-f");
+        assert_eq!((ui.focused(), looks(ui)), (vec![FIND.to_owned()], [true, false]), "{from}");
+        filters(ui);
+        ui.click(FIND);
+        ui.press("escape");
+        assert_eq!(ui.focused(), ["Commits"]);
+    }
+    ui.click_at(topic);
+    ui.press("ctrl-f");
+    assert_eq!(ui.focused(), [FIND], "from a line of the sidebar");
+    ui.press("escape");
+
+    // A file that covers it: one of a commit, and a changed one.
+    ui.with(|_, cx| repo.update(cx, |repo, cx| repo.select(Some(head), cx)));
+    shows(ui, "the files of the commit", |ui| ui.has("M a.txt"));
+    for of in ["a commit", "the folder"] {
+        ui.click("M a.txt");
+        shows(ui, "the file", |ui| ui.has("Back to the graph"));
+        filters(ui);
+        ui.press("ctrl-f");
+        // At once, or when the file is there.
+        shows(ui, "the search of the file", |ui| {
+            ui.focused().last().is_some_and(|name| name == FIND_IN_FILE)
+        });
+        assert_eq!(looks(ui), [false, true], "of {of}");
+        ui.press("escape");
+        assert_eq!(looks(ui), [false, false]);
+        assert!(ui.has("Back to the graph"), "Escape was only for the search");
+        assert!(!ui.focused().is_empty(), "the keyboard is in the file");
+        ui.with(|_, cx| repo.update(cx, |repo, cx| repo.select(None, cx)));
+        shows(ui, "the changes", |ui| ui.has(SUMMARY));
+    }
+
+    // In the terminal Ctrl+F is for the shell.
+    ui.with(|_, cx| repo.update(cx, |repo, cx| repo.open_changed_file(None, cx)));
+    ui.press("ctrl-`");
+    let is_in_terminal = |ui: &mut Ui| {
+        let elements = ui.elements();
+        let mut terminals = elements.iter().filter(|element| element.role() == Some(Role::Terminal));
+        terminals.any(|element| element.try_focused() == Ok(Some(true)))
+    };
+    shows(ui, "the terminal", is_in_terminal);
+    ui.press("ctrl-f");
+    assert_eq!(looks(ui), [false, false]);
+    assert!(is_in_terminal(ui));
+    filters(ui);
+    ui.press("ctrl-f");
+    assert_eq!(ui.focused(), [FIND], "outside of it, it is that of the history again");
 }
