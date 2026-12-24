@@ -208,7 +208,9 @@ pub async fn commit(
             ));
         }
     }
-    let mut args: Vec<&str> = vec!["commit", "-m", message];
+    // Through stdin: a long message does not fit on a Windows command line.
+    // Git treats it like one given with `-m`.
+    let mut args: Vec<&str> = vec!["commit", "-F", "-"];
     if opts.amend {
         args.push("--amend");
     }
@@ -222,5 +224,9 @@ pub async fn commit(
     if opts.allow_empty || (opts.amend && opts.message_only) {
         args.push("--allow-empty");
     }
-    exec.run_ok(repo, &args).await
+    let run = exec.run_with_stdin(repo, &args, message.as_bytes()).await?;
+    if run.code != Some(0) {
+        return Err(GitError::Failed { code: run.code, stderr: run.stderr });
+    }
+    Ok(run)
 }

@@ -210,6 +210,103 @@ async fn staging_and_commit_roundtrip() {
     assert_eq!(feed.rows[0].lane, 0);
 }
 
+/// A repository with one commit and something to commit.
+async fn something_staged() -> (TempDir, PathBuf) {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]).await;
+    for (key, value) in [("user.name", "T"), ("user.email", "t@test.invalid"), ("commit.gpgsign", "false")] {
+        git(&repo, &["config", key, value]).await;
+    }
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "root"]).await;
+    std::fs::write(repo.join("a.txt"), "one").unwrap();
+    git(&repo, &["add", "-A"]).await;
+    (tmp, repo)
+}
+
+/// More than Windows lets a command line hold.
+fn long_message() -> String {
+    let line = "Every word of it has to arrive, also this one: caf\u{e9}.\n";
+    let message = format!("A long story\n\n{}", line.repeat(40_000 / line.chars().count() + 1));
+    assert!(message.chars().count() > 40_000);
+    message
+}
+
+#[tokio::test]
+async fn a_long_commit_message_arrives_whole() {
+    let (_tmp, repo) = something_staged().await;
+    let message = long_message();
+    commit(&exec(), &repo, &message, &CommitOptions::default()).await.unwrap();
+    assert_eq!(commit_message(&exec(), &repo, "HEAD").await.unwrap(), message.trim_end());
+
+    let amended = message.replace("story", "tale");
+    let options = CommitOptions { amend: true, message_only: true, ..Default::default() };
+    commit(&exec(), &repo, &amended, &options).await.unwrap();
+    assert_eq!(commit_message(&exec(), &repo, "HEAD").await.unwrap(), amended.trim_end());
+}
+
+/// Whatever the user has set for cleaning up messages, one written in GitGud
+/// becomes what `git commit -m` makes of it.
+#[tokio::test]
+async fn a_message_is_cleaned_up_like_one_on_the_command_line() {
+    let (_tmp, repo) = something_staged().await;
+    let message = "\n\nsubject  \n\n\n# a line with a hash\n#123 is fixed\n\n\
+        # ------------------------ >8 ------------------------\nlast\n\n";
+    let raw = async || git_with_input(&repo, &["cat-file", "commit", "HEAD"], b"").await;
+    let text = |raw: String| raw.split_once("\n\n").map(|(_, text)| text.to_string()).unwrap();
+    for cleanup in ["", "default", "whitespace", "strip", "scissors", "verbatim"] {
+        if !cleanup.is_empty() {
+            git(&repo, &["config", "commit.cleanup", cleanup]).await;
+        }
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", message]).await;
+        let expected = text(raw().await);
+        let options = CommitOptions { allow_empty: true, ..Default::default() };
+        commit(&exec(), &repo, message, &options).await.unwrap();
+        assert_eq!(text(raw().await), expected, "commit.cleanup = {cleanup:?}");
+        assert_eq!(expected.contains("# a line with a hash"), cleanup != "strip", "{cleanup:?}: {expected}");
+    }
+    // Nothing left of it is still no message.
+    git(&repo, &["config", "commit.cleanup", "default"]).await;
+    let options = CommitOptions { allow_empty: true, ..Default::default() };
+    let refused = commit(&exec(), &repo, " \n", &options).await;
+    assert!(
+        matches!(&refused, Err(GitError::Failed { stderr, .. }) if stderr.contains("empty commit message"))
+    );
+}
+
+/// Git runs the hook before it reads the message. What the hook prints and
+/// the message are both more than a pipe holds.
+#[tokio::test]
+async fn a_hook_that_talks_a_lot_does_not_stop_a_long_message() {
+    let (tmp, repo) = something_staged().await;
+    let hooks = tmp.path().join("hooks");
+    std::fs::create_dir(&hooks).unwrap();
+    git(&repo, &["config", "core.hooksPath", &hooks.to_string_lossy()]).await;
+    let hook = |end: &str| {
+        let text = format!(
+            "#!/bin/sh\nhead -c 300000 /dev/zero | tr '\\0' x >&2\necho >&2\necho 'the last word' >&2\n{end}\n"
+        );
+        std::fs::write(hooks.join("pre-commit"), text).unwrap();
+    };
+    let message = long_message().repeat(8);
+    let commit = async || {
+        let (exec, options) = (exec(), CommitOptions::default());
+        let commit = commit(&exec, &repo, &message, &options);
+        tokio::time::timeout(Duration::from_secs(30), commit).await.expect("both wait for each other")
+    };
+
+    hook("exit 1");
+    let refused = commit().await;
+    let Err(GitError::Failed { code: Some(1), stderr }) = &refused else {
+        panic!("not what the hook said: {:.300}", format!("{refused:?}"))
+    };
+    assert!(stderr.contains("the last word"));
+    hook("exit 0");
+    commit().await.unwrap();
+    assert_eq!(commit_message(&exec(), &repo, "HEAD").await.unwrap(), message.trim_end());
+}
+
 #[tokio::test]
 async fn branch_lifecycle() {
     let (_tmp, repo) = fixture().await;
