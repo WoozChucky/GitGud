@@ -16,6 +16,7 @@ pub(crate) struct Says {
     other_branch: &'static str,
     not_discarded: &'static str,
     discard_outdated: &'static str,
+    unresolved: &'static str,
     changed: &'static str,
     changed_hint: &'static str,
     resolved: &'static str,
@@ -34,6 +35,8 @@ const ENGLISH: Says = Says {
     other_branch: "Nothing was committed, because another branch is checked out by now.",
     not_discarded: "Nothing was discarded, because this is still running: {what}. Try it again afterwards.",
     discard_outdated: "Nothing was discarded, because the files have changed meanwhile.",
+    unresolved:
+        "The conflict was not resolved, because this is still running: {what}. Try it again afterwards.",
     changed: "File has changed",
     changed_hint: "{path} has changed since you opened it here.\nReplace it with your text?",
     resolved: "Conflict already resolved",
@@ -52,6 +55,8 @@ const SPANISH: Says = Says {
     not_discarded:
         "No se ha descartado nada, porque esto sigue en curso: {what}. Inténtalo de nuevo después.",
     discard_outdated: "No se ha descartado nada, porque los archivos han cambiado mientras tanto.",
+    unresolved:
+        "El conflicto no se ha resuelto, porque esto sigue en curso: {what}. Inténtalo de nuevo después.",
     changed: "El archivo ha cambiado",
     changed_hint: "{path} ha cambiado desde que lo abriste aquí.\n¿Reemplazarlo por tu texto?",
     resolved: "Conflicto ya resuelto",
@@ -70,6 +75,8 @@ const PORTUGUESE: Says = Says {
     other_branch: "Nenhum commit foi feito, porque agora está ativa outra branch.",
     not_discarded: "Nada foi descartado, porque isto ainda está em curso: {what}. Tente de novo depois.",
     discard_outdated: "Nada foi descartado, porque os ficheiros mudaram entretanto.",
+    unresolved:
+        "O conflito não foi resolvido, porque isto ainda está em curso: {what}. Tente de novo depois.",
     changed: "O ficheiro mudou",
     changed_hint: "{path} mudou desde que o abriu aqui.\nSubstituí-lo pelo seu texto?",
     resolved: "Conflito já resolvido",
@@ -99,12 +106,14 @@ impl Says {
         }
     }
 
-    /// `what` runs. It is not known when somebody only looks at the conflicts.
-    pub(crate) fn not_discarded(&self, what: Option<&str>) -> String {
-        match what {
-            Some(what) => self.not_discarded.replace("{what}", what),
-            None => self.discard_outdated.to_owned(),
-        }
+    /// `what` runs.
+    pub(crate) fn not_discarded(&self, what: &str) -> String {
+        self.not_discarded.replace("{what}", what)
+    }
+
+    /// `what` runs.
+    pub(crate) fn unresolved(&self, what: &str) -> String {
+        self.unresolved.replace("{what}", what)
     }
 
     pub(crate) fn discard_outdated(&self) -> &'static str {
@@ -158,6 +167,7 @@ mod tests {
         for says in [&ENGLISH, &SPANISH, &PORTUGUESE] {
             assert!(says.changed_hint.contains("{path}") && says.resolved_hint.contains("{path}"));
             assert!(says.not_committed.contains("{reason}") && says.not_discarded.contains("{what}"));
+            assert!(says.unresolved.contains("{what}"));
             assert!(says.lost_hint.contains("{path}") && says.lost_solution_hint.contains("{path}"));
             assert!(says.other_profile.contains("{name}") && says.not_committed_in.contains("{name}"));
         }

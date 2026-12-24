@@ -1276,20 +1276,38 @@ fn a_side_does_not_replace_what_was_written_meanwhile(cx: &mut TestAppContext) {
             })
         });
         is_quiet(&mut ui, &repo);
+        // Something runs, and then it is refused at once.
         let turn = busy(&mut ui, &repo);
+        ui.with(|window, cx| {
+            flow::start(&repo, window, cx, async move |flow| {
+                let ended = flow.run(Operation::Commit, |_, _| async { Ok::<(), String>(()) }).await;
+                flow.say(ended, None);
+            });
+        });
         ui.click(button);
+        let said = ui.cx.update(last_error).unwrap();
+        assert!(
+            said.starts_with("The conflict was not resolved, because this is still running: Commit."),
+            "{said}"
+        );
         write(&path, "a.txt", "my own work\n");
         drop(turn);
+        is_quiet(&mut ui, &repo);
+        assert_eq!(read(&path, "a.txt"), "my own work\n", "{button}");
+
+        // Nobody has noticed yet that it was changed again.
+        write(&path, "a.txt", "even more\n");
+        ui.click(button);
         until(ui.cx, "it asks", |cx| cx.update(|cx| gitgud_native::overlay::is_open(cx)));
         ui.with(|_, _| ());
         ui.press("escape");
         is_quiet(&mut ui, &repo);
-        assert_eq!(read(&path, "a.txt"), "my own work\n", "{button}");
+        assert_eq!(read(&path, "a.txt"), "even more\n", "{button}");
     }
     // What was seen can be replaced without a question.
     refresh(&mut ui, &repo);
     until(ui.cx, "it is seen", |cx| {
-        repo.read_with(cx, |repo, _| repo.data().conflicts[0].worktree.as_deref() == Some("my own work\n"))
+        repo.read_with(cx, |repo, _| repo.data().conflicts[0].worktree.as_deref() == Some("even more\n"))
     });
     is_quiet(&mut ui, &repo);
     ui.click("Theirs");
@@ -1903,11 +1921,14 @@ fn a_conflict_waits_while_it_is_being_solved(cx: &mut TestAppContext) {
     let (mut ui, model) = start(&place, &[&path], cx);
     let repo = front(&mut ui, &model);
     assert_eq!(ways(&mut ui), ["Open in tool", "Ours", "Theirs", "Edit", "Delete"]);
-    let turn = busy(&mut ui, &repo);
+    write(&path, ".git/slow.sh", &format!("{HOLD}\ncat\n"));
+    git(&path, &["config", "filter.slow.clean", "sh .git/slow.sh"]);
+    write(&path, ".git/info/attributes", "a.txt filter=slow\n");
     ui.click("Theirs");
+    has_begun(&mut ui, &path);
     assert_eq!(ways(&mut ui), [""; 0]);
     ui.click("Ours");
-    drop(turn);
+    let_on(&path);
     is_solved(&mut ui, &repo);
     assert_eq!(std::fs::read_to_string(format!("{path}/a.txt")).unwrap(), "theirs\nbase\n");
 }

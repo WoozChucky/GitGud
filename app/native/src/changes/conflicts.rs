@@ -13,7 +13,7 @@ use gud_ui_core::repo::Operation;
 use gud_ui_core::t;
 use tokio::sync::OwnedMutexGuard;
 
-use super::{says, Compact};
+use super::{says, Compact, Says};
 use crate::app::{flow, RepoState};
 use crate::overlay::{self, close_modal, open_modal, Modal, ModalId};
 use crate::texts::{texts, Translate as _};
@@ -381,8 +381,8 @@ fn plain(text: &str) -> String {
 }
 
 /// Whether the text of an editor, one of the sides or nothing can take the
-/// place of the file, which another program may have changed or solved since:
-/// before that an editor can be open for long, and a press wait for its turn.
+/// place of the file, which another program may have changed or solved since.
+/// It does not wait for its turn: what was written until then would be lost.
 /// The answer is the turn in which it was looked at.
 async fn may_replace(
     flow: &mut flow::Flow,
@@ -392,7 +392,7 @@ async fn may_replace(
 ) -> Option<OwnedMutexGuard<()>> {
     let mut agreed = None;
     loop {
-        let turn = flow.read(RepoState::index_turn).await;
+        let turn = flow.turn_now(Says::unresolved)?;
         let read = |core: gud_app::Core, repo| async move { core.repo_conflicts(repo).await };
         let mut conflicts = flow.get(read).await?.into_iter();
         // None once it is solved, and in it None when it is no text or gone.

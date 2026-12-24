@@ -25,6 +25,7 @@ use tokio::sync::OwnedMutexGuard;
 
 use super::{now, tell, tell_error, AppModel, CommandLog, RepoState};
 use crate::bridge::Ticket;
+use crate::changes::{says, Says};
 use crate::overlay::{ConfirmDialog, FormDialog, FormField, FormValues};
 use crate::texts::{texts, Translate as _};
 
@@ -256,6 +257,18 @@ impl Flow {
     pub fn read<R>(&mut self, look: impl FnOnce(&RepoState) -> R) -> R {
         let repo = self.repo.clone();
         self.with(|cx| look(repo.read(cx)))
+    }
+
+    /// For what must not wait for its turn: when something else has it, this
+    /// says so, with the name of what runs.
+    pub(crate) fn turn_now(&mut self, refusal: fn(&Says, &str) -> String) -> Option<OwnedMutexGuard<()>> {
+        let runs = match self.read(RepoState::index_turn_now) {
+            Ok(turn) => return Some(turn),
+            Err(runs) => runs,
+        };
+        let text = self.with(|cx| refusal(says(cx), &runs.title().text(&texts(cx))));
+        self.fail(&text);
+        None
     }
 
     /// Whatever else has to be done on the way. After waiting for something

@@ -57,7 +57,7 @@ for servers (it says so in English until then), and everything of the AI.
 - **The description of a commit** grows with its text, from 3 to 10 lines.
 - **Commit is disabled while there are conflicts**, its tooltip says why, and it does not count files in conflict as staged.
 - **"Amend last commit"** is disabled when there is no commit.
-- **A row of a conflict** is disabled while its command runs. Before one side replaces a file that was changed since the button was pressed, or before that is deleted, it asks.
+- **A row of a conflict** is disabled while its command runs. Before one side replaces a file that is not the one that was seen, or before that is deleted, it asks.
 - **The editor for a conflict** keeps the line ends and the byte order mark of the file, stays open when saving fails, and Escape closes it only while nothing was changed. Saving asks first when the file was changed or solved elsewhere meanwhile.
 - **The first line of a commit message** keeps showing its end when the focus leaves it, instead of its beginning.
 

@@ -239,13 +239,15 @@ impl RepoState {
 
     /// The same for what must not wait, because by the time it came to it the
     /// user could have gone on: it is refused while anything else has a turn or
-    /// waits for one. The error is what that is, if it is known.
-    pub fn index_turn_now(&self) -> Result<OwnedMutexGuard<()>, Option<Operation>> {
+    /// waits for one. The error is what that is.
+    pub fn index_turn_now(&self) -> Result<OwnedMutexGuard<()>, Operation> {
         let runs = self.operations.all().find(|operation| takes_turns(operation)).cloned();
         if runs.is_some() || self.is_committing {
-            return Err(runs.or(Some(Operation::Commit)));
+            return Err(runs.unwrap_or(Operation::Commit));
         }
-        self.index.clone().try_lock_owned().map_err(|_| None)
+        // Only who is about to solve a conflict or to discard something has a
+        // turn before its command runs, for the moment in which it looks.
+        self.index.clone().try_lock_owned().map_err(|_| Operation::ResolveConflict)
     }
 
     /// How many commands in a turn have failed as far as the user knows. Who

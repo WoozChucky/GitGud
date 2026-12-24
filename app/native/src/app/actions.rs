@@ -14,7 +14,7 @@ use gud_ui_core::{t, Label};
 
 use super::flow::{self, Ended, Flow};
 use super::{settings, tell, tell_error, AppModel, RepoState};
-use crate::changes::says;
+use crate::changes::{says, Says};
 use crate::clipboard;
 use crate::overlay::{self, FormField, Menu, MenuItem, PromptDialog};
 use crate::texts::{texts, Translate as _};
@@ -221,19 +221,7 @@ fn seen(status: &StatusReport, files: &Discard) -> Vec<(String, Kind, char, Opti
 /// then the user could have written something new into the files, or staging one
 /// that Git does not have yet could have failed.
 async fn discard(flow: &mut Flow, files: Discard) {
-    let turn = |flow: &mut Flow| {
-        let runs = match flow.read(RepoState::index_turn_now) {
-            Ok(turn) => return Some(turn),
-            Err(runs) => runs,
-        };
-        let text = flow.with(|cx| {
-            let what = runs.map(|operation| operation.title().text(&texts(cx)));
-            says(cx).not_discarded(what.as_deref())
-        });
-        flow.fail(&text);
-        None
-    };
-    let Some(before) = turn(flow) else { return };
+    let Some(before) = flow.turn_now(Says::not_discarded) else { return };
     drop(before); // nobody waits for the answer
     let known = flow.read(|repo| repo.data().status.as_ref().map(|status| seen(status, &files)));
     if let Some(question) = Action::Discard(files.clone()).question() {
@@ -241,7 +229,7 @@ async fn discard(flow: &mut Flow, files: Discard) {
             return;
         }
     }
-    let Some(turn) = turn(flow) else { return };
+    let Some(turn) = flow.turn_now(Says::not_discarded) else { return };
     let status = flow.get(|core, path| async move { core.repo_status(path).await }).await;
     let Some(status) = status else { return };
     if known.is_none_or(|known| known != seen(&status, &files)) {
