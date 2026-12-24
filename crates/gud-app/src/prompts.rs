@@ -81,11 +81,29 @@ struct Answer {
     kind: &'static str,
     target: String,
     secret: String,
+    /// The program that got it last.
+    asker: u32,
+    /// That program has asked again.
+    refused: bool,
 }
 
 impl Answer {
-    /// Whether git says in `stderr` that this did not let it in.
+    /// Whether the program that asks has had this already, so that it is wrong.
+    /// When it is not known who asks, that is only certain for a passphrase:
+    /// `ssh` asks for one three times.
+    fn comes_back(&self, asker: u32) -> bool {
+        match asker {
+            0 => self.kind == PromptKind::Passphrase.as_str(),
+            _ => self.asker == asker,
+        }
+    }
+
+    /// Whether this did not let git in: it was asked for again, or git says so
+    /// in `stderr`.
     fn was_refused(&self, stderr: &str) -> bool {
+        if self.refused {
+            return true;
+        }
         // What a server prints about servers of its own does not count.
         let mut lines = stderr.split(['\n', '\r']).filter(|line| !line.starts_with("remote:"));
         if self.kind == PromptKind::Passphrase.as_str() {
@@ -119,6 +137,33 @@ struct Given {
     typed: Vec<Answer>,
     /// Remembered from before.
     stored: Vec<Answer>,
+    /// Which program asks what the user has not answered yet, by session id.
+    asking: HashMap<String, u32>,
+}
+
+impl Given {
+    /// The answer to a question like one before, unless it was a wrong one.
+    fn again(&mut self, kind: &str, target: &str, asker: u32) -> Option<String> {
+        let answers = self.typed.iter_mut().chain(&mut self.stored);
+        for answer in answers.filter(|answer| (answer.kind, &*answer.target) == (kind, target)) {
+            if answer.comes_back(asker) {
+                answer.refused = true;
+            }
+            if !answer.refused {
+                answer.asker = asker;
+                return Some(answer.secret.clone());
+            }
+        }
+        None
+    }
+
+    /// Whether nobody needs to try `secret` any more.
+    fn refused(&self, kind: &str, target: &str, secret: &str) -> bool {
+        let mut answers = self.typed.iter().chain(&self.stored);
+        answers.any(|answer| {
+            answer.refused && (answer.kind, &*answer.target, &*answer.secret) == (kind, target, secret)
+        })
+    }
 }
 
 impl Question for PromptInfo {
@@ -188,7 +233,9 @@ impl PromptHub {
         // Before git hears it: the command can end right after.
         if let (true, Some(target), Some(command)) = (remember, prompt.url_or_key, &prompt.command_id) {
             if let Some(given) = self.given().get_mut(command) {
-                given.typed.push(Answer { kind: prompt.kind.as_str(), target, secret: value.clone() });
+                let asker = given.asking.remove(session_id).unwrap_or(0);
+                let (kind, secret) = (prompt.kind.as_str(), value.clone());
+                given.typed.push(Answer { kind, target, secret, asker, refused: false });
             }
         }
         git.send(Outcome::Answered(value)).map_err(|_| unknown(session_id))
@@ -201,18 +248,23 @@ impl PromptHub {
 
     /// The answer to a question nobody has to be asked. A command that asks
     /// twice, such as a fetch from two remotes on one server, gets what was
-    /// typed the first time.
+    /// typed the first time, unless that was wrong.
     fn known(&self, req: &AskPassRequest) -> Option<String> {
         let (kind, target) = (req.kind.as_str(), req.url_or_key.as_deref()?);
         let command = req.command_id.as_deref()?;
-        let same = |answer: &&Answer| (answer.kind, &*answer.target) == (kind, target);
-        let typed = self.given().get(command).and_then(|given| given.typed.iter().find(same).cloned());
-        if let Some(answer) = typed {
-            return Some(answer.secret);
+        let asker = req.ppid;
+        let again = self.given().get_mut(command).and_then(|given| given.again(kind, target, asker));
+        if again.is_some() {
+            return again;
         }
         let secret = vault_of(Some(command))?.get(kind, target)?;
         if let Some(given) = self.given().get_mut(command) {
-            given.stored.push(Answer { kind, target: target.into(), secret: secret.clone() });
+            if given.refused(kind, target, &secret) {
+                return None;
+            }
+            let answer =
+                Answer { kind, target: target.into(), secret: secret.clone(), asker, refused: false };
+            given.stored.push(answer);
         }
         Some(secret)
     }
@@ -236,6 +288,11 @@ impl PromptHub {
             url_or_key: req.url_or_key,
             command_id: req.command_id,
         };
+        if let Some(command) = &info.command_id {
+            if let Some(given) = self.given().get_mut(command) {
+                given.asking.insert(info.session_id.clone(), req.ppid);
+            }
+        }
         self.waiting.ask(events, info).await.unwrap_or(Outcome::TimedOut)
     }
 }
@@ -310,7 +367,7 @@ impl Core {
     /// Nothing is stored for a profile that is gone, nor while there are no
     /// settings to note it in: deleting the profile would leave it behind.
     fn remember_or_forget(&self, vault: &Vault, given: Given, succeeded: bool, stderr: &str) {
-        let Given { mut typed, mut stored } = given;
+        let Given { mut typed, mut stored, .. } = given;
         // A command can succeed although a server refused: a commit does not
         // care about what its hook fetches.
         typed.retain(|answer| succeeded && !answer.was_refused(stderr));
@@ -326,7 +383,7 @@ impl Core {
             }
         };
         if profiles.get(vault.profile()).is_some() && self.loaded().is_ok() {
-            for Answer { kind, target, secret } in typed {
+            for Answer { kind, target, secret, .. } in typed {
                 match vault.set(kind, &target, &secret) {
                     Ok(()) => {
                         noted(self.note_with(&profiles, vault.profile(), about(kind, &target), move |s| {
@@ -337,7 +394,7 @@ impl Core {
                 }
             }
         }
-        for Answer { kind, target, secret } in stored {
+        for Answer { kind, target, secret, .. } in stored {
             // Another command may have stored a better one meanwhile.
             if vault.get(kind, &target).is_some_and(|now| now != secret) {
                 continue;
@@ -502,10 +559,72 @@ mod tests {
         assert!(hub.given().is_empty(), "every git command would leave something behind");
     }
 
+    /// What a program is told that asks for `target` in the command `default/1`.
+    /// `typed` is what the user types and wants remembered; the second value
+    /// tells whether anybody was asked.
+    async fn tell(hub: &Arc<PromptHub>, kind: PromptKind, asker: u32, typed: &str) -> (String, bool) {
+        let question = AskPassRequest {
+            command_id: Some("default/1".into()),
+            ppid: asker,
+            ..req("s", kind, Some("https://again.invalid"))
+        };
+        let answer = tokio::spawn({
+            let hub = hub.clone();
+            async move { request(&hub, question).await }
+        });
+        let mut asked = false;
+        while !answer.is_finished() {
+            asked |= hub.answer("s", typed.into(), true).await.is_ok();
+            tokio::task::yield_now().await;
+        }
+        let Outcome::Answered(secret) = answer.await.unwrap() else { panic!("no answer") };
+        (secret, asked)
+    }
+
+    #[tokio::test]
+    async fn only_an_answer_that_was_not_refused_is_used_again() {
+        use PromptKind::{Passphrase, Password};
+        gud_store::credentials::use_memory();
+        let told = |secret: &str, asked| (secret.to_string(), asked);
+        for kind in [Passphrase, Password] {
+            let hub = Arc::new(PromptHub::new());
+            hub.git_started("default/1");
+            assert_eq!(tell(&hub, kind, 7, "typo").await, told("typo", true));
+            assert_eq!(tell(&hub, kind, 7, "right").await, told("right", true));
+            assert_eq!(tell(&hub, kind, 8, "-").await, told("right", false), "another program");
+            assert_eq!(tell(&hub, kind, 9, "-").await, told("right", false));
+            let given = hub.take_given("default/1").unwrap();
+            let kept = |answer: &&Answer| !answer.was_refused("");
+            assert_eq!(
+                given.typed.iter().filter(kept).map(|answer| &*answer.secret).collect::<Vec<_>>(),
+                ["right"]
+            );
+
+            // A stored one that is wrong does not come back once it was refused.
+            hub.git_started("default/1");
+            let vault = Vault::new(DEFAULT_PROFILE);
+            vault.set(kind.as_str(), "https://again.invalid", "outdated").unwrap();
+            assert_eq!(tell(&hub, kind, 7, "-").await, told("outdated", false));
+            assert_eq!(tell(&hub, kind, 7, "typo").await, told("typo", true));
+            assert_eq!(tell(&hub, kind, 7, "right").await, told("right", true));
+            assert_eq!(tell(&hub, kind, 8, "-").await, told("right", false));
+            vault.delete(kind.as_str(), "https://again.invalid").unwrap();
+            assert!(hub.take_given("default/1").unwrap().stored[0].was_refused(""));
+        }
+        // Nobody knows who asks: a typo is worse than being asked twice.
+        let hub = Arc::new(PromptHub::new());
+        hub.git_started("default/1");
+        assert_eq!(tell(&hub, Passphrase, 0, "typo").await, told("typo", true));
+        assert_eq!(tell(&hub, Passphrase, 0, "right").await, told("right", true));
+        assert_eq!(tell(&hub, Password, 0, "one").await, told("one", true));
+        assert_eq!(tell(&hub, Password, 0, "-").await, told("one", false));
+    }
+
     #[test]
     fn a_refused_answer_is_one_for_the_server_that_refused() {
         let refused = |kind, target: &str, stderr: &str| {
-            Answer { kind, target: target.into(), secret: String::new() }.was_refused(stderr)
+            let secret = String::new();
+            Answer { kind, target: target.into(), secret, asker: 0, refused: false }.was_refused(stderr)
         };
         let text = "remote: Denied\nfatal: Authentication failed for 'https://Git.test:8443/a/b.git/'\n";
         for target in

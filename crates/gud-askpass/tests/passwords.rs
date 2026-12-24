@@ -248,6 +248,72 @@ fn entries(server: &Server) -> Vec<(String, String)> {
     vec![("u".into(), name), ("pw".into(), password)]
 }
 
+/// Has `ssh-add` read the key next to the repository, twice, and answers it with
+/// each of `typed` in turn. What `ssh` does with a wrong passphrase, it does too:
+/// it asks again, from a new helper. Tells how often it asked.
+#[cfg(windows)]
+async fn unlock(program: &mut Program, typed: &[&str]) -> (Result<(), String>, usize) {
+    let add = "SSH_ASKPASS_REQUIRE=force SSH_ASKPASS=\"$GIT_ASKPASS\" GUD_ASKPASS_SSH_KEY=the-key ssh-add -q ../key";
+    let hook = format!("#!/bin/sh\nssh-agent sh -c '{add} && {add}'\n");
+    let file = program.repo.join(".git/hooks/pre-commit");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, hook).unwrap();
+    let core = program.core.clone();
+    let (repo, mut answers) = (program.repo.display().to_string(), typed.iter());
+    let mut asked = 0;
+    let answering = async {
+        while let Some(event) = program.events.recv().await {
+            let Event::Prompt(prompt) = event else { continue };
+            assert_eq!(
+                (prompt.kind, prompt.url_or_key.as_deref()),
+                (PromptKind::Passphrase, Some("the-key"))
+            );
+            asked += 1;
+            match answers.next() {
+                Some(answer) => {
+                    core.prompt_answer(prompt.session_id, (*answer).into(), Some(true)).await.unwrap()
+                }
+                None => core.prompt_cancel(prompt.session_id).await.unwrap(),
+            }
+        }
+    };
+    let commit = program.core.commit(repo, "c".into(), Some(true), None, None, None);
+    let result = tokio::select! {
+        result = within(commit) => result,
+        () = answering => unreachable!("the core is still there"),
+    };
+    std::fs::remove_file(file).unwrap();
+    (result, asked)
+}
+
+#[cfg(windows)]
+async fn only_passphrases_that_work_are_remembered(program: &mut Program) {
+    let key = program.repo.with_file_name("key");
+    git(&program.repo, &["commit", "-q", "--allow-empty", "-m", "c"]);
+    // `git` finds the programs that come with it.
+    let make = format!(
+        "alias.key=!ssh-keygen -q -t ed25519 -C '' -N right -f '{}'",
+        key.display().to_string().replace('\\', "/")
+    );
+    git(&program.repo, &["-c", &make, "key"]);
+    let stored = |program: &Program| program.stored("p", "the-key");
+
+    // A typo is asked about again, and only what was right is used again.
+    assert_eq!(unlock(program, &["typo", "right"]).await, (Ok(()), 2));
+    assert_eq!(stored(program).as_deref(), Some("right"));
+    assert_eq!(unlock(program, &[]).await, (Ok(()), 0));
+
+    // A stored one that is wrong is not tried again either.
+    Vault::new("default").set("p", "the-key", "outdated").unwrap();
+    let (result, asked) = unlock(program, &["typo"]).await;
+    assert_eq!((result.is_err(), asked), (true, 2));
+    assert_eq!((stored(program), program.remembered()), (None, vec![]));
+    Vault::new("default").set("p", "the-key", "outdated").unwrap();
+    assert_eq!(unlock(program, &["right"]).await, (Ok(()), 1));
+    assert_eq!(stored(program).as_deref(), Some("right"));
+    program.core.forget_credential("p".into(), "the-key".into()).unwrap();
+}
+
 /// One test, because the environment that keeps the user's own git out
 /// belongs to the whole process.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -318,6 +384,13 @@ async fn only_passwords_that_work_are_remembered() {
     assert_eq!(program.stored("pw", &server.targets()[1]), None);
     program.core.forget_credential("pw".into(), server.targets()[1].clone()).expect("it is gone already");
     assert_eq!(program.fetch(origin, "-", "new", true).await, (Ok(()), vec![PromptKind::Password]));
+
+    #[cfg(windows)]
+    {
+        program.core.forget_credential("u".into(), server.targets()[0].clone()).unwrap();
+        program.core.forget_credential("pw".into(), server.targets()[1].clone()).unwrap();
+        only_passphrases_that_work_are_remembered(&mut program).await;
+    }
 
     // Two remotes on one server ask once, and a server that refuses its
     // password takes no other with it.

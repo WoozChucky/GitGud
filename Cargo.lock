@@ -1750,6 +1750,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "uuid",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

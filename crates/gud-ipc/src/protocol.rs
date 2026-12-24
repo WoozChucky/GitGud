@@ -54,7 +54,8 @@ pub struct AskPassRequest {
     /// Session id (`..._SIGN` variants for signing).
     #[serde(rename = "s")]
     pub session_id: String,
-    /// Parent (git) process id.
+    /// Process id of the program that asks, such as git or ssh; 0 when it is
+    /// not known. A program that asks the same twice was given a wrong answer.
     #[serde(rename = "p")]
     pub ppid: u32,
     /// Prompt classification.

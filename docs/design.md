@@ -138,7 +138,8 @@ of a repository or the id of a profile where it is about one.
   settings lists credentials the user asked to keep, so deleting a profile can
   delete them too. A credential is stored when its git command ends with code 0
   without git reporting that a sign-in with it failed, and deleted when git does
-  report that.
+  report that. Within a command an answer is used again, unless the same program
+  asks again, as `ssh` does after a wrong passphrase: then it was refused.
 - A prompt nobody waits for any more (its time ran out, git ended, or the helper
   hung up) is closed by `gud://prompt-gone` with a notice.
 - The file watcher counts HEAD, index, refs and operation markers in `.git`, so

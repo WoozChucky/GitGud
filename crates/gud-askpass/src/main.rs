@@ -13,11 +13,10 @@
 //! `GUD_ASKPASS_SSH_KEY`, `GUD_ASKPASS_SSH_KEY_SIGN`, `GUD_COMMAND_ID`,
 //! `GUD_GPG_PROGRAM` (default `gpg`), `GUD_DEBUG_ASKPASS`.
 //!
-//! Known limits: `p` (ppid) is sent as 0 —
-//! Windows PPID resolution needs native APIs and the app currently
-//! correlates prompts by session id, not ppid. The GPG proxy inherits
-//! stdout/stderr but does not forward the caller's stdin (git never
-//! writes to askpass stdin in practice).
+//! Known limits: the GPG proxy inherits stdout/stderr but does not forward the
+//! caller's stdin (git never writes to askpass stdin in practice).
+
+mod asker;
 
 use std::process::Stdio;
 
@@ -161,7 +160,7 @@ async fn request_credential(
         SocketClient::connect(port, DOMAIN_ASK_PASS).await.map_err(|e| format!("connect: {e}"))?;
     let req = AskPassRequest {
         session_id: session_id.to_string(),
-        ppid: 0, // see module docs
+        ppid: asker::id(),
         kind,
         url_or_key,
         command_id: env.command_id.clone(),
