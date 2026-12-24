@@ -1,12 +1,13 @@
 //! Staging + commit creation. All writes go through the git binary so hooks,
 //! filters and GPG behave exactly as on the CLI.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use serde::Serialize;
 
 use crate::executor::{GitError, GitExecutor, GitRun};
+use crate::ops::status::{parse_porcelain_v2, StatusEntry};
 
 /// Runs `args` on exactly these paths. They go through stdin: a long list
 /// does not fit on a Windows command line, and as literal pathspecs a file
@@ -108,17 +109,122 @@ pub async fn unstage(exec: &GitExecutor, repo: &Path, paths: &[String]) -> Resul
     run_on_others(exec, repo, &["reset", "-q"], &list, &conflicts).await
 }
 
+/// What `git add -N` has only announced: the index has the name and nothing to
+/// go back to.
+#[derive(Default)]
+struct Announced {
+    /// Those with a file in the folder. Git looked for it, so it is neither a
+    /// folder by now nor behind a link.
+    here: Vec<String>,
+    gone: Vec<String>,
+}
+
+/// The announced files among `paths`, and which of `paths` are missing from
+/// the folder. Both of a renamed file count on their own.
+async fn announced_and_missing<'a>(
+    exec: &GitExecutor,
+    repo: &Path,
+    paths: &'a [String],
+) -> Result<(Announced, Vec<&'a String>), GitError> {
+    let status = ["status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=no"];
+    let entries = parse_porcelain_v2(&exec.run_ok(repo, &status).await?.stdout).entries;
+    let flags: HashMap<&str, &str> = entries
+        .iter()
+        .filter_map(|entry| match entry {
+            StatusEntry::Modified { xy, path } => Some((path.as_str(), xy.as_str())),
+            _ => None,
+        })
+        .collect();
+    let (mut announced, mut missing) = (Announced::default(), Vec::new());
+    for path in paths {
+        match flags.get(path.as_str()) {
+            Some(xy) if xy.ends_with('A') => announced.here.push(path.clone()),
+            Some(&"DD") => announced.gone.push(path.clone()),
+            Some(xy) if xy.ends_with('D') => missing.push(path),
+            _ => {}
+        }
+    }
+    if missing.is_empty() {
+        return Ok((announced, missing));
+    }
+    // Without its file, one looks like an empty file of the last commit. Only
+    // there it is new. This lists it like one that is staged, which the status
+    // tells apart; before the first commit it fails, and all of them are new.
+    let new = ["diff-index", "--cached", "--no-renames", "--diff-filter=A", "--name-only", "-z", "HEAD"];
+    let run = exec.run(repo, &new).await?;
+    let new: Option<HashSet<&str>> = (run.code == Some(0)).then(|| run.stdout.split('\0').collect());
+    missing.retain(|path| {
+        let is_unstaged = flags[path.as_str()].starts_with('.');
+        let is_announced = is_unstaged && new.as_ref().is_none_or(|new| new.contains(path.as_str()));
+        if is_announced {
+            announced.gone.push((*path).clone());
+        }
+        !is_announced
+    });
+    Ok((announced, missing))
+}
+
+/// What took the place of a file that is missing: a folder with something in
+/// it, or a file where one of its folders was. Git would delete it.
+fn in_the_way(repo: &Path, path: &str) -> Option<String> {
+    let is_full = |dir: &Path| std::fs::read_dir(dir).is_ok_and(|mut entries| entries.next().is_some());
+    let place = Path::new(path);
+    let found = place.ancestors().filter(|part| !part.as_os_str().is_empty()).find(|part| {
+        let here = repo.join(part);
+        let Ok(meta) = std::fs::symlink_metadata(&here) else { return false };
+        if *part == place {
+            meta.is_dir() && is_full(&here)
+        } else {
+            !meta.is_dir()
+        }
+    })?;
+    Some(found.to_string_lossy().replace('\\', "/"))
+}
+
 /// Throws away unstaged work: tracked files go back to what is staged (or
-/// committed), untracked files are deleted. Staged changes stay.
+/// committed); untracked files are deleted, and those that are only announced.
+/// Staged changes stay, and so does everything that is not named here.
 pub async fn discard(
     exec: &GitExecutor,
     repo: &Path,
     tracked: &[String],
     untracked: &[String],
 ) -> Result<(), GitError> {
-    if !tracked.is_empty() {
-        run_on_paths(exec, repo, &["restore", "--worktree"], tracked).await?;
+    let (announced, missing) = if tracked.is_empty() {
+        Default::default()
+    } else {
+        announced_and_missing(exec, repo, tracked).await?
+    };
+    // What goes makes room for what comes back: on Windows, a name that differs
+    // only in case is the same file.
+    for path in &announced.here {
+        let file = repo.join(path);
+        // A repository can be announced too, and stays like an untracked one.
+        if std::fs::symlink_metadata(&file).is_ok_and(|meta| !meta.is_dir()) {
+            std::fs::remove_file(&file).map_err(GitError::Io)?;
+        }
     }
+    let announced = [announced.here, announced.gone].concat();
+    if !announced.is_empty() {
+        let args = ["update-index", "--force-remove", "-z", "--stdin"];
+        let run = exec.run_with_stdin(repo, &args, format!("{}\0", announced.join("\0")).as_bytes()).await?;
+        if run.code != Some(0) {
+            return Err(GitError::Failed { code: run.code, stderr: run.stderr });
+        }
+    }
+    delete_untracked(exec, repo, untracked).await?;
+    if let Some((path, thing)) = missing.iter().find_map(|path| Some((path, in_the_way(repo, path)?))) {
+        return Err(GitError::InvalidArg(format!("{thing} is in the way of {path}: move it away first")));
+    }
+    let known: HashSet<&String> = announced.iter().collect();
+    let tracked: Vec<String> = tracked.iter().filter(|path| !known.contains(path)).cloned().collect();
+    if !tracked.is_empty() {
+        run_on_paths(exec, repo, &["restore", "--worktree"], &tracked).await?;
+    }
+    Ok(())
+}
+
+async fn delete_untracked(exec: &GitExecutor, repo: &Path, untracked: &[String]) -> Result<(), GitError> {
     // `git clean` cannot read paths from stdin. An empty list would mean the
     // whole repository, so there is no call without paths.
     let mut rest = untracked;

@@ -243,3 +243,165 @@ async fn remotes_can_be_added_changed_and_removed() {
     remove_remote(&exec, &repo, "origin").await.unwrap();
     assert!(remotes(&exec, &repo).await.unwrap().is_empty());
 }
+
+/// What is in the folder and what is in it, without `.git`.
+fn folder(repo: &Path) -> Vec<(String, String)> {
+    let mut files = Vec::new();
+    let mut left = vec![repo.to_path_buf()];
+    while let Some(dir) = left.pop() {
+        for path in std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path()) {
+            if path.is_dir() && path.file_name().unwrap() != ".git" {
+                left.push(path);
+            } else if path.is_file() {
+                let name = path.strip_prefix(repo).unwrap().to_str().unwrap().replace('\\', "/");
+                files.push((name, std::fs::read_to_string(&path).unwrap()));
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+fn files(files: &[(&str, &str)]) -> Vec<(String, String)> {
+    files.iter().map(|(name, text)| (name.to_string(), text.to_string())).collect()
+}
+
+/// Two committed files and an untracked one.
+async fn repo_with_files() -> (TempDir, PathBuf, GitExecutor) {
+    let (tmp, repo, exec) = repo().await;
+    write(&repo, "old.txt", "1\n2\n3\n4\n5\n");
+    write(&repo, "other.txt", "other\n");
+    stage(&exec, &repo, &[]).await.unwrap();
+    git(&repo, &["commit", "-q", "-m", "first"]).await;
+    write(&repo, "mine.txt", "mine\n");
+    (tmp, repo, exec)
+}
+
+#[tokio::test]
+async fn discarding_a_file_renamed_in_the_folder_brings_back_only_the_old_one() {
+    let (_tmp, repo, exec) = repo_with_files().await;
+    let before = folder(&repo);
+    std::fs::create_dir(repo.join("src")).unwrap();
+    std::fs::rename(repo.join("old.txt"), repo.join("src/new.txt")).unwrap();
+    write(&repo, "src/near.txt", "near\n");
+    git(&repo, &["add", "-N", "src/new.txt"]).await;
+    let entries = status(&exec, &repo).await.unwrap().entries;
+    assert!(matches!(&entries[0], StatusEntry::Renamed { xy, .. } if xy == ".R"), "{entries:?}");
+
+    discard(&exec, &repo, &list(&["src/new.txt", "old.txt"]), &[]).await.unwrap();
+    let mut after = before.clone();
+    after.push(("src/near.txt".into(), "near\n".into()));
+    assert_eq!(folder(&repo), after);
+    let left = git(&repo, &["status", "--porcelain", "-uall"]).await;
+    assert_eq!(left, "?? mine.txt\n?? src/near.txt");
+}
+
+#[tokio::test]
+async fn discarding_an_announced_file_leaves_neither_a_trace_nor_a_gap() {
+    let (_tmp, repo, exec) = repo_with_files().await;
+    let before = folder(&repo);
+    let discard_and_look = async |name: &str| {
+        discard(&exec, &repo, &list(&[name]), &[]).await.unwrap();
+        (folder(&repo), git(&repo, &["status", "--porcelain", "-uall"]).await)
+    };
+    let clean = (before.clone(), "?? mine.txt".to_string());
+
+    // A copy, whose source has changes of its own.
+    write(&repo, "copy.txt", "1\n2\n3\n4\n5\n");
+    write(&repo, "old.txt", "1\n2\n3\n4\n5\n6\n");
+    git(&repo, &["add", "-N", "copy.txt"]).await;
+    git(&repo, &["config", "status.renames", "copies"]).await;
+    let (after, _) = discard_and_look("copy.txt").await;
+    let edited = [("mine.txt", "mine\n"), ("old.txt", "1\n2\n3\n4\n5\n6\n"), ("other.txt", "other\n")];
+    assert_eq!(after, files(&edited));
+    assert_eq!(discard_and_look("old.txt").await, clean);
+
+    // Gone from the folder already, and there a folder of the same name now.
+    write(&repo, "n.txt", "new\n");
+    git(&repo, &["add", "-N", "n.txt"]).await;
+    std::fs::remove_file(repo.join("n.txt")).unwrap();
+    assert_eq!(discard_and_look("n.txt").await, clean);
+    write(&repo, "n.txt", "new\n");
+    git(&repo, &["add", "-N", "n.txt"]).await;
+    std::fs::remove_file(repo.join("n.txt")).unwrap();
+    write(&repo, "n.txt/in", "not named\n");
+    let (after, _) = discard_and_look("n.txt").await;
+    assert!(after.contains(&("n.txt/in".into(), "not named\n".into())), "{after:?}");
+    std::fs::remove_dir_all(repo.join("n.txt")).unwrap();
+
+    // An empty file that is staged is more than announced.
+    write(&repo, "empty.txt", "");
+    stage(&exec, &repo, &list(&["empty.txt"])).await.unwrap();
+    write(&repo, "empty.txt", "later\n");
+    let (after, left) = discard_and_look("empty.txt").await;
+    assert!(after.contains(&("empty.txt".into(), String::new())), "{after:?}");
+    assert!(left.contains("A  empty.txt"), "{left}");
+    std::fs::remove_file(repo.join("empty.txt")).unwrap();
+    assert!(discard_and_look("empty.txt").await.0.contains(&("empty.txt".into(), String::new())));
+    git(&repo, &["commit", "-q", "-m", "empty"]).await;
+    std::fs::remove_file(repo.join("empty.txt")).unwrap();
+    let (after, left) = discard_and_look("empty.txt").await;
+    assert!(after.contains(&("empty.txt".into(), String::new())), "{after:?}");
+    assert_eq!(left, "?? mine.txt");
+
+    // Not known to the index any more, but to the last commit.
+    git(&repo, &["rm", "-q", "--cached", "old.txt"]).await;
+    git(&repo, &["add", "-N", "old.txt"]).await;
+    let (_, left) = discard_and_look("old.txt").await;
+    assert_eq!(left, "D  old.txt\n?? mine.txt");
+}
+
+#[tokio::test]
+async fn discarding_an_announced_file_works_before_the_first_commit() {
+    let (_tmp, repo, exec) = repo().await;
+    write(&repo, "a.txt", "a\n");
+    write(&repo, "b.txt", "b\n");
+    git(&repo, &["add", "-N", "a.txt", "b.txt"]).await;
+    std::fs::remove_file(repo.join("b.txt")).unwrap();
+    discard(&exec, &repo, &list(&["a.txt", "b.txt"]), &[]).await.unwrap();
+    assert_eq!(folder(&repo), []);
+    assert_eq!(git(&repo, &["status", "--porcelain"]).await, "");
+}
+
+/// Windows has one file for both names, so the new one has to go first.
+#[tokio::test]
+async fn discarding_brings_back_a_name_that_differs_only_in_case() {
+    for announced in [true, false] {
+        let (_tmp, repo, exec) = repo_with_files().await;
+        let before = folder(&repo);
+        git(&repo, &["config", "core.ignorecase", "false"]).await;
+        std::fs::rename(repo.join("old.txt"), repo.join("OLD.txt")).unwrap();
+        write(&repo, "OLD.txt", "1\n2\n3\n4\n5\n6\n");
+        let (tracked, untracked) = if announced {
+            git(&repo, &["add", "-N", "OLD.txt"]).await;
+            (list(&["OLD.txt", "old.txt"]), vec![])
+        } else {
+            (list(&["old.txt"]), list(&["OLD.txt"]))
+        };
+        discard(&exec, &repo, &tracked, &untracked).await.unwrap();
+        assert_eq!(folder(&repo), before);
+        assert_eq!(git(&repo, &["status", "--porcelain"]).await, "?? mine.txt");
+    }
+}
+
+#[tokio::test]
+async fn discarding_does_not_delete_what_took_the_place_of_a_file() {
+    let (_tmp, repo, exec) = repo_with_files().await;
+    write(&repo, "dir/a.txt", "a\n");
+    stage(&exec, &repo, &list(&["dir/a.txt"])).await.unwrap();
+    git(&repo, &["commit", "-q", "-m", "second"]).await;
+    std::fs::remove_file(repo.join("old.txt")).unwrap();
+    write(&repo, "old.txt/in", "not named\n");
+    std::fs::remove_dir_all(repo.join("dir")).unwrap();
+    write(&repo, "dir", "not named either\n");
+    let before = folder(&repo);
+    for path in ["old.txt", "dir/a.txt"] {
+        let error = discard(&exec, &repo, &list(&[path]), &[]).await.unwrap_err().to_string();
+        assert!(error.contains("in the way"), "{error}");
+        assert_eq!(folder(&repo), before);
+    }
+    // Named as well, it goes.
+    let (tracked, untracked) = (list(&["old.txt", "dir/a.txt"]), list(&["old.txt/in", "dir"]));
+    discard(&exec, &repo, &tracked, &untracked).await.unwrap();
+    assert_eq!(git(&repo, &["status", "--porcelain"]).await, "?? mine.txt");
+}
