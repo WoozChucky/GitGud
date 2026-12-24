@@ -2160,7 +2160,8 @@ mod tool_tests {
         let plan = ops::diff_tool_launch(&git, repo, Some("restore"), name, mode).await.unwrap();
         launch_tool(&plan)?;
         let start = Instant::now();
-        while std::fs::read(&file).unwrap() != b"staged" {
+        // It cannot be read while cmd still writes it.
+        while std::fs::read(&file).ok().as_deref() != Some(b"staged") {
             if start.elapsed() > Duration::from_secs(3) {
                 return Err(format!("not restored, but there is {:?}", files(repo)));
             }
