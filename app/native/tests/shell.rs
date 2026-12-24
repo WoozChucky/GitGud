@@ -14,7 +14,7 @@ use gitgud_native::overlay::ConfirmDialog;
 use gitgud_native::shell::{self, Shell};
 use gitgud_native::terminal::TerminalView;
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{point, px, Entity, MouseButton, Role, TestAppContext};
+use gpui_kit::{point, px, ElementId, Entity, MouseButton, Role, TestAppContext};
 use gud_app::editor::MessageInfo;
 use gud_app::Event;
 use gud_ipc::protocol::{
@@ -812,4 +812,26 @@ fn the_list_of_the_bell_has_tooltips_and_what_is_beside_it_has_none(cx: &mut Tes
     assert_eq!(tooltips_of(&mut ui, "Delete all"), ["Delete all"]);
     ui.press("escape");
     assert_eq!(tooltips_of(&mut ui, "Fetch").len(), 1);
+}
+
+#[gpui_kit::test]
+fn the_shortcuts_are_as_far_apart_as_on_the_web_page(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let (mut ui, _) = start(&place, &[&path], cx);
+    ui.press("?");
+    // What the browser makes of them on this screen, in its pixels.
+    for (scale, row) in [(1., 26.), (1.25, 32.), (1.5, 38.), (1.75, 45.), (2., 52.)] {
+        ui.scale(scale);
+        let tops: Vec<f32> = ui
+            .elements()
+            .iter()
+            .filter(|element| matches!(element.path().last(), Some(ElementId::NamedInteger(of, _)) if of == "shortcut"))
+            .map(|element| f32::from(element.bounds().top()) * scale)
+            .collect();
+        assert_eq!(tops.len(), 12);
+        // The letters of a test are so wide that some lines break.
+        let apart = tops.windows(2).map(|two| two[1] - two[0]).fold(f32::MAX, f32::min);
+        assert!((apart - row).abs() < 0.01, "at {scale}: {tops:?}");
+    }
 }

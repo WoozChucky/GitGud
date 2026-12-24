@@ -59,6 +59,12 @@ impl<'a> Ui<'a> {
         self.cx.run_until_parked();
     }
 
+    /// Brings the window to a screen where a pixel is this many.
+    pub fn scale(&mut self, scale: f32) {
+        self.cx.simulate_window_scale_factor_change(self.window, scale);
+        self.settle();
+    }
+
     pub fn wait(&mut self, milliseconds: u64) {
         self.cx.executor().advance_clock(Duration::from_millis(milliseconds));
         self.settle();

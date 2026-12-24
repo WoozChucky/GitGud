@@ -1,6 +1,7 @@
 //! What can be done with the keyboard.
 
 use gpui::{div, prelude::*, px, App, Context, FocusHandle, Window};
+use gpui_base::TestSupportExt as _;
 
 use super::parts::simple_dialog;
 use crate::overlay::{actions, title};
@@ -34,11 +35,18 @@ impl Render for Shortcuts {
             ("← / → / ↑ / ↓", cx.t("shortcuts.splitter")),
             ("Esc", cx.t("shortcuts.escape")),
         ];
-        let rows = shortcuts.map(|(keys, what)| {
-            div()
+        let last = shortcuts.len() - 1;
+        let rows = shortcuts.into_iter().enumerate().map(|(at, (keys, what))| {
+            // 19.6 pixels, and 6 between two of them. GPUI rounds each length by
+            // itself, and both of them down at 125 percent, so they are one.
+            let row = match at == last {
+                true => div().min_h(px(19.6)),
+                false => div().min_h(px(25.6)).pb(px(6.)),
+            };
+            row.id(("shortcut", at))
+                .test_support()
                 .flex()
                 .gap(px(10.))
-                .min_h(px(19.6))
                 .child(div().flex_none().pt(px(1.)).child(key_cap(keys, cx)))
                 .child(div().flex_1().min_w_0().text_color(tokens(cx).fg_dim).child(what))
         });
@@ -51,7 +59,7 @@ impl Render for Shortcuts {
             .flex_col()
             .gap(px(10.))
             .child(title(cx.t("shortcuts.title"), cx))
-            .child(div().flex().flex_col().gap(px(6.)).children(rows))
+            .child(div().flex().flex_col().children(rows))
             .child(actions().child(close))
     }
 }
