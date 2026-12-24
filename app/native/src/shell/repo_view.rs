@@ -1,7 +1,7 @@
 //! One repository: the sidebar, the middle with the toolbar, the right pane.
 //! Every part draws itself and only when something of it changed.
 
-use gpui::{div, prelude::*, px, Context, Entity, Focusable, StyleRefinement, Subscription, Window};
+use gpui::{div, prelude::*, px, App, Context, Entity, Focusable, StyleRefinement, Subscription, Window};
 use gud_ui_core::repo::Scope;
 
 use super::guard::Guard;
@@ -83,15 +83,15 @@ impl RepoView {
     fn update(&mut self, repo: Entity<RepoState>, window: &mut Window, cx: &mut Context<Self>) {
         let has_commit = repo.read(cx).view().commit().is_some();
         let was_there = std::mem::replace(&mut self.has_commit, has_commit);
+        let is_in_front = Self::is_in_front(&repo, cx);
         if !repo.read(cx).has_open_file() {
             let is_closed = self.code.take().is_some();
-            self.is_next |= is_closed || (was_there && !has_commit);
+            self.is_next |= is_in_front && (is_closed || (was_there && !has_commit));
         } else if self.code.is_none() {
             let of = repo.clone();
             self.code = Some(Guard::new(move |window, cx| CodeView::new(&of, window, cx), window, cx));
         }
         let model = AppModel::get(cx).read(cx);
-        let is_in_front = model.active() == Some(&repo);
         if self.terminal.is_none() && is_in_front && model.is_terminal_open() {
             let of = repo;
             self.terminal =
@@ -100,8 +100,14 @@ impl RepoView {
         cx.notify();
     }
 
+    fn is_in_front(repo: &Entity<RepoState>, cx: &App) -> bool {
+        AppModel::get(cx).read(cx).active() == Some(repo)
+    }
+
+    /// Also the views of the other tabs hear of it.
     fn on_focus_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.is_next) && self.code.is_none() && !overlay::is_open(cx) {
+        let is_next = std::mem::take(&mut self.is_next) && Self::is_in_front(&self.repo, cx);
+        if is_next && self.code.is_none() && !overlay::is_open(cx) {
             let focus = self.graph.focus_handle(cx);
             // After the outermost element got it, as always.
             window.defer(cx, move |window, cx| focus.focus(window, cx));
@@ -164,7 +170,12 @@ impl RepoView {
 }
 
 impl Render for RepoView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.is_next {
+            // By the end of this picture the focus is lost, or it was never in
+            // what went away.
+            cx.defer_in(window, |this, _, _| this.is_next = false);
+        }
         // The remembered widths give way in a small window; the middle keeps
         // its own.
         let pane = |size: &Entity<PaneSize>, min: f32| {

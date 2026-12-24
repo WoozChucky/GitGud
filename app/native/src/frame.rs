@@ -1,7 +1,7 @@
 //! What is in the window whatever it shows: the content, and above it what
 //! floats.
 
-use gpui::{div, prelude::*, AnyView, Context, Entity, Focusable, Subscription, Window};
+use gpui::{div, prelude::*, AnyView, Context, Entity, FocusHandle, Focusable, Subscription, Window};
 use gpui_base::Root;
 
 use crate::overlay::{self, Overlay};
@@ -12,9 +12,14 @@ use crate::theme::tokens;
 /// whatever has the focus.
 pub const WORKSPACE: &str = "Workspace";
 
+/// Around everything that is drawn.
+const CONTEXT: &str = "Frame";
+
 pub struct Frame {
     content: AnyView,
     overlay: Entity<Overlay>,
+    /// Of the outermost element of the content.
+    focus: FocusHandle,
     _lost: Subscription,
 }
 
@@ -34,20 +39,37 @@ impl Frame {
         let frame = cx.new(|cx| {
             // What had the focus is no longer there, or can no longer have it.
             // The keyboard must not fall behind a dialog then.
-            let lost = cx.on_focus_lost(window, move |_: &mut Self, window, cx| {
-                overlay::focus(cx).unwrap_or_else(|| focus.clone()).focus(window, cx);
+            let lost = cx.on_focus_lost(window, |this: &mut Self, window, cx| {
+                overlay::focus(cx).unwrap_or_else(|| this.focus.clone()).focus(window, cx);
             });
-            Self { content: content.into(), overlay, _lost: lost }
+            Self { content: content.into(), overlay, focus, _lost: lost }
         });
         Root::new(frame, window, cx)
     }
 }
 
 impl Render for Frame {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let covered = self.overlay.read(cx).is_open();
+        if !covered {
+            // GPUI only tells of a focus that was drawn before. Something can
+            // also get it that is not there any more or not in front, such as
+            // what had it before a dialog, and then no key would do anything.
+            // Whoever gets the focus has the whole window drawn, so this sees it.
+            let (focus, focused) = (self.focus.clone(), window.focused(cx));
+            window.defer(cx, move |window, cx| {
+                // One that got it since this picture is in the next.
+                let is_same = window.focused(cx) == focused;
+                // Only what is drawn has the contexts around it.
+                let is_there = window.context_stack().iter().any(|context| context.contains(CONTEXT));
+                if is_same && !is_there && !overlay::is_open(cx) {
+                    focus.focus(window, cx);
+                }
+            });
+        }
         // GPUI starts every frame white, so this has to reach every edge.
         crate::ui::text(cx)
+            .key_context(CONTEXT)
             .relative()
             .size_full()
             .overflow_hidden()

@@ -38,7 +38,7 @@ use self::load::{Job, Part, Wanted};
 use self::pane::{Pane, PaneEvent};
 use self::sheet::{Kind as Lines, Sheet};
 use self::words::{say, Word};
-use crate::app::{actions, flow, RepoEvent, RepoState};
+use crate::app::{actions, flow, AppModel, RepoEvent, RepoState};
 use crate::memory;
 use crate::overlay::{open_menu, Menu, MenuItem};
 use crate::texts::Translate as _;
@@ -133,7 +133,7 @@ pub struct CodeView {
     /// Ctrl+F was pressed before there was a text, and what had the focus then.
     wants_find: Option<Option<FocusHandle>>,
     _slow: Option<Task<()>>,
-    _changes: [Subscription; 4],
+    _changes: [Subscription; 5],
 }
 
 impl CodeView {
@@ -158,6 +158,12 @@ impl CodeView {
                 PaneEvent::Hunk { hunk, staging } => this.stage_hunk(*hunk, *staging, window, cx),
                 PaneEvent::Jump(oid) => this.jump(oid.clone(), cx),
                 PaneEvent::Link(url) => actions::open_web(Some(url.to_string()), cx),
+            }),
+            // Whoever goes to another tab does not search here any more.
+            cx.observe(&AppModel::get(cx), |this, model, cx| {
+                if model.read(cx).active() != Some(&this.repo) {
+                    this.wants_find = None;
+                }
             }),
             // Its width decides about the button for two sides.
             cx.observe(&pane, |_, _, cx| cx.notify()),

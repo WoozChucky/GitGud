@@ -11,7 +11,7 @@ use common::whole::{is_read, shows, start};
 use common::Ui;
 use gitgud_native::app::{AppModel, DraggedRef, Grip, RepoState};
 use gitgud_native::code::CodeView;
-use gitgud_native::graph::{Frame, GraphView};
+use gitgud_native::graph::{Frame, GraphView, Row};
 use gitgud_native::shell::Shell;
 use gitgud_native::sidebar::SidebarView;
 use gitgud_native::texts;
@@ -20,6 +20,7 @@ use gpui_kit::{
     point, px, App, Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput,
     Point, Role, TestAppContext, WeakEntity,
 };
+use gud_ui_core::changes::{OpenFile, Side};
 use gud_ui_core::repo::Scope;
 
 /// The search of the history, that of a file, and the one of the sidebar.
@@ -192,6 +193,12 @@ fn escape_ends_dragging_and_nothing_else(cx: &mut TestAppContext) {
     assert_eq!(dragged(&mut whole.ui), None);
 }
 
+fn is_in_terminal(ui: &mut Ui) -> bool {
+    let elements = ui.elements();
+    let mut terminals = elements.iter().filter(|element| element.role() == Some(Role::Terminal));
+    terminals.any(|element| element.try_focused() == Ok(Some(true)))
+}
+
 /// Which of the searches is open, by what has the keyboard then.
 #[gpui_kit::test]
 fn a_search_is_for_what_is_in_front(cx: &mut TestAppContext) {
@@ -248,11 +255,6 @@ fn a_search_is_for_what_is_in_front(cx: &mut TestAppContext) {
     // In the terminal Ctrl+F is for the shell.
     ui.with(|_, cx| repo.update(cx, |repo, cx| repo.open_changed_file(None, cx)));
     ui.press("ctrl-`");
-    let is_in_terminal = |ui: &mut Ui| {
-        let elements = ui.elements();
-        let mut terminals = elements.iter().filter(|element| element.role() == Some(Role::Terminal));
-        terminals.any(|element| element.try_focused() == Ok(Some(true)))
-    };
     shows(ui, "the terminal", is_in_terminal);
     ui.press("ctrl-f");
     assert_eq!(looks(ui), [false, false]);
@@ -513,6 +515,160 @@ fn tabs_keep_what_is_half_done(cx: &mut TestAppContext) {
     let session = core.get_settings().unwrap().session.unwrap();
     assert_eq!(session.tabs.iter().map(|tab| tab.path.as_str()).collect::<Vec<_>>(), [&one, &two]);
     assert_eq!(session.active.as_deref(), Some(one.as_str()));
+}
+
+/// Whatever had the keyboard is not drawn any more after the change, and all
+/// shortcuts would be gone with it.
+#[gpui_kit::test]
+fn the_keyboard_works_after_every_change_of_tabs(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (one, two) = (two_branches(&place), place.repo("two"));
+    write(&one, "a.txt", "changed\n");
+    let mut whole = Whole::open(&place, &[&two, &one], cx);
+    let model = whole.ui.cx.update(|cx| AppModel::get(cx));
+    let (graph, repo) = (whole.graphs.borrow().last().unwrap().clone(), whole.repo.clone());
+    let changes = |whole: &mut Whole| {
+        let frame = graph.upgrade().unwrap().read_with(whole.ui.cx, |graph, _| graph.frame());
+        let bounds = frame.row_bounds(frame.rows.iter().find(|(row, _)| *row == Row::Changes).unwrap().0);
+        point(bounds.right() - px(100.), bounds.center().y)
+    };
+    let (uncommitted, of_main, topic) =
+        (changes(&mut whole), whole.commit("Of main"), whole.line("branch:topic"));
+    let ui = &mut whole.ui;
+    let file = |ui: &mut Ui| {
+        ui.click("M a.txt");
+        shows(ui, "the file", |ui| ui.has("Back to the graph"));
+    };
+    type Go<'a> = &'a dyn Fn(&mut Ui);
+    let places: [(&str, Go); 12] = [
+        ("nothing", &|_| ()),
+        ("the changes after a commit", &|ui| {
+            ui.click_at(of_main);
+            ui.click_at(uncommitted);
+        }),
+        ("a commit", &|ui| ui.click_at(of_main)),
+        ("the changes after the button", &|ui| {
+            ui.click_at(of_main);
+            ui.click("Back to changes");
+        }),
+        ("the search", &|ui| ui.press("ctrl-f")),
+        ("the sidebar", &|ui| ui.click_at(topic)),
+        ("the filter", &|ui| ui.press("ctrl-alt-f")),
+        ("the message", &|ui| ui.click(SUMMARY)),
+        ("a file", &|ui| file(ui)),
+        ("the history after a file", &|ui| {
+            file(ui);
+            ui.click("Back to the graph");
+        }),
+        ("a dialog", &|ui| ui.click("Create branch")),
+        ("the terminal", &|ui| {
+            ui.press("ctrl-`");
+            shows(ui, "the terminal", is_in_terminal);
+        }),
+    ];
+    let is_front =
+        |ui: &mut Ui, path: &str| model.read_with(ui.cx, |model, _| model.tabs().active() == Some(path));
+    let mut wrong = Vec::new();
+    for (name, go) in places {
+        for how in ["ctrl-tab", "two", "from outside"] {
+            ui.with(|_, cx| {
+                repo.update(cx, |repo, cx| {
+                    repo.select(None, cx);
+                    repo.open_changed_file(None, cx);
+                });
+            });
+            ui.click(SUMMARY);
+            ui.with(|window, cx| window.blur(cx));
+            go(ui);
+            let has_terminal = is_in_terminal(ui);
+            match how {
+                // Ctrl+Tab is for the shell.
+                key if has_terminal && key != "two" => ui.click("two"),
+                _ if ui.is_open() || how == "from outside" => {
+                    ui.with(|_, cx| model.update(cx, |model, cx| model.open(&two, cx)));
+                    if ui.is_open() {
+                        ui.press("escape");
+                    }
+                }
+                "two" => ui.click("two"),
+                key => ui.press(key),
+            }
+            assert!(is_front(ui, &two), "{name}, {how}");
+            if has_terminal {
+                shows(ui, "the other terminal", is_in_terminal);
+                ui.press("ctrl-`");
+            }
+            let mut works = !ui.focused().is_empty() || ui.with(|window, cx| window.focused(cx).is_some());
+            ui.press("ctrl-tab");
+            works &= is_front(ui, &one);
+            ui.press("ctrl-tab");
+            works &= is_front(ui, &two);
+            if !works {
+                wrong.push(format!("{name}, {how}"));
+            }
+            // A press gives it to something that is there, whatever happened.
+            ui.click(SUMMARY);
+            ui.with(|_, cx| {
+                model.update(cx, |model, cx| {
+                    model.show_terminal(false, cx);
+                    model.open(&one, cx);
+                });
+            });
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// The user has pressed Ctrl+F while the file was read, and has gone on since.
+#[gpui_kit::test]
+fn a_search_that_comes_late_takes_no_keyboard(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (one, two) = (two_branches(&place), place.repo("two"));
+    commit(&one, "b.slow", "one\n", "Slow");
+    // Git compares the file as soon as there is `.git/go`, or after a while.
+    let hold = "n=0; while [ ! -e .git/go ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done; cat";
+    write(&one, ".git/slow.sh", hold);
+    git(&one, &["config", "filter.slow.clean", "sh .git/slow.sh"]);
+    write(&one, ".git/info/attributes", "*.slow filter=slow\n");
+    write(&one, "b.slow", "changed\n");
+    let mut whole = Whole::open(&place, &[&two, &one], cx);
+    let model = whole.ui.cx.update(|cx| AppModel::get(cx));
+    let (ui, repo) = (&mut whole.ui, &whole.repo);
+    let go = std::path::Path::new(&one).join(".git/go");
+    let search = |ui: &mut Ui, before: &dyn Fn(&mut Ui)| {
+        let _ = std::fs::remove_file(&go);
+        ui.with(|_, cx| repo.update(cx, |repo, cx| repo.open_changed_file(None, cx)));
+        before(ui);
+        let file = OpenFile { path: "b.slow".into(), side: Side::Unstaged };
+        ui.with(|_, cx| repo.update(cx, |repo, cx| repo.open_changed_file(Some(file), cx)));
+        ui.press("ctrl-f");
+        assert!(!ui.has(FIND_IN_FILE), "it is not there yet");
+    };
+    let comes = |ui: &mut Ui| {
+        std::fs::write(&go, "").unwrap();
+        shows(ui, "the file", |ui| ui.has("Stage this hunk"));
+        ui.wait(300);
+    };
+    search(ui, &|_| ());
+    comes(ui);
+    assert_eq!(ui.focused().last().map(String::as_str), Some(FIND_IN_FILE));
+
+    search(ui, &|_| ());
+    ui.click(SUMMARY);
+    comes(ui);
+    assert!(!ui.has(FIND_IN_FILE));
+    assert_eq!(ui.focused().last().map(String::as_str), Some(SUMMARY));
+
+    // Nothing has the keyboard but the window, before and after.
+    search(ui, &|ui| ui.with(|window, cx| window.blur(cx)));
+    ui.press("ctrl-tab");
+    std::fs::write(&go, "").unwrap();
+    ui.wait(1500);
+    ui.press("ctrl-tab");
+    let active = model.read_with(ui.cx, |model, _| model.tabs().active().map(str::to_owned));
+    assert_eq!(active, Some(one), "the shortcuts still work");
+    comes(ui);
+    assert!(!ui.has(FIND_IN_FILE));
 }
 
 /// Each view is drawn for its own changes only: a letter in the message is
