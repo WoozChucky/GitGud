@@ -93,7 +93,7 @@ pub struct SidebarView {
     clicked: Option<Key>,
     /// The line whose menu is open.
     menu: Option<Key>,
-    _changes: [Subscription; 3],
+    _changes: [Subscription; 4],
 }
 
 fn same<T>(one: &Option<Arc<T>>, other: &Option<Arc<T>>) -> bool {
@@ -171,6 +171,7 @@ impl SidebarView {
                     this.column.put(0, 0.);
                 }
             }),
+            cx.on_focus_lost(window, Self::on_focus_lost),
         ];
         let path = repo.read(cx).path().to_owned();
         let (open, closed) = folds(&path, cx);
@@ -333,6 +334,17 @@ impl SidebarView {
             self.set_cursor(at);
             self.column.reveal(self.cursor.0);
             cx.notify();
+        }
+    }
+
+    /// Something had the focus and is not drawn any more. If that was a button
+    /// of a line, which was scrolled away or is gone, the lines have it now.
+    fn on_focus_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.focus_lost_restore_target(cx).as_ref() == Some(&self.focus) {
+            // The picture is not finished yet, and has to be followed by one
+            // that shows it.
+            let focus = self.focus.clone();
+            window.defer(cx, move |window, cx| focus.focus(window, cx));
         }
     }
 

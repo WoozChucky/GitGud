@@ -1137,3 +1137,45 @@ fn the_menu_key_brings_its_line_into_view(cx: &mut TestAppContext) {
         ui.press("escape");
     }
 }
+
+#[gpui_kit::test]
+fn a_button_that_takes_its_line_away_leaves_the_keyboard_to_the_others(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (path, _) = full(&place);
+    let (mut ui, repo) = start(&place, &path, cx);
+    let stash = format!("stash:{}", git(&path, &["rev-parse", "stash@{0}"]));
+    click(&mut ui, &stash);
+    ui.press("tab");
+    assert!(ui.focused().contains(&"Pop (apply and delete)".into()));
+    ui.press("enter");
+    wait_for(&mut ui, &repo, "it is gone", |repo| {
+        repo.data().stashes.as_ref().is_some_and(|list| list.is_empty())
+    });
+    assert_eq!(ui.focused(), ["Repository"]);
+
+    ui.press("left");
+    assert!(shown(&mut ui).contains(&"▸Stashes (0)".into()), "it goes on from there");
+}
+
+#[gpui_kit::test]
+fn a_button_that_goes_leaves_the_keyboard_to_the_lines(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("shop");
+    let (mut ui, repo) = start(&place, &path, cx);
+    // Out of view.
+    put(&mut ui, &repo, (0..500).map(|at| format!("b-{at:05}")));
+    click(&mut ui, "branch:b-00003");
+    ui.press("tab");
+    assert!(ui.focused().contains(&"Hide in graph".into()));
+    scroll(&mut ui, -6000.);
+    assert!(!has(&mut ui, "branch:b-00003"));
+    assert_eq!(ui.focused(), ["Repository"]);
+    ui.press("down");
+    assert!(has(&mut ui, "branch:b-00004"), "it goes on from there");
+
+    // With its line, whoever took that away.
+    ui.press("tab");
+    assert!(ui.focused().contains(&"Hide in graph".into()));
+    put(&mut ui, &repo, (0..4).map(|at| format!("b-{at:05}")));
+    assert_eq!(ui.focused(), ["Repository"]);
+}
