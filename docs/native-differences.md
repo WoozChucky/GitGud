@@ -39,6 +39,7 @@ for servers (it says so in English until then), and everything of the AI.
 
 - **The whole history** is read in the background, up to a million commits, instead of a page each time the end comes near. The search covers all of it.
 - **Commits that are being read stay in place** when new ones come above them.
+- **A commit that is asked for before it is read** is shown as soon as it is there, instead of a message. The message for a commit that is not in the graph, such as that of a hidden branch, says so, instead of that it is further back.
 - **The wheel** moves the history smoothly, unless Windows shows no animations, and it moves either the rows or the lanes, never both.
 - **The labels of a commit** stay unfolded on the way from one to the next.
 - **Times in the history** ("5 minutes ago") are kept up to date while nothing else happens.
@@ -102,7 +103,6 @@ for servers (it says so in English until then), and everything of the AI.
 - **The lines of the sidebar** are one stop for Tab. Arrows, Page Up and Down, Home and End also reach the headings; Left and Right close and open; Tab goes on to the buttons of the line.
 - **While the sidebar is filtered**, a click on a folder does nothing, instead of closing it for later. Hiding a folder means all of it, not only what was found.
 - **The filter of the sidebar** stays when another tab was in front. Typing in it scrolls to the top; Down and Escape lead from it to the lines.
-- **A tag with a message** shows its commit in the graph, instead of saying that it is too far back.
 - **A hidden branch** has a crossed eye on its button.
 - **Remotes without branches** are listed, so that they can be fetched and removed.
 - **What is in view in the sidebar** stays where it is when branches come or go above it.

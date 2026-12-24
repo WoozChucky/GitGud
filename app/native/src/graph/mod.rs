@@ -283,6 +283,7 @@ impl GraphView {
     // ---- what the user does ----
 
     fn select(&mut self, row: Row, cx: &mut Context<Self>) {
+        self.reveal = None;
         let commit = self.shown.oid(row).map(|oid| oid.to_string());
         if row == Row::Changes || commit.is_some() {
             self.repo.update(cx, |repo, cx| repo.select(commit, cx));

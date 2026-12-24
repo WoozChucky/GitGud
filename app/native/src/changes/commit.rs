@@ -15,7 +15,7 @@ use gud_ui_core::drafts::{split_message, Message};
 use super::files::{Cursor, Does, Files, Hand, Key, Paths, Pressed, Step, MANY};
 use super::rows::{self, Letter, Marks};
 use super::Compact;
-use crate::app::{tell_error, RepoState};
+use crate::app::RepoState;
 use crate::bridge::Epoch;
 use crate::dates;
 use crate::shell::view_toggle;
@@ -291,9 +291,7 @@ impl CommitView {
     }
 
     fn go_to(&mut self, oid: &str, cx: &mut Context<Self>) {
-        if !self.repo.update(cx, |repo, cx| repo.go_to_commit(oid, cx)) {
-            tell_error(cx.t("tabs.commits.blameJumpMissing"), cx);
-        }
+        self.repo.update(cx, |repo, cx| repo.go_to_commit(oid, cx));
     }
 
     // ---- drawing ----

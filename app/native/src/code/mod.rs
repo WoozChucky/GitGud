@@ -425,10 +425,7 @@ impl CodeView {
     }
 
     fn jump(&mut self, oid: String, cx: &mut Context<Self>) {
-        let is_there = self.repo.update(cx, |repo, cx| repo.go_to_commit(&oid, cx));
-        if !is_there {
-            tell(cx.t("tabs.commits.blameJumpMissing"), cx);
-        }
+        self.repo.update(cx, |repo, cx| repo.go_to_commit(&oid, cx));
     }
 
     fn close(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {

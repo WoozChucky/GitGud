@@ -12,8 +12,9 @@ use gud_git::{GraphFeed, GraphRow};
 use gud_graph::{GraphModel, Oid};
 use tokio::sync::watch;
 
-use super::{kept, Data, RepoState};
-use crate::app::tell_error;
+use super::{kept, Data, RepoEvent, RepoState};
+use crate::app::{tell, tell_error};
+use crate::texts::Translate as _;
 
 /// So many commits are read at once, and as many more near the end of those. A
 /// history that is longer would take more memory than most would want to give.
@@ -41,6 +42,8 @@ pub(super) struct Reading {
     in_view: Vec<Oid>,
     /// The selected commit, if it is not one of the newest.
     pub(super) selected: Option<GraphRow>,
+    /// A commit to go to as soon as it is there.
+    pub(super) wanted: Option<String>,
     pub(super) error: Option<SharedString>,
 }
 
@@ -131,6 +134,7 @@ impl RepoState {
     fn show_history(&mut self, model: Arc<GraphModel>, feed: Option<Arc<GraphFeed>>, cx: &mut Context<Self>) {
         let now = self.data.clone();
         self.set_data(Data { history: Some(model), graph: feed.or(now.graph.clone()), ..now }, cx);
+        self.go_to_wanted(cx);
     }
 
     fn history_ended(
@@ -167,6 +171,7 @@ impl RepoState {
                 if is_new {
                     self.reading.state = None;
                 }
+                self.reading.wanted = None; // nobody can say where it is
                 if was_growing {
                     self.loaded.failed();
                     // Not from inside of this update.
@@ -180,6 +185,35 @@ impl RepoState {
         if self.reading.error != error || is_new || was_growing {
             self.reading.error = error;
             cx.notify();
+        }
+        self.go_to_wanted(cx);
+    }
+
+    /// Selects a commit and brings it into view. While the history is being read
+    /// a commit that is not there yet is waited for, unless the user looks at
+    /// something else meanwhile. Says so when it is not in the graph. Answers
+    /// whether it is there now.
+    pub fn go_to_commit(&mut self, oid: &str, cx: &mut Context<Self>) -> bool {
+        if self.has_commit(oid) {
+            self.select(Some(oid.to_owned()), cx);
+            cx.emit(RepoEvent::Reveal(oid.to_owned()));
+            return true;
+        }
+        if self.reading.asked.is_some() || self.reading.running.is_some() {
+            self.reading.wanted = Some(oid.to_owned());
+            return false;
+        }
+        let is_whole = self.data.history.as_ref().is_some_and(|model| model.complete);
+        cx.defer(move |cx| {
+            let text = if is_whole { "tabs.commits.notInGraph" } else { "tabs.commits.blameJumpMissing" };
+            tell(cx.t(text), cx);
+        });
+        false
+    }
+
+    fn go_to_wanted(&mut self, cx: &mut Context<Self>) {
+        if let Some(oid) = self.reading.wanted.take() {
+            self.go_to_commit(&oid, cx);
         }
     }
 

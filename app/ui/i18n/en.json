@@ -608,6 +608,7 @@
       "blameTitle": "Show per-line authorship for the selected file",
       "blameTruncated": "Showing first {n} of {total} lines.",
       "blameJumpMissing": "That commit is further back than the graph has loaded.",
+      "notInGraph": "That commit is not in the graph. Its branch may be hidden.",
       "authored": "authored",
       "countAdded": "{n} added",
       "countDeleted": "{n} deleted",

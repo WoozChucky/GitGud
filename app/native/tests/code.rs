@@ -964,19 +964,23 @@ fn what_is_not_seen_in_the_lines_is_said_above_them(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_commit_that_is_not_loaded_is_said(cx: &mut TestAppContext) {
+fn a_commit_that_is_not_read_is_said(cx: &mut TestAppContext) {
     let place = Place::new(cx);
     let path = place.repo("one");
     let first = commit(&path, "b.txt", "one\ntwo\n", "Lines");
     let oid = commit(&path, "b.txt", "one\nTWO\n", "Change");
     let mut all = open(&place, &path, cx);
-    // Only the newest commit is there, as with a long history.
-    all.repo.update(all.ui.cx, |repo, cx| {
-        let mut data = repo.data().clone();
-        let mut graph = (**data.graph.as_ref().unwrap()).clone();
-        graph.rows.truncate(1);
-        data.graph = Some(std::sync::Arc::new(graph));
-        repo.set_data(data, cx);
+    // As if the history were longer than what is read of it.
+    let hide = |all: &mut Opened, name: &str| {
+        all.repo.update(all.ui.cx, |repo, cx| {
+            repo.read_at_most(1);
+            repo.set_hidden(&[name], true, cx);
+        });
+    };
+    hide(&mut all, "refs/heads/none");
+    let repo = all.repo.clone();
+    until(all.ui.cx, "only the newest commit is there", |cx| {
+        repo.read_with(cx, |repo, _| repo.data().history.as_ref().unwrap().len() == 1)
     });
     all.commit(&oid, "b.txt");
     all.has("Blame");

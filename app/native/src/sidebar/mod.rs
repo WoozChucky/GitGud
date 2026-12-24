@@ -22,7 +22,7 @@ use serde_json::Value;
 
 use self::column::{column, ColumnState};
 use self::rows::{folder_key, looked_for, remote_key, Key, Look, Row, Section};
-use crate::app::{actions as act, tell, Data, RepoEvent, RepoState};
+use crate::app::{actions as act, Data, RepoEvent, RepoState};
 use crate::bridge::Epoch;
 use crate::memory;
 use crate::overlay::{self, Menu};
@@ -223,8 +223,8 @@ impl SidebarView {
         }
         let ask = !same(&new.remotes, &old.remotes);
         let first = self.first_in_view();
-        // Not the graph: it is long, and nobody else needs an old one.
-        self.data = Data { graph: None, ..new.clone() };
+        // Not the commits: they are many, and nobody else needs old ones.
+        self.data = Data { graph: None, history: None, ..new.clone() };
         if !hides_same {
             self.hidden = repo.view().hidden().to_vec();
             self.hidden_names = self.hidden.iter().cloned().collect();
@@ -452,23 +452,11 @@ impl SidebarView {
             Section::Remotes => {
                 data.remote_branches.as_ref().and_then(|list| Some(list.get(*index)?.oid.clone()))
             }
-            Section::Tags => data.tags.as_ref().and_then(|list| {
-                let tag = list.get(*index)?;
-                // A tag with a message is an object of its own. Which commit it
-                // is at is known to the graph.
-                let graph = self.repo.read(cx).data().graph.as_ref();
-                let is_at = |row: &&gud_git::GraphRow| {
-                    row.refs.iter().any(|other| other.kind == "tag" && other.name == tag.name)
-                };
-                let row = graph.and_then(|graph| graph.rows.iter().find(is_at));
-                Some(row.map_or(&tag.oid, |row| &row.oid).clone())
-            }),
+            Section::Tags => data.tags.as_ref().and_then(|list| Some(list.get(*index)?.oid.clone())),
             _ => None,
         };
         let Some(oid) = oid else { return };
-        if !self.repo.update(cx, |repo, cx| repo.go_to_commit(&oid, cx)) {
-            tell(cx.t("sidebar.outsideGraph"), cx);
-        }
+        self.repo.update(cx, |repo, cx| repo.go_to_commit(&oid, cx));
     }
 
     fn activate(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {

@@ -314,13 +314,26 @@ fn a_click_shows_where_it_is(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_commit_that_is_not_loaded_is_told(cx: &mut TestAppContext) {
+fn a_commit_that_is_not_in_the_graph_is_told(cx: &mut TestAppContext) {
     let place = Place::new(cx);
-    let path = place.repo("shop");
+    let (path, _) = full(&place);
+    git(&path, &["switch", "-q", "side"]);
+    commit(&path, "b.txt", "one\n", "On the side");
+    git(&path, &["switch", "-q", "main"]);
     let (mut ui, repo) = start(&place, &path, cx);
-    put(&mut ui, &repo, ["old".to_owned()].into_iter());
-    click(&mut ui, "branch:old");
-    let said = "That commit is further back than the graph has loaded. Scroll down to load more.";
+    ui.with(|_, cx| repo.update(cx, |repo, cx| repo.set_hidden(&["side"], true, cx)));
+    wait_for(&mut ui, &repo, "it is not in the graph", |repo| {
+        repo.data().history.as_ref().unwrap().len() == 2
+    });
+    click(&mut ui, "branch:side");
+    let said = "That commit is not in the graph. Its branch may be hidden.";
+    // It waits for what is still being read.
+    for _ in 0..400 {
+        if ui.has(said) {
+            break;
+        }
+        wait(ui.cx, 5);
+    }
     assert!(ui.has(said));
     assert_eq!(repo.read_with(ui.cx, |repo, _| repo.view().commit().map(str::to_owned)), None);
 }

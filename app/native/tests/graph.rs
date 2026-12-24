@@ -195,6 +195,56 @@ fn a_commit_that_is_still_to_come_can_be_shown(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui_kit::test]
+fn a_commit_is_waited_for_while_the_history_is_read_for_the_first_time(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let model = place.model(cx);
+    let path = place.empty_repo("a");
+    many_commits(&path, LONG);
+    let far = git(&path, &["rev-parse", "main~50000"]);
+    let selected = |repo: &Entity<RepoState>, cx: &mut TestAppContext| {
+        repo.read_with(cx, |repo, _| repo.view().commit().map(str::to_owned))
+    };
+    // Opens it again until something is there and the commit is not.
+    let early = |wanted: &str, cx: &mut TestAppContext| {
+        for _ in 0..5 {
+            model.update(cx, |model, cx| model.close(&path, cx));
+            model.update(cx, |model, cx| model.open(&path, cx));
+            until(cx, "some of it is there", |cx| {
+                model.read_with(cx, |model, cx| {
+                    model.repo(&path).is_some_and(|repo| repo.read(cx).data().history.is_some())
+                })
+            });
+            let repo = model.read_with(cx, |model, _| model.repo(&path).unwrap().clone());
+            if !repo.update(cx, |repo, cx| repo.go_to_commit(wanted, cx)) && read(&repo, cx).1 {
+                return repo;
+            }
+        }
+        panic!("without more to come this shows nothing");
+    };
+
+    let repo = early(&far, cx);
+    assert_eq!(selected(&repo, cx), None);
+    let revealed = Rc::new(Cell::new(0));
+    let of = revealed.clone();
+    let _events = cx.update(|cx| {
+        cx.subscribe(&repo, move |_, event: &RepoEvent, _| {
+            of.set(of.get() + usize::from(matches!(event, RepoEvent::Reveal(_))));
+        })
+    });
+    until(cx, "it is there", |cx| selected(&repo, cx).as_ref() == Some(&far));
+    assert!(read(&repo, cx).0 > 50_000);
+    until(cx, "all is read", |cx| !read(&repo, cx).1);
+    assert_eq!(revealed.get(), 1);
+
+    // Not when the user looks at something else by then.
+    let repo = early(&far, cx);
+    let newest = git(&path, &["rev-parse", "main"]);
+    repo.update(cx, |repo, cx| repo.select(Some(newest.clone()), cx));
+    until(cx, "all is read", |cx| !read(&repo, cx).1);
+    assert_eq!(selected(&repo, cx), Some(newest));
+}
+
 /// Where the list is when this row begins in the middle, as on the web page.
 fn middle(frame: &Frame, row: u32) -> f64 {
     f64::from(row) * ROW - frame.extent.height / 2.

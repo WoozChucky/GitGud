@@ -444,17 +444,6 @@ impl RepoState {
         self.look(cx, |view| view.select(commit));
     }
 
-    /// Selects a commit and brings it into view. False when it is not loaded:
-    /// say `tabs.commits.blameJumpMissing`.
-    pub fn go_to_commit(&mut self, oid: &str, cx: &mut Context<Self>) -> bool {
-        if !self.has_commit(oid) {
-            return false;
-        }
-        self.select(Some(oid.to_owned()), cx);
-        cx.emit(RepoEvent::Reveal(oid.to_owned()));
-        true
-    }
-
     /// Shows a file of the selected commit in the middle, or the graph again.
     pub fn open_commit_file(&mut self, file: Option<String>, cx: &mut Context<Self>) {
         self.look(cx, |view| view.commit_file = file);
@@ -479,6 +468,7 @@ impl RepoState {
             (view.commit().map(str::to_owned), view.commit_file.clone(), view.changed_file.clone())
         };
         let before = look(&self.view);
+        self.reading.wanted = None;
         change(&mut self.view);
         if look(&self.view) != before {
             self.follow_history(self.has_whole_history());

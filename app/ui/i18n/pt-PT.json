@@ -608,6 +608,7 @@
       "blameTitle": "Mostrar o autor de cada linha do ficheiro selecionado",
       "blameTruncated": "A mostrar as primeiras {n} de {total} linhas.",
       "blameJumpMissing": "Esse commit é mais antigo do que os que o gráfico carregou.",
+      "notInGraph": "Esse commit não está no gráfico. A branch dele pode estar oculta.",
       "authored": "criado",
       "countAdded": "{n} adicionados",
       "countDeleted": "{n} eliminados",

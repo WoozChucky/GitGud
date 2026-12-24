@@ -16,11 +16,12 @@ use serde::Serialize;
 
 use crate::executor::{GitError, GitExecutor, GitRun};
 
-/// `for-each-ref` record fields: name, objecttype, oid, subject, date.
+/// `for-each-ref` record fields: name, objecttype, oid, oid of what an annotated
+/// tag points to, subject, date.
 /// Real control bytes (the `\x1f` escape below is the byte, not the
 /// literal text) — git's `--format` does NOT interpret `\x` escapes.
 const TAG_FORMAT: &str =
-    "--format=%(refname:short)\x1f%(objecttype)\x1f%(objectname)\x1f%(subject)\x1f%(creatordate:iso8601)";
+    "--format=%(refname:short)\x1f%(objecttype)\x1f%(objectname)\x1f%(*objectname)\x1f%(subject)\x1f%(creatordate:iso8601)";
 
 /// One tag from `git for-each-ref refs/tags`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -29,7 +30,7 @@ pub struct TagInfo {
     pub name: String,
     /// True for annotated tags (own tag object); false = lightweight.
     pub annotated: bool,
-    /// Tag object oid (annotated) or the tagged commit's oid (lightweight).
+    /// Of the tagged commit, never of the tag object: that one is in no graph.
     pub oid: String,
     /// Tag message subject (annotated) or the commit's subject (lightweight).
     pub subject: String,
@@ -42,15 +43,15 @@ fn parse_tags(text: &str) -> Vec<TagInfo> {
     let mut out = Vec::new();
     for line in text.lines() {
         let f: Vec<&str> = line.split('\x1f').collect();
-        if f.len() != 5 {
+        if f.len() != 6 {
             continue; // malformed / unexpected — skip (forward-compat)
         }
         out.push(TagInfo {
             name: f[0].to_string(),
             annotated: f[1] == "tag",
-            oid: f[2].to_string(),
-            subject: f[3].to_string(),
-            date: f[4].to_string(),
+            oid: if f[3].is_empty() { f[2] } else { f[3] }.to_string(),
+            subject: f[4].to_string(),
+            date: f[5].to_string(),
         });
     }
     out
@@ -112,8 +113,8 @@ mod tests {
 
     #[test]
     fn parses_for_each_ref_records() {
-        let text = "v1\x1fcommit\x1faaa111\x1fc1 subject\x1f2026-12-21 23:17:27 +0000\n\
-v2\x1ftag\x1fbbb222\x1fsecond release\x1f2026-12-21 23:17:28 +0000\n";
+        let text = "v1\x1fcommit\x1faaa111\x1f\x1fc1 subject\x1f2026-12-21 23:17:27 +0000\n\
+v2\x1ftag\x1fbbb222\x1faaa111\x1fsecond release\x1f2026-12-21 23:17:28 +0000\n";
         let ts = parse_tags(text);
         assert_eq!(ts.len(), 2);
         assert_eq!(ts[0].name, "v1");
@@ -122,6 +123,7 @@ v2\x1ftag\x1fbbb222\x1fsecond release\x1f2026-12-21 23:17:28 +0000\n";
         assert_eq!(ts[0].subject, "c1 subject");
         assert_eq!(ts[1].name, "v2");
         assert!(ts[1].annotated);
+        assert_eq!(ts[1].oid, "aaa111", "the commit, not the tag");
         assert_eq!(ts[1].subject, "second release");
     }
 
