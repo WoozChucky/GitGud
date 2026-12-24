@@ -22,6 +22,7 @@ use gpui_kit::{
 use gud_git::{StatusEntry, StatusReport};
 use gud_store::{ProfileDraft, Session, SessionTab};
 use gud_ui_core::changes::Side;
+use gud_ui_core::notices::Facts;
 use gud_ui_core::repo::Operation;
 use gud_ui_core::Save;
 use tokio::sync::OwnedMutexGuard;
@@ -140,6 +141,26 @@ fn busy(ui: &mut Ui, repo: &Entity<RepoState>) -> OwnedMutexGuard<()> {
 /// Something has changed the repository from outside.
 fn refresh(ui: &mut Ui, repo: &Entity<RepoState>) {
     ui.with(|_, cx| repo.update(cx, |repo, cx| drop(repo.refresh(gud_ui_core::repo::Scope::All, cx))));
+}
+
+/// What went wrong last, as it can be read behind the bell.
+fn last_error(cx: &mut App) -> Option<String> {
+    match &app::notices(cx).read(cx).items().first()?.facts {
+        Facts::Error { text } => Some(text.clone()),
+        _ => None,
+    }
+}
+
+/// Waits until the user is told of an error that begins like this.
+fn fails(ui: &mut Ui, repo: &Entity<RepoState>, text: &str) {
+    until(ui.cx, text, |cx| cx.update(last_error).is_some_and(|error| error.starts_with(text)));
+    is_quiet(ui, repo);
+}
+
+/// Another program has this file open and lets nobody read it.
+fn taken(path: &str, file: &str) -> std::fs::File {
+    let file = std::path::Path::new(path).join(file);
+    std::fs::OpenOptions::new().read(true).share_mode(0).open(file).unwrap()
 }
 
 /// The files of the last commit.
@@ -679,6 +700,119 @@ fn a_commit_waits_for_what_is_being_staged(cx: &mut TestAppContext) {
     assert_eq!(text(&mut ui, SUMMARY), "Only c");
     assert_eq!(git(&path, &["rev-list", "--count", "HEAD"]), "2");
     assert_eq!(git(&path, &["status", "--short"]), "?? c.txt\n?? d.txt");
+}
+
+/// Not what the user meant: neither everything instead of the file, nor the
+/// rest without it.
+#[gpui_kit::test]
+fn nothing_is_committed_when_staging_before_it_fails(cx: &mut TestAppContext) {
+    const STOPPED: &str = "Nothing was committed, because the step before it failed: ";
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    for name in ["b.txt", "c.txt", "d.txt"] {
+        write(&path, name, "new\n");
+    }
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    let commits = || git(&path, &["rev-list", "--count", "HEAD"]);
+    let stage_and_commit = |ui: &mut Ui| {
+        ui.with(|_, cx| app::notices(cx).update(cx, |notices, cx| notices.change(cx, |all| all.clear())));
+        ui.click("+ b.txt");
+        let turn = busy(ui, &repo);
+        ui.press("space");
+        ui.click(SUMMARY);
+        ui.press("ctrl-enter");
+        let other = taken(&path, "b.txt");
+        drop(turn);
+        fails(ui, &repo, STOPPED);
+        drop(other);
+    };
+    // A command that changes nothing, such as for a part of a file that is no
+    // longer the same: all files could be staged now.
+    ui.click(SUMMARY);
+    ui.write("With b");
+    let turn = busy(&mut ui, &repo);
+    ui.with(|window, cx| {
+        flow::start(&repo, window, cx, async move |flow| {
+            let work = |_, _| async move { Err::<(), _>("refused".to_owned()) };
+            let ended = flow.run(Operation::StageHunk, work).await;
+            flow.say(ended, None);
+        });
+    });
+    ui.press("ctrl-enter");
+    drop(turn);
+    fails(&mut ui, &repo, &format!("{STOPPED}refused"));
+    assert_eq!(commits(), "1");
+    assert_eq!(git(&path, &["status", "--short"]), "?? b.txt\n?? c.txt\n?? d.txt");
+
+    stage_and_commit(&mut ui);
+    let said = ui.cx.update(last_error).unwrap();
+    assert!(said.starts_with(STOPPED) && said.contains("b.txt"), "{said}");
+    assert!(ui.has(&said), "it is the message that shows");
+    assert_eq!(commits(), "1");
+    assert_eq!(git(&path, &["status", "--short"]), "?? b.txt\n?? c.txt\n?? d.txt");
+    assert_eq!(text(&mut ui, SUMMARY), "With b");
+    assert_eq!(button(&mut ui), says("Stage all and commit (3)", true));
+
+    git(&path, &["add", "d.txt"]);
+    refresh(&mut ui, &repo);
+    are(&mut ui, &["+ b.txt", "+ c.txt"], &["A d.txt"]);
+    stage_and_commit(&mut ui);
+    assert_eq!(commits(), "1");
+    assert_eq!(text(&mut ui, SUMMARY), "With b");
+    assert_eq!(button(&mut ui), says("Commit 1 staged", true));
+
+    // The user knows of it now, and tries again.
+    ui.click("+ b.txt");
+    ui.press("space");
+    ui.click(SUMMARY);
+    ui.press("ctrl-enter");
+    committed(&mut ui, &repo, &path, "With b");
+    assert_eq!(committed_files(&path), "b.txt\nd.txt");
+}
+
+/// It has nothing to do with the files, and can take long.
+#[gpui_kit::test]
+fn a_commit_does_not_wait_for_a_fetch(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    write(&path, "b.txt", "new\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    let fetch = |ui: &mut Ui| {
+        let (end, ends) = tokio::sync::oneshot::channel::<()>();
+        ui.with(|window, cx| {
+            flow::start(&repo, window, cx, async move |flow| {
+                let work = |_, _| async move { ends.await.map_err(|_| "no network".to_owned()) };
+                let ended = flow.run(Operation::Fetch, work).await;
+                flow.say(ended, None);
+            });
+        });
+        end
+    };
+    let last = || git(&path, &["log", "-1", "--format=%s"]);
+    // One that fails is not a reason to stop either.
+    drop(fetch(&mut ui));
+    ui.click(SUMMARY);
+    ui.write("Second");
+    let end = fetch(&mut ui);
+    ui.press("ctrl-enter");
+    until(ui.cx, "it is committed", |_| last() == "Second");
+    are(&mut ui, &[], &[]);
+
+    // Somebody has unstaged the file, and nobody has noticed yet.
+    write(&path, "c.txt", "new\n");
+    git(&path, &["add", "c.txt"]);
+    refresh(&mut ui, &repo);
+    are(&mut ui, &[], &["A c.txt"]);
+    ui.write("Third");
+    git(&path, &["reset", "-q", "c.txt"]);
+    ui.press("ctrl-enter");
+    sees(&mut ui, "Nothing was committed: the staged files have just changed.");
+    assert_eq!(button(&mut ui), says("Stage all and commit (1)", true), "the lists show it by then");
+    assert_eq!(last(), "Second");
+    let _ = end.send(());
+    is_quiet(&mut ui, &repo);
 }
 
 /// The same when it is staged by the time a question is answered.

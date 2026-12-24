@@ -212,11 +212,12 @@ impl Composer {
         // changes meanwhile.
         let said = to_stage_first(&draft, &status).unwrap_or_default();
         let questions = composer::questions(&draft, Some(&status), Some(&settings(cx).confirm));
+        let known = self.repo.read(cx).known_failures();
         self.committing = true;
         cx.notify();
         let this = cx.weak_entity();
         flow::start(&self.repo, window, cx, async move |flow| {
-            commit(flow, draft, said, questions).await;
+            commit(flow, draft, said, known, questions).await;
             let _ = flow.with(|cx| {
                 this.update(cx, |this, cx| {
                     this.committing = false;
@@ -245,16 +246,26 @@ struct Plan {
 /// The button was pressed when the lists were as it said, but a file may be on
 /// its way from one to the other: Space does not wait for Git. So this waits
 /// for what runs, and takes what is staged then. `said` is all it may stage by
-/// itself. None when there is nothing left to commit, or no way to know.
-async fn plan(flow: &mut flow::Flow, draft: &CommitDraft, said: Vec<String>) -> Option<Plan> {
-    let (is_busy, status) = flow.read(|repo| (repo.operations().is_any(), repo.data().status.clone()));
-    let (turn, status) = if is_busy {
-        let turn = flow.read(RepoState::index_turn).await;
+/// itself. None when there is nothing left to commit, no way to know, or when
+/// something of what it waited for has failed: the user knew of `known`
+/// failures.
+async fn plan(flow: &mut flow::Flow, draft: &CommitDraft, said: Vec<String>, known: usize) -> Option<Plan> {
+    let is_busy = flow.read(|repo| repo.operations().is_any());
+    let turn = if is_busy { Some(flow.read(RepoState::index_turn).await) } else { None };
+    if let Some(failure) = flow.read(|repo| repo.failed_since(known).cloned()) {
+        drop(turn);
+        // Only one message shows at a time, and the other one comes first.
+        flow.refresh(Scope::Files).await;
+        let text = flow.with(|cx| says(cx).not_committed(failure.reason()));
+        flow.fail(&text);
+        return None;
+    }
+    let status = if is_busy {
         // Not from the repository, which reads it only as long as its tab is open.
         let read = |core: gud_app::Core, path| async move { core.repo_status(path).await };
-        (Some(turn), Arc::new(flow.get(read).await?))
+        Arc::new(flow.get(read).await?)
     } else {
-        (None, status?)
+        flow.read(|repo| repo.data().status.clone())?
     };
     let first = to_stage_first(draft, &status).map(|mut paths| {
         let said: HashSet<String> = said.into_iter().collect();
@@ -276,6 +287,7 @@ async fn commit(
     flow: &mut flow::Flow,
     draft: CommitDraft,
     said: Vec<String>,
+    known: usize,
     questions: Vec<gud_ui_core::Question>,
 ) {
     // Before anything is staged: a no leaves everything as it was.
@@ -284,7 +296,7 @@ async fn commit(
             return;
         }
     }
-    let Some(Plan { mut turn, first }) = plan(flow, &draft, said).await else { return };
+    let Some(Plan { mut turn, first }) = plan(flow, &draft, said, known).await else { return };
     if let Some(paths) = first {
         let work = |core: gud_app::Core, path| async move { core.stage_files(path, paths).await };
         let ended = flow.run_in(turn.take(), Operation::Stage, work).await;

@@ -169,6 +169,7 @@ Tests are in `changes.rs`.
 | `composer.look` | The box empty, with text, with too long a first line and while amending | by eye, next to the web interface |
 | `composer.commit` | What is staged is committed, or everything when nothing is, as the button says; Ctrl+Enter in both fields | `a_commit_is_written_and_made` |
 | `composer.settle` | A commit waits for files that are still being staged or unstaged. It never stages a file that the button did not count, and says so when nothing is left to commit | `a_commit_waits_for_what_is_being_staged`, `a_question_does_not_make_old_lists_count`, `a_no_stages_nothing` |
+| `composer.failed` | When something a commit waits for fails, such as staging a file, nothing is staged or committed, the message stays and the reason is told; a fetch does not count | `nothing_is_committed_when_staging_before_it_fails`, `a_commit_does_not_wait_for_a_fetch` |
 | `composer.compose` | Ctrl+Enter does nothing while half a character is typed | `nothing_is_committed_while_something_is_composed` |
 | `composer.grow` | The description grows with its text up to 10 lines, and shrinks again | `the_description_grows_with_its_text` |
 | `composer.head` | In a narrow pane the label breaks and the button stays at the right | `the_button_of_the_commit_box_keeps_its_place` |
