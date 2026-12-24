@@ -385,7 +385,9 @@ impl AppModel {
         if path != root && self.at_work.contains_key(&root) {
             self.open.remove(path);
             self.add_repo(&root, cx);
+            let is_shown = self.tabs.active() == Some(&root);
             if let Some(open) = self.open.remove(&root) {
+                open.repo.update(cx, |repo, _| repo.set_shown(is_shown));
                 self.open.insert(path.to_owned(), open);
             }
         }

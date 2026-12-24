@@ -1074,6 +1074,47 @@ fn what_is_waited_for_can_be_seen(cx: &mut TestAppContext) {
     assert_eq!(doing(&mut ui), None);
 }
 
+/// The next profile knows the repository by a folder in it.
+#[gpui_kit::test]
+fn what_runs_is_seen_in_a_tab_with_another_path(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    stages_slowly(&path);
+    write(&path, "b.slow", "new\n");
+    write(&path, "c.txt", "new\n");
+    let folder = place.path("a/folder");
+    std::fs::create_dir(&folder).unwrap();
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let core = model.read_with(ui.cx, |model, _| model.bridge().core().clone());
+    let work = ProfileDraft { name: "Work".into(), ..ProfileDraft::default() };
+    let profiles = core.create_profile(work).unwrap();
+    let other = profiles.profiles.iter().find(|one| one.id != profiles.active).unwrap().id.clone();
+    ui.click("+ b.slow");
+    ui.press("space");
+    has_begun(&mut ui, &path);
+    ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile(&other, cx)));
+    until(ui.cx, "the other profile", |cx| model.read_with(cx, |model, _| !model.is_switching()));
+    let tab = SessionTab { path: folder.clone(), alias: None, parent: None };
+    core.set_session(Session { tabs: vec![tab], active: Some(folder) }, other.clone()).unwrap();
+    // There and back, so that it is read from what was saved.
+    ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile(&profiles.active, cx)));
+    until(ui.cx, "back", |cx| model.read_with(cx, |model, _| !model.is_switching()));
+    ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile(&other, cx)));
+    until(ui.cx, "the tab has the path of the repository", |cx| {
+        model.read_with(cx, |model, _| !model.is_switching() && model.tabs().active() == Some(&path))
+    });
+    is_read(&mut ui, &model);
+    let repo = front(&mut ui, &model);
+    assert_eq!(doing(&mut ui).as_deref(), Some("Stage…"));
+    ui.click("+ c.txt");
+    ui.press("space");
+    assert_eq!(doing(&mut ui).as_deref(), Some("Stage… Waiting: Stage"));
+    let_on(&path);
+    are(&mut ui, &[], &["A b.slow", "A c.txt"]);
+    is_quiet(&mut ui, &repo);
+    assert_eq!(ui.cx.update(last_error), None);
+}
+
 /// With only the new name, the old one would stay deleted in the next commit.
 #[gpui_kit::test]
 fn a_renamed_file_goes_with_both_of_its_names(cx: &mut TestAppContext) {
