@@ -36,10 +36,6 @@ updates, repositories of an account when cloning, and everything of the AI.
 
 ## Graph
 
-## Changes and composer
-
-- **A renamed file** is unstaged under both of its names.
-
 ## Code
 
 - **Ctrl+F also searches** hunks and blame, and between the lines of a diff also the removed ones.

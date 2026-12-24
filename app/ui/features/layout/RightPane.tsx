@@ -77,7 +77,7 @@ function Changes({ path, repo }: { path: string; repo: RepoState }) {
   const ai = useAppState(state => state.ai);
   const [collapsed, toggleFolder] = useFolders();
   const { all, unstaged, staged } = splitChanges(repo.status);
-  const stageable = unstaged.filter(entry => entry.kind !== 'conflicted').map(entry => entry.path);
+  const stageable = unstaged.filter(entry => entry.kind !== 'conflicted');
   return <div id="rp-changes">
     <header className="pane-head">
       <span className="pane-title">{repo.status?.branch ? t('tabs.changes.headerOnBranch', { n: all.length, branch: repo.status.branch }) : t('tabs.changes.headerNoBranch', { n: all.length })}</span>
@@ -90,7 +90,7 @@ function Changes({ path, repo }: { path: string; repo: RepoState }) {
           const open = repo.changedFile?.path === entry.path && repo.changedFile.side === side;
           workspace.update(path, { changedFile: open ? null : { path: entry.path, side } });
         }}
-        onStage={paths => void commands.stage(path, paths)} onUnstage={paths => void commands.unstage(path, paths)} onDiscard={entries => void commands.discard(path, entries)}
+        onStage={entries => void commands.stage(path, entries)} onUnstage={entries => void commands.unstage(path, entries)} onDiscard={entries => void commands.discard(path, entries)}
         onContext={(entry, side, x, y) => openMenu(x, y, commands.changeMenu(path, entry, side))}/>}
     </div>
     <CommitComposer t={t} draft={draft} staged={staged.length} unstaged={stageable.length}

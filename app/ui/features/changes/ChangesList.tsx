@@ -17,8 +17,8 @@ export type ChangesListProps = {
   selected: { path: string; side: ChangeSide } | null;
   t: Translate;
   onSelect: (entry: ChangeEntry, side: ChangeSide) => void;
-  onStage: (paths: string[]) => void;
-  onUnstage: (paths: string[]) => void;
+  onStage: (entries: ChangeEntry[]) => void;
+  onUnstage: (entries: ChangeEntry[]) => void;
   onDiscard: (entries: ChangeEntry[]) => void;
   onContext: (entry: ChangeEntry, side: ChangeSide, x: number, y: number) => void;
   onToggleFolder: (path: string) => void;
@@ -31,7 +31,7 @@ function ChangeRow({ entry, side, depth, props }: { entry: ChangeEntry; side: Ch
   const slash = entry.path.replace(/\/$/, '').lastIndexOf('/');
   // Only resolving a conflict stages it.
   const movable = entry.kind !== 'conflicted';
-  const move = () => staged ? props.onUnstage([entry.path]) : props.onStage([entry.path]);
+  const move = () => staged ? props.onUnstage([entry]) : props.onStage([entry]);
   function onKey(event: KeyboardEvent<HTMLDivElement>) {
     if (event.target !== event.currentTarget) return;
     if (walkFiles(event, event.currentTarget.closest('section')!.parentElement!)) event.preventDefault();
@@ -67,10 +67,10 @@ export function ChangesList(props: ChangesListProps) {
       <div className="rp-section-head"><span>{t(side === 'staged' ? 'tabs.changes.stagedFiles' : 'tabs.changes.unstagedFiles', { n: entries.length })}</span>
         {side === 'unstaged' && movable.length > 0 && <>
           <button className="stage-all-btn btn-ghost" onClick={() => props.onDiscard(movable)}>{t('tabs.changes.discardAll')}</button>
-          <button className="stage-all-btn" title={t('tabs.changes.stageAllTitle')} onClick={() => props.onStage(movable.map(entry => entry.path))}>{t('tabs.changes.stageAll')}</button>
+          <button className="stage-all-btn" title={t('tabs.changes.stageAllTitle')} onClick={() => props.onStage(movable)}>{t('tabs.changes.stageAll')}</button>
         </>}
         {side === 'staged' && movable.length > 0 &&
-          <button className="stage-all-btn" onClick={() => props.onUnstage(movable.map(entry => entry.path))}>{t('tabs.changes.unstageAll')}</button>}
+          <button className="stage-all-btn" onClick={() => props.onUnstage(movable)}>{t('tabs.changes.unstageAll')}</button>}
       </div>
       {props.viewMode === 'tree'
         ? <FileTree items={entries} collapsed={props.collapsed} onToggleFolder={props.onToggleFolder} renderFile={row}/>

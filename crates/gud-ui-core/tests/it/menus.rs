@@ -24,8 +24,6 @@ const MENUS: &str = include_str!("../../../../app/ui/app/menus.txt");
 const DIFFERENT: &[(&str, &str)] = &[
     // The web interface opens an empty menu.
     ("\n(empty)\n", "\n(no menu)\n"),
-    // With the new name only, the file stays deleted under its old one.
-    (r#"unstage_files paths=["src/now.ts"]"#, r#"unstage_files paths=["src/now.ts","src/then.ts"]"#),
 ];
 
 /// What a situation leaves out is empty, 0 or false.

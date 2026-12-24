@@ -136,7 +136,7 @@ it('calls and refreshes operations as the native interface does', async () => {
     Merge: () => commands['merge'](PATH, 'x', 'x'), Rebase: () => commands['rebaseOnto'](PATH, 'x'), InteractiveRebase: () => commands['rebaseInteractive'](PATH, 'x'),
     CherryPick: () => commands.cherryPick(PATH, '1'), Continue: () => commands.continueOperation(PATH, 'rebase'), Abort: () => commands.abortOperation(PATH, 'rebase'),
     Revert: () => commands['revert'](PATH, '1', []), Reset: () => commands['reset'](PATH, '1', 'soft'),
-    Stage: () => commands.stage(PATH, ['a']), Unstage: () => commands.unstage(PATH, ['a']),
+    Stage: () => commands.stage(PATH, [file]), Unstage: () => commands.unstage(PATH, [file]),
     StageHunk: () => commands.applyHunk(PATH, { path: 'a', side: 'unstaged' }, 0, hunk), UnstageHunk: () => commands.applyHunk(PATH, { path: 'a', side: 'staged' }, 0, hunk),
     Discard: () => commands.discard(PATH, [file]), Commit: () => commands.commit(PATH),
     EditMessage: () => commands['editMessage'](PATH, '1'), RecomposeMessage: () => commands['recompose'](PATH, '1'),

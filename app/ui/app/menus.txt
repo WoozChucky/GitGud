@@ -1019,7 +1019,7 @@ Copy path => copy "src/now.ts"
 Discard changes… (red) => ask in red "Discard changes" "Discard the changes in src/now.ts? This cannot be undone." "Discard"; discard_files tracked=["src/now.ts"] untracked=[]
 
 ## staged src/now.ts
-Unstage => unstage_files paths=["src/now.ts"]
+Unstage => unstage_files paths=["src/now.ts","src/then.ts"]
 ---
 Open in external editor => open_file_in_editor file="src/now.ts"
 Open in diff tool => open_in_diff_tool file="src/now.ts" staged=true

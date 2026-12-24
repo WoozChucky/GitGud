@@ -977,6 +977,52 @@ describe('changes', () => {
     expect($<HTMLInputElement>('#commit-summary').value).toBe('');
   });
 
+  it('knows a renamed file by both of its names, wherever it is unstaged', async () => {
+    const renamed = (xy: string) => ({ Renamed: { path: 'z.txt', orig_path: 'a.txt', xy } });
+    fake.state.entries = [renamed('R.'), { Modified: { path: 'b.txt', xy: 'M.' } }];
+    await act(() => app.workspace.refresh('/src/alpha'));
+    const file = $('.change-row');
+    await press(file, ' ');
+    await click(labelled('Unstage', file));
+    await click([...document.querySelectorAll('.stage-all-btn')].find(button => button.textContent === 'Unstage all')!);
+    await menu(file);
+    await pick('Unstage');
+    fake.handlers.repo_diff_hunks = () => ({ binary: false, hunks: [] });
+    await click(file);
+    await settle();
+    await click([...document.querySelectorAll('#changes-surface .surface-head button')].at(-1)!);
+    await settle();
+    const [one, all] = [['z.txt', 'a.txt'], ['z.txt', 'a.txt', 'b.txt']];
+    expect(fake.calls('unstage_files').map(({ paths }) => paths)).toEqual([one, one, all, one, one]);
+
+    // Renamed in the folder only. The other file of a copy stays as it is.
+    fake.state.entries = [renamed('.R')];
+    await act(() => app.workspace.refresh('/src/alpha'));
+    await press($('.change-row'), ' ');
+    await click(labelled('Discard changes…', $('.change-row')));
+    await click($('.gg-modal-card .btn-danger'));
+    await settle();
+    fake.state.entries = [renamed('CR')];
+    await act(() => app.workspace.refresh('/src/alpha'));
+    await press($('.change-row[data-side="staged"]'), ' ');
+    fake.state.entries = [renamed('RM')];
+    await act(() => app.workspace.refresh('/src/alpha'));
+    await press($('.change-row[data-side="unstaged"]'), ' ');
+    await settle();
+    expect(fake.calls('stage_files').map(({ paths }) => paths)).toEqual([one, ['z.txt']]);
+    expect(fake.calls('discard_files')).toEqual([{ path: '/src/alpha', tracked: one, untracked: [] }]);
+    expect(fake.calls('unstage_files').at(-1)!.paths).toEqual(['z.txt']);
+  });
+
+  it('never stages a file in conflict, nor everything for want of others', async () => {
+    const fight = { path: 'fight.txt', kind: 'conflicted', label: 'UU', xy: 'UU' }, added = { path: 'src/new.ts', kind: 'untracked', label: '+', xy: '??' };
+    await act(() => app.commands.stage('/src/alpha', [fight, added]));
+    await act(() => app.commands.stage('/src/alpha', [fight]));
+    await act(() => app.commands.unstage('/src/alpha', [fight]));
+    expect(fake.calls('stage_files')).toEqual([{ path: '/src/alpha', paths: ['src/new.ts'] }]);
+    expect(fake.calls('unstage_files')).toEqual([]);
+  });
+
   it('discards only after a confirmation, telling files to restore from files to delete', async () => {
     const discard = () => click([...document.querySelectorAll('.change-row button')].find(button => button.getAttribute('aria-label')!.startsWith('Discard'))!);
     await discard();
@@ -1149,6 +1195,7 @@ describe('committing while the index changes', () => {
   const fileRow = (path: string, side = 'unstaged') => $(`.change-row[data-side="${side}"][title="${path}"]`);
   const space = (path: string, side?: string) => press(fileRow(path, side), ' ');
   const commit = async (message: string) => { await type(summary(), message); await press(summary(), 'Enter', { ctrlKey: true }); };
+  const entry = (path: string) => ({ path, kind: 'untracked', label: '+', xy: '??' });
   const names = () => running.map(({ command }) => command);
   const HELD = 'error: open("b.txt"): Permission denied\nfatal: adding files failed';
 
@@ -1280,14 +1327,14 @@ describe('committing while the index changes', () => {
     const { commands } = app;
     const hunk = { header: '@@ -1 +1 @@', lines: [] };
     await act(async () => {
-      void commands.stage('/src/alpha', ['b.txt']);
-      void commands.unstage('/src/alpha', ['d.txt']);
+      void commands.stage('/src/alpha', [entry('b.txt')]);
+      void commands.unstage('/src/alpha', [entry('d.txt')]);
       void commands.applyHunk('/src/alpha', { path: 'c.txt', side: 'unstaged' }, 0, hunk);
-      void commands.discard('/src/alpha', [{ path: 'c.txt', kind: 'untracked', label: '+', xy: '??' }]);
+      void commands.discard('/src/alpha', [entry('c.txt')]);
     });
     await click($('.gg-modal-card .btn-danger'));
     await commit('Add b');
-    await act(async () => { void commands.stage('/src/alpha', ['e.txt']); void commands.stage('/src/beta', ['e.txt']); });
+    await act(async () => { void commands.stage('/src/alpha', [entry('e.txt')]); void commands.stage('/src/beta', [entry('e.txt')]); });
     await settle();
     expect(running.map(({ command, path }) => [command, path])).toEqual([['stage_files', '/src/alpha'], ['stage_files', '/src/beta']]);
     await running[1].end();

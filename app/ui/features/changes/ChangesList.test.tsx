@@ -31,8 +31,8 @@ describe('working changes list', () => {
     expect(vi.mocked(props.onSelect).mock.calls).toEqual([[added, 'unstaged'], [both, 'unstaged']]);
     await press(rows()[0], ' ');
     await press(rows()[2], ' ');
-    expect(props.onStage).toHaveBeenCalledWith(['src/new.ts']);
-    expect(props.onUnstage).toHaveBeenCalledWith(['src/both.ts']);
+    expect(props.onStage).toHaveBeenCalledWith([added]);
+    expect(props.onUnstage).toHaveBeenCalledWith([both]);
     vi.mocked(props.onSelect).mockClear();
     await press(rows()[0], 'ArrowDown');
     expect(document.activeElement).toBe(rows()[1]);
@@ -47,9 +47,9 @@ describe('working changes list', () => {
     await click(button(rows()[2], 'tabs.changes.unstage')!);
     expect(button(rows()[2], 'menu.discardFile')).toBeNull();
     for (const section of document.querySelectorAll('.stage-all-btn')) await click(section);
-    expect(vi.mocked(props.onStage).mock.calls).toEqual([[['src/new.ts']], [['src/new.ts', 'src/both.ts']]]);
+    expect(vi.mocked(props.onStage).mock.calls).toEqual([[[added]], [[added, both]]]);
     expect(vi.mocked(props.onDiscard).mock.calls).toEqual([[[added]], [[added, both]]]);
-    expect(vi.mocked(props.onUnstage).mock.calls).toEqual([[['src/both.ts']], [['src/both.ts']]]);
+    expect(vi.mocked(props.onUnstage).mock.calls).toEqual([[[both]], [[both]]]);
     expect(props.onSelect).not.toHaveBeenCalled();
   });
 
@@ -58,7 +58,7 @@ describe('working changes list', () => {
     render();
     expect(rows()[0].querySelectorAll('.row-actions button')).toHaveLength(0);
     for (const section of document.querySelectorAll('section:first-child .stage-all-btn')) await click(section);
-    expect(props.onStage).toHaveBeenCalledWith(['src/new.ts']);
+    expect(props.onStage).toHaveBeenCalledWith([added]);
     expect(props.onDiscard).toHaveBeenCalledWith([added]);
   });
 

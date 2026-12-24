@@ -6,7 +6,7 @@ import { confirmDialog, openCreatePull, openExplanation, openForm, promptDialog 
 import type { PullRequest } from '../shared/hosting';
 import type { ConfirmOptions, Shell, Translate } from '../shared/shell';
 import type { Backend } from './backend';
-import { isStaged, isUnstaged, splitChanges } from './changes';
+import { isStaged, isUnstaged, namesOn, splitChanges } from './changes';
 import { copyText } from './clipboard';
 import { joinMessage, type Drafts } from './drafts';
 import { branchUrl, commitUrl, pullRequestUrl, splitRemoteRef } from './links';
@@ -692,8 +692,11 @@ export class Commands {
 
   // ---- working changes ----
 
-  stage = (path: string, paths: string[]) => this.operate(path, this.t('tabs.changes.stage'), 'stage_files', { paths }, { changes: 'files', index: true });
-  unstage = (path: string, paths: string[]) => this.operate(path, this.t('tabs.changes.unstage'), 'unstage_files', { paths }, { changes: 'files', index: true });
+  /** To git, no names at all would mean every file. */
+  private move = async (path: string, title: string, command: string, paths: string[]) =>
+    paths.length > 0 && this.operate(path, title, command, { paths }, { changes: 'files', index: true });
+  stage = (path: string, entries: ChangeEntry[]) => this.move(path, this.t('tabs.changes.stage'), 'stage_files', namesOn(entries, 'unstaged'));
+  unstage = (path: string, entries: ChangeEntry[]) => this.move(path, this.t('tabs.changes.unstage'), 'unstage_files', namesOn(entries, 'staged'));
   applyHunk = (path: string, file: { path: string; side: ChangeSide }, index: number, hunk: DiffHunk) =>
     this.operate(path, this.t(file.side === 'staged' ? 'tabs.changes.unstageHunk' : 'tabs.changes.stageHunk'), file.side === 'staged' ? 'unstage_hunk' : 'stage_hunk',
       { file: file.path, hunkIndex: index, expectedHeader: hunk.header, expectedLines: hunk.lines }, { changes: 'files', index: true });
@@ -703,7 +706,7 @@ export class Commands {
     const message = entries.length === 1 ? this.t('modal.discardFileHint', { file: entries[0].path }) : this.t('modal.discardAllHint', { n: entries.length });
     if (!await this.confirm({ title: this.t('modal.discard'), message, confirmLabel: this.t('modal.discardConfirm'), danger: true })) return;
     await this.operate(path, this.t('modal.discard'), 'discard_files', {
-      tracked: entries.filter(entry => entry.kind !== 'untracked').map(entry => entry.path),
+      tracked: namesOn(entries.filter(entry => entry.kind !== 'untracked'), 'unstaged'),
       untracked: entries.filter(entry => entry.kind === 'untracked').map(entry => entry.path),
     }, { done: this.t('toasts.discarded'), changes: 'files', index: true });
   };
@@ -713,8 +716,8 @@ export class Commands {
     const conflicted = entry.kind === 'conflicted'; // only resolving it stages it
     const noDiffTool = entry.kind === 'untracked' || conflicted;
     return [
-      { label: t('menu.stage'), hidden: conflicted || side !== 'unstaged' || !isUnstaged(entry), onPick: () => void this.stage(path, [entry.path]) },
-      { label: t('menu.unstage'), hidden: conflicted || side !== 'staged' || !isStaged(entry), onPick: () => void this.unstage(path, [entry.path]) },
+      { label: t('menu.stage'), hidden: conflicted || side !== 'unstaged' || !isUnstaged(entry), onPick: () => void this.stage(path, [entry]) },
+      { label: t('menu.unstage'), hidden: conflicted || side !== 'staged' || !isStaged(entry), onPick: () => void this.unstage(path, [entry]) },
       { label: t('menu.openEditor'), sep: true, onPick: () => void this.openInEditor(path, entry) },
       { label: t('menu.openDiffTool'), disabled: noDiffTool, onPick: () => void this.openInDiffTool(path, entry, side) },
       { label: t('menu.copyPath'), onPick: () => this.copy(entry.path) },
@@ -737,7 +740,7 @@ export class Commands {
 
   /** Commits what is staged once the files on their way to or from there have
    * arrived. `all` is what the button said it stages when nothing is. */
-  commit = async (path: string, all: string[] = []): Promise<boolean> => {
+  commit = async (path: string, all: ChangeEntry[] = []): Promise<boolean> => {
     const { drafts } = this.context;
     const { draft } = drafts.get(path);
     const before = this.workspace.indexChanges(path);
@@ -764,7 +767,8 @@ export class Commands {
       if (failed) throw this.t('toasts.notCommitted', { reason: failureReason(failed.failure!) });
       if (!draft.amend) {
         const { staged, unstaged } = splitChanges(!before.length && this.repo(path)?.status || await this.invoke<Status>('repo_status', { path }));
-        const paths = staged.length ? [] : unstaged.map(entry => entry.path).filter(file => all.includes(file));
+        const said = new Set(all.map(entry => entry.path));
+        const paths = staged.length ? [] : namesOn(unstaged.filter(entry => said.has(entry.path)), 'unstaged');
         if (!staged.length && !paths.length) throw this.t('toasts.stagedChanged');
         if (paths.length) await this.invoke('stage_files', { path, paths });
       }
