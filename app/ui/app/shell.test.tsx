@@ -1682,6 +1682,17 @@ describe('updating', () => {
     await settle();
     await answer('Install and restart');
     expect(document.body.textContent).toContain('The installer could not be started: blocked');
+    for (const [name, text] of [
+      ['upToDate', 'GitGud is up to date already.'],
+      ['notDownloaded', 'The update has not been downloaded yet.'],
+      ['unsavedText', 'would be lost'],
+    ]) {
+      fake.handlers.install_update = () => { throw 'update: ' + name; };
+      await click(button());
+      await settle();
+      await answer('Install and restart');
+      expect(document.body.textContent).toContain(text);
+    }
     expect(document.body.textContent).not.toContain('update:');
   });
 

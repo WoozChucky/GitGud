@@ -885,7 +885,10 @@
     "noProgram": "The update was refused, because it is not a program.",
     "refused": "The update was refused, because its signature is not valid: {reason}",
     "notSaved": "The installer could not be saved: {reason}",
-    "notStarted": "The installer could not be started: {reason}"
+    "notStarted": "The installer could not be started: {reason}",
+    "upToDate": "GitGud is up to date already.",
+    "notDownloaded": "The update has not been downloaded yet.",
+    "unsavedText": "An unfinished commit message or pull request cannot be saved right now and would be lost. Try again in a moment, or copy the text and empty its fields first."
   },
   "tooltip": {
     "draft": "Draft",

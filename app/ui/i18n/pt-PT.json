@@ -885,7 +885,10 @@
     "noProgram": "A atualização foi recusada, porque não é um programa.",
     "refused": "A atualização foi recusada, porque a sua assinatura não é válida: {reason}",
     "notSaved": "Não foi possível guardar o instalador: {reason}",
-    "notStarted": "Não foi possível iniciar o instalador: {reason}"
+    "notStarted": "Não foi possível iniciar o instalador: {reason}",
+    "upToDate": "O GitGud já está atualizado.",
+    "notDownloaded": "A atualização ainda não foi transferida.",
+    "unsavedText": "Neste momento não é possível guardar uma mensagem de commit ou um pull request por terminar, que se perderia. Tente de novo daqui a pouco, ou copie o texto e esvazie primeiro os campos."
   },
   "tooltip": {
     "draft": "Rascunho",

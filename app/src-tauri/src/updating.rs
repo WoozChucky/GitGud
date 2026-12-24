@@ -9,6 +9,12 @@ use gud_update::{Ready, UpdateError, Updater};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, Runtime};
 
+/// What the page gets to hear where it is not `gud-update` that refuses; see
+/// [`for_page`].
+const UP_TO_DATE: &str = "update: upToDate";
+const NOT_DOWNLOADED: &str = "update: notDownloaded";
+const UNSAVED_TEXT: &str = "update: unsavedText";
+
 const RELEASES: &str = "https://github.com/WoozChucky/GitGud/releases";
 
 pub struct Updates {
@@ -63,7 +69,7 @@ pub async fn check(updates: &Updates) -> Result<UpdateInfo, String> {
 /// `update-progress` on the way and returns the version.
 pub async fn download(updates: &Updates, events: &dyn EventSink) -> Result<String, String> {
     let offer = updates.updater.check().await.map_err(for_page)?;
-    let offer = offer.ok_or("GitGud is up to date already.")?;
+    let offer = offer.ok_or(UP_TO_DATE)?;
     let mut told = 0;
     let progress = |received, total: Option<u64>| {
         // A step of one percent is as fine as anybody sees.
@@ -86,10 +92,11 @@ pub fn install<R: Runtime>(
     leave: impl FnOnce(),
 ) -> Result<(), String> {
     let mut ready = updates.ready.lock().map_err(|e| e.to_string())?;
-    let update = ready.as_ref().ok_or("The update has not been downloaded yet.")?;
+    let update = ready.as_ref().ok_or(NOT_DOWNLOADED)?;
     // The installer may end this process at once.
+    let save = || core.save_all().map_err(|_| UNSAVED_TEXT.into());
     let start = || update.start(&updates.args).map_err(for_page);
-    hand_over(&core.busy(), || core.save_all(), start, leave, || core.shutdown())?;
+    hand_over(&core.busy(), save, start, leave, || core.shutdown())?;
     *ready = None; // a second click must not start a second one
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.close(); // which saves where it was
@@ -181,7 +188,11 @@ mod tests {
             NotSaved(std::io::Error::other(why())),
             NotStarted(why()),
         ];
-        assert_eq!(errors.len(), texts.len());
+        let own = [UP_TO_DATE, NOT_DOWNLOADED, UNSAVED_TEXT];
+        assert_eq!(errors.len() + own.len(), texts.len());
+        for answer in own {
+            assert!(texts[answer.strip_prefix("update: ").unwrap()].is_string(), "{answer}");
+        }
         for error in errors {
             let text = error.to_string();
             let sent = for_page(error);
