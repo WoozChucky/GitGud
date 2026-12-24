@@ -2,13 +2,29 @@
 //! this crate and hears from it through an [`EventSink`]; nothing here knows
 //! Tauri, a web page or a window.
 
+pub mod ai;
+pub mod branches;
+pub mod commits;
+pub mod conflicts;
 pub mod core;
+pub mod diffs;
 pub mod editor;
 pub mod events;
+pub mod hosting;
+pub mod operations;
 pub mod problems;
+pub mod profiles;
 pub mod prompts;
+pub mod pulls;
 pub mod rebase;
+pub mod remotes;
+pub mod repos;
+pub mod settings;
+pub mod sign_in;
+pub mod stashes;
+pub mod trackers;
 pub mod uri;
+pub mod worktrees;
 
 pub use crate::core::{Core, CoreOptions};
 pub use events::{Event, EventSink};
