@@ -55,7 +55,10 @@ pub fn init(cx: &mut App) {
 
 struct Drag {
     from: Pixels,
+    /// What was seen then, and what was remembered: more, in a window too low for
+    /// it.
     start: f32,
+    before: f32,
 }
 
 pub struct TerminalView {
@@ -138,7 +141,9 @@ impl TerminalView {
 
     fn drag_to(&mut self, to: Pixels, window: &Window, cx: &mut Context<Self>) {
         let Some(drag) = &self.drag else { return };
-        let height = limited(drag.start + f32::from(drag.from - to), window);
+        let seen = limited(drag.start + f32::from(drag.from - to), window);
+        // Back where it began, nothing has changed.
+        let height = if seen == drag.start { drag.before } else { seen };
         if height != self.height {
             self.height = height;
             cx.notify();
@@ -146,7 +151,7 @@ impl TerminalView {
     }
 
     fn end_drag(&mut self, cx: &mut Context<Self>) {
-        if self.drag.take().is_some_and(|drag| drag.start != self.height) {
+        if self.drag.take().is_some_and(|drag| drag.before != self.height) {
             self.save_height(cx);
         }
         cx.notify();
@@ -213,8 +218,8 @@ impl TerminalView {
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
                     // What is typed next is still for the shell. Tab leads here.
                     window.prevent_default();
-                    this.height = limited(this.height, window);
-                    this.drag = Some(Drag { from: event.position.y, start: this.height });
+                    let (start, before) = (limited(this.height, window), this.height);
+                    this.drag = Some(Drag { from: event.position.y, start, before });
                     cx.notify();
                 }),
             )

@@ -486,6 +486,20 @@ fn a_smaller_window_limits_the_height_and_a_larger_one_brings_it_back(cx: &mut T
 
     resize(&mut program, 600.);
     assert_eq!((panel(&mut program), remembered(&mut program)), (340., 440.into()));
+    // A press that moves nothing changes nothing, nor does going back to where it
+    // began.
+    let strip = program.ui.find("Resize the terminal").bounds().center();
+    program.ui.click_at(strip);
+    program.press_and_drag(strip, strip + point(px(0.), px(40.)));
+    assert_eq!(panel(&mut program), 300.);
+    program.ui.with(|window, cx| window.pointer_up(strip, MouseButton::Left, cx));
+    assert_eq!((panel(&mut program), remembered(&mut program)), (340., 440.into()));
+    resize(&mut program, 700.);
+    assert_eq!(panel(&mut program), 440.);
+    // The first height would not be seen here either.
+    resize(&mut program, 500.);
+    program.ui.double_click("terminal-resize");
+    assert_eq!((panel(&mut program), remembered(&mut program)), (240., 440.into()));
     resize(&mut program, 700.);
     assert_eq!(panel(&mut program), 440.);
 
@@ -497,6 +511,11 @@ fn a_smaller_window_limits_the_height_and_a_larger_one_brings_it_back(cx: &mut T
     assert_eq!((panel(&mut program), remembered(&mut program)), (340., 440.into()));
     program.ui.press("down");
     assert_eq!((panel(&mut program), remembered(&mut program)), (332., 332.into()));
+
+    // So does the mouse.
+    let strip = program.ui.find("Resize the terminal").bounds().center();
+    program.drag(strip, strip + point(px(0.), px(40.)));
+    assert_eq!((panel(&mut program), remembered(&mut program)), (292., 292.into()));
 }
 
 /// Reports of buttons and dragging, as text.
