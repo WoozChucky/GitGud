@@ -7,7 +7,7 @@ use std::rc::Rc;
 use gpui::{
     fill, outline, point, px, relative, rgb, size, App, BorderStyle, Bounds, ContentMask, CursorStyle,
     Element, ElementId, ElementInputHandler, Entity, Focusable as _, GlobalElementId, Hitbox, HitboxBehavior,
-    Hsla, InspectorElementId, LayoutId, Pixels, Rgba, Style, UnderlineStyle, Window,
+    Hsla, InspectorElementId, LayoutId, Pixels, Rgba, Style, Window,
 };
 use gud_screen::{Cell, Cursor, Link, Rgb, Row, Shape, Snapshot, Underline, Width};
 
@@ -280,6 +280,17 @@ impl Painter<'_> {
         let line =
             |down: Pixels| Bounds::new(point(area.left(), area.top() + down), size(area.size.width, px(1.)));
         let below = self.baseline + px(1.);
+        // Where a piece begins and how long it is, in cells, and how far down.
+        let mut pieces = |pieces: &[(f32, f32, f32)]| {
+            for column in columns.clone() {
+                for (from, length, down) in pieces {
+                    let corner = self.place.corner(row, column)
+                        + point(self.place.cell.width * *from, self.baseline + px(*down));
+                    let piece = size(self.place.cell.width * *length, px(1.));
+                    window.paint_quad(fill(Bounds::new(corner, piece), colour));
+                }
+            }
+        };
         match underline {
             Underline::None => {}
             Underline::Single => window.paint_quad(fill(line(below), colour)),
@@ -287,26 +298,20 @@ impl Painter<'_> {
                 window.paint_quad(fill(line(self.baseline), colour));
                 window.paint_quad(fill(line(self.baseline + px(2.)), colour));
             }
-            Underline::Wavy => {
-                let style = UnderlineStyle { thickness: px(1.), color: Some(colour), wavy: true };
-                window.paint_underline(point(area.left(), self.baseline), area.size.width, &style);
-            }
-            Underline::Dotted => {
-                for column in columns {
-                    let left = self.place.corner(row, column).x;
-                    for part in [0., 0.5] {
-                        let dot = point(left + self.place.cell.width * part, area.top() + below);
-                        window.paint_quad(fill(Bounds::new(dot, size(px(1.), px(1.))), colour));
-                    }
-                }
-            }
-            Underline::Dashed => {
-                let mut dashes = fill(line(below), gpui::transparent_black());
-                dashes.border_widths.top = px(1.);
-                dashes.border_color = colour;
-                dashes.border_style = BorderStyle::Dashed;
-                window.paint_quad(dashes);
-            }
+            // From pieces that repeat in every cell: GPUI's own wavy and dashed
+            // lines do not show up at this size.
+            Underline::Dotted => pieces(&[(0., 0.14, 1.), (0.5, 0.14, 1.)]),
+            Underline::Dashed => pieces(&[(0., 0.7, 1.)]),
+            Underline::Wavy => pieces(&[
+                (0., 0.125, 1.),
+                (0.125, 0.125, 0.),
+                (0.25, 0.125, 1.),
+                (0.375, 0.125, 2.),
+                (0.5, 0.125, 1.),
+                (0.625, 0.125, 0.),
+                (0.75, 0.125, 1.),
+                (0.875, 0.125, 2.),
+            ]),
         }
         if struck {
             window.paint_quad(fill(line(self.baseline * 0.7), colour));
@@ -340,7 +345,16 @@ impl Painter<'_> {
             };
             let room = self.place.cell.width * if cell.width == Width::Two { 2. } else { 1. };
             let from = line + point(self.place.cell.width * column as f32, px(0.));
-            self.glyphs.paint(cell, from, room, colour, window);
+            let glyphs = &mut *self.glyphs;
+            if matches!(cell.character, '\u{2580}'..='\u{259f}') {
+                // Another font may have them higher than a line is here.
+                let bounds = self.place.area(at, column..column + 1);
+                window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                    glyphs.paint(cell, from, room, colour, window);
+                });
+            } else {
+                glyphs.paint(cell, from, room, colour, window);
+            }
         }
     }
 

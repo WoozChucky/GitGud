@@ -3,7 +3,8 @@
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
-    px, size, AnyWindowHandle, AppContext as _, Entity, Focusable as _, Keystroke, TestAppContext,
+    px, size, AnyWindowHandle, AppContext as _, Entity, EntityInputHandler as _, Focusable as _, Keystroke,
+    TestAppContext,
 };
 use gud_screen::encode;
 
@@ -147,4 +148,25 @@ fn text_reaches_the_shell_as_it_is(cx: &mut TestAppContext) {
     let mut typed = Typed::new(cx);
     typed.cx.update_window(typed.window, |_, window, cx| window.input("aé€?", cx)).unwrap();
     assert_eq!(typed.press("enter"), "aé€?\r".as_bytes());
+}
+
+#[gpui_kit::test]
+fn what_an_input_method_composes_is_sent_once(cx: &mut TestAppContext) {
+    let mut typed = Typed::new(cx);
+    let view = typed.view.clone();
+    typed
+        .cx
+        .update_window(typed.window, |_, window, cx| {
+            view.update(cx, |view, cx| {
+                for text in ["k", "か", "かn"] {
+                    view.replace_and_mark_text_in_range(None, text, None, window, cx);
+                    assert_eq!(view.marked_text_range(window, cx), Some(0..text.chars().count()));
+                }
+                assert!(view.early.is_empty(), "nothing before it is finished");
+                view.replace_text_in_range(None, "漢", window, cx);
+                assert_eq!(view.marked_text_range(window, cx), None);
+            });
+        })
+        .unwrap();
+    assert_eq!(typed.press("enter"), "漢\r".as_bytes());
 }

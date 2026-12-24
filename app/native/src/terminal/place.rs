@@ -73,9 +73,9 @@ pub(super) struct Bar {
 
 impl Bar {
     pub(super) fn new(place: &Place, rows: usize, history: usize) -> Option<Self> {
-        let bounds = place.bounds;
-        let corner = point(bounds.right() - BAR, bounds.top());
-        let track = Bounds::new(corner, size(BAR, bounds.size.height));
+        // As high as the text, not as the room for it.
+        let corner = point(place.bounds.right() - BAR, place.bounds.top());
+        let track = Bounds::new(corner, size(BAR, place.cell.height * rows as f32));
         (history > 0 && rows > 0).then_some(Self { track, rows, history })
     }
 

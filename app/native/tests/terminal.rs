@@ -317,6 +317,17 @@ fn what_is_selected_is_copied(cx: &mut TestAppContext) {
     program.ui.press("ctrl-shift-c");
     assert_eq!(program.copied().as_deref(), Some("first"));
 
+    program.click(from, MouseButton::Left, 3, Modifiers::default());
+    program.ui.press("ctrl-shift-c");
+    assert_eq!(program.copied().as_deref().map(str::trim_end), Some("first second"));
+
+    let (width, _) = program.cell();
+    program.ui.click_at(from);
+    let shift = Modifiers { shift: true, ..Modifiers::default() };
+    program.click(from + point(px(width * 8.), px(0.)), MouseButton::Left, 1, shift);
+    program.ui.press("ctrl-shift-c");
+    assert_eq!(program.copied().as_deref(), Some("first se"));
+
     // The menu does the same.
     program.click(from, MouseButton::Right, 1, Modifiers::default());
     program.ui.click("Select all");
@@ -374,7 +385,7 @@ fn the_wheel_and_the_scrollbar_show_what_was_before(cx: &mut TestAppContext) {
     assert!(program.text().contains("line 300."));
 
     let bounds = program.grid().bounds();
-    let bottom = point(bounds.right() - px(8.), bounds.bottom() - px(8.));
+    let bottom = point(bounds.right() - px(8.), bounds.bottom() - px(20.));
     program.drag(bottom, point(bottom.x, bounds.top()));
     assert!(program.text().contains("Microsoft"), "to the first line:\n{}", program.text());
 }
@@ -400,6 +411,13 @@ fn the_height_is_remembered(cx: &mut TestAppContext) {
     let strip = program.ui.find("Resize the terminal").bounds().center();
     program.drag(strip, point(strip.x, px(699.)));
     assert_eq!(height(&mut program), 120);
+
+    // It has the focus now, for the keyboard.
+    program.ui.press("up");
+    program.ui.press("shift-up");
+    assert_eq!(height(&mut program), 160);
+    program.ui.press("down");
+    assert_eq!(height(&mut program), 152);
 
     let double = ClickOptions::new().with_count(2);
     program.ui.with(|window, cx| window.click_with_options("terminal-resize", double, cx));
@@ -430,4 +448,51 @@ fn a_program_can_use_the_mouse(cx: &mut TestAppContext) {
     program.click(at, MouseButton::Left, 2, shift);
     program.ui.press("ctrl-shift-c");
     assert!(program.copied().is_some_and(|text| text.starts_with("ready")));
+}
+
+#[gpui_kit::test]
+fn a_link_is_opened_only_when_wanted(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("one");
+    let link = "\x1b]8;;https://example.com/somewhere\x07harmless\x1b]8;;\x07 text";
+    commit(&path, "link.txt", link, "Link");
+    let mut program = start(&place, &[&path], cx);
+    program.toggle();
+    program.run("type link.txt");
+    program.sees("\nharmless text");
+    let at = program.place_of("text");
+    program.ui.click_at(at);
+    assert!(!program.ui.is_open());
+
+    let at = program.place_of("harmless");
+    program.ui.click_at(at);
+    assert!(program.ui.is_open());
+    // It says where it leads, whatever the text is.
+    assert!(program.ui.has("Open this address in the browser?"));
+    program.ui.press("escape");
+    assert!(!program.ui.is_open());
+}
+
+#[gpui_kit::test]
+fn selecting_beyond_the_edge_scrolls(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("one");
+    let mut program = start(&place, &[&path], cx);
+    program.toggle();
+    program.run("for /l %i in (1,1,300) do @echo line %i.");
+    program.sees("line 300.");
+    let bounds = program.grid().bounds();
+    let above = point(bounds.center().x, bounds.top() - px(60.));
+    let ui = &mut program.ui;
+    ui.move_to(bounds.center());
+    ui.with(|window, cx| window.pointer_down(bounds.center(), MouseButton::Left, cx));
+    ui.with(|window, cx| window.pointer_move(above, Some(MouseButton::Left), cx));
+    ui.wait(400);
+    assert!(!program.text().contains("line 300."), "{}", program.text());
+    program.ui.with(|window, cx| window.pointer_up(above, MouseButton::Left, cx));
+    let before = program.text();
+    program.ui.wait(400);
+    assert_eq!(program.text(), before, "it stops with the button");
+    program.ui.press("ctrl-c");
+    assert!(program.copied().is_some_and(|text| text.lines().count() > 10));
 }

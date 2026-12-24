@@ -335,7 +335,8 @@ impl ScreenView {
             }
         }
         let has_scrolled = before != (snapshot.history, snapshot.offset);
-        let blinks = self.is_focused && snapshot.cursor.is_some_and(|cursor| cursor.blinking);
+        let blinks =
+            self.is_visible && self.is_focused && snapshot.cursor.is_some_and(|cursor| cursor.blinking);
         drop(picture);
         if has_scrolled {
             self.show_bar(cx);
@@ -832,8 +833,10 @@ impl ScreenView {
 
 /// GPUI gives up without saying so, therefore this looks whether it is there.
 fn put_on_clipboard(text: &str, cx: &mut App) -> bool {
-    cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
-    cx.read_from_clipboard().and_then(|item| item.text()).as_deref() == Some(text)
+    // GPUI writes the line ends of Windows and reads them like this.
+    let text = text.replace("\r\n", "\n");
+    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+    cx.read_from_clipboard().and_then(|item| item.text()) == Some(text)
 }
 
 fn button(button: MouseButton) -> Option<Button> {
