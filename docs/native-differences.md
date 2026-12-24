@@ -32,7 +32,8 @@ differs is a mistake.
 - **When another program keeps the clipboard**, GitGud says that nothing was copied. The web interface says nothing.
 
 Not there yet, so disabled or left out: the focus feed, the settings, the reflog,
-updates, repositories of an account when cloning, and everything of the AI.
+updates, repositories of an account when cloning, what is in the sidebar's sections
+for servers (it says so in English until then), and everything of the AI.
 
 ## Graph
 
@@ -96,3 +97,14 @@ updates, repositories of an account when cloning, and everything of the AI.
 - **What else a program sees of the terminal** is in `crates/gud-screen/tests/reference/README.md`.
 
 ## Sidebar
+
+- **A branch can be dragged** onto another one in the sidebar, with the menu that the graph has for it.
+- **The lines of the sidebar** are one stop for Tab. Arrows, Page Up and Down, Home and End also reach the headings; Left and Right close and open; Tab goes on to the buttons of the line.
+- **While the sidebar is filtered**, a click on a folder does nothing, instead of closing it for later. Hiding a folder means all of it, not only what was found.
+- **The filter of the sidebar** stays when another tab was in front. Typing in it scrolls to the top; Down and Escape lead from it to the lines.
+- **A tag with a message** shows its commit in the graph, instead of saying that it is too far back.
+- **A hidden branch** has a crossed eye on its button.
+- **Remotes without branches** are listed, so that they can be fetched and removed.
+- **What is in view in the sidebar** stays where it is when branches come or go above it.
+- **The line whose menu is open** stays marked, and has the focus again when the menu is closed.
+- **The arrow of a heading in the sidebar** turns at once.
