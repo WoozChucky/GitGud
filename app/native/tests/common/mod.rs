@@ -10,7 +10,7 @@ use gitgud_native::{frame::Frame, overlay, texts, ui};
 use gpui_kit::test::{ClickOptions, ElementSnapshot, TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
     px, size, AnyWindowHandle, App, AppContext, Context, ElementId, Entity, Focusable, MouseButton, Pixels,
-    PlatformInput, Point, Render, TestAppContext, Window,
+    PlatformInput, Point, Render, TestAppContext, VisualTestContext, Window,
 };
 
 pub struct Ui<'a> {
@@ -120,6 +120,24 @@ impl<'a> Ui<'a> {
             _ => None,
         })
         .collect()
+    }
+
+    /// From now on a screen reader listens.
+    pub fn be_heard(&mut self) {
+        let window = self.window;
+        VisualTestContext::from_window(window, self.cx).simulate_accessibility_activation();
+    }
+
+    /// What it gets of the rows of the history, from the top. They are no
+    /// elements.
+    pub fn told_rows(&mut self) -> Vec<serde_json::Value> {
+        let tree = self.with(|window, _| window.debug_a11y_tree_json()).unwrap();
+        let mut tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        let nodes = tree["nodes"].as_object_mut().unwrap().values_mut();
+        let rows = nodes.filter(|node| node["synthetic"] == true).map(|node| node["aria"].take());
+        let mut rows: Vec<_> = rows.filter(|node| node["role"] == "ListBoxOption").collect();
+        rows.sort_by_key(|row| row["position_in_set"].as_u64());
+        rows
     }
 
     /// The names of what has the focus.

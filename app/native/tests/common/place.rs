@@ -1,8 +1,9 @@
 //! A computer for one test: a folder with settings and repositories, and a
 //! real core that works there.
 
+use std::io::Write as _;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -88,6 +89,36 @@ pub fn commit(path: &str, file: &str, text: &str, message: &str) -> String {
     git(path, &["add", file]);
     git(path, &["commit", "-q", "-m", message]);
     git(path, &["rev-parse", "HEAD"])
+}
+
+/// A line of commits on `main`, by `git fast-import`: quicker than one Git for
+/// each. They follow those that are there.
+pub fn many_commits(path: &str, count: usize) {
+    commits(path, "Commit", count);
+}
+
+pub fn commits(path: &str, name: &str, count: usize) {
+    let mut git = Command::new("git")
+        .args(["fast-import", "--quiet"])
+        .current_dir(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = std::io::BufWriter::new(git.stdin.take().unwrap());
+    let is_first = !Path::new(path).join(".git/refs/heads/main").exists();
+    for at in 0..count {
+        let text = format!("{name} {at}");
+        let time = 1_700_000_000 + at;
+        let from = if at == 0 && !is_first { "from refs/heads/main^0\n" } else { "" };
+        writeln!(
+            input,
+            "commit refs/heads/main\ncommitter A <a@b> {time} +0000\ndata {}\n{text}\n{from}",
+            text.len()
+        )
+        .unwrap();
+    }
+    drop(input);
+    assert!(git.wait().unwrap().success());
 }
 
 /// The core works on threads that a test cannot step, so both clocks run here.

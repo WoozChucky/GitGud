@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::place::{commit, git, until, wait, write, Place};
+use common::place::{commit, commits, git, many_commits, until, wait, write, Place};
 use common::Ui;
 use gitgud_native::app::{settings, AppModel, RepoEvent, RepoState};
 use gitgud_native::dates;
@@ -18,7 +18,7 @@ use gitgud_native::shell::Shell;
 use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
 use gpui_kit::{
     point, px, AccessibleAction, App, Entity, Image, ImageFormat, Modifiers, MouseButton, MouseDownEvent,
-    MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, Task, TestAppContext, VisualTestContext,
+    MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, Task, TestAppContext,
 };
 use gud_ui_core::changes::{OpenFile, Side};
 use gud_ui_core::repo::Scope;
@@ -55,38 +55,6 @@ fn refresh_once(repo: &Entity<RepoState>, cx: &mut TestAppContext) {
         .detach();
     });
     until(cx, "it is read again", |_| done.get());
-}
-
-/// A line of commits on `main`, by `git fast-import`: quicker than one Git for
-/// each. They follow those that are there.
-fn many_commits(path: &str, count: usize) {
-    commits(path, "Commit", count);
-}
-
-fn commits(path: &str, name: &str, count: usize) {
-    use std::io::Write as _;
-    use std::process::{Command, Stdio};
-    let mut git = Command::new("git")
-        .args(["fast-import", "--quiet"])
-        .current_dir(path)
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = std::io::BufWriter::new(git.stdin.take().unwrap());
-    let is_first = !Path::new(path).join(".git/refs/heads/main").exists();
-    for at in 0..count {
-        let text = format!("{name} {at}");
-        let time = 1_700_000_000 + at;
-        let from = if at == 0 && !is_first { "from refs/heads/main^0\n" } else { "" };
-        writeln!(
-            input,
-            "commit refs/heads/main\ncommitter A <a@b> {time} +0000\ndata {}\n{text}\n{from}",
-            text.len()
-        )
-        .unwrap();
-    }
-    drop(input);
-    assert!(git.wait().unwrap().success());
 }
 
 // ---- reading ----
@@ -169,24 +137,96 @@ fn nothing_is_given_up_before_all_is_read(cx: &mut TestAppContext) {
         })
     });
 
-    let read = |cx: &mut TestAppContext| {
-        repo.read_with(cx, |repo, _| (repo.data().history.as_ref().unwrap().len(), repo.is_reading_history()))
-    };
-    let is_there_early = (0..5).any(|time| {
-        until(cx, "all is read", |cx| !read(cx).1);
-        git(&path, &["tag", &format!("new-{time}")]);
-        refresh_once(&repo, cx);
-        let (len, is_reading) = read(cx);
-        is_reading && len < 40_000
-    });
-    assert!(is_there_early, "without more to come this shows nothing");
+    is_partly_read(&repo, 40_000, cx);
     // Such as for the focus of the window: nothing is new, but not all is there.
     refresh_once(&repo, cx);
     assert!(!lost.get());
-    until(cx, "all is read", |cx| !read(cx).1);
-    assert_eq!(read(cx).0 as usize, LONG);
+    until(cx, "all is read", |cx| !read(&repo, cx).1);
+    assert_eq!(read(&repo, cx).0 as usize, LONG);
     assert!(!lost.get());
     repo.read_with(cx, |repo, _| assert_eq!(repo.commit(&old).unwrap().subject, "Commit 9999"));
+}
+
+/// How many commits are there, and whether there are more to come.
+fn read(repo: &Entity<RepoState>, cx: &mut TestAppContext) -> (u32, bool) {
+    repo.read_with(cx, |repo, _| (repo.data().history.as_ref().unwrap().len(), repo.is_reading_history()))
+}
+
+/// Reads all of it again, until fewer than so many commits are there and others
+/// are still to come.
+fn is_partly_read(repo: &Entity<RepoState>, below: u32, cx: &mut TestAppContext) {
+    let path = repo.read_with(cx, |repo, _| repo.path().to_owned());
+    let is_there_early = (0..5).any(|time| {
+        until(cx, "all is read", |cx| !read(repo, cx).1);
+        git(&path, &["tag", &format!("new-{time}")]);
+        refresh_once(repo, cx);
+        let (len, is_reading) = read(repo, cx);
+        is_reading && len < below
+    });
+    assert!(is_there_early, "without more to come this shows nothing");
+}
+
+/// Where the list is when this row begins in the middle, as on the web page.
+fn middle(frame: &Frame, row: u32) -> f64 {
+    f64::from(row) * ROW - frame.extent.height / 2.
+}
+
+#[gpui_kit::test]
+fn a_view_is_filled_before_it_is_shown_again(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.empty_repo("a");
+    many_commits(&path, LONG);
+    git(&path, &["reset", "-q", "--hard", "main"]);
+    let mut graph = Graph::open(&place, &path, cx);
+    // What is there first of a history ends in the middle of the view.
+    let first = gud_graph::model::CHUNK as u32 - 10;
+    graph.wheel(ScrollDelta::Pixels(point(px(0.), px(-ROW as f32 * first as f32))));
+    let commits = graph.frame().commits.clone();
+    assert!(commits.start <= first && commits.end > first + 20, "{commits:?}");
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let of = seen.clone();
+    let _watching = graph.ui.cx.update(|cx| {
+        cx.observe(&graph.repo, move |repo, cx| {
+            of.borrow_mut().push(repo.read(cx).data().history.as_ref().unwrap().len());
+        })
+    });
+    let is_there_early = (0..5).any(|time| {
+        git(&path, &["tag", &format!("new-{time}")]);
+        graph.refresh();
+        let seen = seen.take();
+        assert!(seen.iter().all(|len| *len >= commits.end), "{seen:?}");
+        seen.iter().any(|len| *len < LONG as u32)
+    });
+    assert!(is_there_early, "without more to come this shows nothing");
+}
+
+#[gpui_kit::test]
+fn more_is_on_its_way_until_it_is_there(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let model = place.model(cx);
+    let path = place.empty_repo("a");
+    many_commits(&path, 2 * LONG);
+    let repo = open(&model, &path, cx);
+    let is_still_to_come = (0..5).any(|time| {
+        repo.update(cx, |repo, _| repo.read_at_most(LONG as u32));
+        git(&path, &["tag", &format!("new-{time}")]);
+        refresh(&repo, cx);
+        assert_eq!(read(&repo, cx), (LONG as u32, false));
+        repo.update(cx, |repo, cx| repo.load_more(cx));
+        // Such as for the focus of the window, twice.
+        let is_still_to_come = (0..2).all(|_| {
+            refresh_once(&repo, cx);
+            let (len, is_reading) = read(&repo, cx);
+            let is_loading = repo.read_with(cx, |repo, _| repo.is_loading_more());
+            assert_eq!(is_loading, is_reading, "{len}");
+            is_reading
+        });
+        until(cx, "all is read", |cx| !read(&repo, cx).1);
+        assert_eq!(read(&repo, cx).0 as usize, 2 * LONG);
+        assert!(!repo.read_with(cx, |repo, _| repo.is_loading_more()));
+        is_still_to_come
+    });
+    assert!(is_still_to_come, "without more to come this shows nothing");
 }
 
 #[gpui_kit::test]
@@ -508,20 +548,14 @@ fn a_very_long_history_goes_on_at_its_end(cx: &mut TestAppContext) {
 /// What a screen reader gets of the rows: name, whether it is selected, and its
 /// place among all.
 fn told(graph: &mut Graph) -> Vec<(String, bool, u64, u64)> {
-    let tree = graph.ui.with(|window, _| window.debug_a11y_tree_json()).unwrap();
-    let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
-    let nodes = tree["nodes"].as_object().unwrap().values().map(|node| &node["aria"]);
-    let rows = nodes.filter(|node| node["role"] == "ListBoxOption");
-    let mut rows: Vec<_> = rows
-        .map(|node| {
-            assert_eq!(node["on_action"], serde_json::json!(["Click", "ScrollIntoView"]));
-            let number = |name: &str| node[name].as_u64().unwrap();
-            let name = node["label"].as_str().unwrap().to_owned();
-            (name, node["selected"] == true, number("position_in_set"), number("size_of_set"))
-        })
-        .collect();
-    rows.sort_by_key(|row| row.2);
-    rows
+    let rows = graph.ui.told_rows().into_iter();
+    rows.map(|row| {
+        assert_eq!(row["on_action"], serde_json::json!(["Click", "ScrollIntoView"]));
+        let number = |name: &str| row[name].as_u64().unwrap();
+        let name = row["label"].as_str().unwrap().to_owned();
+        (name, row["selected"] == true, number("position_in_set"), number("size_of_set"))
+    })
+    .collect()
 }
 
 #[gpui_kit::test]
@@ -534,8 +568,7 @@ fn screen_readers_are_told_the_rows(cx: &mut TestAppContext) {
     git(&path, &["branch", "a-topic"]);
     write(&path, "new.txt", "new");
     let mut graph = Graph::open(&place, &path, cx);
-    let window = graph.ui.with(|window, _| window.window_handle());
-    VisualTestContext::from_window(window, graph.ui.cx).simulate_accessibility_activation();
+    graph.ui.be_heard();
     let date = graph.ui.cx.read(|cx| dates::when(1_700_000_299, cx));
     let rows = told(&mut graph);
     assert_eq!(rows.len(), graph.frame().rows.len());
@@ -797,6 +830,8 @@ fn rows_and_labels_have_their_menus(cx: &mut TestAppContext) {
 
     // And without a mouse.
     graph.click(Row::Commit(1));
+    graph.ui.press("f10");
+    assert!(!graph.ui.is_open(), "that key alone is not for menus");
     graph.ui.press("shift-f10");
     assert!(graph.ui.has("Cherry pick commit"));
 }
@@ -1057,8 +1092,8 @@ fn a_commit_somebody_asks_for_comes_into_view(cx: &mut TestAppContext) {
     graph.repo.update(graph.ui.cx, |repo, cx| repo.go_to_commit(&far, cx));
     let frame = graph.frame();
     assert_eq!(frame.selected, Some(Row::Commit(1500)));
-    assert!(frame.commits.contains(&1500));
-    let top = frame.top;
+    let top = middle(&frame, 1500);
+    assert_eq!(frame.top, top);
     let near = git(&path, &["rev-parse", "main~1502"]);
     graph.repo.update(graph.ui.cx, |repo, cx| repo.go_to_commit(&near, cx));
     assert_eq!(graph.frame().top, top, "it is there already");

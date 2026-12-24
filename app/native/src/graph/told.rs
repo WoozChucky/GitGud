@@ -133,3 +133,58 @@ pub fn listen(told: &Told, view: &Entity<GraphView>, window: &mut Window) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui::accesskit::Node;
+    use gpui::{div, prelude::*, Context, Window};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{TestAppContext, VisualTestContext};
+
+    use super::super::made_up::oid;
+    use super::*;
+
+    /// What the list says of itself.
+    type Active = Rc<RefCell<Option<NodeId>>>;
+
+    /// A list with the changes and two commits, one of which is selected.
+    struct List {
+        selected: Option<Option<Oid>>,
+        told: Told,
+        active: Active,
+    }
+
+    impl Render for List {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let rows = [None, Some(oid(1)), Some(oid(2))].map(|row| {
+                let mut node = Node::new(Role::ListBoxOption);
+                node.set_selected(self.selected == Some(row));
+                (row, node)
+            });
+            self.told.take();
+            let (tell, active) = (tell(rows.into(), self.told.clone()), self.active.clone());
+            div().id("list").role(Role::ListBox).a11y_synthetic_children(move |builder| {
+                tell(builder);
+                active.replace(builder.parent_node().active_descendant());
+            })
+        }
+    }
+
+    /// The focus is in the list, so this is what a screen reader reads aloud
+    /// when the arrows move the selection.
+    #[gpui_kit::test]
+    fn the_list_says_which_row_is_selected(cx: &mut TestAppContext) {
+        let (told, active) = (Told::default(), Active::default());
+        let (of, says) = (told.clone(), active.clone());
+        let window = cx.add_window(|_, _| List { selected: None, told: of, active: says });
+        VisualTestContext::from_window(window.into(), cx).simulate_accessibility_activation();
+        for selected in [Some(None), Some(Some(oid(1))), Some(Some(oid(2))), None] {
+            window.update(cx, |list, _, cx| (list.selected, _) = (selected, cx.notify())).unwrap();
+            cx.update_window(window.into(), |_, window, cx| window.render_frame(cx)).unwrap();
+            let told = told.borrow();
+            assert_eq!(told.len(), 3);
+            let id = selected.and_then(|row| told.iter().find(|(_, other)| *other == row));
+            assert_eq!(*active.borrow(), id.map(|(id, _)| *id), "{selected:?}");
+        }
+    }
+}

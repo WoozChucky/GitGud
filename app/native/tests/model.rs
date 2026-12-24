@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use common::place::{commit, git, until, wait, write, Place};
+use common::place::{commit, git, many_commits, until, wait, write, Place};
 use common::Ui;
 use gitgud_native::app::{self, actions, flow, AppModel, RepoState};
 use gpui_kit::{
@@ -720,25 +720,6 @@ fn more_commits_stay_when_an_older_answer_arrives(cx: &mut TestAppContext) {
     wait(cx, 300);
     repo.read_with(cx, |repo, _| assert_eq!(rows(repo), 1000));
     assert!(!wrong.get());
-}
-
-/// Quicker than one Git for each.
-fn many_commits(path: &str, count: usize) {
-    use std::io::Write as _;
-    use std::process::{Command, Stdio};
-    let mut git = Command::new("git")
-        .args(["fast-import", "--quiet"])
-        .current_dir(path)
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = git.stdin.take().unwrap();
-    for at in 0..count {
-        writeln!(input, "commit refs/heads/main\ncommitter A <a@b> {} +0000\ndata 1\nx", 1_700_000_000 + at)
-            .unwrap();
-    }
-    drop(input);
-    assert!(git.wait().unwrap().success());
 }
 
 // ---- profiles and what is saved ----
