@@ -21,11 +21,11 @@ use std::time::Duration;
 use gud_app::diffs::HunkDiffView;
 use gud_app::remotes::RemoteOpOutput;
 use gud_app::repos::RepoSummary;
-use gud_app::{commits, editor, problems, prompts, rebase, uri, Core, CoreOptions, Event, EventSink};
-use gud_git::ops;
-use gud_integrations::{
-    GitHubAdapter, HostingAdapter, IssueState, IssueTrackerAdapter, MergeMethod, PrState,
+use gud_app::{
+    commits, editor, problems, prompts, rebase, trackers, uri, Core, CoreOptions, Event, EventSink,
 };
+use gud_git::ops;
+use gud_integrations::{GitHubAdapter, HostingAdapter, IssueState, MergeMethod, PrState};
 use gud_ipc::{protocol, DomainHandler, Response, SocketService};
 use gud_repos::RepoInfo;
 use gud_store::{ProfileDraft, Profiles, Session, Settings, UiSettings};
@@ -1704,69 +1704,12 @@ fn codeberg_token_status(state: State<'_, Core>) -> bool {
 }
 
 // ---- Jira issue tracking (Phase 6 part 6j) ----
-//
-// Jira is the first issue-tracker integration: it is NOT a
-// `HostingAdapter` (no git hosting, string issue keys) — it implements
-// `IssueTrackerAdapter`. Site URL + account email are non-secret
-// config (`Settings.jira`, settings.toml); the API token / PAT is the
-// keyring secret (target `"jira"`, kind `int` like the hosting PATs).
-
-/// Jira connection state for the Settings panel. LOCAL ONLY (no
-/// network) — safe to call whenever the panel opens.
-#[derive(Serialize)]
-struct JiraStatus {
-    connected: bool,
-    site_url: Option<String>,
-    email: Option<String>,
-}
-
-/// Normalize a site URL for storage: trim, strip trailing slashes.
-/// Scheme/host validation happens in `JiraAdapter::new` (its error
-/// text is the actionable one).
-fn normalize_jira_site(site: &str) -> String {
-    site.trim().trim_end_matches('/').to_string()
-}
-
-/// Build the adapter from stored settings + token. `Err` when Jira is
-/// not connected (missing token or site URL) — every data command
-/// starts here.
-fn jira_adapter(state: &State<'_, Core>) -> Result<gud_integrations::JiraAdapter, String> {
-    let (site, email) = {
-        let s = state.settings.lock().map_err(|e| e.to_string())?;
-        (s.jira.site_url.clone(), s.jira.email.clone())
-    };
-    let token = state
-        .vault()?
-        .token("jira")
-        .ok_or("Jira is not connected — add your site URL and API token in Settings → Integrations")?;
-    let site = site.ok_or("Jira is not connected — no site URL stored")?;
-    gud_integrations::JiraAdapter::new(site, email, token).map_err(|e| e.to_string())
-}
-
-/// `"open"` | `"closed"` → [`IssueState`]; anything else (including
-/// `None` = "all") → `None` (no status clause in the JQL).
-fn jira_state_filter(s: Option<&str>) -> Option<IssueState> {
-    match s {
-        Some("open") => Some(IssueState::Open),
-        Some("closed") => Some(IssueState::Closed),
-        _ => None,
-    }
-}
 
 #[tauri::command]
-fn jira_status(state: State<'_, Core>) -> JiraStatus {
-    let s = state.settings.lock().expect("settings mutex poisoned");
-    JiraStatus {
-        connected: s.vault().token("jira").is_some(),
-        site_url: s.jira.site_url.clone(),
-        email: s.jira.email.clone(),
-    }
+fn jira_status(state: State<'_, Core>) -> trackers::JiraStatus {
+    state.jira_status()
 }
 
-/// Validate against the real API BEFORE storing (whoami), so the UI
-/// never keeps a dead token — the connect contract every provider
-/// follows. Cloud sites need the account email (Basic-auth username);
-/// Server/DC sites ignore it.
 #[tauri::command]
 async fn jira_connect(
     state: State<'_, Core>,
@@ -1774,42 +1717,19 @@ async fn jira_connect(
     email: String,
     token: String,
 ) -> Result<String, String> {
-    let site = normalize_jira_site(&site_url);
-    let email = email.trim().to_string();
-    let email = if email.is_empty() { None } else { Some(email) };
-    let token = token.trim().to_string();
-    let adapter = gud_integrations::JiraAdapter::new(site.clone(), email.clone(), token.clone())
-        .map_err(|e| e.to_string())?;
-    let vault = state.vault()?;
-    let user = adapter.whoami().await.map_err(|e| e.to_string())?;
-    state.store_token(&vault, "jira", &token)?;
-    state.update_settings(vault.profile(), |s| {
-        s.jira.site_url = Some(site);
-        s.jira.email = email;
-    })?;
-    Ok(user.login)
+    state.jira_connect(site_url, email, token).await
 }
 
 #[tauri::command]
 fn jira_disconnect(state: State<'_, Core>) -> Result<(), String> {
-    // Best-effort keyring removal: a missing entry is not a failure —
-    // disconnect must always clear the stored config (unlike the
-    // hosting disconnects, Jira also owns non-secret settings).
-    let _ = state.vault()?.delete_token("jira");
-    let mut s = state.settings.lock().map_err(|e| e.to_string())?;
-    s.jira.site_url = None;
-    s.jira.email = None;
-    s.save().map_err(|e| e.to_string())
+    state.jira_disconnect()
 }
 
-/// Local-only: whether a Jira token is stored.
 #[tauri::command]
 fn jira_token_status(state: State<'_, Core>) -> bool {
-    state.vault().is_ok_and(|vault| vault.token("jira").is_some())
+    state.jira_token_status()
 }
 
-/// Issue list for the Jira tab. `state` None/"all" = every state;
-/// `limit` clamps to the provider's page cap inside the adapter.
 #[tauri::command]
 async fn jira_list(
     state: State<'_, Core>,
@@ -1819,24 +1739,12 @@ async fn jira_list(
     text: Option<String>,
     limit: Option<u64>,
 ) -> Result<Vec<gud_integrations::TrackerIssue>, String> {
-    let adapter = jira_adapter(&state)?;
-    let query = gud_integrations::IssueQuery {
-        mine,
-        state: jira_state_filter(state_filter.as_deref()),
-        project: project.map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
-        text: text.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
-    };
-    let issues =
-        adapter.list_issues(&query, limit.unwrap_or(50) as usize).await.map_err(|e| e.to_string())?;
-    Ok(issues)
+    state.jira_list(mine, state_filter, project, text, limit).await
 }
 
-/// One issue with transitions expanded (the detail pane reads them off
-/// this value).
 #[tauri::command]
 async fn jira_issue(state: State<'_, Core>, key: String) -> Result<gud_integrations::TrackerIssue, String> {
-    let adapter = jira_adapter(&state)?;
-    adapter.get_issue(&key).await.map_err(|e| e.to_string())
+    state.jira_issue(key).await
 }
 
 #[tauri::command]
@@ -1844,16 +1752,12 @@ async fn jira_transitions(
     state: State<'_, Core>,
     key: String,
 ) -> Result<Vec<gud_integrations::StatusTransition>, String> {
-    let adapter = jira_adapter(&state)?;
-    adapter.list_transitions(&key).await.map_err(|e| e.to_string())
+    state.jira_transitions(key).await
 }
 
-/// Move an issue to a transition's target state; Ok(()) = the workflow
-/// accepted it (fire-and-confirm, the Azure merge precedent).
 #[tauri::command]
 async fn jira_transition(state: State<'_, Core>, key: String, transition_id: String) -> Result<(), String> {
-    let adapter = jira_adapter(&state)?;
-    adapter.transition_issue(&key, &transition_id).await.map_err(|e| e.to_string())
+    state.jira_transition(key, transition_id).await
 }
 
 #[tauri::command]
@@ -1861,8 +1765,7 @@ async fn jira_list_comments(
     state: State<'_, Core>,
     key: String,
 ) -> Result<Vec<gud_integrations::Comment>, String> {
-    let adapter = jira_adapter(&state)?;
-    adapter.list_comments(&key).await.map_err(|e| e.to_string())
+    state.jira_list_comments(key).await
 }
 
 #[tauri::command]
@@ -1871,92 +1774,36 @@ async fn jira_add_comment(
     key: String,
     body: String,
 ) -> Result<gud_integrations::Comment, String> {
-    let adapter = jira_adapter(&state)?;
-    adapter.add_comment(&key, &body).await.map_err(|e| e.to_string())
+    state.jira_add_comment(key, body).await
 }
 
 // ---- Trello issue tracking (Phase 6 part 6k) ----
-//
-// Second `IssueTrackerAdapter`: boards are the scope, a card's list
-// is its status. The API key is public-by-Trello's-own-docs
-// (`Settings.trello`, settings.toml — like the OAuth client IDs);
-// the user token is the keyring secret (target `"trello"`, kind `int`).
-
-/// Trello connection state for the Settings panel. LOCAL ONLY (no
-/// network) — safe to call whenever the panel opens.
-#[derive(Serialize)]
-struct TrelloStatus {
-    connected: bool,
-    api_key: Option<String>,
-}
-
-/// Build the adapter from stored settings + token. `Err` when Trello
-/// is not connected (missing token or API key) — every data command
-/// starts here.
-fn trello_adapter(state: &State<'_, Core>) -> Result<gud_integrations::TrelloAdapter, String> {
-    let api_key = {
-        let s = state.settings.lock().map_err(|e| e.to_string())?;
-        s.trello.api_key.clone()
-    };
-    let token = state
-        .vault()?
-        .token("trello")
-        .ok_or("Trello is not connected — add your API key and token in Settings → Integrations")?;
-    let api_key = api_key.ok_or("Trello is not connected — no API key stored")?;
-    gud_integrations::TrelloAdapter::new(api_key, token).map_err(|e| e.to_string())
-}
 
 #[tauri::command]
-fn trello_status(state: State<'_, Core>) -> TrelloStatus {
-    let s = state.settings.lock().expect("settings mutex poisoned");
-    TrelloStatus { connected: s.vault().token("trello").is_some(), api_key: s.trello.api_key.clone() }
+fn trello_status(state: State<'_, Core>) -> trackers::TrelloStatus {
+    state.trello_status()
 }
 
-/// Validate against the real API BEFORE storing (whoami, `GET
-/// /members/me`), so the UI never keeps a dead token — the connect
-/// contract every provider follows.
 #[tauri::command]
 async fn trello_connect(state: State<'_, Core>, api_key: String, token: String) -> Result<String, String> {
-    let api_key = api_key.trim().to_string();
-    let token = token.trim().to_string();
-    let adapter =
-        gud_integrations::TrelloAdapter::new(api_key.clone(), token.clone()).map_err(|e| e.to_string())?;
-    let vault = state.vault()?;
-    let user = adapter.whoami().await.map_err(|e| e.to_string())?;
-    state.store_token(&vault, "trello", &token)?;
-    state.update_settings(vault.profile(), |s| {
-        s.trello.api_key = Some(api_key);
-    })?;
-    Ok(user.login)
+    state.trello_connect(api_key, token).await
 }
 
 #[tauri::command]
 fn trello_disconnect(state: State<'_, Core>) -> Result<(), String> {
-    // Best-effort keyring removal: a missing entry is not a failure —
-    // disconnect must always clear the stored config (Trello also
-    // owns the non-secret API key).
-    let _ = state.vault()?.delete_token("trello");
-    let mut s = state.settings.lock().map_err(|e| e.to_string())?;
-    s.trello.api_key = None;
-    s.save().map_err(|e| e.to_string())
+    state.trello_disconnect()
 }
 
-/// Local-only: whether a Trello token is stored.
 #[tauri::command]
 fn trello_token_status(state: State<'_, Core>) -> bool {
-    state.vault().is_ok_and(|vault| vault.token("trello").is_some())
+    state.trello_token_status()
 }
 
-/// The member's open boards — the Trello tab's scope picker.
 #[tauri::command]
 async fn trello_boards(state: State<'_, Core>) -> Result<Vec<gud_integrations::TrelloBoard>, String> {
-    let adapter = trello_adapter(&state)?;
-    adapter.boards().await.map_err(|e| e.to_string())
+    state.trello_boards().await
 }
 
-/// Card list for the Trello tab. `board` is the scope (required —
-/// the adapter errors with an actionable hint when missing);
-/// `state_filter` None/"all" = open + closed merged.
 #[tauri::command]
 async fn trello_list(
     state: State<'_, Core>,
@@ -1965,47 +1812,25 @@ async fn trello_list(
     text: Option<String>,
     limit: Option<u64>,
 ) -> Result<Vec<gud_integrations::TrackerIssue>, String> {
-    let adapter = trello_adapter(&state)?;
-    let query = gud_integrations::IssueQuery {
-        mine: false, // cards have members, not assignees
-        state: match state_filter.as_deref() {
-            Some("open") => Some(IssueState::Open),
-            Some("closed") => Some(IssueState::Closed),
-            _ => None,
-        },
-        project: board.map(|b| b.trim().to_string()).filter(|b| !b.is_empty()),
-        text: text.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
-    };
-    let issues =
-        adapter.list_issues(&query, limit.unwrap_or(50) as usize).await.map_err(|e| e.to_string())?;
-    Ok(issues)
+    state.trello_list(board, state_filter, text, limit).await
 }
 
-/// One card with transitions expanded (the detail pane's move-to
-/// dropdown reads them off this value).
 #[tauri::command]
 async fn trello_issue(state: State<'_, Core>, key: String) -> Result<gud_integrations::TrackerIssue, String> {
-    let adapter = trello_adapter(&state)?;
-    adapter.get_issue(&key).await.map_err(|e| e.to_string())
+    state.trello_issue(key).await
 }
 
-/// The board's open lists minus the card's current one (a move to
-/// the same list is a no-op).
 #[tauri::command]
 async fn trello_lists(
     state: State<'_, Core>,
     key: String,
 ) -> Result<Vec<gud_integrations::StatusTransition>, String> {
-    let adapter = trello_adapter(&state)?;
-    adapter.list_transitions(&key).await.map_err(|e| e.to_string())
+    state.trello_lists(key).await
 }
 
-/// Move a card to another list; Ok(()) = Trello confirmed the move
-/// (fire-and-confirm, the Azure/Jira precedent).
 #[tauri::command]
 async fn trello_move(state: State<'_, Core>, key: String, list_id: String) -> Result<(), String> {
-    let adapter = trello_adapter(&state)?;
-    adapter.transition_issue(&key, &list_id).await.map_err(|e| e.to_string())
+    state.trello_move(key, list_id).await
 }
 
 #[tauri::command]
@@ -2013,8 +1838,7 @@ async fn trello_list_comments(
     state: State<'_, Core>,
     key: String,
 ) -> Result<Vec<gud_integrations::Comment>, String> {
-    let adapter = trello_adapter(&state)?;
-    adapter.list_comments(&key).await.map_err(|e| e.to_string())
+    state.trello_list_comments(key).await
 }
 
 #[tauri::command]
@@ -2023,8 +1847,7 @@ async fn trello_add_comment(
     key: String,
     body: String,
 ) -> Result<gud_integrations::Comment, String> {
-    let adapter = trello_adapter(&state)?;
-    adapter.add_comment(&key, &body).await.map_err(|e| e.to_string())
+    state.trello_add_comment(key, body).await
 }
 
 // ---- OAuth browser sign-in ----
