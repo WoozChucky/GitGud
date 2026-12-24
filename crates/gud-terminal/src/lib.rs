@@ -13,76 +13,46 @@
 //!    `PSEUDOCONSOLE_INHERIT_CURSOR`, and ConPTY then sends a
 //!    cursor-position query (`ESC[6n`) at session start and blocks the
 //!    child process until the host answers with a position report. The
-//!    reader thread answers `ESC[1;1R` once on Windows, so headless
-//!    consumers (tests, daemons) work without a terminal emulator
-//!    present. It keeps that query to itself: a terminal emulator would
-//!    answer again, and ConPTY then swallows the first key. Upstream: wezterm#6783; same fix as turborepo#11816 /
-//!    nx#38178.
+//!    reader thread answers `ESC[1;1R` on Windows and takes the query out
+//!    of the output: a terminal that saw it would answer again, and the
+//!    shell reads that answer as a key. Later queries come from programs
+//!    and are passed on. Upstream: wezterm#6783; same fix as
+//!    turborepo#11816 / nx#38178.
 //! 2. Teardown: ConPTY keeps the output pipe open after the child exits,
-//!    so pipe EOF is not an exit signal on Windows. A waiter thread polls
-//!    the child handle; once it is gone the waiter releases the writer and
+//!    so pipe EOF is not an exit signal on Windows. A waiter thread waits
+//!    for the child; once it is gone the waiter releases the writer and
 //!    the master (in that order, per Microsoft's teardown guidance).
 //!    Releasing the master runs `ClosePseudoConsole`, which flushes and
 //!    closes the pipe — that is what unblocks the reader. It is dropped on
 //!    a background thread because `ClosePseudoConsole` can block on a full
-//!    pipe (microsoft/terminal#17716); the reader is draining, so it won't.
+//!    pipe (microsoft/terminal#17716). The pipe empties as the consumer
+//!    reads, or by itself after `kill`, which gives up all output.
 
 mod launch;
 mod open;
+mod stream;
 pub use launch::{launch, open_in_editor, open_terminal};
 pub use open::{open_folder, open_url};
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, TryLockError};
 use std::thread;
 use std::time::Duration;
 
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 
-/// Takes the first cursor-position query out of the output, also when it is
-/// split across reads. Later ones are the shell's and are not touched.
-#[cfg(windows)]
-#[derive(Default)]
-struct CursorQuery {
-    /// The end of the last read, when it could be the start of the query.
-    held: Vec<u8>,
-    answered: bool,
-}
-
-#[cfg(windows)]
-impl CursorQuery {
-    const TEXT: &'static [u8] = b"\x1b[6n";
-
-    /// What to pass on of `data`. Calls `answer` when the query is complete.
-    fn take_from(&mut self, data: Vec<u8>, answer: impl FnOnce()) -> Vec<u8> {
-        if self.answered {
-            return data;
-        }
-        let mut data = [std::mem::take(&mut self.held), data].concat();
-        let length = Self::TEXT.len();
-        if let Some(at) = data.windows(length).position(|part| part == Self::TEXT) {
-            self.answered = true;
-            data.drain(at..at + length);
-            answer();
-        } else if let Some(part) = (1..length).rev().find(|&part| data.ends_with(&Self::TEXT[..part])) {
-            self.held = data.split_off(data.len() - part);
-        }
-        data
-    }
-}
+use stream::Queue;
 
 /// One unit of output from [`PtySession::recv`].
 #[derive(Debug)]
 pub enum Output {
-    /// Raw PTY bytes. May split a multi-byte UTF-8 sequence across calls;
-    /// accumulate and let the terminal emulator (xterm.js) do the decoding.
+    /// Raw PTY bytes, at most 64 KiB. May split a multi-byte UTF-8 sequence
+    /// across calls; accumulate and let the terminal emulator do the decoding.
     Data(Vec<u8>),
     /// The shell process exited. All buffered output is delivered before
-    /// this (mpsc is FIFO), and once seen it is sticky: every later `recv`
-    /// returns `Eof` again.
+    /// this, and once seen it is sticky: every later `recv` returns `Eof`
+    /// again.
     Eof,
 }
 
@@ -92,7 +62,7 @@ pub struct SpawnOpts {
     pub rows: u16,
     /// Working directory for the shell; `None` → inherit the app's cwd.
     pub cwd: Option<PathBuf>,
-    /// Program to run; `None` → [`default_shell`].
+    /// Program to run; `None` or blank → [`default_shell`].
     pub shell: Option<String>,
     /// Arguments for the program (interactive shells: empty).
     pub args: Vec<String>,
@@ -113,22 +83,26 @@ fn locked<T>(m: &Mutex<T>) -> anyhow::Result<std::sync::MutexGuard<'_, T>> {
     m.lock().map_err(|e| anyhow::anyhow!("terminal mutex poisoned: {e}"))
 }
 
+/// The end of the pipe that input is written to, until the shell has exited.
+type Writer = Arc<Mutex<Option<Box<dyn Write + Send>>>>;
+
 struct Inner {
     /// `Some` while the session lives; the waiter thread `take`s it once the
     /// shell exits so the PTY backend can tear down (see module docs).
     master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
     /// Same take-on-exit pattern as `master`. The reader thread answers
     /// ConPTY's startup cursor-position query through it while it is `Some`.
-    writer: Arc<Mutex<Option<Box<dyn Write + Send>>>>,
-    rx: Mutex<mpsc::Receiver<Output>>,
+    writer: Writer,
+    output: Arc<Queue>,
     // `spawn_command` hands back `Box<dyn Child + Send + Sync>`; the Arc is
-    // shared with the waiter thread (polls exit), the plain Mutex with
-    // `kill`. Bounds keep `Arc<Inner>` Send+Sync so the emitter thread can
-    // block on `recv` while commands write/resize.
+    // shared with the waiter thread, the plain Mutex with `kill`. Bounds
+    // keep `Arc<Inner>` Send+Sync so the emitter thread can block on `recv`
+    // while commands write/resize.
     child: Arc<Mutex<Box<dyn Child + Send + Sync>>>,
     pid: Option<u32>,
-    /// Set once `Eof` has been handed out; makes later recvs sticky.
-    eof: AtomicBool,
+    /// Set by the waiter before the output ends; `None` inside when the
+    /// system did not say.
+    exit: Arc<OnceLock<Option<u32>>>,
 }
 
 /// A live PTY session. `recv`/`send`/`resize`/`kill` are thread-safe; the
@@ -149,7 +123,7 @@ impl PtySession {
             pixel_width: 0,
             pixel_height: 0,
         })?;
-        let shell = match opts.shell {
+        let shell = match opts.shell.filter(|shell| !shell.trim().is_empty()) {
             Some(s) => s,
             None => default_shell().ok_or_else(|| {
                 anyhow::anyhow!("no default shell found (set SHELL/ComSpec, or pass SpawnOpts::shell)")
@@ -167,88 +141,68 @@ impl PtySession {
         let mut reader = pair.master.try_clone_reader()?;
         let writer = pair.master.take_writer()?;
 
-        let (tx, rx) = mpsc::channel::<Output>();
+        let output = Arc::new(Queue::default());
+        let exit = Arc::new(OnceLock::new());
         let child = Arc::new(Mutex::new(child));
         let master_slot = Arc::new(Mutex::new(Some(pair.master)));
         let writer_slot = Arc::new(Mutex::new(Some(writer)));
         let inner = Arc::new(Inner {
             master: Arc::clone(&master_slot),
             writer: Arc::clone(&writer_slot),
-            rx: Mutex::new(rx),
+            output: Arc::clone(&output),
             child: Arc::clone(&child),
             pid,
-            eof: AtomicBool::new(false),
+            exit: Arc::clone(&exit),
         });
 
-        // Reader thread: pumps PTY output into the channel. It does not
+        // Reader thread: pumps PTY output into the queue. It does not
         // decide when the session ends (on Windows the pipe stays open past
         // child exit — the waiter thread ends it); it just reports whatever
         // the pipe gives: data, then EOF/error once the backend tears down.
-        let writer_for_dsr = Arc::clone(&writer_slot);
+        #[cfg(windows)]
+        let writer_for_answer = Arc::clone(&writer_slot);
         thread::spawn(move || {
-            let mut buf = vec![0u8; 4096];
+            let mut buf = vec![0u8; stream::PIECE];
             #[cfg(windows)]
-            let mut query = CursorQuery::default();
-            loop {
-                match reader.read(&mut buf) {
-                    Ok(0) => break, // EOF: backend closed the pipe
-                    Ok(n) => {
-                        let data = buf[..n].to_vec();
-                        #[cfg(windows)]
-                        let data = query.take_from(data, || {
-                            // Best effort: if the writer is already
-                            // released the session is dying anyway.
-                            if let Ok(mut slot) = locked(&writer_for_dsr) {
-                                if let Some(w) = slot.as_mut() {
-                                    let _ = w.write_all(b"\x1b[1;1R");
-                                }
+            let mut question = stream::Question::default();
+            while let Ok(n @ 1..) = reader.read(&mut buf) {
+                #[cfg(windows)]
+                {
+                    let (passed_on, asked) = question.take(&buf[..n]);
+                    if asked {
+                        // Best effort: if the writer is already released the
+                        // session is dying anyway.
+                        if let Ok(mut slot) = locked(&writer_for_answer) {
+                            if let Some(w) = slot.as_mut() {
+                                let _ = w.write_all(b"\x1b[1;1R");
                             }
-                        });
-                        if !data.is_empty() && tx.send(Output::Data(data)).is_err() {
-                            break; // consumer gone
                         }
                     }
-                    Err(_) => break,
+                    output.push(&passed_on);
                 }
+                #[cfg(not(windows))]
+                output.push(&buf[..n]);
             }
-            // Whatever unblocked us (natural EOF on Unix, backend teardown
-            // on Windows, consumer gone), the stream is over: tell the
-            // consumer so it can finish and drop the session.
-            let _ = tx.send(Output::Eof);
+            #[cfg(windows)]
+            output.push(question.rest());
+            // Natural EOF on Unix, backend teardown on Windows: the stream
+            // is over, so tell the consumer to finish and drop the session.
+            output.end();
         });
 
-        // Waiter thread: owns session teardown. Polls the child — it never
-        // holds the child lock while it could block, so `kill` stays
-        // available — and once the shell is gone releases the writer, then
-        // the master (documented order: input side first, then the console
-        // handle). Releasing the master is what ends the session on
-        // Windows (see module docs, quirk 2).
-        let child_for_wait = Arc::clone(&child);
-        let writer_for_wait = Arc::clone(&writer_slot);
-        let master_for_wait = Arc::clone(&master_slot);
+        // Waiter thread: owns session teardown. It never holds the child
+        // lock while it could block, so `kill` stays available — and once
+        // the shell is gone releases the writer, then the master (documented
+        // order: input side first, then the console handle). Releasing the
+        // master is what ends the session on Windows (see module docs,
+        // quirk 2).
         thread::spawn(move || {
-            loop {
-                let done = match child_for_wait.lock() {
-                    Ok(mut c) => match c.try_wait() {
-                        Ok(Some(_)) => true, // exited (and reaped)
-                        Ok(None) => false,   // still running
-                        Err(_) => true,      // handle gone; give up
-                    },
-                    Err(_) => true, // poisoned; give up
-                };
-                if done {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(50));
-            }
-            if let Ok(mut slot) = locked(&writer_for_wait) {
-                drop(slot.take());
-            }
-            if let Ok(mut slot) = locked(&master_for_wait) {
+            let _ = exit.set(wait_for_exit(&child));
+            release(writer_slot);
+            if let Ok(mut slot) = locked(&master_slot) {
                 if let Some(master) = slot.take() {
                     // Background: ClosePseudoConsole can block on a full
-                    // pipe; the reader is draining, so it will not — but
-                    // never tear down on a thread the app is waiting on.
+                    // pipe until the consumer has read what is in it.
                     thread::spawn(move || drop(master));
                 }
             }
@@ -258,31 +212,23 @@ impl PtySession {
     }
 
     /// Blocking read with a timeout. `None` = nothing arrived within
-    /// `timeout` (session still running). `Some(Data)` / `Some(Eof)` as
-    /// documented on [`Output`].
+    /// `timeout`, or before [`PtySession::interrupt`] (session still
+    /// running). `Some(Data)` / `Some(Eof)` as documented on [`Output`].
     pub fn recv(&self, timeout: Duration) -> Option<Output> {
-        if self.inner.eof.load(Ordering::Acquire) {
-            return Some(Output::Eof);
-        }
-        match self.inner.rx.lock().ok()?.recv_timeout(timeout) {
-            Ok(out @ (Output::Data(_) | Output::Eof)) => {
-                if matches!(out, Output::Eof) {
-                    self.inner.eof.store(true, Ordering::Release);
-                }
-                Some(out)
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => None,
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                self.inner.eof.store(true, Ordering::Release);
-                Some(Output::Eof)
-            }
-        }
+        self.inner.output.pop(timeout)
+    }
+
+    /// Makes a `recv` that waits on another thread return at once, or the
+    /// next one if none does. Output is not affected.
+    pub fn interrupt(&self) {
+        self.inner.output.interrupt();
     }
 
     /// Write input bytes to the PTY (keyboard input from the UI). The
     /// shell echoes it back through `recv` — never echo client-side.
     /// Errors once the shell exited and the waiter released the writer;
-    /// input typed in that gap is lost either way.
+    /// input typed in that gap is lost either way. Blocks while the program
+    /// does not take its input, so never call it where that would hurt.
     pub fn send(&self, data: &[u8]) -> anyhow::Result<()> {
         let mut slot = locked(&self.inner.writer)?;
         match slot.as_mut() {
@@ -302,12 +248,19 @@ impl PtySession {
         Ok(())
     }
 
-    /// Terminate the shell. The waiter thread notices the exit and releases
-    /// the PTY handles, so consumers still drain buffered output before
-    /// `Eof`.
+    /// Terminate the shell; what else runs in its console ends with it. Output
+    /// that was not read yet is given up, so that the session ends even when
+    /// nobody reads. `Eof` follows once the console is closed.
     pub fn kill(&self) -> anyhow::Result<()> {
+        self.inner.output.give_up();
         locked(&self.inner.child)?.kill()?;
         Ok(())
+    }
+
+    /// How the shell ended. Known when `recv` has returned `Eof`, unless the
+    /// system did not say; `None` while it runs.
+    pub fn exit_code(&self) -> Option<u32> {
+        self.inner.exit.get().copied().flatten()
     }
 
     /// OS process id of the shell (portable-pty reports it as an Option).
@@ -323,6 +276,51 @@ impl Drop for PtySession {
         // shell already exited) are fine — we are on the way out anyway.
         let _ = self.kill();
     }
+}
+
+/// Waits until the shell has ended and returns its exit code.
+#[cfg(windows)]
+fn wait_for_exit(child: &Mutex<Box<dyn Child + Send + Sync>>) -> Option<u32> {
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
+    let handle = child.lock().ok()?.as_raw_handle()?;
+    let mut code = 0;
+    // SAFETY: the caller's reference keeps the child, which owns the handle,
+    // until this returns. Waiting needs no lock, so `kill` stays available.
+    let known = unsafe {
+        WaitForSingleObject(handle.cast(), INFINITE) == WAIT_OBJECT_0
+            && GetExitCodeProcess(handle.cast(), &mut code) != 0
+    };
+    known.then_some(code)
+}
+
+/// Waits until the shell has ended and returns its exit code.
+#[cfg(not(windows))]
+fn wait_for_exit(child: &Mutex<Box<dyn Child + Send + Sync>>) -> Option<u32> {
+    loop {
+        match child.lock().ok()?.try_wait() {
+            Ok(Some(status)) => return Some(status.exit_code()),
+            Ok(None) => {} // still running
+            Err(_) => return None,
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Closes the input side. When `send` is stuck in it, because the program
+/// did not take its input, only closing the console frees it: then the
+/// writer is dropped as soon as that has happened.
+fn release(writer: Writer) {
+    match writer.try_lock() {
+        Ok(mut slot) => return drop(slot.take()),
+        Err(TryLockError::Poisoned(_)) => return,
+        Err(TryLockError::WouldBlock) => {}
+    }
+    thread::spawn(move || {
+        if let Ok(mut slot) = locked(&writer) {
+            drop(slot.take());
+        }
+    });
 }
 
 /// Best-effort "the user's default shell" to spawn in a PTY.
@@ -569,23 +567,6 @@ pub fn shell_candidates() -> Vec<ShellCandidate> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[cfg(windows)]
-    #[test]
-    fn only_the_first_cursor_query_is_taken_out() {
-        let run = |reads: &[&str]| {
-            let (mut query, mut answers) = (CursorQuery::default(), 0);
-            let passed: Vec<u8> = reads
-                .iter()
-                .flat_map(|read| query.take_from(read.as_bytes().to_vec(), || answers += 1))
-                .collect();
-            (String::from_utf8(passed).unwrap(), answers)
-        };
-        assert_eq!(run(&["\x1b[6n", "hello"]), ("hello".into(), 1));
-        assert_eq!(run(&["a\x1b", "[", "6nb\x1b[6n"]), ("ab\x1b[6n".into(), 1));
-        assert_eq!(run(&["a\x1b[", "2Jb\x1b", "\x1b[6nc"]), ("a\x1b[2Jb\x1bc".into(), 1));
-        assert_eq!(run(&["no query"]), ("no query".into(), 0));
-    }
 
     #[test]
     fn default_shell_is_some() {
