@@ -1231,6 +1231,27 @@ describe('committing while the index changes', () => {
     expect(commits).toEqual([{ files: ['b.txt', 'd.txt'], message: 'Add b and d' }]);
   });
 
+  it('is not made twice, also when the box was left and shown again', async () => {
+    await start({ 'b.txt': '??', 'c.txt': '??', 'd.txt': '??' });
+    await space('b.txt');
+    await commit('Add b');
+    const button = () => $<HTMLButtonElement>('#btn-commit');
+    for (const [away, back] of [[`[data-oid="${oid(1)}"]`, '#rp-detail .pane-head .icon-btn'], ['.home-tab', '.repo-tab']]) {
+      await click($(away));
+      await settle();
+      expect(button()).toBeNull();
+      await click($(back));
+      await settle();
+      expect(button().disabled).toBe(true);
+      await press(summary(), 'Enter', { ctrlKey: true });
+    }
+    await act(async () => { void app.commands.commit('/src/alpha', [entry('c.txt'), entry('d.txt')]); });
+    while (running.length) await running[0].end();
+    expect(commits).toEqual([{ files: ['b.txt'], message: 'Add b' }]);
+    await type(summary(), 'The rest');
+    expect([button().disabled, button().textContent]).toEqual([false, 'Stage all and commit (2)']);
+  });
+
   it('amends with the file that is on its way', async () => {
     await start({ 'b.txt': '??', 'c.txt': '??' });
     await click($('#commit-options input'));
@@ -1293,13 +1314,19 @@ describe('committing while the index changes', () => {
     expect(files()).toEqual({ 'e.txt': '??' });
   });
 
-  it('keeps the message when staging everything first fails', async () => {
+  it('keeps the message when it fails, or staging everything first', async () => {
     await start({ 'b.txt': '??' });
     await commit('Add b');
     expect(names()).toEqual(['stage_files']);
     await running[0].end(HELD);
     expect(commits).toEqual([]);
     expect([summary().value, $('#toast.error').textContent]).toEqual(['Add b', 'error: open("b.txt"): Permission denied']);
+    // And when a hook refuses.
+    waits('commit', () => {});
+    await press(summary(), 'Enter', { ctrlKey: true });
+    await running[0].end();
+    await running[0].end('no ticket number');
+    expect([summary().value, $('#toast.error').textContent, $<HTMLButtonElement>('#btn-commit').disabled]).toEqual(['Add b', 'no ticket number', false]);
   });
 
   it('asks before it stages anything', async () => {

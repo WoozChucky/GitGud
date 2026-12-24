@@ -20,8 +20,10 @@ export type DraftState = {
   writing: symbol | null;
   /** What the user had typed before an AI message took its place. */
   replaced: Message | null;
+  /** From the press of the button to the end of the commit. */
+  committing: boolean;
 };
-const EMPTY: DraftState = { draft: EMPTY_DRAFT, writing: null, replaced: null };
+const EMPTY: DraftState = { draft: EMPTY_DRAFT, writing: null, replaced: null, committing: false };
 
 /** Followed by the repository's path. */
 const KEY = 'gg.draft.';
@@ -52,11 +54,12 @@ export class Drafts {
     const { head, ...draft } = { ...this.get(path).draft, ...patch };
     this.update(path, { draft: draft.amend && head ? { ...draft, head } : draft });
   }
+  setCommitting(path: string, committing: boolean): void { this.update(path, { committing }); }
   /** After a commit with the message `sent`. What was typed since then stays,
    * and so does signing off: a habit, not part of one message. */
   committed(path: string, sent: Message): void {
     const { summary, description, signOff } = this.get(path).draft;
-    this.update(path, { ...EMPTY, draft: {
+    this.update(path, { writing: null, replaced: null, draft: {
       ...EMPTY_DRAFT, signOff, summary: summary === sent.summary ? '' : summary, description: description === sent.description ? '' : description,
     } });
   }

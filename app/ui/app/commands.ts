@@ -738,9 +738,19 @@ export class Commands {
     } catch (error) { this.fail(error); }
   };
 
-  /** Commits what is staged once the files on their way to or from there have
-   * arrived. `all` is what the button said it stages when nothing is. */
+  /** One at a time: a second press would mean the files that the first leaves.
+   * `all` is what the button said it stages when nothing is staged. */
   commit = async (path: string, all: ChangeEntry[] = []): Promise<boolean> => {
+    const { drafts } = this.context;
+    if (drafts.get(path).committing) return false;
+    drafts.setCommitting(path, true);
+    try { return await this.makeCommit(path, all); }
+    finally { drafts.setCommitting(path, false); }
+  };
+
+  /** Commits what is staged once the files on their way to or from there have
+   * arrived. */
+  private makeCommit = async (path: string, all: ChangeEntry[]): Promise<boolean> => {
     const { drafts } = this.context;
     const { draft } = drafts.get(path);
     const before = this.workspace.indexChanges(path);

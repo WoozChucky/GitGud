@@ -73,7 +73,7 @@ function useFolders(): [Set<string>, (path: string) => void] {
 function Changes({ path, repo }: { path: string; repo: RepoState }) {
   const { app, t } = useApp();
   const { commands, drafts, workspace } = app;
-  const { draft, writing, replaced } = useStore(drafts.store, () => drafts.get(path));
+  const { draft, writing, replaced, committing } = useStore(drafts.store, () => drafts.get(path));
   const ai = useAppState(state => state.ai);
   const [collapsed, toggleFolder] = useFolders();
   const { all, unstaged, staged } = splitChanges(repo.status);
@@ -94,8 +94,8 @@ function Changes({ path, repo }: { path: string; repo: RepoState }) {
         onContext={(entry, side, x, y) => openMenu(x, y, commands.changeMenu(path, entry, side))}/>}
     </div>
     <CommitComposer t={t} draft={draft} staged={staged.length} unstaged={stageable.length}
-      ai={ai} writing={writing !== null} canUndo={replaced !== null} onDraft={patch => drafts.change(path, patch.amend ? { ...patch, head: repo.status?.head_oid ?? undefined } : patch)}
-      onCommit={() => commands.commit(path, staged.length ? [] : stageable)}
+      ai={ai} committing={committing} writing={writing !== null} canUndo={replaced !== null} onDraft={patch => drafts.change(path, patch.amend ? { ...patch, head: repo.status?.head_oid ?? undefined } : patch)}
+      onCommit={() => void commands.commit(path, staged.length ? [] : stageable)}
       onWrite={scope => void commands.writeMessage(path, scope)} onStopWriting={() => drafts.stopWriting(path)}
       onUndoWriting={() => drafts.undoWriting(path)} onSetUpAi={() => app.store.set({ settingsTab: 'ai' })} onLoadHead={() => commands.headMessage(path)}/>
   </div>;

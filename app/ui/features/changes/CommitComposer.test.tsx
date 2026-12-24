@@ -17,7 +17,7 @@ function Harness({ start }: { start: CommitDraft }) {
 beforeEach(() => {
   host = createHost();
   props = {
-    t, staged: 1, unstaged: 0, onCommit: vi.fn(async () => true),
+    t, staged: 1, unstaged: 0, onCommit: vi.fn(), committing: false,
     ai: 'openai', writing: false, canUndo: false, onWrite: vi.fn(), onStopWriting: vi.fn(), onUndoWriting: vi.fn(), onSetUpAi: vi.fn(),
     onLoadHead: vi.fn(async () => 'Previous subject\n\nPrevious body'),
   };
@@ -42,11 +42,12 @@ describe('commit composer', () => {
     expect(draft.signOff).toBe(true);
   });
 
-  it('keeps the draft when the commit fails', async () => {
-    vi.mocked(props.onCommit).mockResolvedValue(false);
-    render({ ...EMPTY_DRAFT, summary: 'Keep this' });
-    await click(commit());
-    expect(summary().value).toBe('Keep this');
+  it('waits while a commit is under way, but can be written in', async () => {
+    props = { ...props, committing: true };
+    render({ ...EMPTY_DRAFT, summary: 'Next' });
+    expect([commit().disabled, write().disabled, summary().disabled]).toEqual([true, true, false]);
+    await press(summary(), 'Enter', { ctrlKey: true });
+    expect(props.onCommit).not.toHaveBeenCalled();
   });
 
   it('says that it stages everything when nothing is staged', async () => {

@@ -1,4 +1,4 @@
-import { useState, type KeyboardEvent } from 'react';
+import type { KeyboardEvent } from 'react';
 import { splitMessage, type CommitDraft } from '../../app/drafts';
 import { Icon } from '../../shared/Icon';
 import type { Translate } from '../../shared/shell';
@@ -15,10 +15,12 @@ export type CommitComposerProps = {
   /** Name of the AI provider in use; null when none is set up. */
   ai: string | null;
   writing: boolean;
+  /** A commit is under way, which may outlive this box. */
+  committing: boolean;
   canUndo: boolean;
   onDraft: (change: Partial<CommitDraft>) => void;
   /** Stages everything first when the button says so. */
-  onCommit: () => Promise<boolean>;
+  onCommit: () => void;
   onWrite: (scope: CommitScope) => void;
   onStopWriting: () => void;
   onUndoWriting: () => void;
@@ -28,20 +30,13 @@ export type CommitComposerProps = {
 };
 
 export function CommitComposer(props: CommitComposerProps) {
-  const { t, draft, staged, unstaged, ai, writing, onDraft } = props;
-  const [busy, setBusy] = useState(false);
+  const { t, draft, staged, unstaged, ai, writing, committing, onDraft } = props;
   const hasMessage = draft.summary.trim() !== '';
   // Amending may change only the message.
   const stageFirst = !staged && unstaged > 0 && !draft.amend;
   const something = staged > 0 || stageFirst || draft.amend;
-  const ready = hasMessage && something && !busy;
+  const ready = hasMessage && something && !committing;
 
-  async function submit() {
-    if (!ready) return;
-    setBusy(true);
-    try { await props.onCommit(); }
-    finally { setBusy(false); }
-  }
   async function toggleAmend(amend: boolean) {
     onDraft({ amend });
     if (!amend || hasMessage || draft.description.trim()) return;
@@ -51,7 +46,7 @@ export function CommitComposer(props: CommitComposerProps) {
   function onKeyDown(event: KeyboardEvent) {
     if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey)) return;
     event.preventDefault();
-    void submit();
+    if (ready) props.onCommit();
   }
   const label = draft.amend ? t('tabs.changes.commitAmend')
     : stageFirst ? t('tabs.changes.stageAndCommit', { n: unstaged })
@@ -63,7 +58,7 @@ export function CommitComposer(props: CommitComposerProps) {
       {props.canUndo && !writing && <button className="btn-ghost" title={t('tabs.changes.undoWritingTitle')} onClick={props.onUndoWriting}>{t('tabs.changes.undoWriting')}</button>}
       {ai === null ? <button className="btn-ghost" title={t('tabs.changes.setUpAiTitle')} onClick={props.onSetUpAi}><Icon name="sparkle"/>{t('tabs.changes.setUpAi')}</button>
         : writing ? <button onClick={props.onStopWriting}><span className="spinner"/>{t('tabs.changes.stopWriting')}</button>
-        : <button title={t('tabs.changes.writeTitle', { provider: ai })} disabled={busy || !something}
+        : <button title={t('tabs.changes.writeTitle', { provider: ai })} disabled={committing || !something}
             onClick={() => props.onWrite(draft.amend ? 'amend' : staged ? 'staged' : 'all')}><Icon name="sparkle"/>{t('tabs.changes.write')}</button>}
     </div>
     <div id="commit-summary-row">
@@ -77,6 +72,6 @@ export function CommitComposer(props: CommitComposerProps) {
       <label><input type="checkbox" checked={draft.amend} onChange={event => void toggleAmend(event.target.checked)}/>{t('tabs.changes.amend')}</label>
       <label><input type="checkbox" checked={draft.signOff} onChange={event => onDraft({ signOff: event.target.checked })}/>{t('tabs.changes.signoff')}</label>
     </div>
-    <button id="btn-commit" className="btn-success" disabled={!ready} title="Ctrl+Enter" onClick={() => void submit()}>{label}</button>
+    <button id="btn-commit" className="btn-success" disabled={!ready} title="Ctrl+Enter" onClick={props.onCommit}>{label}</button>
   </div>;
 }
