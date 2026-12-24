@@ -1460,6 +1460,17 @@ describe('committing while the index changes', () => {
       expect(fileRow('a.txt', after === 'A.' ? 'staged' : 'unstaged')).toBeTruthy();
     });
 
+    it('are not discarded when a renamed file has another old name by the time of the answer', async () => {
+      await start({ 'a.txt': '??' });
+      const renamed = (from: string) => { fake.state.entries = [{ Renamed: { path: 'new.txt', orig_path: from, xy: '.R' } }]; };
+      renamed('old.txt');
+      await act(() => app.workspace.refresh('/src/alpha'));
+      await act(async () => { void app.commands.discard('/src/alpha', splitChanges(app.workspace.repo('/src/alpha')!.status).all); });
+      renamed('other.txt');
+      await yes();
+      expect([names(), says()]).toEqual([[], 'Nothing was discarded: new.txt has changed meanwhile.']);
+    });
+
     it('are not overwritten by the solution of a conflict either', async () => {
       await start({ 'b.txt': '??' });
       waits('repo_resolve_conflict', () => {});
