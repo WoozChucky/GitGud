@@ -1,6 +1,7 @@
 //! Updates, as the page asks for them. Finding, verifying and starting them is
 //! up to `gud-update`.
 
+use std::ffi::OsString;
 use std::sync::Mutex;
 
 use gud_app::{Core, Event, EventSink, Running, RunningKind};
@@ -12,15 +13,18 @@ const RELEASES: &str = "https://github.com/WoozChucky/GitGud/releases";
 
 pub struct Updates {
     updater: Updater,
+    /// What GitGud was started with. The new version gets it too.
+    args: Vec<OsString>,
     /// Downloaded and verified; waits for the user's go.
     ready: Mutex<Option<Ready>>,
 }
 
 impl Updates {
-    /// Also clears away the installers of earlier updates.
-    pub fn start() -> Self {
+    /// Also clears away the installers of earlier updates. `args` are without
+    /// the program, and without what was meant for this start only.
+    pub fn start(args: Vec<OsString>) -> Self {
         std::thread::spawn(gud_update::remove_leftovers);
-        Self { updater: Updater::new(env!("CARGO_PKG_VERSION")), ready: Mutex::default() }
+        Self { updater: Updater::new(env!("CARGO_PKG_VERSION")), args, ready: Mutex::default() }
     }
 }
 
@@ -74,15 +78,18 @@ pub async fn download(updates: &Updates, events: &dyn EventSink) -> Result<Strin
 }
 
 /// Starts the installer and ends GitGud. The installer opens the new version.
-pub fn install<R: Runtime>(app: &AppHandle<R>, core: &Core, updates: &Updates) -> Result<(), String> {
+/// `leave` makes further starts wait for that.
+pub fn install<R: Runtime>(
+    app: &AppHandle<R>,
+    core: &Core,
+    updates: &Updates,
+    leave: impl FnOnce(),
+) -> Result<(), String> {
     let mut ready = updates.ready.lock().map_err(|e| e.to_string())?;
     let update = ready.as_ref().ok_or("The update has not been downloaded yet.")?;
-    let open: Vec<_> = std::env::args_os().skip(1).collect();
-    let start = || {
-        core.save_ui_state()?; // the installer ends this process at once
-        update.start(&open).map_err(for_page)
-    };
-    hand_over(&core.busy(), start, || core.shutdown())?;
+    // The installer may end this process at once.
+    let start = || update.start(&updates.args).map_err(for_page);
+    hand_over(&core.busy(), || core.save_all(), start, leave, || core.shutdown())?;
     *ready = None; // a second click must not start a second one
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.close(); // which saves where it was
@@ -116,13 +123,18 @@ fn for_page(error: UpdateError) -> String {
 /// Everything goes on as before unless the installer runs.
 fn hand_over(
     busy: &[Running],
+    save: impl FnOnce() -> Result<(), String>,
     start: impl FnOnce() -> Result<(), String>,
+    leave: impl FnOnce(),
     shutdown: impl FnOnce(),
 ) -> Result<(), String> {
     if let Some(reason) = refusal(busy) {
         return Err(reason.into());
     }
+    save()?;
     start()?;
+    // At once: nobody will see any more what another start asks for.
+    leave();
     shutdown();
     Ok(())
 }
@@ -195,37 +207,49 @@ mod tests {
     /// What happens to GitGud, in order, and the answer.
     fn handing_over(
         busy: &[RunningKind],
+        saved: Result<(), String>,
         started: Result<(), String>,
     ) -> (Vec<&'static str>, Result<(), String>) {
         let running = |kind: &RunningKind| Running { kind: *kind, repository: None, since: Instant::now() };
         let busy: Vec<_> = busy.iter().map(running).collect();
         let steps = RefCell::default();
         let step = |name| RefCell::<Vec<_>>::borrow_mut(&steps).push(name);
+        let save = || {
+            step("save");
+            saved
+        };
         let start = || {
             step("start");
             started
         };
-        let result = hand_over(&busy, start, || step("shutdown"));
+        let result = hand_over(&busy, save, start, || step("leave"), || step("shutdown"));
         (steps.take(), result)
     }
 
     #[test]
     fn the_installer_runs_before_anything_is_shut_down() {
-        assert_eq!(handing_over(&[], Ok(())), (vec!["start", "shutdown"], Ok(())));
+        let steps = vec!["save", "start", "leave", "shutdown"];
+        assert_eq!(handing_over(&[], Ok(()), Ok(())), (steps, Ok(())));
     }
 
     #[test]
     fn nothing_is_shut_down_when_the_installer_does_not_start() {
         let blocked = Err("The installer could not be started: blocked".to_string());
-        assert_eq!(handing_over(&[], blocked.clone()), (vec!["start"], blocked));
+        assert_eq!(handing_over(&[], Ok(()), blocked.clone()), (vec!["save", "start"], blocked));
+    }
+
+    #[test]
+    fn no_installer_starts_while_a_text_cannot_be_saved() {
+        let unsaved = Err("ui-state.json could not be saved: disk full".to_string());
+        assert_eq!(handing_over(&[], unsaved.clone(), Ok(())), (vec!["save"], unsaved));
     }
 
     #[test]
     fn nothing_starts_while_something_would_be_cut_off() {
         use RunningKind::*;
         for kind in [Change, Remote, BackgroundFetch, Clone, Prompt] {
-            assert_eq!(handing_over(&[SignIn, kind], Ok(())), (vec![], Err("busy: git".into())));
+            assert_eq!(handing_over(&[SignIn, kind], Ok(()), Ok(())), (vec![], Err("busy: git".into())));
         }
-        assert_eq!(handing_over(&[SignIn], Ok(())), (vec![], Err("busy: sign-in".into())));
+        assert_eq!(handing_over(&[SignIn], Ok(()), Ok(())), (vec![], Err("busy: sign-in".into())));
     }
 }

@@ -205,8 +205,12 @@ of a repository or the id of a profile where it is about one.
 - The download runs in the background, and is given up when nothing arrives for
   30 seconds. Installing closes the app, so it is asked first and refused while
   git is working or somebody is signing in.
-- The installer is started first and GitGud ends after that. When a policy or a
-  virus scanner does not let it start, GitGud goes on and says why.
+- Everything is saved before the installer starts, as it may end GitGud at any
+  moment; a text that cannot be saved stops the update. The installer is started
+  first and GitGud ends after that. When a policy or a virus scanner does not let
+  it start, GitGud goes on and says why.
+- As soon as the installer runs, further starts wait for the end of this GitGud
+  instead of handing over a folder nobody would see any more.
 - What can go wrong has a text in every language, under `updateError`. Only the
   technical reason at its end is shown as it came, in English or in the language
   of Windows.

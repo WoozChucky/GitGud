@@ -13,11 +13,13 @@ mod updating;
 mod webview;
 mod window_state;
 
+use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use gud_app::diffs::HunkDiffView;
+use gud_app::lifecycle::instance::Instance;
 use gud_app::lifecycle::{self, interface};
 use gud_app::remotes::RemoteOpOutput;
 use gud_app::repos::RepoSummary;
@@ -179,13 +181,14 @@ async fn download_update(
     updating::download(&updates, &**state.events()).await
 }
 
+// Not `async`, so that it can leave the instance.
 #[tauri::command]
 fn install_update(
     app: AppHandle,
     state: State<'_, Core>,
     updates: State<'_, updating::Updates>,
 ) -> Result<(), String> {
-    updating::install(&app, &state, &updates)
+    updating::install(&app, &state, &updates, leave_instance)
 }
 
 #[tauri::command]
@@ -1466,10 +1469,22 @@ fn terminal_close(state: State<'_, Core>, id: String) -> Result<(), String> {
     state.terminal_close(&id)
 }
 
+thread_local! {
+    /// Stays on the main thread, which its window belongs to. Commands that are
+    /// not `async` run there as well.
+    static INSTANCE: OnceCell<Instance> = const { OnceCell::new() };
+}
+
+/// From now on, further starts wait until this GitGud has ended.
+fn leave_instance() {
+    INSTANCE.with(|instance| instance.get().map_or((), Instance::leave));
+}
+
 fn main() {
     problems::note_panics();
     let mut args = std::env::args_os().collect();
     let forced = interface::take_forced(&mut args);
+    let opened = args.iter().skip(1).cloned().collect();
     // Before anything of the user is read: there may be a GitGud already.
     let instance = match lifecycle::only_one(args, std::env::current_dir().unwrap_or_default()) {
         Ok(instance) => instance,
@@ -1491,7 +1506,7 @@ fn main() {
     let (loading, crashed, starting) = (core.clone(), core.clone(), core.clone());
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(updating::Updates::start())
+        .manage(updating::Updates::start(opened))
         // Also when the page is loaded again.
         .on_page_load(move |_, load| {
             if load.event() == PageLoadEvent::Started {
@@ -1717,6 +1732,7 @@ fn main() {
             let _ = window.set_focus();
         }
     });
+    INSTANCE.with(|here| here.set(instance).map_err(drop)).expect("only set here");
 
     // Cleanup on every exit path. `RunEvent::Exit` fires when the
     // event loop ends (window close / app exit); empirically the code after
@@ -1725,7 +1741,7 @@ fn main() {
     let ending = core.clone();
     app.run(move |_, event| {
         if is_closing(&event) {
-            instance.leave();
+            leave_instance();
         }
         if let RunEvent::Exit = event {
             eprintln!("GitGud: event loop exiting; clearing port file");

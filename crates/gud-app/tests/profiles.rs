@@ -248,11 +248,14 @@ async fn tabs_that_could_not_be_saved_are_saved_later() {
     core.switch_profile(work.clone()).unwrap();
     assert_eq!(saved(&home), Some(session("C:/home")));
 
-    // Or at the end, but only when there is something to save.
-    fails(&work, "profiles/work.toml", "C:/work");
-    core.shutdown();
-    assert_eq!(saved(&work), Some(session("C:/work")));
-    std::fs::remove_file(common::config().join("profiles/work.toml")).unwrap();
+    // Or at the end, but only when there is something to save. The installer of
+    // an update ends GitGud without `shutdown`.
+    for end in [|core: &Core| core.save_all().unwrap(), Core::shutdown] {
+        fails(&work, "profiles/work.toml", "C:/work");
+        end(&core);
+        assert_eq!(saved(&work), Some(session("C:/work")));
+        std::fs::remove_file(common::config().join("profiles/work.toml")).unwrap();
+    }
     core.shutdown();
     assert_eq!(saved(&work), None);
 }
