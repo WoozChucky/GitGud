@@ -1,6 +1,7 @@
 //! Staging + commit creation. All writes go through the git binary so hooks,
 //! filters and GPG behave exactly as on the CLI.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use serde::Serialize;
@@ -26,23 +27,85 @@ async fn run_on_paths(
     Ok(run)
 }
 
-/// Stage paths (`git add`). Empty path list = stage everything
-/// (`git add -A`), matching the "stage all" action.
+/// The files in conflict. To git, staging one marks it as resolved, and
+/// unstaging one forgets the conflict; both leave the markers in the file.
+async fn conflicts(exec: &GitExecutor, repo: &Path) -> Result<HashSet<String>, GitError> {
+    // `<mode> SP <oid> SP <stage> TAB <path> NUL`
+    let run = exec.run_ok(repo, &["ls-files", "-u", "-z"]).await?;
+    Ok(run
+        .stdout
+        .split('\0')
+        .filter_map(|record| record.split_once('\t'))
+        .map(|(_, path)| path.to_string())
+        .collect())
+}
+
+/// Refuses `paths` when one of them is in conflict, or a folder with a file
+/// that is.
+fn refuse_conflicts(conflicts: &HashSet<String>, paths: &[String]) -> Result<(), GitError> {
+    match conflicts.iter().find(|file| paths.iter().any(|path| Path::new(file).starts_with(path))) {
+        Some(file) => Err(GitError::InvalidArg(format!("{file} is in conflict: resolve it first"))),
+        None => Ok(()),
+    }
+}
+
+/// Runs `args` on every path that the git command `list` prints, except those
+/// in conflict.
+async fn run_on_others(
+    exec: &GitExecutor,
+    repo: &Path,
+    args: &[&str],
+    list: &[&str],
+    conflicts: &HashSet<String>,
+) -> Result<GitRun, GitError> {
+    let listed = exec.run_ok(repo, list).await?;
+    let others: Vec<String> = listed
+        .stdout
+        .split('\0')
+        .filter(|path| !path.is_empty() && !conflicts.contains(*path))
+        .map(str::to_string)
+        .collect();
+    if others.is_empty() {
+        return Ok(listed); // to git, no paths would mean all of them
+    }
+    run_on_paths(exec, repo, args, &others).await
+}
+
+/// Stage paths (`git add`). An empty list stages everything that is not in
+/// conflict. A path in conflict is refused: only
+/// [`resolve_conflict`](crate::ops::conflicts::resolve_conflict) stages those.
 pub async fn stage(exec: &GitExecutor, repo: &Path, paths: &[String]) -> Result<GitRun, GitError> {
-    if paths.is_empty() {
+    let conflicts = conflicts(exec, repo).await?;
+    if !paths.is_empty() {
+        refuse_conflicts(&conflicts, paths)?;
+        return run_on_paths(exec, repo, &["add"], paths).await;
+    }
+    if conflicts.is_empty() {
         return exec.run_ok(repo, &["add", "-A"]).await;
     }
-    run_on_paths(exec, repo, &["add"], paths).await
+    // Changed and deleted files on their own: without `-u`, git refuses one in
+    // an ignored folder, and `-f` would let ignored files in.
+    run_on_others(exec, repo, &["add", "-u"], &["ls-files", "-m", "-z"], &conflicts).await?;
+    let untracked = ["ls-files", "-o", "--exclude-standard", "-z"];
+    run_on_others(exec, repo, &["add"], &untracked, &conflicts).await
 }
 
 /// Unstage paths back to their HEAD state. For files only in the index
 /// (newly added), they become untracked again. HEAD is left implicit so this
-/// also works before the first commit.
+/// also works before the first commit. An empty list unstages everything that
+/// is not in conflict; a path in conflict is refused.
 pub async fn unstage(exec: &GitExecutor, repo: &Path, paths: &[String]) -> Result<GitRun, GitError> {
-    if paths.is_empty() {
+    let conflicts = conflicts(exec, repo).await?;
+    if !paths.is_empty() {
+        refuse_conflicts(&conflicts, paths)?;
+        return run_on_paths(exec, repo, &["reset", "-q"], paths).await;
+    }
+    if conflicts.is_empty() {
         return exec.run_ok(repo, &["reset", "-q"]).await;
     }
-    run_on_paths(exec, repo, &["reset", "-q"], paths).await
+    // Both names of a renamed file.
+    let list = ["diff", "--cached", "--name-only", "--no-renames", "-z"];
+    run_on_others(exec, repo, &["reset", "-q"], &list, &conflicts).await
 }
 
 /// Throws away unstaged work: tracked files go back to what is staged (or
