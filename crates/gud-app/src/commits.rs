@@ -51,7 +51,7 @@ impl Core {
         untracked: Vec<String>,
     ) -> Result<(), String> {
         let _running = self.runs(RunningKind::Change, &path);
-        ops::staging::discard(self.executor(), std::path::Path::new(&path), &tracked, &untracked)
+        ops::discard(self.executor(), std::path::Path::new(&path), &tracked, &untracked)
             .await
             .map_err(|e| e.to_string())
     }

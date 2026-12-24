@@ -8,6 +8,7 @@ pub mod cherry;
 pub mod clone;
 pub mod conflicts;
 pub mod diff;
+pub mod discard;
 pub mod graph;
 pub mod history;
 pub mod log;
@@ -36,6 +37,7 @@ pub use diff::{
     commit_file_list, commit_file_sides, commit_file_statuses, commit_message, diff_text, parse_file_diff,
     patch_for_hunk, working_file_sides, CommitFileSides, CommitFileStatus, DiffTarget, FileDiff, Hunk,
 };
+pub use discard::discard;
 pub use graph::{
     graph, head_branch, head_commit_oid, CliGraphSource, FeedData, GraphEdge, GraphFeed, GraphRow,
     GraphSource, HeadState, RawRef, RefInfo,
@@ -47,9 +49,7 @@ pub use rebase::{
     serialize_todo, RebaseStatus, TodoAction, TodoLine,
 };
 pub use reflog::{reflog, ReflogEntry};
-pub use staging::{
-    apply_patch_file, commit, discard, stage, stage_hunk, unstage, unstage_hunk, CommitOptions,
-};
+pub use staging::{apply_patch_file, commit, stage, stage_hunk, unstage, unstage_hunk, CommitOptions};
 pub use stash::{stash_apply, stash_drop, stash_list, stash_pop, stash_push, StashEntry};
 pub use status::{parse_porcelain_v2, status, StatusEntry, StatusReport};
 pub use submodule::{submodule_update, submodules, SubmoduleInfo, SubmoduleState};
