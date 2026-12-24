@@ -8,7 +8,7 @@ use std::os::windows::fs::OpenOptionsExt as _;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use common::place::{commit, git, runtime, until, wait, write, Place};
+use common::place::{commit, git, many_commits, runtime, until, wait, write, Place};
 use common::Ui;
 use gitgud_native::app::{self, flow, AppModel, RepoState};
 use gitgud_native::composer::Composer;
@@ -1579,4 +1579,59 @@ fn conflicted(place: &Place, name: &str, text: &str) -> String {
     commit(&path, "a.txt", &format!("ours\n{text}"), "Ours");
     stops(&path, &["merge", "-q", "other"]);
     path
+}
+
+// ---- with the history ----
+
+/// So many that reading them takes a while. What has to be there before the end
+/// is tried a few times, as the computer may be busy with others.
+const LONG: usize = 60_000;
+
+#[gpui_kit::test]
+fn nobody_waits_for_a_long_history(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    many_commits(&path, LONG);
+    git(&path, &["reset", "-q", "--hard", "main"]);
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    let is_reading = |cx: &mut TestAppContext| repo.read_with(cx, |repo, _| repo.is_reading_history());
+    // While something is written.
+    ui.click(SUMMARY);
+    let mut written = String::new();
+    let is_early = (0..5).any(|time| {
+        until(ui.cx, "all is read", |cx| !is_reading(cx));
+        git(&path, &["tag", &format!("new-{time}")]);
+        refresh(&mut ui, &repo);
+        until(ui.cx, "it reads", is_reading);
+        ["a", "b", "c"].into_iter().all(|letter| {
+            ui.write(letter);
+            written += letter;
+            assert_eq!(text(&mut ui, SUMMARY), written);
+            is_reading(ui.cx)
+        })
+    });
+    assert!(is_early, "without more to come this shows nothing");
+
+    // While a commit is made, although the list is only shown again when it goes
+    // down to where the user looks.
+    let far = git(&path, &["rev-parse", &format!("main~{}", LONG - 10)]);
+    ui.with(|_, cx| repo.update(cx, |repo, cx| repo.go_to_commit(&far, cx)));
+    ui.with(|_, cx| repo.update(cx, |repo, cx| repo.select(None, cx)));
+    let is_early = (0..5).any(|time| {
+        until(ui.cx, "all is read", |cx| !is_reading(cx));
+        write(&path, "b.txt", &time.to_string());
+        refresh(&mut ui, &repo);
+        until(ui.cx, "it can be committed", |cx| {
+            repo.read_with(cx, |repo, _| !repo.data().status.as_ref().unwrap().entries.is_empty())
+        });
+        let message = format!("Commit it {time}");
+        ui.click(SUMMARY);
+        ui.press("ctrl-a");
+        ui.write(&message);
+        ui.press("ctrl-enter");
+        committed(&mut ui, &repo, &path, &message);
+        is_reading(ui.cx)
+    });
+    assert!(is_early, "the commit is over before all is read");
 }

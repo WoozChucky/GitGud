@@ -52,7 +52,9 @@ impl Reading {
 
 impl RepoState {
     /// Reads the history unless it is the one that is shown, and uses it after
-    /// `ready`. The answer comes when some of it is shown, or nothing is new.
+    /// `ready`. The answer comes when some of it is there, or nothing is new:
+    /// nobody waits until it reaches down to where the user looks, which it has
+    /// to before it is shown.
     pub(super) fn read_history(
         &mut self,
         ready: Option<oneshot::Receiver<()>>,
@@ -65,8 +67,8 @@ impl RepoState {
             .bridge
             .core()
             .run(move |core| async move { core.read_history(path, hidden, limit as usize, known, to).await });
-        let (shown, is_shown) = oneshot::channel();
-        let mut shown = Some(shown);
+        let (there, is_there) = oneshot::channel();
+        let mut there = Some(there);
         self.reading.asked = Some(cx.spawn(async move |this, cx| {
             if let Some(ready) = ready {
                 let _ = ready.await; // dropped when that part failed
@@ -87,9 +89,9 @@ impl RepoState {
                 let _ = this.update(cx, |this, cx| {
                     if let Some(model) = waiting.take_if(|model| this.is_enough(model)) {
                         this.show_history(model, feed.take(), cx);
-                        shown.take().map(|shown| shown.send(()));
                     }
                 });
+                there.take().map(|there| there.send(()));
             }
             let end = end.await;
             let _ = this.update(cx, |this, cx| {
@@ -99,7 +101,7 @@ impl RepoState {
                 this.history_ended(end, is_new, limit, cx);
             });
         }));
-        is_shown
+        is_there
     }
 
     /// It is another one than the one that is shown. What still brought more of
