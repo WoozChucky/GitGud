@@ -150,6 +150,13 @@ pub struct GitRun {
     pub stderr: String,
 }
 
+fn succeeded(run: GitRun) -> Result<GitRun, GitError> {
+    if run.code != Some(0) {
+        return Err(GitError::Failed { code: run.code, stderr: run.stderr });
+    }
+    Ok(run)
+}
+
 impl GitExecutor {
     /// System git: the resolution chain (`GUD_GIT_BIN` override → PATH →
     /// Windows common locations → bundled beside the executable), falling
@@ -408,11 +415,12 @@ impl GitExecutor {
 
     /// Like [`run`](Self::run) but errors on non-zero exit.
     pub async fn run_ok(&self, cwd: &Path, args: &[&str]) -> Result<GitRun, GitError> {
-        let run = self.run(cwd, args).await?;
-        if run.code != Some(0) {
-            return Err(GitError::Failed { code: run.code, stderr: run.stderr });
-        }
-        Ok(run)
+        succeeded(self.run(cwd, args).await?)
+    }
+
+    /// Like [`run_lossy`](Self::run_lossy) but errors on non-zero exit.
+    pub async fn run_ok_lossy(&self, cwd: &Path, args: &[&str]) -> Result<GitRun, GitError> {
+        succeeded(self.run_lossy(cwd, args).await?)
     }
 
     /// Runs git and reports each line of stderr as it arrives; progress

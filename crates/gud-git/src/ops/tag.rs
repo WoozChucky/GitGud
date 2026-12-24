@@ -58,7 +58,8 @@ fn parse_tags(text: &str) -> Vec<TagInfo> {
 
 /// All local tags, sorted by name (for-each-ref orders by full refname).
 pub async fn tags(exec: &GitExecutor, repo: &Path) -> Result<Vec<TagInfo>, GitError> {
-    let run = exec.run_ok(repo, &["for-each-ref", "refs/tags", TAG_FORMAT]).await?;
+    // Lossy for the subject, which may be in an undeclared encoding.
+    let run = exec.run_ok_lossy(repo, &["for-each-ref", "refs/tags", TAG_FORMAT]).await?;
     Ok(parse_tags(&run.stdout))
 }
 

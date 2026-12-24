@@ -45,10 +45,7 @@ const BRANCH_FORMAT: &str =
 /// Local branches with upstream tracking info.
 pub async fn branches(exec: &GitExecutor, repo: &Path) -> Result<Vec<BranchInfo>, GitError> {
     // Lossy for the subject, which may be in an undeclared encoding.
-    let run = exec.run_lossy(repo, &["for-each-ref", BRANCH_FORMAT, "refs/heads"]).await?;
-    if run.code != Some(0) {
-        return Err(GitError::Failed { code: run.code, stderr: run.stderr });
-    }
+    let run = exec.run_ok_lossy(repo, &["for-each-ref", BRANCH_FORMAT, "refs/heads"]).await?;
     let current = super::graph::head_branch(exec, repo).await?.unwrap_or_default();
     let mut out = Vec::new();
     for rec in run.stdout.split('\x1e') {
@@ -189,7 +186,8 @@ const REMOTE_BRANCH_FORMAT: &str = "--format=%(refname:short)\x1f%(objectname)\x
 /// section. `%(refname:short)` keeps the remote prefix; split at
 /// the first `/`. The symbolic `origin/HEAD` alias is skipped (not a branch).
 pub async fn remote_branches(exec: &GitExecutor, repo: &Path) -> Result<Vec<RemoteBranchInfo>, GitError> {
-    let run = exec.run_ok(repo, &["for-each-ref", REMOTE_BRANCH_FORMAT, "refs/remotes"]).await?;
+    // Lossy for the subject, like the local ones.
+    let run = exec.run_ok_lossy(repo, &["for-each-ref", REMOTE_BRANCH_FORMAT, "refs/remotes"]).await?;
     let mut out = Vec::new();
     for rec in run.stdout.split('\x1e') {
         let rec = rec.trim();

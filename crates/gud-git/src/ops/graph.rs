@@ -144,7 +144,8 @@ impl<'a> CliGraphSource<'a> {
         exclude: &[String],
         head_oid: Option<&str>,
     ) -> Result<Vec<LogEntry>, GitError> {
-        let mut args: Vec<String> = vec!["log".to_string(), "--topo-order".to_string()];
+        // The encoding is what this app reads, whatever the user set for Git.
+        let mut args: Vec<String> = ["log", "--topo-order", "--encoding=UTF-8"].map(String::from).to_vec();
         let mut starts = None;
         if exclude.is_empty() {
             // Not `--all`: it also walks stashes and the backup refs of other
@@ -166,6 +167,8 @@ impl<'a> CliGraphSource<'a> {
             args.push(limit_arg);
         }
         args.push(LOG_FORMAT.to_string());
+        // Or HEAD could also mean a file of that name.
+        args.push("--".to_string());
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         // Lossy: one commit in an undeclared encoding must not hide the rest.
         let run = match starts {

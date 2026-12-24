@@ -12,7 +12,7 @@ use std::time::Duration;
 use gud_git::{
     apply_patch_file, branches, checkout, commit, commit_file_sides, commit_file_statuses, commit_message,
     create_branch, delete_branch, diff_text, fetch, fetch_quietly, graph, head_branch, head_commit_oid, pull,
-    push, push_head_to, remote_branches, remotes, rename_branch, set_upstream, stage, status, unstage,
+    push, push_head_to, remote_branches, remotes, rename_branch, set_upstream, stage, status, tags, unstage,
     working_file_sides, BranchInfo, CommitOptions, DiffTarget, GitError, GitExecutor, GraphRow, StatusEntry,
 };
 use tempfile::TempDir;
@@ -439,21 +439,24 @@ async fn a_hidden_branch_with_thousands_of_others_still_loads() {
     assert_eq!(main.refs.len(), 3001);
 }
 
-/// Other tools and old versions of Git wrote text in the encoding of the
-/// system without saying so.
-#[tokio::test]
-async fn one_badly_encoded_commit_does_not_hide_the_graph() {
-    let (_tmp, repo) = unmerged_branches().await;
-    let tree = git_with_input(&repo, &["rev-parse", "main^{tree}"], b"").await;
-    let parent = git_with_input(&repo, &["rev-parse", "main"], b"").await;
+/// A commit after `main`. Other tools and old versions of Git wrote text in
+/// the encoding of the system without saying so.
+async fn badly_encoded_commit(repo: &Path) -> String {
+    let tree = git_with_input(repo, &["rev-parse", "main^{tree}"], b"").await;
+    let parent = git_with_input(repo, &["rev-parse", "main"], b"").await;
     let mut raw = format!(
         "tree {tree}\nparent {parent}\nauthor A <a@test.invalid> 1700000000 +0000\n\
          committer A <a@test.invalid> 1700000000 +0000\n\ncaf"
     )
     .into_bytes();
     raw.extend(b"\xE9\n");
-    let oid =
-        git_with_input(&repo, &["hash-object", "-t", "commit", "-w", "--literally", "--stdin"], &raw).await;
+    git_with_input(repo, &["hash-object", "-t", "commit", "-w", "--literally", "--stdin"], &raw).await
+}
+
+#[tokio::test]
+async fn one_badly_encoded_commit_does_not_hide_the_graph() {
+    let (_tmp, repo) = unmerged_branches().await;
+    let oid = badly_encoded_commit(&repo).await;
     git(&repo, &["update-ref", "refs/heads/main", &oid]).await;
     git(&repo, &["branch", "-q", "-D", "other"]).await;
 
@@ -471,6 +474,62 @@ async fn one_badly_encoded_commit_does_not_hide_the_graph() {
     // neither when one of them fails.
     let main = main_branch(&exec(), &repo).await;
     assert!(main.subject.contains('\u{FFFD}'), "{}", main.subject);
+}
+
+#[tokio::test]
+async fn one_badly_encoded_commit_does_not_hide_remote_branches_or_tags() {
+    let (_tmp, repo) = unmerged_branches().await;
+    let oid = badly_encoded_commit(&repo).await;
+    git(&repo, &["update-ref", "refs/remotes/origin/main", &oid]).await;
+    git(&repo, &["update-ref", "refs/remotes/origin/other", "other"]).await;
+    git(&repo, &["tag", "odd", &oid]).await;
+    git(&repo, &["tag", "plain", "main"]).await;
+
+    let remote = remote_branches(&exec(), &repo).await;
+    let tags = tags(&exec(), &repo).await;
+    let remote: Vec<_> = remote.unwrap().into_iter().map(|b| (b.name, b.subject)).collect();
+    let tags: Vec<_> = tags.unwrap().into_iter().map(|t| (t.name, t.subject)).collect();
+    let pair = |name: &str, subject: &str| (name.to_string(), subject.to_string());
+    assert_eq!(remote, [pair("main", "caf\u{FFFD}"), pair("other", "on other")]);
+    assert_eq!(tags, [pair("odd", "caf\u{FFFD}"), pair("plain", "on main")]);
+}
+
+#[tokio::test]
+async fn remote_branches_and_tags_that_cannot_be_read_are_an_error() {
+    let (_tmp, repo) = unmerged_branches().await;
+    let lost = git_with_input(&repo, &["rev-parse", "solo"], b"").await;
+    git(&repo, &["update-ref", "refs/remotes/origin/solo", &lost]).await;
+    git(&repo, &["tag", "lost", &lost]).await;
+    let object = repo.join(".git/objects").join(&lost[..2]).join(&lost[2..]);
+    std::fs::rename(object, repo.join("lost")).unwrap();
+    let remote = remote_branches(&exec(), &repo).await;
+    assert!(matches!(remote, Err(GitError::Failed { .. })), "{remote:?}");
+    let tags = tags(&exec(), &repo).await;
+    assert!(matches!(tags, Err(GitError::Failed { .. })), "{tags:?}");
+}
+
+/// Git cannot tell whether HEAD then means the commit or the file.
+#[tokio::test]
+async fn a_file_named_head_does_not_hide_the_graph() {
+    let (_tmp, repo) = unmerged_branches().await;
+    std::fs::write(repo.join("HEAD"), "a file").unwrap();
+    for (hidden, rows) in [(vec![], 3), (vec!["solo".to_string()], 2)] {
+        let feed = graph(&exec(), &repo, Some(10), &hidden).await;
+        assert_eq!(feed.unwrap().rows.len(), rows, "hidden: {hidden:?}");
+    }
+}
+
+#[tokio::test]
+async fn names_in_the_graph_are_readable_whatever_encoding_git_prints() {
+    let (_tmp, repo) = unmerged_branches().await;
+    git(&repo, &["config", "user.name", "Zoë Čapek"]).await;
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "café"]).await;
+    git(&repo, &["config", "i18n.logOutputEncoding", "ISO-8859-2"]).await;
+    for hidden in [vec![], vec!["solo".to_string()]] {
+        let feed = graph(&exec(), &repo, None, &hidden).await.unwrap();
+        let head = feed.rows.iter().find(|row| row.is_head).unwrap();
+        assert_eq!((head.author_name.as_str(), head.subject.as_str()), ("Zoë Čapek", "café"));
+    }
 }
 
 /// What Git printed before it gave up is not a history.
