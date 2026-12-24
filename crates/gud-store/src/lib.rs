@@ -12,7 +12,7 @@ mod shared;
 pub use credentials::Vault;
 pub use profiles::{Profile, ProfileDraft, Profiles, DEFAULT_PROFILE};
 
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -20,8 +20,9 @@ use serde::{Deserialize, Serialize};
 
 const DEFAULT_DISCOVER_DEPTH: usize = 4;
 const MAX_RECENTS: usize = 20;
-/// How long a file that another program has open is waited for.
-const IN_USE: Duration = Duration::from_millis(400);
+/// How long to wait for a file that something else has open, such as a virus
+/// scanner.
+pub const PATIENCE: Duration = Duration::from_millis(500);
 
 /// `gud` is a download of its own, which updates do not replace. Up to 0.1.4 it
 /// drops every field it does not know when it saves, so a new one here can get
@@ -300,28 +301,35 @@ impl Settings {
 
     /// The active profile's settings file.
     pub fn path() -> PathBuf {
-        profiles::settings_file(&Self::dir(), &Profiles::load().active)
+        let active = Profiles::load().map(|profiles| profiles.active);
+        profiles::settings_file(&Self::dir(), active.as_deref().unwrap_or(DEFAULT_PROFILE))
     }
 
     /// Load the active profile's settings; defaults when the file is missing
-    /// or unreadable.
-    pub fn load() -> Self {
-        Self::load_profile(&Profiles::load().active)
+    /// or damaged. Never defaults for a file that is only out of reach just
+    /// now: saving them would replace what is in it.
+    pub fn load() -> Result<Self, StoreError> {
+        Self::load_profile(&Profiles::load()?.active)
     }
 
-    pub fn load_profile(id: &str) -> Self {
-        Self::load_from(&Self::dir(), id)
+    pub fn load_profile(id: &str) -> Result<Self, StoreError> {
+        Ok(Self::read_from(&Self::dir(), id, PATIENCE)?.0)
     }
 
-    pub fn load_from(dir: &Path, id: &str) -> Self {
-        Self::read_from(dir, id).0
+    /// Like [`load_profile`](Self::load_profile), and says when the defaults
+    /// are there because the file is damaged.
+    pub fn read_from(
+        dir: &Path,
+        id: &str,
+        patience: Duration,
+    ) -> Result<(Self, Option<DamagedFile>), StoreError> {
+        let (settings, damaged) = read_toml::<Self>(&profiles::settings_file(dir, id), patience)?;
+        Ok((Self { profile: id.to_string(), ..settings.unwrap_or_default() }, damaged))
     }
 
-    /// Like [`load_from`](Self::load_from), and says when the defaults are
-    /// there because the file is damaged.
-    pub fn read_from(dir: &Path, id: &str) -> (Self, Option<DamagedFile>) {
-        let (settings, damaged) = read_toml::<Self>(&profiles::settings_file(dir, id));
-        (Self { profile: id.to_string(), ..settings.unwrap_or_default() }, damaged)
+    /// The file these settings are saved in.
+    pub fn file(&self) -> PathBuf {
+        profiles::settings_file(&Self::dir(), &self.profile)
     }
 
     /// Writes the file of a new profile. One that exists is replaced, whatever
@@ -382,8 +390,8 @@ impl Settings {
         for entry in &self.remembered {
             let _ = vault.delete(&entry.kind, &entry.target);
         }
-        match std::fs::remove_file(profiles::settings_file(&Self::dir(), &self.profile)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        match std::fs::remove_file(self.file()) {
+            Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
         }
     }
@@ -419,38 +427,82 @@ pub fn is_repo_root(path: &Path) -> bool {
     path.join(".git").exists()
 }
 
-/// A file that is there but could not be read. GitGud goes on as if it were
-/// missing, and the next save replaces it.
+/// A file with something in it that is no settings. GitGud goes on as if it
+/// were missing, and the next save replaces it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DamagedFile {
     pub file: PathBuf,
-    /// Where its content was copied to, unless that failed too.
-    pub copy: Option<PathBuf>,
+    /// Where its content was copied to.
+    pub copy: PathBuf,
 }
 
 /// Nothing when the file is missing or damaged. A damaged file is copied
-/// aside first: the next save would otherwise replace it for good.
-fn read_toml<T: serde::de::DeserializeOwned>(path: &Path) -> (Option<T>, Option<DamagedFile>) {
-    let read = match while_in_use(|| std::fs::read_to_string(path)) {
-        Ok(text) => toml::from_str(&text).map_err(|e| e.to_string()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (None, None),
-        Err(e) => Err(e.to_string()),
-    };
-    match read {
-        Ok(value) => (Some(value), None),
-        Err(reason) => (None, Some(put_aside(path, &reason))),
+/// aside first: the next save would otherwise replace it for good. An error
+/// when that is not possible, or the file cannot be opened within `patience`.
+fn read_toml<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    patience: Duration,
+) -> Result<(Option<T>, Option<DamagedFile>), StoreError> {
+    let Some(content) = read_file(path, patience)? else { return Ok((None, None)) };
+    match parse(&content) {
+        Ok(value) => Ok((Some(value), None)),
+        Err(reason) => Ok((None, Some(put_aside(path, &content, &reason)?))),
     }
 }
 
-fn put_aside(damaged: &Path, reason: &impl std::fmt::Display) -> DamagedFile {
-    let mut aside = damaged.as_os_str().to_owned();
-    aside.push(".broken");
-    let copy = Some(PathBuf::from(aside)).filter(|aside| std::fs::copy(damaged, aside).is_ok());
-    eprintln!("GitGud: {} is damaged and gets replaced: {reason}", damaged.display());
-    if let Some(copy) = &copy {
-        eprintln!("GitGud: what was in it is in {}", copy.display());
+/// Nothing when there is no such file.
+fn read_file(path: &Path, patience: Duration) -> Result<Option<Vec<u8>>, StoreError> {
+    match while_in_use_for(patience, || std::fs::read(path)) {
+        Ok(content) => Ok(Some(content)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(reason) => Err(StoreError::Unreadable { file: path.to_path_buf(), reason }),
     }
-    DamagedFile { file: damaged.to_path_buf(), copy }
+}
+
+/// An error says why this is no settings file.
+fn parse<T: serde::de::DeserializeOwned>(content: &[u8]) -> Result<T, String> {
+    let text = std::str::from_utf8(content).map_err(|e| e.to_string())?;
+    toml::from_str(text).map_err(|e| e.to_string())
+}
+
+/// Copies what is in a damaged file, which is about to be replaced.
+fn put_aside(path: &Path, content: &[u8], reason: &str) -> Result<DamagedFile, StoreError> {
+    let copy = copy_aside(path, content)
+        .map_err(|reason| StoreError::Uncopied { file: path.to_path_buf(), reason })?;
+    eprintln!("GitGud: {} is damaged and gets replaced: {reason}", path.display());
+    eprintln!("GitGud: what was in it is in {}", copy.display());
+    Ok(DamagedFile { file: path.to_path_buf(), copy })
+}
+
+/// Puts the content of a damaged file next to it and returns where. An older
+/// copy of something else stays.
+fn copy_aside(path: &Path, content: &[u8]) -> std::io::Result<PathBuf> {
+    let mut number = 1;
+    loop {
+        let mut copy = path.as_os_str().to_owned();
+        copy.push(if number == 1 { ".broken".to_string() } else { format!(".broken-{number}") });
+        let copy = PathBuf::from(copy);
+        match std::fs::File::create_new(&copy) {
+            Ok(mut file) => {
+                let written = file.write_all(content).and_then(|()| file.sync_all());
+                drop(file);
+                return match written {
+                    Ok(()) => Ok(copy),
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&copy); // it would pass for a copy
+                        Err(e)
+                    }
+                };
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                if std::fs::read(&copy)? == content {
+                    return Ok(copy);
+                }
+                number += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 fn write_toml<T: Serialize>(path: &Path, value: &T) -> Result<(), StoreError> {
@@ -477,11 +529,18 @@ pub fn replace_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
 
 /// Virus scanners, backups and the like open files for a moment, and Windows
 /// refuses others meanwhile. Does `work` again until that moment is over.
-pub fn while_in_use<T>(mut work: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+pub fn while_in_use<T>(work: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    while_in_use_for(PATIENCE, work)
+}
+
+fn while_in_use_for<T>(
+    patience: Duration,
+    mut work: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
     let start = Instant::now();
     loop {
         match work() {
-            Err(e) if is_in_use(&e) && start.elapsed() < IN_USE => {
+            Err(e) if is_in_use(&e) && start.elapsed() < patience => {
                 std::thread::sleep(Duration::from_millis(20));
             }
             done => return done,
@@ -501,6 +560,10 @@ pub enum StoreError {
     Profile(String),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("{} could not be read: {reason}", file.display())]
+    Unreadable { file: PathBuf, reason: std::io::Error },
+    #[error("{} is damaged, and no copy of it could be made: {reason}", file.display())]
+    Uncopied { file: PathBuf, reason: std::io::Error },
     #[error("settings parse error: {0}")]
     Parse(#[from] toml::de::Error),
     #[error("settings serialize error: {0}")]

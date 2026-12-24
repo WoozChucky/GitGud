@@ -863,7 +863,7 @@
     "resetTo": "Reset a {oid} hecho.",
     "reverted": "{oid} revertido.",
     "settingsDamaged": "GitGud no pudo leer {file} y empezó con los valores predeterminados. El contenido anterior está en {copy}.",
-    "settingsLost": "GitGud no pudo leer {file} y empezó con los valores predeterminados. No se pudo copiar el contenido anterior: guarda tú el archivo antes de continuar.",
+    "settingsUnread": "GitGud no pudo cargar tus ajustes y pestañas. Lo sigue intentando, y no guarda ajustes hasta conseguirlo. {error}",
     "stashApplied": "Stash aplicado.",
     "stashConflicts": "El stash se aplicó con conflictos y se conserva. Resuélvelos y luego elimínalo.",
     "stashDropped": "Stash eliminado.",

@@ -840,7 +840,7 @@
     "resetTo": "Reset to {oid}.",
     "reverted": "Reverted {oid}.",
     "settingsDamaged": "GitGud could not read {file} and started from defaults instead. Its old content is in {copy}.",
-    "settingsLost": "GitGud could not read {file} and started from defaults instead. Its old content could not be copied: save the file yourself before you go on.",
+    "settingsUnread": "GitGud could not load your settings and tabs. It keeps trying, and saves no settings until it can. {error}",
     "stashApplied": "Stash applied.",
     "stashConflicts": "The stash was applied with conflicts and kept. Resolve them, then delete it.",
     "stashDropped": "Stash deleted.",

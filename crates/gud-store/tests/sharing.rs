@@ -8,12 +8,20 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use gud_store::ai::ProviderConfig;
-use gud_store::{ProfileDraft, Profiles, Settings, DEFAULT_PROFILE};
+use gud_store::{ProfileDraft, Profiles, Settings, DEFAULT_PROFILE, PATIENCE};
 use tempfile::tempdir;
 use toml::{toml, Table};
 
 fn load(dir: &Path) -> Settings {
-    Settings::load_from(dir, DEFAULT_PROFILE)
+    settings(dir, DEFAULT_PROFILE)
+}
+
+fn settings(dir: &Path, id: &str) -> Settings {
+    Settings::read_from(dir, id, PATIENCE).unwrap().0
+}
+
+fn profiles(dir: &Path) -> Profiles {
+    Profiles::read_from(dir, PATIENCE).unwrap().0
 }
 
 fn on_disk(dir: &Path, file: &str) -> Table {
@@ -123,12 +131,12 @@ fn what_a_newer_version_wrote_stays() {
 fn profiles_are_shared_the_same_way() {
     let dir = tempdir().unwrap();
     let draft = |name: &str| ProfileDraft { name: name.into(), ..ProfileDraft::default() };
-    let (mut one, mut two) = (Profiles::load_from(dir.path()), Profiles::load_from(dir.path()));
+    let (mut one, mut two) = (profiles(dir.path()), profiles(dir.path()));
     one.change_in(dir.path(), |list| list.create(dir.path(), draft("One"))).unwrap();
     let id = two.change_in(dir.path(), |list| list.create(dir.path(), draft("Two"))).unwrap();
     two.change_in(dir.path(), |list| list.activate(&id)).unwrap();
     let ids = |list: &Profiles| list.profiles.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
-    assert_eq!(ids(&Profiles::load_from(dir.path())), ["default", "one", "two"]);
+    assert_eq!(ids(&profiles(dir.path())), ["default", "one", "two"]);
 
     let mut file = on_disk(dir.path(), "profiles.toml");
     file["profiles"][1].as_table_mut().unwrap().insert("future".into(), 1.into());
@@ -156,11 +164,22 @@ fn a_file_damaged_meanwhile_does_not_reset_a_running_program() {
     let dir = tempdir().unwrap();
     let mut running = load(dir.path());
     running.change_in(dir.path(), |s| s.add_favorite("/a".into())).unwrap();
-    fs::write(dir.path().join("settings.toml"), "favorite_repos = [oops").unwrap();
-    running.change_in(dir.path(), |s| s.add_favorite("/b".into())).unwrap();
-    assert_eq!(load(dir.path()).favorite_repos, [PathBuf::from("/b"), "/a".into()]);
-    let kept = fs::read_to_string(dir.path().join("settings.toml.broken")).unwrap();
-    assert_eq!(kept, "favorite_repos = [oops");
+    // Cut off, and not even text. Neither copy takes the place of the other.
+    let damaged = [("/b", &b"favorite_repos = [oops"[..], ".broken"), ("/c", b"# \xE9\n", ".broken-2")];
+    for (n, (favorite, content, copy)) in damaged.into_iter().enumerate() {
+        fs::write(dir.path().join("settings.toml"), content).unwrap();
+        running.change_in(dir.path(), |s| s.add_favorite(favorite.into())).unwrap();
+        assert_eq!(load(dir.path()).favorite_repos.len(), n + 2);
+        assert_eq!(fs::read(dir.path().join(format!("settings.toml{copy}"))).unwrap(), content);
+    }
+    assert_eq!(load(dir.path()).favorite_repos, ["/c", "/b", "/a"].map(PathBuf::from));
+
+    // What cannot be copied is not replaced.
+    fs::write(dir.path().join("settings.toml"), "oops").unwrap();
+    fs::create_dir(dir.path().join("settings.toml.broken-3")).unwrap();
+    running.change_in(dir.path(), |s| s.add_favorite("/d".into())).unwrap_err();
+    assert_eq!(fs::read_to_string(dir.path().join("settings.toml")).unwrap(), "oops");
+    assert_eq!(running.favorite_repos.len(), 3);
 }
 
 /// GitGud always writes the whole file, so there is nothing to follow in one
@@ -183,12 +202,12 @@ fn changes_stay_in_their_profile() {
     let dir = tempdir().unwrap();
     load(dir.path()).change_in(dir.path(), |s| s.add_favorite("/home".into())).unwrap();
     let default = fs::read(dir.path().join("settings.toml")).unwrap();
-    let mut work = Settings::load_from(dir.path(), "work");
+    let mut work = settings(dir.path(), "work");
     for change in ["/a", "/b"] {
         work.change_in(dir.path(), |s| s.add_favorite(change.into())).unwrap();
         assert_eq!((work.profile.as_str(), work.vault().profile()), ("work", "work"));
     }
-    let saved = Settings::load_from(dir.path(), "work");
+    let saved = settings(dir.path(), "work");
     assert_eq!(saved.favorite_repos, [PathBuf::from("/b"), "/a".into()]);
     assert_eq!(fs::read(dir.path().join("settings.toml")).unwrap(), default);
 }
@@ -239,8 +258,8 @@ fn a_file_that_cannot_be_read_is_not_replaced() {
 #[test]
 fn a_change_that_cannot_be_saved_did_not_happen() {
     let dir = tempdir().unwrap();
-    fs::create_dir(dir.path().join("settings.toml")).unwrap();
     let mut running = load(dir.path());
+    fs::create_dir(dir.path().join("settings.toml")).unwrap();
     running.change_in(dir.path(), |s| s.add_favorite("/a".into())).unwrap_err();
     assert!(running.favorite_repos.is_empty());
 }

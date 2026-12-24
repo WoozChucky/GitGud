@@ -211,6 +211,23 @@ fn pr_issue_commands_need_hosting_origin() {
     assert!(err.contains("no GitHub/GitLab/Bitbucket/Azure DevOps/Codeberg origin remote"), "{err}");
 }
 
+/// Nothing is known without them, and nothing may take their place.
+#[test]
+fn settings_that_cannot_be_read_end_the_command() {
+    let config = TempDir::new().unwrap();
+    std::fs::create_dir(config.path().join("settings.toml")).unwrap();
+    for args in [["github", "status"], ["jira", "disconnect"]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_gud"))
+            .args(args)
+            .env("GUD_CONFIG_DIR", config.path())
+            .output()
+            .expect("spawn gud");
+        let error = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.code(), Some(1), "{error}");
+        assert!(error.contains("settings.toml could not be read"), "{error}");
+    }
+}
+
 #[test]
 fn github_connect_without_token_is_usage_error() {
     let out = gud(&["github", "connect"]);

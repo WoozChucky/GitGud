@@ -2,7 +2,6 @@
 //! GitGud, the `gud` command, and older or newer versions of both.
 
 use std::fs::{File, TryLockError};
-use std::io::ErrorKind;
 use std::path::Path;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -11,10 +10,10 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use toml::{Table, Value};
 
-use crate::{put_aside, while_in_use, write_toml, StoreError};
+use crate::{parse, put_aside, read_file, write_toml, StoreError, PATIENCE};
 
 /// A change takes milliseconds. Whoever takes this long hangs.
-const PATIENCE: Duration = Duration::from_secs(3);
+const LONGEST_TURN: Duration = Duration::from_secs(3);
 
 /// One program at a time changes files in a settings folder. Windows ends the
 /// turn of a program that crashes.
@@ -29,7 +28,7 @@ impl Turn {
         loop {
             match lock.try_lock() {
                 Ok(()) => return Ok(Self(lock)),
-                Err(TryLockError::WouldBlock) if start.elapsed() < PATIENCE => {
+                Err(TryLockError::WouldBlock) if start.elapsed() < LONGEST_TURN => {
                     sleep(Duration::from_millis(5));
                 }
                 Err(TryLockError::WouldBlock) => return Err(StoreError::Busy),
@@ -48,8 +47,8 @@ impl Drop for Turn {
 
 /// Applies `change` to what `file` contains by now, whoever wrote it, and
 /// saves. `memory` is what this program knew, and becomes what is saved. It
-/// counts when there is no file, or an empty or damaged one. After an error, neither the
-/// file nor `memory` has changed.
+/// counts when there is no file, or an empty or damaged one. After an error,
+/// neither the file nor `memory` has changed.
 pub(crate) fn change<S, T>(
     folder: &Path,
     file: &Path,
@@ -76,18 +75,14 @@ where
 /// Unlike at the start, a file that cannot be read is an error here: writing
 /// would replace what is in it.
 fn read<S: DeserializeOwned>(file: &Path) -> Result<Option<(Table, S)>, StoreError> {
-    let text = match while_in_use(|| std::fs::read_to_string(file)) {
-        Ok(text) if text.trim().is_empty() => return Ok(None), // nobody saves that
-        Ok(text) => text,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e.into()),
-    };
-    match toml::from_str::<Table>(&text).and_then(|table| Ok((table.clone(), table.try_into()?))) {
+    let Some(content) = read_file(file, PATIENCE)? else { return Ok(None) };
+    if content.trim_ascii().is_empty() {
+        return Ok(None); // nobody saves that
+    }
+    let read = |table: Table| Ok((table.clone(), table.try_into().map_err(|e| e.to_string())?));
+    match parse(&content).and_then(read) {
         Ok(known) => Ok(Some(known)),
-        Err(e) => {
-            put_aside(file, &e);
-            Ok(None)
-        }
+        Err(reason) => put_aside(file, &content, &reason).map(|_| None),
     }
 }
 

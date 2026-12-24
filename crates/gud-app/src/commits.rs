@@ -83,7 +83,7 @@ impl Core {
             message_only: message_only.unwrap_or(false),
             expected_head,
         };
-        ops::staging::commit(self.executor(), std::path::Path::new(&path), &message, &opts)
+        ops::staging::commit(self.author()?, std::path::Path::new(&path), &message, &opts)
             .await
             .map_err(|e| e.to_string())?;
         Ok(())

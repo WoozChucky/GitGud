@@ -10,7 +10,9 @@ use std::task::Poll;
 
 use common::{init_repo, text, Events};
 use gud_app::{Core, Event};
-use gud_store::{DamagedFile, ProfileDraft, Session, SessionTab, Settings};
+use gud_ipc::protocol::{AskPassRequest, PromptKind, DOMAIN_ASK_PASS};
+use gud_ipc::DomainHandler;
+use gud_store::{DamagedFile, ProfileDraft, Profiles, Session, SessionTab, Settings, Vault};
 use tempfile::TempDir;
 use tokio::sync::{Mutex, MutexGuard};
 
@@ -31,6 +33,38 @@ fn add_profile(core: &Core, name: &str) -> String {
     core.create_profile(draft).unwrap().profiles.pop().unwrap().id
 }
 
+/// Makes a profile with an identity of its own the active one.
+fn work_as_ann(core: &Core) -> String {
+    let draft = ProfileDraft {
+        name: "Work".into(),
+        git_name: "Ann at Work".into(),
+        git_email: "ann@work.invalid".into(),
+        ..ProfileDraft::default()
+    };
+    let work = core.create_profile(draft).unwrap().profiles.pop().unwrap().id;
+    core.switch_profile(work.clone()).unwrap();
+    work
+}
+
+/// Changes something and commits it.
+async fn commit(core: &Core, repo: &Path) -> Result<(), String> {
+    std::fs::write(repo.join("src/a.txt"), format!("{:?}", std::time::Instant::now())).unwrap();
+    core.stage_files(text(repo), vec![]).await.unwrap();
+    core.commit(text(repo), "c2".into(), None, None, None, None).await
+}
+
+/// Author and committer of the last commit.
+fn last_commit(repo: &Path) -> String {
+    let log = std::process::Command::new("git")
+        .args(["log", "-1", "--format=%an <%ae>, %cn <%ce>"])
+        .current_dir(repo)
+        .output()
+        .unwrap();
+    String::from_utf8(log.stdout).unwrap().trim().into()
+}
+
+const ANN: &str = "Ann at Work <ann@work.invalid>, Ann at Work <ann@work.invalid>";
+
 /// Begins a command: afterwards it waits for Git.
 async fn begin<F: Future>(command: F) -> Pin<Box<F>> {
     let mut command = Box::pin(command);
@@ -42,8 +76,13 @@ async fn begin<F: Future>(command: F) -> Pin<Box<F>> {
     command
 }
 
+fn session(path: &str) -> Session {
+    let tab = SessionTab { path: path.into(), ..SessionTab::default() };
+    Session { tabs: vec![tab], active: Some(path.into()) }
+}
+
 fn recent(profile: &str) -> Vec<PathBuf> {
-    Settings::load_profile(profile).recent_repos
+    Settings::load_profile(profile).unwrap().recent_repos
 }
 
 /// How often a change to `repo` is told about.
@@ -129,8 +168,8 @@ async fn a_clone_belongs_to_the_profile_that_asked() {
     core.switch_profile(work.clone()).unwrap();
     assert_eq!(clone.await, Ok(text(&parent.join("copy"))));
     assert_eq!((recent(&home), recent(&work)), (vec![parent.join("copy")], vec![]));
-    assert_eq!(Settings::load_profile(&home).clone_dir, Some(parent));
-    assert_eq!(Settings::load_profile(&work).clone_dir, None);
+    assert_eq!(Settings::load_profile(&home).unwrap().clone_dir, Some(parent));
+    assert_eq!(Settings::load_profile(&work).unwrap().clone_dir, None);
 }
 
 #[tokio::test]
@@ -139,7 +178,7 @@ async fn a_damaged_settings_file_is_told_about_once() {
     let folder = common::config();
     let damage = |name: &str| {
         std::fs::write(folder.join(name), "oops").unwrap();
-        let copy = Some(folder.join(format!("{name}.broken")));
+        let copy = folder.join(format!("{name}.broken"));
         DamagedFile { file: folder.join(name), copy }
     };
     let (core, _) = common::core();
@@ -159,7 +198,7 @@ async fn a_damaged_settings_file_is_told_about_once() {
     core.switch_profile(work.clone()).unwrap();
     core.update_settings(&play, |s| s.discover_depth = 7).unwrap();
     assert_eq!(core.take_damaged_settings(), [work_file, play_file]);
-    assert_eq!(Settings::load_profile(&play).discover_depth, 7);
+    assert_eq!(Settings::load_profile(&play).unwrap().discover_depth, 7);
 
     // Both are still as damaged as before.
     core.switch_profile(home).unwrap();
@@ -178,27 +217,12 @@ async fn the_first_commit_is_by_the_active_profile() {
     let _turn = turn().await;
     let (tmp, (core, _)) = (TempDir::new().unwrap(), common::core());
     let repo = init_repo(&tmp);
-    let draft = ProfileDraft {
-        name: "Work".into(),
-        git_name: "Ann at Work".into(),
-        git_email: "ann@work.invalid".into(),
-        ..ProfileDraft::default()
-    };
-    let work = core.create_profile(draft).unwrap().profiles.pop().unwrap().id;
-    core.switch_profile(work).unwrap();
+    work_as_ann(&core);
     drop(core);
 
     let (core, _) = common::core(); // the next start
-    std::fs::write(repo.join("src/a.txt"), "changed").unwrap();
-    core.stage_files(text(&repo), vec![]).await.unwrap();
-    core.commit(text(&repo), "c2".into(), None, None, None, None).await.unwrap();
-    let log = std::process::Command::new("git")
-        .args(["log", "-1", "--format=%an <%ae>, %cn"])
-        .current_dir(&repo)
-        .output()
-        .unwrap();
-    let by = String::from_utf8(log.stdout).unwrap();
-    assert_eq!(by.trim(), "Ann at Work <ann@work.invalid>, Ann at Work");
+    commit(&core, &repo).await.unwrap();
+    assert_eq!(last_commit(&repo), ANN);
 }
 
 /// Something else may have the file open just then, such as a virus scanner.
@@ -208,17 +232,13 @@ async fn tabs_that_could_not_be_saved_are_saved_later() {
     let (core, _) = common::core();
     let home = core.list_profiles().unwrap().active;
     let work = add_profile(&core, "Work");
-    let tabs = |path: &str| {
-        let tab = SessionTab { path: path.into(), ..SessionTab::default() };
-        Session { tabs: vec![tab], active: Some(path.into()) }
-    };
-    let saved = |profile: &str| Settings::load_profile(profile).session;
+    let saved = |profile: &str| Settings::load_profile(profile).unwrap().session;
     // A folder in the place of the file.
     let fails = |profile: &str, file: &str, path: &str| {
         let file = common::config().join(file);
         let _ = std::fs::remove_file(&file);
         std::fs::create_dir(&file).unwrap();
-        core.set_session(tabs(path), profile.into()).unwrap_err();
+        core.set_session(session(path), profile.into()).unwrap_err();
         std::fs::remove_dir(&file).unwrap();
         assert_eq!(saved(profile), None);
     };
@@ -226,13 +246,329 @@ async fn tabs_that_could_not_be_saved_are_saved_later() {
     // At the latest when the settings of another profile take their place.
     fails(&home, "settings.toml", "C:/home");
     core.switch_profile(work.clone()).unwrap();
-    assert_eq!(saved(&home), Some(tabs("C:/home")));
+    assert_eq!(saved(&home), Some(session("C:/home")));
 
     // Or at the end, but only when there is something to save.
     fails(&work, "profiles/work.toml", "C:/work");
     core.shutdown();
-    assert_eq!(saved(&work), Some(tabs("C:/work")));
+    assert_eq!(saved(&work), Some(session("C:/work")));
     std::fs::remove_file(common::config().join("profiles/work.toml")).unwrap();
     core.shutdown();
     assert_eq!(saved(&work), None);
+}
+
+/// Opens a settings file the way a virus scanner does: nobody else gets at it.
+#[cfg(windows)]
+fn locked(name: &str) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new().read(true).share_mode(0).open(common::config().join(name)).unwrap()
+}
+
+/// Settings nobody could read are not lost, and must not be replaced by what
+/// GitGud starts from without them.
+#[cfg(windows)]
+#[tokio::test]
+async fn settings_that_cannot_be_opened_stay_as_they_are() {
+    let _turn = turn().await;
+    let favorites = |profile: &str| Settings::load_profile(profile).unwrap().favorite_repos;
+    let tabs = |profile: &str| Settings::load_profile(profile).unwrap().session;
+    let (one, two) = (|| Some(session("C:/one")), || Some(session("C:/two")));
+    let (core, _) = common::core();
+    let home = core.list_profiles().unwrap().active;
+    let work = add_profile(&core, "Work");
+    let play = add_profile(&core, "Play");
+    for (profile, favorite) in [(&home, "C:/home"), (&work, "C:/work")] {
+        core.update_settings(profile, |s| s.add_favorite(favorite.into())).unwrap();
+        core.set_session(session("C:/one"), profile.clone()).unwrap();
+    }
+
+    // A switch that cannot load them does not happen.
+    let lock = locked("profiles/work.toml");
+    let error = core.switch_profile(work.clone()).unwrap_err();
+    assert!(error.contains("work.toml could not be read"), "{error}");
+    assert_eq!(core.list_profiles().unwrap().active, home);
+    assert_eq!(Profiles::load().unwrap().active, home);
+    core.set_session(session("C:/two"), work.clone()).unwrap_err();
+    core.delete_profile(work.clone()).unwrap_err();
+    // And does not forget what the active profile has yet to save.
+    let both = (lock, locked("settings.toml"));
+    core.set_session(session("C:/two"), home.clone()).unwrap_err();
+    core.switch_profile(work.clone()).unwrap_err();
+    drop(both);
+    core.shutdown();
+    assert_eq!((favorites(&home), tabs(&home)), (vec!["C:/home".into()], two()));
+    assert_eq!((favorites(&work), tabs(&work)), (vec!["C:/work".into()], one()));
+    core.set_session(session("C:/one"), home.clone()).unwrap();
+    core.switch_profile(work.clone()).unwrap();
+    assert_eq!(core.list_favorites().unwrap(), ["C:/work"]);
+
+    // Without them, or without the list of profiles, GitGud starts and saves
+    // nothing, also when the file is free again: what it shows is not in there.
+    let list = std::fs::read_to_string(common::config().join("profiles.toml")).unwrap();
+    for name in ["profiles/work.toml", "profiles.toml"] {
+        let lock = locked(name);
+        let (core, _) = common::core();
+        for error in [core.get_settings().unwrap_err(), core.list_profiles().unwrap_err()] {
+            assert!(error.contains("could not be read"), "{error}");
+        }
+        drop(lock);
+        for profile in [&home, &work] {
+            core.set_session(session("C:/two"), profile.clone()).unwrap_err();
+        }
+        core.add_favorite("C:/two".into()).unwrap_err();
+        let draft = || ProfileDraft { name: "New".into(), ..ProfileDraft::default() };
+        core.create_profile(draft()).unwrap_err();
+        core.update_profile(home.clone(), draft()).unwrap_err();
+        core.delete_profile(play.clone()).unwrap_err();
+        core.switch_profile(home.clone()).unwrap_err();
+        core.vault().unwrap_err();
+        core.store_token(&Vault::new(&home), "github", "token").unwrap_err();
+        core.shutdown();
+        assert_eq!(std::fs::read_to_string(common::config().join("profiles.toml")).unwrap(), list);
+        assert_eq!((favorites(&home), tabs(&home)), (vec!["C:/home".into()], one()));
+        assert_eq!((favorites(&work), tabs(&work)), (vec!["C:/work".into()], one()));
+
+        // Asking for them loads them, and everything works as always.
+        assert_eq!(core.list_profiles().unwrap().active, work);
+        assert_eq!(core.get_settings().unwrap().favorite_repos, [PathBuf::from("C:/work")]);
+        assert_eq!(core.vault().unwrap().profile(), work);
+        core.set_session(session("C:/two"), work.clone()).unwrap();
+        assert_eq!((favorites(&work), tabs(&work)), (vec!["C:/work".into()], two()));
+        core.set_session(session("C:/one"), work.clone()).unwrap();
+        assert_eq!(core.take_damaged_settings(), []);
+    }
+
+    // A moment is waited for.
+    let lock = locked("profiles/work.toml");
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        drop(lock);
+    });
+    let (core, _) = common::core();
+    assert_eq!(core.list_favorites().unwrap(), ["C:/work"]);
+    release.join().unwrap();
+}
+
+/// Has Git note the id of the command it runs for, which names the profile.
+#[cfg(windows)]
+fn note_ids(repo: &Path) -> impl Fn() -> String {
+    let hooks = repo.parent().unwrap().join("hooks");
+    std::fs::create_dir(&hooks).unwrap();
+    for hook in ["post-commit", "post-checkout"] {
+        std::fs::write(hooks.join(hook), "#!/bin/sh\necho $GUD_COMMAND_ID > ../id\n").unwrap();
+    }
+    common::git(repo, &["config", "core.hooksPath", &text(&hooks)]);
+    let id = repo.parent().unwrap().join("id");
+    move || std::fs::read_to_string(&id).unwrap().trim().into()
+}
+
+/// Asks for a password like Git does in the command `id`.
+#[cfg(windows)]
+async fn ask(core: &Core, id: &str, target: &str) -> Option<String> {
+    let request = AskPassRequest {
+        session_id: id.into(),
+        ppid: 0,
+        kind: PromptKind::Password,
+        url_or_key: Some(target.into()),
+        command_id: Some(id.into()),
+    };
+    let answer = core.handler().handle(DOMAIN_ASK_PASS, serde_json::to_value(request).unwrap()).await;
+    Some(answer.result?.as_str()?.into())
+}
+
+/// The same, answered by the user, who wants the password to be remembered.
+#[cfg(windows)]
+async fn ask_user(core: &Core, id: &str, target: &str, meanwhile: impl FnOnce()) -> Option<String> {
+    let mut asked = Box::pin(ask(core, id, target));
+    tokio::select! {
+        answer = &mut asked => panic!("nobody was asked: {answer:?}"),
+        () = async { while core.prompt_pending().await.unwrap().is_empty() { tokio::task::yield_now().await } } => {}
+    }
+    meanwhile();
+    core.prompt_answer(id.into(), "typed".into(), Some(true)).await.unwrap();
+    asked.await
+}
+
+/// The list of profiles says who that is, and whose passwords Git may have.
+#[cfg(windows)]
+#[tokio::test]
+async fn git_runs_for_the_active_profile_also_without_its_settings() {
+    let _turn = turn().await;
+    let (tmp, (core, _)) = (TempDir::new().unwrap(), common::core());
+    let repo = init_repo(&tmp);
+    let id = note_ids(&repo);
+    let home = core.list_profiles().unwrap().active;
+    let work = work_as_ann(&core);
+    let (known, new) = ("https://known.invalid", "https://new.invalid");
+    for profile in [&home, &work] {
+        Vault::new(profile).set("pw", known, profile).unwrap();
+    }
+
+    let lock = locked("profiles/work.toml");
+    let (core, _) = common::core();
+    commit(&core, &repo).await.unwrap();
+    core.list_profiles().unwrap_err();
+    assert_eq!(last_commit(&repo), ANN);
+    assert!(id().starts_with("work/"), "{}", id());
+    assert_eq!(ask(&core, &id(), known).await, Some(work.clone()));
+    // A password the settings cannot note would stay when the profile goes.
+    assert_eq!(ask_user(&core, &id(), new, || ()).await.as_deref(), Some("typed"));
+    assert_eq!(Vault::new(&work).get("pw", new), None);
+
+    drop(lock);
+    core.list_profiles().unwrap();
+    commit(&core, &repo).await.unwrap();
+    assert_eq!(last_commit(&repo), ANN);
+    assert_eq!(ask_user(&core, &id(), new, || ()).await.as_deref(), Some("typed"));
+    assert_eq!(Vault::new(&work).get("pw", new).as_deref(), Some("typed"));
+    assert_eq!(Settings::load_profile(&work).unwrap().remembered.len(), 1);
+}
+
+/// Without the list, nobody knows whose name and whose passwords are right.
+#[cfg(windows)]
+#[tokio::test]
+async fn nothing_is_committed_for_an_unknown_profile() {
+    let _turn = turn().await;
+    let (tmp, (core, _)) = (TempDir::new().unwrap(), common::core());
+    let repo = init_repo(&tmp);
+    let id = note_ids(&repo);
+    let home = core.list_profiles().unwrap().active;
+    let work = work_as_ann(&core);
+    let (known, new) = ("https://known.invalid/two", "https://new.invalid/two");
+    for profile in [&home, &work] {
+        Vault::new(profile).set("pw", known, profile).unwrap();
+    }
+    common::git(&repo, &["commit", "-q", "--allow-empty", "-m", "c2"]);
+    common::git(&repo, &["branch", "side", "HEAD~1"]);
+    let refs = || {
+        let run = std::process::Command::new("git").arg("show-ref").current_dir(&repo).output().unwrap();
+        String::from_utf8(run.stdout).unwrap()
+    };
+    let before = refs();
+
+    let (list, settings) = (locked("profiles.toml"), locked("profiles/work.toml"));
+    let (core, _) = common::core();
+    let (path, side) = (|| text(&repo), || "side".to_string());
+    let amend = core.commit(path(), "new".into(), Some(true), None, Some(true), None).await;
+    let refused = [
+        commit(&core, &repo).await,
+        amend,
+        core.repo_merge(path(), side(), None).await.map(drop),
+        core.repo_rebase_start(path(), side()).await.map(drop),
+        core.repo_rebase_onto(path(), side()).await.map(drop),
+        core.repo_rebase_continue(path()).await.map(drop),
+        core.repo_cherry_pick(path(), vec!["HEAD".into()]).await.map(drop),
+        core.repo_cherry_pick_continue(path()).await.map(drop),
+        core.repo_revert(path(), "HEAD".into(), None).await.map(drop),
+        core.repo_tag_create(path(), "v1".into(), None, Some("One".into()), false).await.map(drop),
+    ];
+    for (number, result) in refused.into_iter().enumerate() {
+        let error = result.expect_err(&format!("number {number} was not refused"));
+        assert!(error.contains("profiles.toml could not be read"), "{number}: {error}");
+    }
+    assert_eq!(refs(), before);
+    // The rest works, but with nobody's passwords, also when they are known by
+    // the time the user answers.
+    core.open_repo(path(), None).await.unwrap();
+    core.checkout_branch(path(), "HEAD".into()).await.unwrap();
+    let asked = id();
+    assert_eq!(ask_user(&core, &asked, known, || ()).await.as_deref(), Some("typed"));
+
+    // The list is enough to go on.
+    drop(list);
+    let load = || drop(core.list_profiles().unwrap_err());
+    assert_eq!(ask_user(&core, &asked, new, load).await.as_deref(), Some("typed"));
+    commit(&core, &repo).await.unwrap();
+    assert_eq!(last_commit(&repo), ANN);
+
+    drop(settings);
+    let load = || drop(core.list_profiles().unwrap());
+    assert_eq!(ask_user(&core, &asked, new, load).await.as_deref(), Some("typed"));
+    commit(&core, &repo).await.unwrap();
+    assert_eq!(last_commit(&repo), ANN);
+    for profile in [&home, &work] {
+        assert_eq!(Vault::new(profile).get("pw", known).as_ref(), Some(profile));
+        assert_eq!(Vault::new(profile).get("pw", new), None);
+    }
+}
+
+/// A clone takes longer than whatever had the file open.
+#[cfg(windows)]
+#[tokio::test]
+async fn work_begun_without_settings_is_noted_in_no_other_profile() {
+    let _turn = turn().await;
+    let (tmp, (core, _)) = (TempDir::new().unwrap(), common::core());
+    let source = init_repo(&tmp);
+    let parent = source.parent().unwrap().to_path_buf();
+    let home = core.list_profiles().unwrap().active;
+    let work = work_as_ann(&core);
+
+    // Without the list, the profile that asked is unknown, so none remembers it.
+    for (file, copy) in [("profiles/work.toml", "one"), ("profiles.toml", "two")] {
+        let lock = locked(file);
+        let (core, _) = common::core();
+        let clone = begin(core.clone_repo(copy.into(), text(&source), text(&parent), copy.into())).await;
+        let opening = begin(core.open_repo(text(&source), None)).await;
+        drop(lock);
+        core.get_settings().unwrap();
+        assert_eq!(clone.await, Ok(text(&parent.join(copy))));
+        opening.await.unwrap();
+        let remembered = vec![source.clone(), parent.join("one")];
+        assert_eq!((recent(&home), recent(&work)), (vec![], remembered), "{file}");
+        assert_eq!(Settings::load_profile(&home).unwrap().clone_dir, None);
+        assert_eq!(Settings::load_profile(&work).unwrap().clone_dir, Some(parent.clone()));
+    }
+}
+
+/// The copy is all that is left of a damaged file once something is saved.
+#[tokio::test]
+async fn a_damaged_file_without_a_copy_is_not_replaced() {
+    let _turn = turn().await;
+    let (core, _) = common::core();
+    let home = core.list_profiles().unwrap().active;
+    let work = add_profile(&core, "Work");
+    let (file, copy) =
+        (common::config().join("profiles\\work.toml"), common::config().join("profiles\\work.toml.broken"));
+    std::fs::write(&file, "oops").unwrap();
+    std::fs::create_dir(&copy).unwrap();
+
+    let error = core.switch_profile(work.clone()).unwrap_err();
+    assert!(error.contains("work.toml is damaged"), "{error}");
+    core.set_session(session("C:/work"), work.clone()).unwrap_err();
+    core.shutdown();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "oops");
+    assert_eq!(core.list_profiles().unwrap().active, home);
+
+    // Once there can be one, it is as with any damaged file.
+    std::fs::remove_dir(&copy).unwrap();
+    core.switch_profile(work.clone()).unwrap();
+    core.set_session(session("C:/work"), work).unwrap();
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), "oops");
+    assert_eq!(core.take_damaged_settings(), [DamagedFile { file, copy }]);
+}
+
+/// Saved in between, it is not the damage that was told about.
+#[tokio::test]
+async fn a_file_damaged_again_is_told_about_again() {
+    let _turn = turn().await;
+    let (core, _) = common::core();
+    let home = core.list_profiles().unwrap().active;
+    let work = add_profile(&core, "Work");
+    let file = common::config().join("profiles\\work.toml");
+    let mut copies = Vec::new();
+    for content in ["oops", "oops", "again"] {
+        std::fs::write(&file, content).unwrap();
+        core.switch_profile(work.clone()).unwrap();
+        let [damaged] = &core.take_damaged_settings()[..] else { panic!("not told about {content}") };
+        assert_eq!(damaged.file, file);
+        assert_eq!(std::fs::read_to_string(&damaged.copy).unwrap(), content);
+        copies.push(damaged.copy.clone());
+        core.switch_profile(home.clone()).unwrap();
+        core.switch_profile(work.clone()).unwrap();
+        assert_eq!(core.take_damaged_settings(), []);
+        core.add_favorite("C:/work".into()).unwrap();
+        core.switch_profile(home.clone()).unwrap();
+    }
+    assert_eq!(copies[0], copies[1]);
+    assert_eq!(std::fs::read_to_string(&copies[0]).unwrap(), "oops", "the first copy is gone");
 }

@@ -3,19 +3,23 @@
 //!
 //! Lock order: `profiles` before `settings`.
 
-use gud_store::{ProfileDraft, Profiles, Session, Settings};
+use gud_store::{ProfileDraft, Profiles, Session, Settings, PATIENCE};
 
 use crate::core::scope;
 use crate::Core;
 
 impl Core {
+    /// Fails like [`get_settings`](Self::get_settings) while the settings could
+    /// not be loaded.
     pub fn list_profiles(&self) -> Result<Profiles, String> {
+        self.load()?;
         Ok(self.profiles().lock().map_err(|e| e.to_string())?.clone())
     }
 
     pub fn create_profile(&self, draft: ProfileDraft) -> Result<Profiles, String> {
         let mut profiles = self.profiles().lock().map_err(|e| e.to_string())?;
-        let current = self.get_settings()?;
+        self.loaded()?;
+        let current = self.settings().lock().map_err(|e| e.to_string())?.clone();
         let id = profiles
             .change(|list| {
                 let id = list.create(&Settings::dir(), draft)?;
@@ -31,6 +35,7 @@ impl Core {
 
     pub fn update_profile(&self, id: String, draft: ProfileDraft) -> Result<Profiles, String> {
         let mut profiles = self.profiles().lock().map_err(|e| e.to_string())?;
+        self.loaded()?;
         profiles.change(|list| list.update(&id, draft)).map_err(|e| e.to_string())?;
         self.executor().set_scope(scope(&profiles));
         Ok(profiles.clone())
@@ -40,10 +45,13 @@ impl Core {
     /// Repositories on disk are not touched.
     pub fn delete_profile(&self, id: String) -> Result<Profiles, String> {
         let mut profiles = self.profiles().lock().map_err(|e| e.to_string())?;
-        let settings = Settings::load_profile(&id);
-        profiles.change(|list| list.remove(&id)).map_err(|e| e.to_string())?;
+        self.loaded()?;
+        let settings = profiles.change(|list| {
+            list.remove(&id)?;
+            Settings::load_profile(&id)
+        });
         // Before anybody can make a new profile with this id.
-        let erased = settings.erase();
+        let erased = settings.map_err(|e| e.to_string())?.erase();
         let list = profiles.clone();
         drop(profiles);
         self.forget_profile(&id);
@@ -52,15 +60,21 @@ impl Core {
     }
 
     /// Repositories that were open are no longer watched: the interface closes
-    /// them, and opens those of the new profile.
+    /// them, and opens those of the new profile. Nothing changes when the
+    /// settings of that one cannot be read.
     pub fn switch_profile(&self, id: String) -> Result<Profiles, String> {
         let mut profiles = self.profiles().lock().map_err(|e| e.to_string())?;
-        profiles.change(|list| list.activate(&id)).map_err(|e| e.to_string())?;
+        self.loaded()?;
         {
-            // Every change is saved as it is made, unless that failed.
             let mut settings = self.settings().lock().map_err(|e| e.to_string())?;
+            // Every change is saved as it is made, unless that failed.
             self.save_unsaved(&mut settings);
-            let loaded = self.load_settings(&id);
+            let loaded = profiles.change(|list| {
+                list.activate(&id)?;
+                Settings::read_from(&Settings::dir(), &id, PATIENCE)
+            });
+            let (loaded, damaged) = loaded.map_err(|e| e.to_string())?;
+            self.note_damaged(damaged);
             self.replace_settings(&mut settings, loaded);
             // The open repositories were those of the other profile. Still
             // under the lock, so that none is of the new one yet.

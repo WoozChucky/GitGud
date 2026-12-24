@@ -12,14 +12,14 @@ use gud_store::{ProfileDraft, Profiles, Settings, Vault};
 #[tokio::test]
 async fn settings_and_tokens_go_to_the_profile_they_are_for() {
     let folder = common::config();
-    let mut profiles = Profiles::load();
+    let mut profiles = Profiles::load().unwrap();
     let draft =
         ProfileDraft { name: "Work".into(), color: "blue".into(), git_name: "".into(), git_email: "".into() };
     let work = profiles.create(&folder, draft).unwrap();
     profiles.save().unwrap();
     let home = profiles.active.clone();
     let (core, _) = common::core();
-    let clone_dir = |profile: &str| Settings::load_profile(profile).clone_dir;
+    let clone_dir = |profile: &str| Settings::load_profile(profile).unwrap().clone_dir;
 
     core.update_settings(&work, |s| s.clone_dir = Some("C:/work".into())).unwrap();
     assert_eq!((clone_dir(&home), clone_dir(&work)), (None, Some(PathBuf::from("C:/work"))));
@@ -28,9 +28,9 @@ async fn settings_and_tokens_go_to_the_profile_they_are_for() {
     assert_eq!(clone_dir(&work), Some(PathBuf::from("C:/work")));
 
     // The `gud` command, while GitGud is open.
-    Settings::load_profile(&home).change(|s| s.oauth.github_client_id = Some("id".into())).unwrap();
+    Settings::load_profile(&home).unwrap().change(|s| s.oauth.github_client_id = Some("id".into())).unwrap();
     core.add_favorite("C:/a".into()).unwrap();
-    let saved = Settings::load_profile(&home);
+    let saved = Settings::load_profile(&home).unwrap();
     assert_eq!((saved.oauth.github_client_id.as_deref(), saved.favorite_repos.len()), (Some("id"), 1));
     assert_eq!(core.oauth_client_ids().github.as_deref(), Some("id"));
 

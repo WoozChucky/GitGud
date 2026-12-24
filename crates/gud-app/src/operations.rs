@@ -13,7 +13,7 @@ impl Core {
     /// or abort.
     pub async fn repo_rebase_start(&self, path: String, base: String) -> Result<RemoteOpOutput, String> {
         let _running = self.runs(RunningKind::Change, &path);
-        let run = ops::rebase::rebase_start(self.executor(), std::path::Path::new(&path), &base)
+        let run = ops::rebase::rebase_start(self.author()?, std::path::Path::new(&path), &base)
             .await
             .map_err(|e| e.to_string())?;
         Ok(remote_out(run))
@@ -24,7 +24,7 @@ impl Core {
     /// Ok with a non-zero code, like the other stops.
     pub async fn repo_rebase_onto(&self, path: String, base: String) -> Result<RemoteOpOutput, String> {
         let _running = self.runs(RunningKind::Change, &path);
-        let run = ops::rebase::rebase_plain(self.executor(), std::path::Path::new(&path), &base)
+        let run = ops::rebase::rebase_plain(self.author()?, std::path::Path::new(&path), &base)
             .await
             .map_err(|e| e.to_string())?;
         Ok(remote_out(run))
@@ -38,7 +38,7 @@ impl Core {
 
     pub async fn repo_rebase_continue(&self, path: String) -> Result<RemoteOpOutput, String> {
         let _running = self.runs(RunningKind::Change, &path);
-        let run = ops::rebase::rebase_continue(self.executor(), std::path::Path::new(&path))
+        let run = ops::rebase::rebase_continue(self.author()?, std::path::Path::new(&path))
             .await
             .map_err(|e| e.to_string())?;
         Ok(remote_out(run))
@@ -59,7 +59,7 @@ impl Core {
     pub async fn repo_cherry_pick(&self, path: String, oids: Vec<String>) -> Result<RemoteOpOutput, String> {
         let _running = self.runs(RunningKind::Change, &path);
         let refs: Vec<&str> = oids.iter().map(String::as_str).collect();
-        let run = ops::cherry::cherry_pick(self.executor(), std::path::Path::new(&path), &refs)
+        let run = ops::cherry::cherry_pick(self.author()?, std::path::Path::new(&path), &refs)
             .await
             .map_err(|e| e.to_string())?;
         Ok(remote_out(run))
@@ -76,7 +76,7 @@ impl Core {
 
     pub async fn repo_cherry_pick_continue(&self, path: String) -> Result<RemoteOpOutput, String> {
         let _running = self.runs(RunningKind::Change, &path);
-        let run = ops::cherry::cherry_pick_continue(self.executor(), std::path::Path::new(&path))
+        let run = ops::cherry::cherry_pick_continue(self.author()?, std::path::Path::new(&path))
             .await
             .map_err(|e| e.to_string())?;
         Ok(remote_out(run))
@@ -111,7 +111,7 @@ impl Core {
         mainline: Option<u32>,
     ) -> Result<RemoteOpOutput, String> {
         let _running = self.runs(RunningKind::Change, &path);
-        let run = ops::history::revert_commit(self.executor(), std::path::Path::new(&path), &oid, mainline)
+        let run = ops::history::revert_commit(self.author()?, std::path::Path::new(&path), &oid, mainline)
             .await
             .map_err(|e| e.to_string())?;
         Ok(remote_out(run))
@@ -125,7 +125,7 @@ impl Core {
     ) -> Result<RemoteOpOutput, String> {
         let _running = self.runs(RunningKind::Change, &path);
         let run = ops::history::merge_commit(
-            self.executor(),
+            self.author()?,
             std::path::Path::new(&path),
             &oid,
             ff_only.unwrap_or(false),

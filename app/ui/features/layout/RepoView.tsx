@@ -38,7 +38,7 @@ export function RepoView({ path }: { path: string }) {
 function Center({ path }: { path: string }) {
   const { app, avatars, t } = useApp();
   const repo = useRepo(path)!;
-  const showAvatars = useAppState(state => state.ui?.display.graph_avatars) !== false;
+  const showAvatars = useAppState(state => state.ui?.display.graph_avatars ?? false); // no request nobody may want
   const { workspace, commands } = app;
   const { selection, commitFile, changedFile, feed } = repo;
   const { all, unstaged, staged } = splitChanges(repo.status);

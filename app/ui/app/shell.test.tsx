@@ -26,10 +26,10 @@ async function show() {
   act(() => mount(host.host, <AppProvider services={services}><Shell/></AppProvider>));
 }
 /** `start` is done once everything is loaded. */
-async function boot(start: () => Promise<void> = () => act(() => app.start())) {
+async function boot(start: () => Promise<void> = () => act(() => app.start()), then: () => Promise<unknown> = settle) {
   await show();
   await start();
-  await settle();
+  await then();
 }
 const open = async (path: string) => { await act(() => app.openRepo(path)); await settle(); };
 const labelled = (label: string, root: ParentNode = document) => root.querySelector<HTMLElement>(`[aria-label="${label}"]`)!;
@@ -253,7 +253,7 @@ describe('repositories GitGud is started with', () => {
 });
 
 describe('a damaged settings file', () => {
-  const damaged = (name: string, copy = true) => ({ file: `/conf/${name}.toml`, copy: copy ? `/conf/${name}.toml.broken` : null });
+  const damaged = (name: string) => ({ file: `/conf/${name}.toml`, copy: `/conf/${name}.toml.broken` });
   const told = () => app.notices.store.get().items.map(notice => [notice.kind === 'error' && notice.text, notice.read]);
 
   it('is told about at the start and when the profile is switched, also after the toast is gone', async () => {
@@ -263,13 +263,72 @@ describe('a damaged settings file', () => {
     expect($('#toast.error').textContent).toBe(text);
     expect(told()).toEqual([[text, false]]);
 
-    fake.handlers.take_damaged_settings = () => [damaged('work', false), damaged('play')];
+    fake.handlers.take_damaged_settings = () => [damaged('work'), damaged('play')];
     await act(() => app.switchProfile('work'));
     await settle();
     expect(told()).toEqual([
       [expect.stringContaining('/conf/play.toml.broken'), false],
-      ['GitGud could not read /conf/work.toml and started from defaults instead. Its old content could not be copied: save the file yourself before you go on.', false],
+      [expect.stringContaining('/conf/work.toml.broken'), false],
     ]);
+  });
+});
+
+describe('settings that cannot be loaded', () => {
+  it('are asked for until they can, and nothing is saved before', async () => {
+    const reason = '/conf/profiles.toml could not be read: in use';
+    const tab = (path: string) => ({ path, alias: null });
+    fake.state.profiles.active = 'work';
+    fake.state.sessions.work = { tabs: [tab('/office/api'), tab('/office/web')], active: '/office/api' };
+    const before = fake.state.sessions.work;
+    const { list_profiles, get_settings } = fake.handlers;
+    fake.handlers.list_profiles = fake.handlers.get_settings = () => { throw reason; };
+    vi.useFakeTimers();
+    try {
+      const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+      await boot(() => act(async () => { void app.start(); await vi.advanceTimersByTimeAsync(100); }), () => pass(0));
+      const told = () => app.notices.store.get().items.map(notice => [notice.kind === 'error' && notice.text, notice.read]);
+      const text = 'GitGud could not load your settings and tabs. It keeps trying, and saves no settings until it can. ' + reason;
+      expect($('#toast.error').textContent).toBe(text);
+      expect(told()).toEqual([[text, false]]);
+
+      // It can be used meanwhile.
+      act(() => app.store.set({ settingsTab: 'general' }));
+      await act(async () => { void app.openRepo('/src/alpha'); await vi.advanceTimersByTimeAsync(20_000); });
+      expect([tabs(), activeTab()]).toEqual([['alpha'], 'alpha']);
+      app.drafts.change('/src/alpha', { summary: 'New words', amend: true });
+      await act(async () => { void app.commands.commit('/src/alpha'); });
+      await press($('.gg-modal-card'), 'Escape');
+      expect(fake.calls('commit')).toEqual([]);
+      fake.handlers.list_profiles = list_profiles;
+      await pass(20_000);
+      expect(fake.calls('set_session')).toEqual([]);
+      expect(told()).toHaveLength(1);
+
+      fake.handlers.get_settings = get_settings;
+      await pass(5_000);
+      expect($('.profile-name').textContent).toBe('Work');
+      expect([tabs(), activeTab()]).toEqual([['alpha', 'api', 'web'], 'alpha']);
+      expect(fake.state.sessions.work).toEqual({ tabs: [tab('/src/alpha'), ...before.tabs], active: '/src/alpha' });
+      expect(fake.state.sessions.default).toBeNull();
+      const { length } = fake.calls('get_settings');
+      await pass(20_000);
+      expect(fake.calls('get_settings')).toHaveLength(length);
+      expect(told()).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keep the profile that was to be left', async () => {
+    await boot();
+    await open('/src/alpha');
+    fake.handlers.switch_profile = () => { throw '/conf/profiles/work.toml could not be read: in use'; };
+    await act(() => app.switchProfile('work'));
+    await settle();
+    expect($('#toast.error').textContent).toContain('work.toml');
+    expect([$('.profile-name').textContent, tabs()]).toEqual(['Default', ['alpha']]);
+    await open('/src/beta');
+    expect(fake.state.sessions).toMatchObject({ default: { active: '/src/beta' }, work: null });
   });
 });
 
@@ -1149,6 +1208,34 @@ describe('cloning', () => {
     await settle();
     expect(activeTab()).toBe('tool');
     expect($('#repo-dialog')).toBeNull();
+  });
+
+  it.each([
+    ['opens the result in the profile that was loaded meanwhile', false, ['tool']],
+    ['does not open it when that one was left since', true, []],
+  ])('%s', async (_, leave, expected) => {
+    const job = deferred<string>(), { list_profiles } = fake.handlers;
+    fake.state.profiles.active = 'work';
+    fake.handlers.clone_repo = () => job.promise;
+    fake.handlers.list_profiles = () => { throw 'in use'; };
+    vi.useFakeTimers();
+    try {
+      const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+      await boot(() => act(async () => { void app.start(); await vi.advanceTimersByTimeAsync(100); }), () => pass(0));
+      act(() => app.store.set({ repoDialog: 'clone' }));
+      await pass(0);
+      await type($<HTMLInputElement>('#clone-panel input'), 'git@github.com:owner/tool.git');
+      await act(async () => { $('#clone-panel').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+      fake.handlers.list_profiles = list_profiles;
+      await pass(5_000);
+      expect($('.profile-name').textContent).toBe('Work');
+      if (leave) await act(async () => { void app.switchProfile('default'); await vi.advanceTimersByTimeAsync(100); });
+      await act(async () => { job.resolve('/src/tool'); await vi.advanceTimersByTimeAsync(100); });
+      expect(tabs()).toEqual(expected);
+      expect($('.profile-name').textContent).toBe(leave ? 'Default' : 'Work');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('does not open the result in another profile', async () => {

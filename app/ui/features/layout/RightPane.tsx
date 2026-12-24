@@ -106,7 +106,7 @@ function Commit({ path, repo, row }: { path: string; repo: RepoState; row: Graph
   const { commands, workspace } = app;
   const { invoke } = app.backend;
   const { oid } = row;
-  const showAvatars = useAppState(state => state.ui?.display.graph_avatars) !== false;
+  const showAvatars = useAppState(state => state.ui?.display.graph_avatars ?? false); // no request nobody may want
   const [collapsed, toggleFolder] = useFolders();
   const message = useAsync(() => invoke<string>('commit_message', { path, oid }), [path, oid]);
   const files = useAsync(() => Promise.all([

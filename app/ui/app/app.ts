@@ -60,7 +60,7 @@ export type AppState = {
   downloading: number | null;
 };
 
-const MINUTE = 60_000, UPDATE_WAIT = 4 * 60 * MINUTE;
+const MINUTE = 60_000, UPDATE_WAIT = 4 * 60 * MINUTE, SETTINGS_RETRY = 5_000;
 /** What `install_update` answers while GitGud cannot end. */
 const UPDATE_REFUSED: Record<string, string> = { 'busy: git': 'toasts.updateBusy', 'busy: sign-in': 'toasts.updateSignIn' };
 /** What the update commands answer when something went wrong: a name for it, and mostly a reason. */
@@ -92,6 +92,13 @@ export class App {
   private generation = 0;
   /** Version the backend holds ready to install. */
   private downloaded: string | null = null;
+  /** False until the tabs of the active profile are restored. Saving any
+   * before would replace those. */
+  private loaded = false;
+  /** Set while the profiles or settings cannot be loaded, which is told only once. */
+  private loadRetry: ReturnType<typeof setTimeout> | undefined;
+  /** The profile that was active at the start, once it is known. */
+  private first = this.store.get().profile;
   /** The tabs as the backend has them; empty when that is not known. */
   private savedSession = '';
   private sessionQueued = false;
@@ -166,13 +173,8 @@ export class App {
     void listen<{ path: string }>('gud://fs-changed', payload => { if (payload?.path) void this.workspace.refresh(payload.path); });
     void listen<{ path: string }>('cli://open-repo', payload => { if (payload?.path) void this.openAsked([payload.path]); });
     void invoke<AppState['about']>('about').then(about => this.store.set({ about }), () => {});
-    try {
-      const { active, profiles } = await invoke<ProfileList>('list_profiles');
-      this.store.set({ profiles, profile: active });
-    } catch (error) { this.fail(error); }
-    await this.loadProfile();
+    await this.load();
     this.store.set({ ready: true });
-    void this.tellDamaged();
     this.sync.start();
     // Launched with repositories (command line or gitgud:// links).
     await this.openAsked(invoke<string[]>('take_pending_open').catch(() => []));
@@ -184,24 +186,46 @@ export class App {
     return this.asked = this.asked.then(async () => { for (const path of await paths) await open(path); });
   }
 
+  /** Loads the profiles and the active one. Its files may be out of reach for
+   * a while; GitGud can be used meanwhile, but saves nothing. */
+  private async load(): Promise<void> {
+    clearTimeout(this.loadRetry);
+    try {
+      const { active, profiles } = await this.backend.invoke<ProfileList>('list_profiles');
+      if (!this.store.get().ui) this.first = active;
+      this.store.set({ profiles, profile: active });
+      await this.loadProfile();
+    } catch (error) {
+      if (!this.loadRetry) this.warn(this.t('toasts.settingsUnread', { error: String(error) }));
+      this.loadRetry = setTimeout(() => void this.load(), SETTINGS_RETRY);
+      return;
+    }
+    this.loadRetry = undefined;
+    void this.tellDamaged();
+  }
+
   /** Loads the active profile's preferences, repositories and tabs. */
   private async loadProfile(): Promise<void> {
     const generation = ++this.generation;
+    this.loaded = false;
     this.notices.load(this.store.get().profile);
-    let session: Session | null = null;
-    try {
-      const settings = await this.backend.invoke<Settings>('get_settings');
-      if (generation !== this.generation) return;
-      this.applyUi(settings.ui);
-      this.store.set({ ai: settings.ai?.active ?? null });
-      session = settings.session ?? null;
-    } catch (error) { this.fail(error); }
-    this.savedSession = JSON.stringify(session ?? { tabs: [], active: null });
-    clearTimeout(this.sessionRetry);
-    this.sessionFailures = 0;
+    const settings = await this.backend.invoke<Settings>('get_settings');
+    if (generation !== this.generation) return;
+    this.applyUi(settings.ui);
+    this.store.set({ ai: settings.ai?.active ?? null });
     void this.loadSaved();
     void this.loadTrackers();
-    if (!session) return;
+    const session: Session = settings.session ?? { tabs: [], active: null };
+    await this.restoreTabs(session, generation);
+    if (generation !== this.generation) return;
+    this.savedSession = JSON.stringify(session);
+    clearTimeout(this.sessionRetry);
+    this.sessionFailures = 0;
+    this.loaded = true;
+    this.queueSession(); // others may be open by now
+  }
+
+  private async restoreTabs(session: Session, generation: number): Promise<void> {
     const opened = await Promise.all(session.tabs.map(async tab => {
       try {
         return { ...tab, path: (await this.backend.invoke<{ path: string }>('open_repo', { path: tab.path, remember: false })).path };
@@ -211,19 +235,21 @@ export class App {
     const tabs = opened.filter(tab => tab !== null);
     for (const tab of tabs) this.workspace.addTab(tab);
     const active = opened[session.tabs.findIndex(tab => tab.path === session.active)]?.path;
-    if (active) void this.workspace.open(active);
+    if (active && !this.workspace.store.get().active) void this.workspace.open(active);
     void this.news.look();
     if (tabs.length < session.tabs.length) this.notify(this.t('toasts.tabsMissing', { n: session.tabs.length - tabs.length }), true);
   }
 
   /** Settings that are back to their defaults without anybody having asked. */
   private async tellDamaged(): Promise<void> {
-    const files = await this.backend.invoke<{ file: string; copy: string | null }[]>('take_damaged_settings').catch(() => []);
-    for (const { file, copy } of files) {
-      const text = copy ? this.t('toasts.settingsDamaged', { file, copy }) : this.t('toasts.settingsLost', { file });
-      this.notify(text, true);
-      this.notices.add({ kind: 'error', text }); // unread, the toast is easily missed at the start
-    }
+    const files = await this.backend.invoke<{ file: string; copy: string }[]>('take_damaged_settings').catch(() => []);
+    for (const { file, copy } of files) this.warn(this.t('toasts.settingsDamaged', { file, copy }));
+  }
+
+  /** An error that stays unread, as a toast is easily missed at the start. */
+  private warn(text: string): void {
+    this.notify(text, true);
+    this.notices.add({ kind: 'error', text });
   }
 
   /** Saves the tabs as soon as the code that changes them is done. Waiting any
@@ -234,7 +260,7 @@ export class App {
     queueMicrotask(() => {
       this.sessionQueued = false;
       // While switching, the tabs and the profile do not belong together.
-      if (this.store.get().ready && !this.store.get().switching) void this.saveSession();
+      if (this.loaded && !this.store.get().switching) void this.saveSession();
     });
   }
 
@@ -247,7 +273,7 @@ export class App {
   private async writeSession(): Promise<void> {
     clearTimeout(this.sessionRetry);
     try {
-      for (;;) {
+      while (this.loaded) {
         const { tabs, active } = this.workspace.store.get();
         const session: Session = { tabs, active };
         const text = JSON.stringify(session);
@@ -318,6 +344,13 @@ export class App {
     this.news.forget(id);
   }
 
+  /** Tells later whether the profile of now is the active one then. Also works
+   * before any is loaded. */
+  sameProfile = (): (() => boolean) => {
+    const { ui, profile } = this.store.get();
+    return () => this.store.get().profile === (ui ? profile : this.first);
+  };
+
   switchProfile = async (id: string): Promise<void> => {
     if (id === this.store.get().profile || this.store.get().switching) return;
     await this.saveSession();
@@ -325,14 +358,14 @@ export class App {
     try {
       await this.backend.invoke('switch_profile', { id });
       this.generation++;
+      this.loaded = false;
       await this.workspace.reset();
       this.history.clear();
       this.store.set(({ revision }) => ({
         profile: id, library: EMPTY_LIBRARY, focusMode: false, terminalOpen: false, outputOpen: false, reflogOpen: false,
         repoDialog: null, pullJump: null, trackers: { jira: false, trello: false }, revision: revision + 1,
       }));
-      await this.loadProfile();
-      void this.tellDamaged();
+      await this.load();
     } catch (error) {
       this.fail(error);
     } finally {

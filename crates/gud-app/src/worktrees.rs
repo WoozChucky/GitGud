@@ -92,7 +92,7 @@ impl Core {
             return Err("tag needs a name".into());
         }
         let run = ops::tag::create_tag(
-            self.executor(),
+            self.author()?,
             std::path::Path::new(&path),
             &name,
             target.as_deref(),

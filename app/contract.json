@@ -1597,7 +1597,7 @@
     },
     "DamagedFile": {
       "fields": {
-        "copy": "Option<PathBuf>",
+        "copy": "PathBuf",
         "file": "PathBuf"
       }
     },

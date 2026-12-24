@@ -54,11 +54,10 @@ impl Core {
         let cleaned = if id.is_empty() { None } else { Some(id) };
         let mut s = self.settings().lock().map_err(|e| e.to_string())?;
         match provider.as_str() {
-            "github" => s.change(|s| s.oauth.github_client_id = cleaned),
-            "gitlab" => s.change(|s| s.oauth.gitlab_client_id = cleaned),
-            other => return Err(format!("unknown provider: {other} (expected github or gitlab)")),
+            "github" => self.change_settings(&mut s, |s| s.oauth.github_client_id = cleaned),
+            "gitlab" => self.change_settings(&mut s, |s| s.oauth.gitlab_client_id = cleaned),
+            other => Err(format!("unknown provider: {other} (expected github or gitlab)")),
         }
-        .map_err(|e| e.to_string())
     }
 
     /// Full browser sign-in: returns the account login, or nothing when it was
@@ -186,10 +185,9 @@ impl Core {
         let normalized = gud_integrations::normalize_server_root(&url).map_err(|e| e.to_string())?;
         let mut s = self.settings().lock().map_err(|e| e.to_string())?;
         match provider.as_str() {
-            "github" => s.change(|s| s.hosting.github_base_url = normalized),
-            "gitlab" => s.change(|s| s.hosting.gitlab_base_url = normalized),
-            other => return Err(format!("unknown provider: {other} (expected github or gitlab)")),
+            "github" => self.change_settings(&mut s, |s| s.hosting.github_base_url = normalized),
+            "gitlab" => self.change_settings(&mut s, |s| s.hosting.gitlab_base_url = normalized),
+            other => Err(format!("unknown provider: {other} (expected github or gitlab)")),
         }
-        .map_err(|e| e.to_string())
     }
 }

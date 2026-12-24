@@ -59,11 +59,12 @@ impl std::fmt::Debug for Outcome {
 
 /// The profile a git command was started in: the executor puts it in front
 /// of the command id. Switching profile while a fetch runs must not hand it
-/// the other profile's password.
-fn vault_of(command_id: Option<&str>) -> Vault {
+/// the other profile's password. None when it was not known which one is
+/// active: then only the user can answer, and nothing is remembered.
+fn vault_of(command_id: Option<&str>) -> Option<Vault> {
     let profile =
         command_id.and_then(|id| id.split_once('/')).map_or(DEFAULT_PROFILE, |(profile, _)| profile);
-    Vault::new(profile)
+    (!profile.is_empty()).then(|| Vault::new(profile))
 }
 
 /// A credential that was stored, for the profile's settings to note.
@@ -145,7 +146,7 @@ impl PromptHub {
             }
         };
         self.resolve(session_id, Outcome::Answered(value.clone())).await?;
-        let Some(target) = target.filter(|_| remember) else { return Ok(None) };
+        let (Some(target), Some(vault), true) = (target, vault, remember) else { return Ok(None) };
         // Best-effort: the answer already reached git; a store failure just
         // means the credential isn't remembered.
         match vault.set(kind, &target, &value) {
@@ -166,8 +167,8 @@ impl PromptHub {
     /// emit + await the UI (with timeout).
     async fn request_inner(&self, emit: impl FnOnce(&PromptInfo), req: AskPassRequest) -> Outcome {
         // Fast path: remembered credential answers the prompt silently.
-        if let Some(target) = &req.url_or_key {
-            if let Some(secret) = vault_of(req.command_id.as_deref()).get(req.kind.as_str(), target) {
+        if let (Some(target), Some(vault)) = (&req.url_or_key, vault_of(req.command_id.as_deref())) {
+            if let Some(secret) = vault.get(req.kind.as_str(), target) {
                 return Outcome::Answered(secret);
             }
         }
@@ -240,13 +241,16 @@ impl Core {
 
     /// User answered a prompt. `remember` persists the credential to the OS
     /// credential store (auto-answered on future prompts for the same target).
+    /// Not while there are no settings to note it in: deleting the profile
+    /// would leave it behind.
     pub async fn prompt_answer(
         &self,
         session_id: String,
         value: String,
         remember: Option<bool>,
     ) -> Result<(), String> {
-        if let Some(stored) = self.hub().answer(&session_id, value, remember.unwrap_or(false)).await? {
+        let remember = remember.unwrap_or(false) && self.loaded().is_ok();
+        if let Some(stored) = self.hub().answer(&session_id, value, remember).await? {
             let profile = stored.profile.clone();
             let about = format!("{} for {}", stored.kind, stored.target);
             let _ = self
@@ -369,8 +373,9 @@ mod tests {
 
     #[test]
     fn prompts_belong_to_the_profile_that_started_git() {
-        assert_eq!(vault_of(Some("work/1b4e28ba")).profile(), "work");
-        assert_eq!(vault_of(Some("1b4e28ba")).profile(), DEFAULT_PROFILE);
-        assert_eq!(vault_of(None).profile(), DEFAULT_PROFILE);
+        assert_eq!(vault_of(Some("work/1b4e28ba")), Some(Vault::new("work")));
+        assert_eq!(vault_of(Some("1b4e28ba")), Some(Vault::new(DEFAULT_PROFILE)));
+        assert_eq!(vault_of(None), Some(Vault::new(DEFAULT_PROFILE)));
+        assert_eq!(vault_of(Some("/1b4e28ba")), None);
     }
 }

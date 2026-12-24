@@ -1,17 +1,18 @@
 //! The state of a running GitGud and the few rules for using it.
 //!
-//! Lock order: `profiles`, then `settings`, then one of `watchers`, `unsaved`
-//! and `damaged`; nothing else is held together, and no lock is held across an
-//! `.await`.
+//! Lock order: `profiles`, then `settings`, then `unsaved`, then one of
+//! `watchers`, `damaged` and `not_loaded`; nothing else is held together, and
+//! no lock is held across an `.await`.
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Duration;
 
 use gud_git::{GitExecutor, GitScope};
 use gud_ipc::SocketService;
-use gud_store::{DamagedFile, Profiles, Settings, Vault};
+use gud_store::{DamagedFile, Profiles, Settings, Vault, PATIENCE};
 use gud_terminal::PtySession;
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
@@ -49,14 +50,19 @@ struct Inner {
     events: Arc<dyn EventSink>,
     runtime: Handle,
     version: &'static str,
+    /// Without any, and nobody active, while the list could not be read.
     profiles: Mutex<Profiles>,
-    /// Settings of the active profile.
+    /// Settings of the active profile. Defaults while they could not be read,
+    /// but always under the id of that profile, which is empty when unknown.
     settings: Mutex<Settings>,
     /// What could not be saved of them yet, by what it is about.
     unsaved: Mutex<Vec<(String, Change)>>,
-    /// Settings files that could not be read since the start, and how many of
-    /// them the interface has asked for.
-    damaged: Mutex<(Vec<DamagedFile>, usize)>,
+    /// Settings files that were found damaged and not saved since, and whether
+    /// the interface has been told.
+    damaged: Mutex<Vec<(DamagedFile, bool)>>,
+    /// Why profiles or settings could not be loaded at the start. Until both
+    /// are, GitGud saves neither, or it would replace them.
+    not_loaded: Mutex<Option<String>>,
     /// The folder of the program, where Git's helpers are.
     helpers: PathBuf,
     /// Git without its helpers. Shares its scope with the one below.
@@ -127,7 +133,7 @@ impl Core {
         self.0.unsaved.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) fn damaged(&self) -> MutexGuard<'_, (Vec<DamagedFile>, usize)> {
+    pub(crate) fn damaged(&self) -> MutexGuard<'_, Vec<(DamagedFile, bool)>> {
         self.0.damaged.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -199,9 +205,11 @@ impl Core {
         // only "which git" surface until a diagnostics UI exists.
         eprintln!("GitGud: using git: {}", git.bin().display());
 
-        let (profiles, damaged_list) = Profiles::read_from(&Settings::dir());
+        let Read { profiles, settings, damaged, not_loaded } = read_all(PATIENCE);
+        if let Some(reason) = &not_loaded {
+            eprintln!("GitGud: starting without settings: {reason}");
+        }
         git.set_scope(scope(&profiles));
-        let (settings, damaged) = Settings::read_from(&Settings::dir(), &profiles.active);
 
         Self(Arc::new(Inner {
             opening: Arc::new(Opening::new(options.events.clone())),
@@ -210,7 +218,8 @@ impl Core {
             version: options.version,
             settings: Mutex::new(settings),
             unsaved: Mutex::default(),
-            damaged: Mutex::new((damaged_list.into_iter().chain(damaged).collect(), 0)),
+            damaged: Mutex::new(damaged.into_iter().map(|file| (file, false)).collect()),
+            not_loaded: Mutex::new(not_loaded),
             profiles: Mutex::new(profiles),
             clones: Mutex::new(HashMap::new()),
             sign_in: Mutex::new(None),
@@ -231,36 +240,99 @@ impl Core {
     }
 
     /// The active profile's secrets. Commands that wait for the network take
-    /// it first and keep it, so a result lands in the profile that asked.
+    /// it first and keep it, so a result lands in the profile that asked. An
+    /// error while GitGud has no settings, which say what the secrets are for.
     pub fn vault(&self) -> Result<Vault, String> {
-        Ok(self.settings().lock().map_err(|e| e.to_string())?.vault())
+        let settings = self.settings().lock().map_err(|e| e.to_string())?;
+        self.loaded()?;
+        Ok(settings.vault())
     }
 
-    /// The settings of `profile` as they are on disk.
-    pub(crate) fn load_settings(&self, profile: &str) -> Settings {
-        let (settings, damaged) = Settings::read_from(&Settings::dir(), profile);
-        if let Some(damaged) = damaged {
-            let (known, _) = &mut *self.damaged();
-            // It stays damaged until something is saved in it.
-            if known.iter().all(|other| other.file != damaged.file) {
-                known.push(damaged);
+    fn not_loaded(&self) -> MutexGuard<'_, Option<String>> {
+        self.0.not_loaded.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// An error while GitGud has no settings, for whatever would save some.
+    pub(crate) fn loaded(&self) -> Result<(), String> {
+        self.not_loaded().clone().map_or(Ok(()), Err)
+    }
+
+    /// Git for what writes commits or tags. An error while it is not known which
+    /// profile is the active one, and with it whose name they would carry.
+    pub(crate) fn author(&self) -> Result<&GitExecutor, String> {
+        let profiles = self.profiles().lock().map_err(|e| e.to_string())?;
+        if profiles.active.is_empty() {
+            self.loaded()
+                .map_err(|e| format!("GitGud does not know yet which profile's name to use: {e}"))?;
+        }
+        Ok(self.executor())
+    }
+
+    /// Tries again what failed at the start. Only for commands that tell the
+    /// interface what is in there: it may only replace what it has seen.
+    pub(crate) fn load(&self) -> Result<(), String> {
+        if self.loaded().is_ok() {
+            return Ok(());
+        }
+        let mut profiles = self.profiles().lock().map_err(|e| e.to_string())?;
+        let mut settings = self.settings().lock().map_err(|e| e.to_string())?;
+        if self.loaded().is_ok() {
+            return Ok(()); // meanwhile
+        }
+        // Without waiting: the interface asks again.
+        let read = read_all(Duration::ZERO);
+        // The list alone helps too, and one that was read before still does.
+        if !read.profiles.active.is_empty() {
+            self.0.git.set_scope(scope(&read.profiles));
+            (*profiles, *settings) = (read.profiles, read.settings);
+            self.note_damaged(read.damaged);
+            *self.not_loaded() = read.not_loaded.clone();
+        }
+        read.not_loaded.map_or(Ok(()), Err)
+    }
+
+    /// The settings of `profile` as they are on disk. Fails when they are
+    /// there but cannot be read.
+    pub(crate) fn load_settings(&self, profile: &str) -> Result<Settings, String> {
+        let (settings, damaged) =
+            Settings::read_from(&Settings::dir(), profile, PATIENCE).map_err(|e| e.to_string())?;
+        self.note_damaged(damaged);
+        Ok(settings)
+    }
+
+    /// Each is told about once, however often it is read.
+    pub(crate) fn note_damaged(&self, files: impl IntoIterator<Item = DamagedFile>) {
+        let mut known = self.damaged();
+        for file in files {
+            if known.iter().all(|(other, _)| *other != file) {
+                known.push((file, false));
             }
         }
-        settings
+    }
+
+    /// Changes settings and saves them, unless GitGud has none. What the file
+    /// held before is gone then, so it can be damaged anew.
+    fn save_change(&self, settings: &mut Settings, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
+        self.loaded()?;
+        settings.change(change).map_err(|e| e.to_string())?;
+        let file = settings.file();
+        self.damaged().retain(|(damaged, told)| !told || damaged.file != file);
+        Ok(())
     }
 
     /// Changes and saves the settings of `profile`, active or not. After an
     /// error nothing has changed.
     pub fn update_settings(&self, profile: &str, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
         let profiles = self.profiles().lock().map_err(|e| e.to_string())?;
+        self.loaded()?;
         if profiles.get(profile).is_none() {
             return Err("this profile no longer exists".into());
         }
         let mut active = self.settings().lock().map_err(|e| e.to_string())?;
         if active.profile == profile {
-            return self.change_active(&mut active, change);
+            return self.change_settings(&mut active, change);
         }
-        self.load_settings(profile).change(change).map_err(|e| e.to_string())
+        self.save_change(&mut self.load_settings(profile)?, change)
     }
 
     /// The same for what GitGud notes by itself, such as the open tabs, and
@@ -276,28 +348,33 @@ impl Core {
     ) -> Result<(), String> {
         let about = about.into();
         let profiles = self.profiles().lock().map_err(|e| e.to_string())?;
+        self.loaded()?;
         if profiles.get(profile).is_none() {
             return Err("this profile no longer exists".into());
         }
         let mut active = self.settings().lock().map_err(|e| e.to_string())?;
         if active.profile != profile {
-            return self.load_settings(profile).change(change).map_err(|e| e.to_string());
+            return self.save_change(&mut self.load_settings(profile)?, change);
         }
         self.unsaved().retain(|(other, _)| *other != about);
-        self.change_active(&mut active, &change).inspect_err(|_| {
+        self.change_settings(&mut active, &change).inspect_err(|_| {
             change(&mut active);
             self.unsaved().push((about, Box::new(change)));
         })
     }
 
-    /// Also saves what could not be saved before.
-    fn change_active(&self, active: &mut Settings, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
+    /// Changes and saves the settings of the active profile, and also what
+    /// could not be saved before. After an error nothing has changed.
+    pub(crate) fn change_settings(
+        &self,
+        active: &mut Settings,
+        change: impl FnOnce(&mut Settings),
+    ) -> Result<(), String> {
         let mut unsaved = self.unsaved();
-        let saved = active.change(|settings| {
+        self.save_change(active, |settings| {
             unsaved.iter().for_each(|(_, earlier)| earlier(settings));
             change(settings);
-        });
-        saved.map_err(|e| e.to_string())?;
+        })?;
         unsaved.clear();
         Ok(())
     }
@@ -308,7 +385,7 @@ impl Core {
         if self.unsaved().is_empty() {
             return;
         }
-        if let Err(e) = self.change_active(active, |_| ()) {
+        if let Err(e) = self.change_settings(active, |_| ()) {
             eprintln!("GitGud: some settings could not be saved: {e}");
         }
     }
@@ -323,6 +400,7 @@ impl Core {
     /// was answering.
     pub fn store_token(&self, vault: &Vault, provider: &str, token: &str) -> Result<(), String> {
         let profiles = self.profiles().lock().map_err(|e| e.to_string())?;
+        self.loaded()?;
         if profiles.get(vault.profile()).is_none() {
             return Err("this profile no longer exists".into());
         }
@@ -356,6 +434,41 @@ impl Core {
             },
         }
     }
+}
+
+/// The list of profiles, the settings of the active one, which of the two
+/// files were damaged, and why one that is there could not be read.
+struct Read {
+    profiles: Profiles,
+    settings: Settings,
+    damaged: Vec<DamagedFile>,
+    not_loaded: Option<String>,
+}
+
+/// Never takes the default profile for the active one: without the list nobody
+/// is, and without the settings it is still known who.
+fn read_all(patience: Duration) -> Read {
+    let folder = Settings::dir();
+    let mut read = Read {
+        profiles: Profiles { active: String::new(), profiles: Vec::new() },
+        settings: Settings { profile: String::new(), ..Settings::default() },
+        damaged: Vec::new(),
+        not_loaded: None,
+    };
+    let result = Profiles::read_from(&folder, patience).and_then(|(profiles, damaged)| {
+        read.settings.profile = profiles.active.clone();
+        read.profiles = profiles;
+        read.damaged.extend(damaged);
+        Settings::read_from(&folder, &read.profiles.active, patience)
+    });
+    match result {
+        Ok((settings, damaged)) => {
+            read.settings = settings;
+            read.damaged.extend(damaged);
+        }
+        Err(e) => read.not_loaded = Some(e.to_string()),
+    }
+    read
 }
 
 /// The identity and prompt scope git runs with for the active profile.

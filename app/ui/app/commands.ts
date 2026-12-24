@@ -742,12 +742,13 @@ export class Commands {
       this.notify(this.t('toasts.commitEmpty'), true);
       return false;
     }
-    const gates = this.context.ui()?.confirm;
+    // Asks while the settings are not known.
+    const gates = this.context.ui()?.confirm ?? { amend: true, detached_head_commit: true, default_branch_commit: false };
     const status = this.repo(path)?.status;
-    if (draft.amend && gates?.amend && !await this.confirm({ title: this.t('modal.confirmAmend'), message: this.t('toasts.confirmAmend') })) return false;
-    if (status && !status.branch && gates?.detached_head_commit
+    if (draft.amend && gates.amend && !await this.confirm({ title: this.t('modal.confirmAmend'), message: this.t('toasts.confirmAmend') })) return false;
+    if (status && !status.branch && gates.detached_head_commit
       && !await this.confirm({ title: this.t('modal.confirmDetached'), message: this.t('toasts.confirmDetached') })) return false;
-    if (status && (status.branch === 'main' || status.branch === 'master') && gates?.default_branch_commit
+    if (status && (status.branch === 'main' || status.branch === 'master') && gates.default_branch_commit
       && !await this.confirm({ title: this.t('modal.confirmDefaultBranch'), message: this.t('toasts.confirmDefaultBranch', { branch: status.branch }) })) return false;
     const committed = await this.operate(path, this.t('tabs.changes.commit'), 'commit', {
       message: joinMessage(draft), amend: draft.amend, signOff: draft.signOff,

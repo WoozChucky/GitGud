@@ -99,7 +99,8 @@ pub struct EditorConfig {
 pub struct GitScope {
     /// Prefixes the command id (`<profile>/<uuid>`), so a credential prompt
     /// is answered for the profile the command started in even when another
-    /// one became active meanwhile.
+    /// one became active meanwhile. Empty while it is not known which profile
+    /// is the active one.
     pub profile: String,
     /// Commit identity; empty = git's own configuration.
     pub user_name: String,

@@ -144,7 +144,7 @@ impl Core {
     pub fn remove_recent(&self, path: String) -> Result<(), String> {
         let p = PathBuf::from(&path);
         let mut s = self.settings().lock().map_err(|e| e.to_string())?;
-        s.change(|s| s.recent_repos.retain(|x| *x != p)).map_err(|e| e.to_string())
+        self.change_settings(&mut s, |s| s.recent_repos.retain(|x| *x != p))
     }
 
     /// Starred repos, most recently favorited first.
@@ -156,14 +156,14 @@ impl Core {
     /// Star a repo (dedup, moves to front).
     pub fn add_favorite(&self, path: String) -> Result<(), String> {
         let mut s = self.settings().lock().map_err(|e| e.to_string())?;
-        s.change(|s| s.add_favorite(PathBuf::from(path))).map_err(|e| e.to_string())
+        self.change_settings(&mut s, |s| s.add_favorite(PathBuf::from(path)))
     }
 
     /// Unstar a repo (no-op when not favorited).
     pub fn remove_favorite(&self, path: String) -> Result<(), String> {
         let p = PathBuf::from(&path);
         let mut s = self.settings().lock().map_err(|e| e.to_string())?;
-        s.change(|s| s.remove_favorite(&p)).map_err(|e| e.to_string())
+        self.change_settings(&mut s, |s| s.remove_favorite(&p))
     }
 
     /// Replace the favorites order wholesale (drag-reorder): the
@@ -171,7 +171,7 @@ impl Core {
     /// path (same replace-wholesale shape as `set_ui_settings`).
     pub fn reorder_favorites(&self, order: Vec<String>) -> Result<(), String> {
         let mut s = self.settings().lock().map_err(|e| e.to_string())?;
-        s.change(|s| s.favorite_repos = order.iter().map(PathBuf::from).collect()).map_err(|e| e.to_string())
+        self.change_settings(&mut s, |s| s.favorite_repos = order.iter().map(PathBuf::from).collect())
     }
 
     pub async fn open_repo(
@@ -259,7 +259,7 @@ impl Core {
         name: String,
     ) -> Result<String, String> {
         let parent = normalize(&parent);
-        let profile = self.vault()?.profile().to_string();
+        let profile = self.settings().lock().map_err(|e| e.to_string())?.profile.clone();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         self.clones().lock().map_err(|e| e.to_string())?.insert(id.clone(), stop);
         let core = self.clone();

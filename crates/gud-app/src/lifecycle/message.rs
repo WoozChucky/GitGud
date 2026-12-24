@@ -26,7 +26,7 @@ fn text(language: &str, key: &str) -> String {
 }
 
 fn t(key: &str) -> String {
-    let saved = gud_store::Settings::load().ui.locale;
+    let saved = gud_store::Settings::load().ok().and_then(|settings| settings.ui.locale);
     text(language(saved.as_deref(), &system::language()), key)
 }
 
