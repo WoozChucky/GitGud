@@ -184,6 +184,8 @@ impl<'a> Shaper<'a> {
         }
         let dots = self.shape("…", ink).width();
         let end = whole.index_for_x((room - dots).max(px(0.))).unwrap_or(start.len());
+        // As in a browser, the first character stays where there is no room for it.
+        let end = end.max(start.chars().next().map_or(0, char::len_utf8));
         let kept = start.get(..end).unwrap_or_default();
         (self.shape(&format!("{kept}…"), ink), true)
     }

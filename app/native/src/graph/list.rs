@@ -476,7 +476,12 @@ fn paint_chip(
             log::warn!("the mark of the current branch could not be drawn: {error:#}");
         }
     }
-    paint_text(&chip.text, inside + point(chip.text_left(), px(0.)), bounds.size.height, window, cx);
+    let at = inside + point(chip.text_left(), px(0.));
+    // Where there is no room for the first letter, it gets what is around the text.
+    let room = ContentMask { bounds: bounds.dilate(px(-1.)) };
+    window.with_content_mask(Some(room), |window| {
+        paint_text(&chip.text, at, bounds.size.height, window, cx);
+    });
 }
 
 #[cfg(test)]
