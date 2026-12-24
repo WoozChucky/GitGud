@@ -21,6 +21,7 @@ members = [
   "crates/gud-app",
   "crates/gud-i18n",
   "crates/gud-markdown",
+  "crates/gud-ui-core",
   "app/src-tauri",
   "app/native",
 ]

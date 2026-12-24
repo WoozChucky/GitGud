@@ -57,6 +57,7 @@ what you fixed or added.
 | `app/src-tauri` | Desktop app and the commands the frontend calls |
 | `app/native` | The same interface drawn with GPUI, without a browser. Not shipped yet: try it with `cargo run -p gitgud-native -- --gallery` |
 | `crates/gud-app` | What GitGud does, whichever interface shows it: no Tauri, no window |
+| `crates/gud-ui-core` | What the native interface decides, without drawing: menus, tabs, drafts, notices |
 | `crates/gud-update` | Finds, verifies and starts updates |
 | `crates/gud-git`, `gud-graph` | Git operations; commit graph layout |
 | `crates/gud-store`, `gud-repos` | Profiles and settings; finding repositories |

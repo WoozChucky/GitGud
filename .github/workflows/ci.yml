@@ -38,7 +38,7 @@ jobs:
         run: node tools/licenses.mjs
       - name: Core crates must not depend on an interface
         run: |
-          tree=$(cargo tree -p gud-store -p gud-graph -p gud-ipc -p gud-git -p gud-repos -p gud-app -p gud-update -p gud-diff -p gud-highlight -p gud-i18n -p gud-markdown --target x86_64-pc-windows-msvc)
+          tree=$(cargo tree -p gud-store -p gud-graph -p gud-ipc -p gud-git -p gud-repos -p gud-app -p gud-update -p gud-diff -p gud-highlight -p gud-i18n -p gud-markdown -p gud-ui-core --target x86_64-pc-windows-msvc)
           ! grep -iE 'tauri|wry|webview2|gpui' <<< "$tree"
       - name: A release must not accept a feed or a key made for a test
         run: |

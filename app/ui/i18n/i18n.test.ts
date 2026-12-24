@@ -28,7 +28,7 @@ const prefixes = [...sources.matchAll(/['`]([a-z][A-Za-z]+\.[A-Za-z.]*)(?:' \+|\
 /** The native interface writes each key as a whole, in a call of t("…"). Any
  * other text with a dot in it, like "settings.toml", is no key. */
 const nativeKeys = (rust: string) => [...rust.matchAll(/(?<![\w!])t\(\s*"([^"\\]*)"/g)].map(match => match[1]);
-const nativeFiles = import.meta.glob<string>('../../native/src/**/*.rs', { query: '?raw', import: 'default', eager: true });
+const nativeFiles = import.meta.glob<string>(['../../native/src/**/*.rs', '../../../crates/gud-ui-core/src/**/*.rs'], { query: '?raw', import: 'default', eager: true });
 const native = Object.values(nativeFiles).flatMap(nativeKeys);
 
 const undefinedKeys = (native: string[]) => literals.filter(key => !(key in english || prefixes.includes(key))).concat(native.filter(key => !(key in english)));

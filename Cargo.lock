@@ -4158,6 +4158,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "gud-ui-core"
+version = "0.1.4"
+dependencies = [
+ "gud-git",
+ "gud-i18n",
+ "gud-store",
+ "icu_normalizer",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "gud-unzip"
 version = "0.1.4"
 dependencies = [
