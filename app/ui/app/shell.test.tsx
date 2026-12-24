@@ -518,6 +518,21 @@ describe('commits and shortcuts', () => {
     expect($('#graph-find .hint').textContent).toBe('1/3');
   });
 
+  it.each([
+    ['Edit commit message…', 'Message of 1\n\nBody'],
+    ['Recompose commit with AI (preview)', 'Better words'],
+  ])('editing a commit message sends only the message: %s', async (item, proposed) => {
+    fake.handlers.ai_recompose_commit_message = () => 'Better words';
+    await menu($(`[data-oid="${oid(1)}"]`));
+    await pick(item);
+    const input = $<HTMLTextAreaElement>('[role="dialog"] textarea');
+    expect(input.value).toBe(proposed);
+    await type(input, 'New words');
+    await click([...document.querySelectorAll('[role="dialog"] button')].find(button => button.textContent === 'Amend')!);
+    await settle();
+    expect(fake.calls('commit')).toEqual([{ path: '/src/alpha', message: 'New words', amend: true, messageOnly: true, expectedHead: oid(1) }]);
+  });
+
   it('ignores a slow message of a commit that is no longer selected', async () => {
     const slow = deferred<string>();
     fake.handlers.commit_message = ({ oid: id }) => id === oid(1) ? slow.promise : 'Second';

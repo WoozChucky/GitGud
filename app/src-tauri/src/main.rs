@@ -602,11 +602,15 @@ async fn commit(
     message: String,
     amend: Option<bool>,
     sign_off: Option<bool>,
+    message_only: Option<bool>,
+    expected_head: Option<String>,
 ) -> Result<(), String> {
     let opts = ops::CommitOptions {
         amend: amend.unwrap_or(false),
         sign_off: sign_off.unwrap_or(false),
         allow_empty: false,
+        message_only: message_only.unwrap_or(false),
+        expected_head,
     };
     ops::staging::commit(&state.executor, std::path::Path::new(&path), &message, &opts)
         .await

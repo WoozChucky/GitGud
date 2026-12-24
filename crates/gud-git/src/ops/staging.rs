@@ -184,6 +184,11 @@ pub struct CommitOptions {
     pub sign_off: bool,
     /// `--allow-empty`: commit without changes (used by tests/fixtures).
     pub allow_empty: bool,
+    /// `--only`: with `amend`, change the message and leave staged files
+    /// staged.
+    pub message_only: bool,
+    /// Commit only while this is still the checked-out commit.
+    pub expected_head: Option<String>,
 }
 
 /// Commit the index with `message`. Hook failures surface as
@@ -195,14 +200,26 @@ pub async fn commit(
     message: &str,
     opts: &CommitOptions,
 ) -> Result<GitRun, GitError> {
+    if let Some(expected) = &opts.expected_head {
+        let head = exec.run_ok(repo, &["rev-parse", "HEAD"]).await?;
+        if head.stdout.trim() != expected {
+            return Err(GitError::InvalidArg(
+                "another commit is checked out by now: nothing was changed".into(),
+            ));
+        }
+    }
     let mut args: Vec<&str> = vec!["commit", "-m", message];
     if opts.amend {
         args.push("--amend");
     }
+    if opts.message_only {
+        args.push("--only");
+    }
     if opts.sign_off {
         args.push("--signoff");
     }
-    if opts.allow_empty {
+    // The message of an empty commit can be changed like any other.
+    if opts.allow_empty || (opts.amend && opts.message_only) {
         args.push("--allow-empty");
     }
     exec.run_ok(repo, &args).await

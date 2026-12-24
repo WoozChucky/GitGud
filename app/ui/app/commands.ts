@@ -473,16 +473,17 @@ export class Commands {
     ];
   };
 
-  private amendMessage = (path: string, title: string, message: string) => openForm({
+  /** Edits the message of `oid`, the checked-out commit. Staged files stay staged. */
+  private amendMessage = (path: string, title: string, oid: string, message: string) => openForm({
     title,
     fields: [{ name: 'message', label: this.t('modal.message'), type: 'multiline', value: message, required: true }],
     confirmLabel: this.t('modal.amend'),
-    submit: values => this.inForm(options => this.operate(path, title, 'commit', { message: values.message, amend: true }, options)),
+    submit: values => this.inForm(options => this.operate(path, title, 'commit', { message: values.message, amend: true, messageOnly: true, expectedHead: oid }, options)),
   }, this.context.t());
 
   private async editMessage(path: string, oid: string): Promise<void> {
     try {
-      await this.amendMessage(path, this.t('modal.editCommitMessage'), await this.invoke<string>('commit_message', { path, oid }));
+      await this.amendMessage(path, this.t('modal.editCommitMessage'), oid, await this.invoke<string>('commit_message', { path, oid }));
     } catch (error) { this.fail(error); }
   }
 
@@ -492,7 +493,7 @@ export class Commands {
       const suggestion = await this.invoke<string>('ai_recompose_commit_message', { path, oid });
       if (!panel.open) return; // dismissed while the model was working
       panel.close();
-      await this.amendMessage(path, this.t('modal.recomposeCommit'), suggestion);
+      await this.amendMessage(path, this.t('modal.recomposeCommit'), oid, suggestion);
     } catch (error) {
       if (panel.open) panel.fail(String(error));
     }
