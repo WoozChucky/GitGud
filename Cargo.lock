@@ -1657,6 +1657,7 @@ version = "0.1.4"
 dependencies = [
  "gud-ipc",
  "serde_json",
+ "static_vcruntime",
  "tokio",
  "uuid",
 ]
@@ -1674,6 +1675,7 @@ dependencies = [
  "gud-terminal",
  "serde",
  "serde_json",
+ "static_vcruntime",
  "tempfile",
  "tokio",
 ]
@@ -1685,6 +1687,7 @@ dependencies = [
  "gud-git",
  "gud-ipc",
  "serde_json",
+ "static_vcruntime",
  "tempfile",
  "tokio",
  "uuid",
@@ -1751,6 +1754,7 @@ version = "0.1.4"
 dependencies = [
  "gud-ipc",
  "serde_json",
+ "static_vcruntime",
  "tempfile",
  "tokio",
  "uuid",
@@ -1783,6 +1787,7 @@ dependencies = [
 name = "gud-unzip"
 version = "0.1.4"
 dependencies = [
+ "static_vcruntime",
  "tempfile",
  "zip",
 ]

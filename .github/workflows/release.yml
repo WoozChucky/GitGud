@@ -43,6 +43,8 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      - name: Everything runs without the Visual C++ runtime
+        run: node tools/check-imports.mjs target/release/gitgud.exe target/release/gud-askpass.exe target/release/gud-seqeditor.exe target/release/gud-editor.exe target/release/gud-unzip.exe target/release/gud.exe
       - run: node tools/release.mjs collect target/dist $env:GITHUB_REPOSITORY
       - name: Install, update and uninstall
         timeout-minutes: 10

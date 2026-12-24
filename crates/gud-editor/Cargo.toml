@@ -16,5 +16,8 @@ uuid.workspace = true
 tempfile = "3.27"
 gud-git = { path = "../gud-git" }
 
+[build-dependencies]
+static_vcruntime.workspace = true
+
 [lints]
 workspace = true

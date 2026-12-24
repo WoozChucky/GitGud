@@ -38,6 +38,7 @@ rand = "0.10"
 sha2 = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+static_vcruntime = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "process", "macros", "sync", "net", "io-util", "time"] }
 thiserror = "2"
 uuid = { version = "1", features = ["v4"] }
