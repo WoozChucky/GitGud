@@ -2833,6 +2833,7 @@ dependencies = [
  "gud-screen",
  "gud-store",
  "gud-ui-core",
+ "image",
  "log",
  "raw-window-handle",
  "serde_json",

@@ -37,7 +37,6 @@ use gud_graph::geometry::{
 use gud_graph::model::RefKind;
 use gud_graph::paint::{band, View};
 use gud_graph::{GraphModel, Oid};
-use gud_store::DisplaySettings;
 use gud_ui_core::links::split_remote_ref;
 use gud_ui_core::menus::{self, Action};
 
@@ -156,7 +155,8 @@ pub struct GraphView {
     /// Until the list has stood still for a moment, and where it stood then.
     rest: Option<(f64, u64, Task<()>)>,
     /// The settings that count here.
-    display: DisplaySettings,
+    author_date: String,
+    has_pictures: bool,
     /// Until the times that are shown are out of date.
     clock: Option<Task<()>>,
     _changes: Vec<Subscription>,
@@ -194,7 +194,8 @@ impl GraphView {
             drag: None,
             find: None,
             rest: None,
-            display: settings(cx).display.clone(),
+            author_date: settings(cx).display.author_date.clone(),
+            has_pictures: avatars::are_wanted(cx),
             clock: None,
             _changes: changes,
         }
@@ -224,12 +225,15 @@ impl GraphView {
 
     /// Another language draws the whole window anew anyway.
     fn follow_settings(&mut self, cx: &mut Context<Self>) {
+        let has_pictures = avatars::are_wanted(cx);
+        if let Some(avatars) = avatars::get(cx).filter(|_| self.has_pictures && !has_pictures) {
+            // Nor for those that somebody was about to be asked for.
+            self.rest = None;
+            avatars.update(cx, |avatars, _| avatars.forget_waiting());
+        }
         let now = settings(cx);
-        let is_same = |one: &DisplaySettings, other: &DisplaySettings| {
-            (&one.author_date, one.graph_avatars) == (&other.author_date, other.graph_avatars)
-        };
-        if !is_same(&now.display, &self.display) {
-            self.display = now.display.clone();
+        if now.display.author_date != self.author_date || has_pictures != self.has_pictures {
+            (self.author_date, self.has_pictures) = (now.display.author_date.clone(), has_pictures);
             cx.notify();
         }
     }
@@ -485,7 +489,7 @@ impl GraphView {
             width,
             changes: self.shown.changes,
             minute: now() / 60_000,
-            absolute: self.display.author_date == "absolute",
+            absolute: self.author_date == "absolute",
             texts: Arc::as_ptr(&texts(cx)) as usize,
         };
         self.tick(&shape, cx);
@@ -586,8 +590,11 @@ impl GraphView {
 
     /// The pictures of the authors of these commits, as far as they are there.
     fn pictures(&mut self, rows: Range<u32>, scale: Scale, cx: &mut Context<Self>) -> Pictures {
-        let avatars = avatars::get(cx).filter(|_| self.display.graph_avatars && scale.avatar > 0.);
-        let Some(avatars) = avatars else { return Vec::new() };
+        let avatars = avatars::get(cx).filter(|_| self.has_pictures && scale.avatar > 0.);
+        let Some(avatars) = avatars else {
+            self.rest = None;
+            return Vec::new();
+        };
         let mut found = Pictures::new();
         let mut seen = HashSet::new();
         let mut is_one_new = false;
@@ -622,8 +629,7 @@ impl GraphView {
         let avatars = avatars.read(cx);
         let mut dots = self.frame.band.dots.iter().filter(|dot| !dot.picture);
         let mut commits = dots.by_ref().filter_map(|dot| self.shown.model.commit(dot.row));
-        if self.display.graph_avatars && commits.any(|commit| avatars.picture(&commit.author.email).is_some())
-        {
+        if self.has_pictures && commits.any(|commit| avatars.picture(&commit.author.email).is_some()) {
             cx.notify();
         }
     }

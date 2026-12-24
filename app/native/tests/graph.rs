@@ -6,6 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use common::place::{commit, git, until, wait, write, Place};
 use common::Ui;
@@ -929,6 +930,12 @@ fn by(path: &str, author: &str, subject: &str) {
     git(path, &["commit", "-q", "--allow-empty", "--author", author, "-m", subject]);
 }
 
+/// Reads the settings, which say whether pictures are wanted.
+fn start(graph: &mut Graph) {
+    let model = graph.ui.cx.read(AppModel::get);
+    model.update(graph.ui.cx, |model, cx| model.start(cx));
+}
+
 #[gpui_kit::test]
 fn authors_have_their_pictures(cx: &mut TestAppContext) {
     let place = Place::new(cx);
@@ -938,6 +945,7 @@ fn authors_have_their_pictures(cx: &mut TestAppContext) {
     by(&path, "Nobody <>", "Three");
     let asked = pictures(cx);
     let mut graph = Graph::open(&place, &path, cx);
+    start(&mut graph);
     graph.ui.wait(50);
     assert!(asked.borrow().is_empty(), "not before the list stands still");
     graph.ui.wait(100);
@@ -966,4 +974,105 @@ fn nobody_is_asked_for_pictures_that_are_not_wanted(cx: &mut TestAppContext) {
     ui.wait(300);
     assert_eq!(view.read_with(ui.cx, |view, _| view.frame().band.dots.len()), 1);
     assert!(asked.borrow().is_empty());
+}
+
+/// Commits of so many people, and pictures that take ten seconds. Answers who
+/// was asked for.
+fn many_people(path: &str, count: usize, cx: &mut TestAppContext) -> Rc<RefCell<Vec<String>>> {
+    for at in 0..count {
+        by(path, &format!("P{at} <p{at}@example.com>"), "One of many");
+    }
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let list = asked.clone();
+    cx.update(|cx| {
+        let load = move |email: String, cx: &mut App| {
+            list.borrow_mut().push(email);
+            let answer = cx.background_executor().timer(Duration::from_secs(10));
+            cx.background_executor().spawn(async move {
+                answer.await;
+                None
+            })
+        };
+        avatars::start(load, cx);
+    });
+    asked
+}
+
+#[gpui_kit::test]
+fn only_a_few_pictures_are_asked_for_at_once(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.empty_repo("a");
+    let asked = many_people(&path, 13, cx);
+    let mut graph = Graph::open(&place, &path, cx);
+    start(&mut graph);
+    for expected in [6, 12, 13, 13] {
+        graph.ui.wait(150);
+        assert_eq!(asked.borrow().len(), expected);
+        graph.ui.wait(10_000);
+    }
+}
+
+#[gpui_kit::test]
+fn nobody_is_asked_any_more_when_pictures_are_switched_off(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.empty_repo("a");
+    let asked = many_people(&path, 13, cx);
+    let mut graph = Graph::open(&place, &path, cx);
+    let model = graph.ui.cx.read(AppModel::get);
+    let set = |graph: &mut Graph, wanted: bool| {
+        model.update(graph.ui.cx, |model, cx| {
+            model.change_settings(|ui| ui.display.graph_avatars = wanted, cx)
+        });
+    };
+    start(&mut graph);
+    // While the list has not stood still for long enough.
+    graph.ui.wait(50);
+    set(&mut graph, false);
+    graph.ui.wait(1000);
+    assert_eq!(asked.borrow().len(), 0);
+    // While most of them wait for the first.
+    set(&mut graph, true);
+    graph.ui.wait(150);
+    assert_eq!(asked.borrow().len(), 6);
+    set(&mut graph, false);
+    graph.ui.wait(60_000);
+    assert_eq!(asked.borrow().len(), 6);
+    set(&mut graph, true);
+    graph.ui.wait(150);
+    assert_eq!(asked.borrow().len(), 12, "the rest is still to come");
+
+    // Off and on again, such as by two profiles, just before they answer.
+    graph.ui.wait(9930);
+    set(&mut graph, false);
+    set(&mut graph, true);
+    graph.ui.wait(90);
+    assert_eq!(asked.borrow().len(), 12, "who waited has to be seen again");
+    graph.ui.wait(100);
+    assert_eq!(asked.borrow().len(), 13);
+}
+
+#[gpui_kit::test]
+fn nobody_is_asked_before_the_settings_are_read(cx: &mut TestAppContext) {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let asked = pictures(cx);
+    std::fs::create_dir_all(place.path("config")).unwrap();
+    let file = place.path("config/settings.toml");
+    std::fs::write(&file, "[ui]\nlocale = \"en\"\n").unwrap();
+    let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap();
+    let mut graph = Graph::open(&place, &path, cx);
+    graph.ui.wait(300);
+    start(&mut graph);
+    graph.ui.wait(300);
+    let model = graph.ui.cx.read(AppModel::get);
+    assert!(!model.read_with(graph.ui.cx, |model, _| model.has_settings()));
+    assert!(asked.borrow().is_empty(), "perhaps the user has forbidden it");
+
+    drop(lock);
+    graph.ui.wait(6000);
+    until(graph.ui.cx, "the settings are read", |cx| model.read_with(cx, |model, _| model.has_settings()));
+    graph.ui.wait(0);
+    graph.ui.wait(200);
+    assert_eq!(asked.borrow().len(), 1);
 }

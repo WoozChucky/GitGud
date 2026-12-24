@@ -23,6 +23,8 @@ gpui = "=0.3.0"
 gpui_platform_windows = "=0.3.0"
 gpui-base = "=1.1.0"
 futures = "0.3"
+# The one GPUI has, with the formats it asks for.
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 log = "0.4"
 raw-window-handle = "0.6"
 serde_json.workspace = true
