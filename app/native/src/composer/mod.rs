@@ -111,6 +111,11 @@ impl Composer {
         &self.summary
     }
 
+    /// The same for the lines below it.
+    pub fn description(&self) -> &Entity<TextArea> {
+        &self.description
+    }
+
     fn draft<'a>(&self, cx: &'a App) -> &'a CommitDraft {
         drafts(cx).read(cx).get(self.repo.read(cx).path())
     }

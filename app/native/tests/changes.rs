@@ -271,6 +271,28 @@ fn files_are_shown_and_staged_with_the_keyboard(cx: &mut TestAppContext) {
     ui.press("up");
     ui.press("down");
     assert_eq!(shown(&mut ui, &repo), Some(("c.txt".into(), Side::Staged)));
+    assert!(ui.has("Unstage"), "the line with the keyboard has its buttons");
+    ui.press("tab");
+    assert!(!ui.has("Unstage"), "until the keyboard goes elsewhere");
+}
+
+/// It is on its way only until Git has answered.
+#[gpui_kit::test]
+fn a_file_is_staged_again_after_it_was_unstaged(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    write(&path, "b.txt", "new\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    to_lists(&mut ui);
+    for _ in 0..2 {
+        ui.press("space");
+        are(&mut ui, &[], &["A b.txt"]);
+        is_quiet(&mut ui, &repo);
+        ui.press("space");
+        are(&mut ui, &["+ b.txt"], &[]);
+        is_quiet(&mut ui, &repo);
+    }
 }
 
 #[gpui_kit::test]
@@ -625,6 +647,30 @@ fn the_last_commit_is_amended(cx: &mut TestAppContext) {
     });
 }
 
+/// A commit that somebody made in a terminal is not replaced, also when nobody
+/// has noticed it yet.
+#[gpui_kit::test]
+fn amending_does_not_replace_another_commit(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    ui.click("Amend last commit");
+    until(ui.cx, "the message is there", |cx| {
+        cx.update(|cx| app::drafts(cx).read(cx).get(&path).summary == "First")
+    });
+    ui.click(SUMMARY);
+    ui.press("ctrl-a");
+    ui.write("Better");
+    ui.press("ctrl-enter");
+    assert!(ui.is_open(), "it asks first");
+    let other = commit(&path, "b.txt", "new\n", "Second");
+    ui.press("enter");
+    fails(&mut ui, &repo, "another commit is checked out by now");
+    assert_eq!(git(&path, &["rev-parse", "HEAD"]), other);
+    assert_eq!(text(&mut ui, SUMMARY), "Better");
+}
+
 /// Asks first, so that a no leaves everything as it was, and stages only what
 /// the button has said.
 #[gpui_kit::test]
@@ -887,8 +933,20 @@ fn nothing_is_committed_while_something_is_composed(cx: &mut TestAppContext) {
     assert!(repo.read_with(ui.cx, |repo, _| !repo.operations().is_any()));
     assert_eq!(git(&path, &["status", "--short"]), "?? b.txt");
     ui.with(|window, cx| TestInput::new(handler(), window).commit_text("ã", cx));
+
+    // The lines below it are another kind of field.
+    ui.click(DESCRIPTION);
+    let field =
+        alone.read_with(ui.cx, |alone, cx| alone.composer.read(cx).description().read(cx).state().clone());
+    let handler = || ElementInputHandler::new(Bounds::default(), field.clone());
+    ui.with(|window, cx| TestInput::new(handler(), window).compose_text(None, "^", None, cx));
+    assert_eq!(text(&mut ui, DESCRIPTION), "^");
     ui.press("ctrl-enter");
-    committed(&mut ui, &repo, &path, "Notã");
+    assert!(repo.read_with(ui.cx, |repo, _| !repo.operations().is_any()));
+    assert_eq!(git(&path, &["status", "--short"]), "?? b.txt");
+    ui.with(|window, cx| TestInput::new(handler(), window).commit_text("ê", cx));
+    ui.press("ctrl-enter");
+    committed(&mut ui, &repo, &path, "Notã\n\nê");
 }
 
 #[gpui_kit::test]
@@ -1330,6 +1388,35 @@ fn a_conflict_waits_while_it_is_being_solved(cx: &mut TestAppContext) {
     drop(turn);
     is_solved(&mut ui, &repo);
     assert_eq!(std::fs::read_to_string(format!("{path}/a.txt")).unwrap(), "theirs\nbase\n");
+}
+
+#[gpui_kit::test]
+fn a_conflict_can_be_solved_after_git_refused(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = conflicted(&place, "a", "base\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    let before = ways(&mut ui);
+    write(&path, ".git/index.lock", "");
+    ui.click("Theirs");
+    until(ui.cx, "it says so", |cx| cx.update(last_error).is_some());
+    is_quiet(&mut ui, &repo);
+    std::fs::remove_file(format!("{path}/.git/index.lock")).unwrap();
+    assert_eq!(ways(&mut ui), before);
+    ui.click("Theirs");
+    is_solved(&mut ui, &repo);
+}
+
+/// It opens beside GitGud, so only the message tells that something happens.
+#[gpui_kit::test]
+fn a_merge_tool_is_started(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = conflicted(&place, "a", "base\n");
+    git(&path, &["config", "merge.guitool", "probe"]);
+    git(&path, &["config", "mergetool.probe.cmd", "git version"]);
+    let (mut ui, _) = start(&place, &[&path], cx);
+    ui.click("Open in tool");
+    sees(&mut ui, "Launched probe");
 }
 
 #[gpui_kit::test]
