@@ -3,6 +3,8 @@
 //! object until something in them changes, so `Arc::ptr_eq` tells whether there
 //! is anything to do.
 
+mod history;
+
 use std::future::Future;
 use std::sync::Arc;
 
@@ -16,6 +18,7 @@ use gud_git::{
     BranchInfo, GraphFeed, GraphRow, RemoteBranchInfo, RemoteInfo, StashEntry, StatusReport, SubmoduleInfo,
     TagInfo, WorktreeInfo,
 };
+use gud_graph::GraphModel;
 use gud_ui_core::changes::OpenFile;
 use gud_ui_core::menus::Facts;
 use gud_ui_core::repo::{Failure, Operation, Operations, Refresh, Scope, View, Window as Loaded};
@@ -29,8 +32,10 @@ use crate::memory;
 #[derive(Clone, Default)]
 pub struct Data {
     pub status: Option<Arc<StatusReport>>,
-    /// The newest commits.
+    /// The newest commits, without the lines between them.
     pub graph: Option<Arc<GraphFeed>>,
+    /// All commits, as far as they are read.
+    pub history: Option<Arc<GraphModel>>,
     pub branches: Option<Arc<Vec<BranchInfo>>>,
     pub conflicts: Arc<Vec<ConflictFile>>,
     pub rebase: Option<Arc<RebaseStatus>>,
@@ -69,6 +74,7 @@ impl Data {
         }
         same(&self.status, &other.status)
             && same(&self.graph, &other.graph)
+            && same(&self.history, &other.history)
             && same(&self.branches, &other.branches)
             && Arc::ptr_eq(&self.conflicts, &other.conflicts)
             && same(&self.rebase, &other.rebase)
@@ -100,7 +106,8 @@ pub enum RepoEvent {
     /// Ctrl+Alt+F: to the filter of the sidebar.
     Filter,
     /// Everything was read again, also when it is the same as before. A file
-    /// can have another text although Git says the same about it.
+    /// can have another text although Git says the same about it. Of a long
+    /// history the older part may still be on its way.
     Refreshed,
 }
 
@@ -118,8 +125,7 @@ pub struct RepoState {
     error: Option<SharedString>,
     view: View,
     loaded: Loaded,
-    /// The latest question for the graph is the one that counts.
-    graph_asked: Epoch,
+    reading: history::Reading,
     operations: Operations,
     /// Whose turn it is to change the index: see [`Self::index_turn`].
     index: Arc<Mutex<()>>,
@@ -142,8 +148,8 @@ impl RepoState {
             data: Data::default(),
             error: None,
             view: View::load(path, |key| memory::get(key, cx)),
-            loaded: Loaded::default(),
-            graph_asked: Epoch::default(),
+            loaded: Loaded::new(history::AT_ONCE),
+            reading: history::Reading::default(),
             operations: Operations::default(),
             index: Arc::default(),
             failure: None,
@@ -181,7 +187,7 @@ impl RepoState {
     /// Why it could not be read the last time. What was read before is still
     /// there.
     pub fn error(&self) -> Option<&SharedString> {
-        self.error.as_ref()
+        self.error.as_ref().or(self.reading.error.as_ref())
     }
 
     /// What the user looks at.
@@ -243,6 +249,7 @@ impl RepoState {
     pub(super) fn close(&mut self) {
         self.is_open = false;
         self.opening.end();
+        self.reading.stop();
         for waiting in self.refresh.stop() {
             let _ = waiting.send(());
         }
@@ -284,11 +291,13 @@ impl RepoState {
             .detach();
             return;
         }
-        let (limit, hidden) = (self.loaded.size(), self.view.hidden().to_vec());
-        let newest = self.graph_asked.next();
+        // The graph never shows a branch that the rest does not know: it waits
+        // until the others are there.
+        let (known, is_known) = oneshot::channel();
+        let history = self.read_history(Some(is_known), cx);
         let commits = core.run({
             let (path, old) = (path.clone(), old.clone());
-            move |core| read_commits(core, path, limit, hidden, old)
+            |core| read_commits(core, path, old)
         });
         let state = core.run({
             let (path, old) = (path.clone(), old.clone());
@@ -309,9 +318,11 @@ impl RepoState {
                 let mut read = Some(commits.await);
                 update(&mut one, &mut |this, cx| {
                     if let Some(read) = read.take() {
-                        this.has_commits(read, newest.holds(), cx);
+                        this.has_commits(read, cx);
                     }
                 });
+                let _ = known.send(());
+                let _ = history.await; // dropped when more commits were asked for
             };
             let state = async {
                 let Ok((conflicts, rebase, cherry_pick)) = state.await else { return };
@@ -362,26 +373,14 @@ impl RepoState {
         }
     }
 
-    fn has_commits(&mut self, read: Result<Commits, String>, is_newest: bool, cx: &mut Context<Self>) {
+    fn has_commits(&mut self, read: Result<Commits, String>, cx: &mut Context<Self>) {
         match read {
-            Ok((status, graph, branches)) => {
+            Ok((status, branches)) => {
                 self.set_error(None, cx);
                 let now = self.data.clone();
-                // Loading more commits meanwhile asks for a longer one.
-                let graph = if is_newest {
-                    self.loaded.loaded(graph.rows.len());
-                    Some(graph)
-                } else {
-                    now.graph.clone()
-                };
-                self.set_data(Data { status: Some(status), branches: Some(branches), graph, ..now }, cx);
+                self.set_data(Data { status: Some(status), branches: Some(branches), ..now }, cx);
             }
-            Err(error) => {
-                if is_newest {
-                    self.loaded.failed();
-                }
-                self.set_error(Some(error), cx);
-            }
+            Err(error) => self.set_error(Some(error), cx),
         }
     }
 
@@ -403,8 +402,10 @@ impl RepoState {
         if let Some(status) = &self.data.status {
             self.view.follow_status(status);
         }
-        if let Some(graph) = &self.data.graph {
-            self.view.follow_graph(graph);
+        match (&self.data.history, &self.data.graph) {
+            (Some(_), _) => self.follow_history(false),
+            (None, Some(graph)) => self.view.follow_graph(graph),
+            (None, None) => {}
         }
         let is_new = |new: &Arc<_>| !before.branches.as_ref().is_some_and(|old| Arc::ptr_eq(old, new));
         if let Some(branches) = self.data.branches.as_ref().filter(|new| is_new(new)) {
@@ -416,33 +417,12 @@ impl RepoState {
 
     // ---- commits ----
 
-    /// Older commits, when the end of the list comes near.
+    /// Older commits, when the end of a very long list comes near.
     pub fn load_more(&mut self, cx: &mut Context<Self>) {
         if !self.is_open || !self.loaded.grow() {
             return;
         }
-        let ticket = self.graph_asked.next().and_also(self.ticket());
-        let (path, limit) = (self.path.clone(), self.loaded.size());
-        let (hidden, old) = (self.view.hidden().to_vec(), self.data.graph.clone());
-        let work = move |core: Core| async move {
-            Ok(kept(old, core.repo_graph(path, Some(limit), Some(hidden)).await?))
-        };
-        let bridge = self.bridge.clone();
-        let done = |this: &mut Self, graph: Result<Arc<GraphFeed>, String>, cx: &mut Context<Self>| {
-            match graph {
-                Ok(graph) => {
-                    this.loaded.loaded(graph.rows.len());
-                    this.set_data(Data { graph: Some(graph), ..this.data.clone() }, cx);
-                }
-                Err(error) => {
-                    this.loaded.failed();
-                    // Not from inside of this update.
-                    cx.defer(move |cx| super::tell_error(error, cx));
-                }
-            }
-            cx.notify();
-        };
-        bridge.call(ticket, work, done, cx);
+        drop(self.read_history(None, cx));
         cx.notify();
     }
 
@@ -450,9 +430,11 @@ impl RepoState {
         self.loaded.is_growing()
     }
 
-    /// A commit that is loaded.
+    /// The selected commit or one of the newest. For any other there is
+    /// [`has_commit`](Self::has_commit).
     pub fn commit(&self, oid: &str) -> Option<&GraphRow> {
-        self.data.graph.as_ref()?.rows.iter().find(|row| row.oid == oid)
+        let newest = self.data.graph.iter().flat_map(|graph| &graph.rows);
+        self.reading.selected.iter().chain(newest).find(|row| row.oid == oid)
     }
 
     // ---- what is looked at ----
@@ -465,7 +447,7 @@ impl RepoState {
     /// Selects a commit and brings it into view. False when it is not loaded:
     /// say `tabs.commits.blameJumpMissing`.
     pub fn go_to_commit(&mut self, oid: &str, cx: &mut Context<Self>) -> bool {
-        if self.commit(oid).is_none() {
+        if !self.has_commit(oid) {
             return false;
         }
         self.select(Some(oid.to_owned()), cx);
@@ -499,6 +481,7 @@ impl RepoState {
         let before = look(&self.view);
         change(&mut self.view);
         if look(&self.view) != before {
+            self.follow_history(!self.is_reading_history());
             cx.notify();
         }
     }
@@ -550,7 +533,7 @@ impl RepoState {
 }
 
 type Files = (Arc<StatusReport>, Arc<Vec<ConflictFile>>);
-type Commits = (Arc<StatusReport>, Arc<GraphFeed>, Arc<Vec<BranchInfo>>);
+type Commits = (Arc<StatusReport>, Arc<Vec<BranchInfo>>);
 type State = (Arc<Vec<ConflictFile>>, Option<Arc<RebaseStatus>>, Option<Arc<CherryPickStatus>>);
 
 async fn read_files(core: Core, path: String, old: Data) -> Result<Files, String> {
@@ -558,21 +541,9 @@ async fn read_files(core: Core, path: String, old: Data) -> Result<Files, String
     read.map(|(status, conflicts)| (kept(old.status, status), kept(Some(old.conflicts), conflicts)))
 }
 
-/// Together, so that the graph never shows a branch that the rest does not
-/// know.
-async fn read_commits(
-    core: Core,
-    path: String,
-    limit: u32,
-    hidden: Vec<String>,
-    old: Data,
-) -> Result<Commits, String> {
-    let (status, graph, branches) = tokio::try_join!(
-        core.repo_status(path.clone()),
-        core.repo_graph(path.clone(), Some(limit), Some(hidden)),
-        core.list_branches(path),
-    )?;
-    Ok((kept(old.status, status), kept(old.graph, graph), kept(old.branches, branches)))
+async fn read_commits(core: Core, path: String, old: Data) -> Result<Commits, String> {
+    let read = tokio::try_join!(core.repo_status(path.clone()), core.list_branches(path));
+    read.map(|(status, branches)| (kept(old.status, status), kept(old.branches, branches)))
 }
 
 /// What cannot be read counts as not there.

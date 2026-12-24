@@ -140,6 +140,11 @@ impl Refs {
         self.list.get(self.current?)
     }
 
+    /// Local branches, remote ones and tags, each by name.
+    pub fn all(&self) -> &[Ref] {
+        &self.list
+    }
+
     /// As they are shown: the checked-out branch, then other local branches,
     /// remote ones and tags, each by name.
     pub fn shown(&self) -> impl Iterator<Item = &Ref> {

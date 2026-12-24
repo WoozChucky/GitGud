@@ -8,6 +8,7 @@ use std::time::Duration;
 use common::{git, init_repo, text, until, SlowPush};
 use gud_app::remotes::RemoteOpOutput;
 use gud_app::{Core, Event};
+use gud_git::ops::graph::Streamed;
 use tempfile::TempDir;
 use tokio::io::AsyncReadExt;
 use tokio::time::timeout;
@@ -177,4 +178,26 @@ async fn a_clone_goes_on_without_its_caller() {
     core.cancel_clone("one".into()).unwrap();
     assert!(ends_within(Duration::from_secs(20)).await, "the clone could no longer be cancelled");
     until("the folder is still there", || !tmp.path().join("app").exists()).await;
+}
+
+#[tokio::test]
+async fn a_history_is_handed_on_while_it_is_read_and_only_when_it_is_new() {
+    let tmp = TempDir::new().unwrap();
+    let path = text(&init_repo(&tmp));
+    let (core, _) = common::core();
+    let (to, from) = tokio::sync::watch::channel(None);
+    let read = core.read_history(path.clone(), vec![], 100, None, to).await;
+    assert_eq!(read.unwrap(), Streamed::Finished);
+    let history = from.borrow().clone().unwrap();
+    assert_eq!((history.model.len(), history.model.complete), (1, true));
+
+    let (to, from) = tokio::sync::watch::channel(None);
+    let read = core.read_history(path.clone(), vec![], 100, Some(history.state), to).await;
+    assert_eq!(read.unwrap(), Streamed::Unchanged);
+    assert!(from.borrow().is_none());
+
+    // Nobody is there who wants it.
+    let (to, from) = tokio::sync::watch::channel(None);
+    drop(from);
+    assert_eq!(core.read_history(path, vec![], 100, None, to).await.unwrap(), Streamed::Cancelled);
 }

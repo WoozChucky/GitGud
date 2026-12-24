@@ -2,11 +2,15 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use gud_git::ops;
+use gud_git::ops::graph::{HistoryState, Streamed};
+use gud_graph::GraphModel;
 use gud_repos::RepoInfo;
 use gud_watch::FsWatcher;
 use serde::Serialize;
+use tokio::sync::watch;
 
 use crate::run::RunningKind;
 use crate::{Core, Event};
@@ -15,6 +19,14 @@ use crate::{Core, Event};
 pub struct RepoSummary {
     pub path: String,
     pub report: ops::StatusReport,
+}
+
+/// A history as far as it is read, and what it stands for: the same state means
+/// the same history.
+#[derive(Clone)]
+pub struct History {
+    pub state: HistoryState,
+    pub model: Arc<GraphModel>,
 }
 
 fn home() -> Option<PathBuf> {
@@ -316,6 +328,24 @@ impl Core {
         )
         .await
         .map_err(|e| e.to_string())
+    }
+
+    /// Reads up to `limit` commits and puts the history into `to` whenever there
+    /// is more of it, unless it is still the `known` one. Git stops when nobody
+    /// has the other end any more.
+    pub async fn read_history(
+        &self,
+        path: String,
+        hidden: Vec<String>,
+        limit: usize,
+        known: Option<HistoryState>,
+        to: watch::Sender<Option<History>>,
+    ) -> Result<Streamed, String> {
+        let (repo, limit) = (std::path::Path::new(&path), Some(limit));
+        let on_model = |state, model| drop(to.send_replace(Some(History { state, model })));
+        ops::graph::stream_if_changed(self.executor(), repo, &hidden, limit, known, to.closed(), on_model)
+            .await
+            .map_err(|e| e.to_string())
     }
 }
 

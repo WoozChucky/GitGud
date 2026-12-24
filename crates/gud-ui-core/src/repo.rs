@@ -465,11 +465,16 @@ pub struct Window {
 
 impl Default for Window {
     fn default() -> Self {
-        Window { size: 500, before: None, more: false }
+        Window::new(500)
     }
 }
 
 impl Window {
+    /// Starts with this many.
+    pub fn new(size: u32) -> Self {
+        Window { size, before: None, more: false }
+    }
+
     /// For every request of the graph, also while more is being loaded.
     pub fn size(&self) -> u32 {
         self.size

@@ -16,6 +16,7 @@ sha2.workspace = true
 tokio.workspace = true
 gud-ai = { path = "../gud-ai" }
 gud-git = { path = "../gud-git" }
+gud-graph = { path = "../gud-graph" }
 gud-integrations = { path = "../gud-integrations" }
 gud-ipc = { path = "../gud-ipc" }
 gud-repos = { path = "../gud-repos" }

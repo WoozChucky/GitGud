@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::path::Path;
 use std::pin::pin;
 use std::sync::Arc;
@@ -46,6 +47,32 @@ pub struct GraphRow {
     pub author_time: i64,
     pub refs: Vec<RefInfo>,
     pub is_head: bool,
+}
+
+impl GraphRow {
+    /// A row of a history that was read with [`stream`].
+    pub fn of(model: &GraphModel, row: u32) -> Option<Self> {
+        let commit = model.commit(row)?;
+        let info = |r: &Ref| {
+            let kind = match r.kind {
+                RefKind::Branch => "branch",
+                RefKind::Remote => "remote",
+                RefKind::Tag => "tag",
+            };
+            RefInfo { name: r.name.to_string(), kind: kind.into() }
+        };
+        Some(Self {
+            oid: commit.oid.to_string(),
+            lane: commit.lane,
+            parents: model.parents(row).iter().map(Oid::to_string).collect(),
+            subject: commit.subject.into(),
+            author_name: commit.author.name.to_string(),
+            author_email: commit.author.email.to_string(),
+            author_time: commit.time,
+            refs: model.refs(row).into_iter().flat_map(|refs| refs.all()).map(info).collect(),
+            is_head: model.head_row == Some(row),
+        })
+    }
 }
 
 /// One drawable edge (parent → child), lane-resolved. A `from_oid` without a
@@ -379,10 +406,18 @@ fn spine_start(
 /// branches too, and the branch-drag menus name them ("Rebase main onto
 /// origin/main").
 async fn fetch_refs(exec: &GitExecutor, repo: &Path) -> Result<Vec<RawRef>, GitError> {
-    let run =
-        exec.run_ok(repo, &["for-each-ref", REF_FORMAT, "refs/heads", "refs/tags", "refs/remotes"]).await?;
+    list_refs(exec, repo).await.map(|listed| parse_refs(&listed))
+}
+
+/// Also has the refs that replace one commit by another, which are not shown.
+async fn list_refs(exec: &GitExecutor, repo: &Path) -> Result<String, GitError> {
+    let args = ["for-each-ref", REF_FORMAT, "refs/heads", "refs/tags", "refs/remotes", "refs/replace"];
+    exec.run_ok(repo, &args).await.map(|run| run.stdout)
+}
+
+fn parse_refs(listed: &str) -> Vec<RawRef> {
     let mut out = Vec::new();
-    for rec in run.stdout.split('\x1e') {
+    for rec in listed.split('\x1e') {
         let rec = rec.trim();
         if rec.is_empty() {
             continue;
@@ -409,7 +444,7 @@ async fn fetch_refs(exec: &GitExecutor, repo: &Path) -> Result<Vec<RawRef>, GitE
         };
         out.push(RawRef { oid: oid.to_string(), name, kind });
     }
-    Ok(out)
+    out
 }
 
 /// Fields that end with NUL, the only character none of them can contain.
@@ -425,7 +460,14 @@ pub enum Streamed {
     /// The last model has all there is to have.
     Finished,
     Cancelled,
+    /// It is still the history that was known.
+    Unchanged,
 }
+
+/// Stands for everything a history depends on: HEAD, all refs, where a shallow
+/// repository ends, and what was asked for. The same one means the same history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HistoryState(u64);
 
 /// Reads the history for the native interface and hands out a model of what is
 /// there so far: soon after the first [`CHUNK`] commits, then about ten times a
@@ -447,15 +489,49 @@ pub async fn stream(
     cancel: impl Future<Output = ()>,
     mut on_model: impl FnMut(Arc<GraphModel>),
 ) -> Result<Streamed, GitError> {
+    stream_if_changed(exec, repo, hidden, limit, None, cancel, |_, model| on_model(model)).await
+}
+
+/// The same, but when nothing has changed since `known`, which came with the
+/// models of an earlier call, the history is not read and no model is handed
+/// out. That is found out in the time a few short Git commands take.
+pub async fn stream_if_changed(
+    exec: &GitExecutor,
+    repo: &Path,
+    hidden: &[String],
+    limit: Option<usize>,
+    known: Option<HistoryState>,
+    cancel: impl Future<Output = ()>,
+    mut on_model: impl FnMut(HistoryState, Arc<GraphModel>),
+) -> Result<Streamed, GitError> {
     let mut cancel = pin!(cancel);
     // One more than wanted shows whether there are more.
     let ask = limit.map(|n| n.saturating_add(1));
+    let start = async {
+        // The state first: what changes while the history is read is then found
+        // the next time.
+        let start = Start::read(exec, repo, hidden, limit).await?;
+        if known == Some(start.state) {
+            return Ok(None);
+        }
+        let walk = match &start.head {
+            Some(head) => {
+                let source = CliGraphSource::new(exec);
+                Some(source.walk(repo, ask, hidden, Some(head), &STREAM_OUTPUT).await?)
+            }
+            None => None,
+        };
+        Ok::<_, GitError>(Some((start, walk)))
+    };
     let start = tokio::select! {
         biased;
         () = &mut cancel => return Ok(Streamed::Cancelled),
-        start = start_stream(exec, repo, hidden, ask) => start?,
+        start = start => start?,
     };
-    let Start { head, branch, refs, walk } = start;
+    let Some((Start { head, branch, refs, state }, walk)) = start else {
+        return Ok(Streamed::Unchanged);
+    };
+    let mut on_model = |model| on_model(state, model);
     let branch = branch.as_deref();
     let (Some(head), Some(walk)) = (head, walk) else {
         on_model(Arc::new(ModelBuilder::new(None, branch, vec![], []).finish(true)));
@@ -485,7 +561,10 @@ pub async fn stream(
     let input = walk.input.unwrap_or_default();
     let (run, ()) = tokio::join!(exec.run_reading(repo, &args, input.as_bytes(), on_output, cancel), find);
     match (run?, reading) {
-        (Some((code, stderr)), Some(reading)) => reading.finish(code, stderr, on_model),
+        (Some((code, stderr)), Some(reading)) => {
+            reading.finish(code, stderr, on_model)?;
+            Ok(Streamed::Finished)
+        }
         _ => Ok(Streamed::Cancelled),
     }
 }
@@ -540,7 +619,7 @@ impl Reading {
         code: Option<i32>,
         stderr: String,
         mut on_model: impl FnMut(Arc<GraphModel>),
-    ) -> Result<Streamed, GitError> {
+    ) -> Result<(), GitError> {
         let failed = code != Some(0);
         let strange = self.strange || !self.records.is_empty();
         let error = failed || strange;
@@ -554,7 +633,7 @@ impl Reading {
             let why = "git log printed something that is not a commit";
             return Err(GitError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, why)));
         }
-        Ok(Streamed::Finished)
+        Ok(())
     }
 }
 
@@ -563,27 +642,41 @@ struct Start {
     head: Option<String>,
     branch: Option<String>,
     refs: Vec<RawRef>,
-    /// None without any commit.
-    walk: Option<Walk>,
+    state: HistoryState,
 }
 
-async fn start_stream(
-    exec: &GitExecutor,
-    repo: &Path,
-    hidden: &[String],
-    limit: Option<usize>,
-) -> Result<Start, GitError> {
-    let (head, branch, refs) =
-        tokio::join!(head_commit_oid(exec, repo), head_branch(exec, repo), fetch_refs(exec, repo));
-    // Refs can be read without any commit, but not without a repository.
-    let (head, branch, refs) = (head?, branch?, refs?);
-    let walk = match &head {
-        Some(head) => {
-            Some(CliGraphSource::new(exec).walk(repo, limit, hidden, Some(head), &STREAM_OUTPUT).await?)
-        }
-        None => None,
-    };
-    Ok(Start { head, branch, refs, walk })
+impl Start {
+    async fn read(
+        exec: &GitExecutor,
+        repo: &Path,
+        hidden: &[String],
+        limit: Option<usize>,
+    ) -> Result<Self, GitError> {
+        let (head, branch, refs) =
+            tokio::join!(head_commit_oid(exec, repo), head_branch(exec, repo), list_refs(exec, repo));
+        // Refs can be read without any commit, but not without a repository.
+        let (head, branch, refs) = (head?, branch?, refs?);
+        let mut hidden: Vec<&String> = hidden.iter().collect();
+        hidden.sort_unstable();
+        let mut hasher = DefaultHasher::new();
+        (&head, &branch, &refs, history_ends(repo), hidden, limit).hash(&mut hasher);
+        Ok(Self { head, branch, refs: parse_refs(&refs), state: HistoryState(hasher.finish()) })
+    }
+}
+
+/// What says where the history of a shallow repository ends, or that a commit
+/// has other parents than it says. Both change without any ref. Mostly neither
+/// file is there.
+fn history_ends(repo: &Path) -> [Option<Vec<u8>>; 2] {
+    let text = |file: &Path| std::fs::read_to_string(file).ok();
+    let git = repo.join(".git");
+    // A worktree and a submodule have a file there that says where to look, and
+    // a worktree shares its history with the others.
+    let folder = text(&git).and_then(|link| Some(repo.join(link.strip_prefix("gitdir:")?.trim())));
+    let folder = folder.unwrap_or(git);
+    let shared = text(&folder.join("commondir")).map(|link| folder.join(link.trim()));
+    let folder = shared.unwrap_or(folder);
+    ["shallow", "info/grafts"].map(|file| std::fs::read(folder.join(file)).ok())
 }
 
 fn labels(refs: &[RawRef]) -> impl Iterator<Item = (Oid, Ref)> + '_ {
@@ -913,7 +1006,7 @@ mod tests {
             let result = reading.finish(Some(code), "why".into(), |model| last = Some(model));
             (result, last.map(|model| (model.len(), model.complete)))
         };
-        assert!(matches!(finish(&good, 0), (Ok(Streamed::Finished), Some((2, true)))));
+        assert!(matches!(finish(&good, 0), (Ok(()), Some((2, true)))));
         let signature = format!("No signature\n{}", record(3, ""));
         for strange in [signature, record(3, "main"), "warning".to_string(), "\0\0".to_string()] {
             let (result, shown) = finish(&(good.clone() + &strange), 0);

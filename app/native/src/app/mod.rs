@@ -574,7 +574,7 @@ impl AppModel {
             Place::Repo { path, commit, changed_file, .. } => open.get(path).is_some_and(|open| {
                 let repo = open.repo.read(cx);
                 let status = repo.data().status.as_deref();
-                commit.as_ref().is_none_or(|oid| repo.commit(oid).is_some())
+                commit.as_ref().is_none_or(|oid| repo.has_commit(oid))
                     && changed_file.as_ref().is_none_or(|file| {
                         status.is_some_and(|status| gud_ui_core::changes::locate(status, file).is_some())
                     })

@@ -12,7 +12,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
-use gud_git::ops::graph::{stream, Streamed};
+use gud_git::ops::graph::{stream, stream_if_changed, GraphRow, HistoryState, Streamed};
 use gud_git::{graph, GitError, GitExecutor, GraphFeed};
 use gud_graph::model::{Line, RefKind};
 use gud_graph::{GraphModel, Oid};
@@ -537,4 +537,114 @@ async fn cancelling_stops_git() {
     let none = |_: Arc<GraphModel>| panic!("nothing was read");
     let result = stream(&exec(), repo.path(), &[], None, std::future::ready(()), none).await;
     assert_eq!(result.unwrap(), Streamed::Cancelled);
+}
+
+/// Reads the history unless it is still the `known` one: what stands for it
+/// now, and how many models came.
+async fn read_again(
+    repo: &Path,
+    hidden: &[String],
+    limit: Option<usize>,
+    known: Option<HistoryState>,
+) -> (HistoryState, usize) {
+    let (mut state, mut models) = (known, 0);
+    let never = std::future::pending();
+    let on_model = |now, _| {
+        state = Some(now);
+        models += 1;
+    };
+    let read = stream_if_changed(&exec(), repo, hidden, limit, known, never, on_model).await.unwrap();
+    assert_eq!(read, if models == 0 { Streamed::Unchanged } else { Streamed::Finished });
+    (state.unwrap(), models)
+}
+
+#[tokio::test]
+async fn an_unchanged_history_is_not_read_again() {
+    let repo = busy();
+    let path = repo.path();
+    let (state, models) = read_again(path, &[], None, None).await;
+    assert_eq!(models, 1);
+    // What only touches files is no other history.
+    std::fs::write(path.join("new.txt"), "new").unwrap();
+    git(path, &["add", "new.txt"]);
+    assert_eq!(read_again(path, &[], None, Some(state)).await, (state, 0));
+
+    // Whatever changes it, once each.
+    let mut known = state;
+    let changes: [&[&str]; 6] = [
+        &["branch", "another"],
+        &["tag", "another"],
+        &["update-ref", "refs/remotes/origin/another", "HEAD"],
+        &["branch", "-D", "another"],
+        &["symbolic-ref", "HEAD", "refs/heads/unborn"],
+        &["update-ref", "refs/heads/unborn", "main~1"],
+    ];
+    for change in changes {
+        git(path, change);
+        let (now, models) = read_again(path, &[], None, Some(known)).await;
+        assert!(now != known && models > 0, "{change:?}");
+        assert_eq!(read_again(path, &[], None, Some(now)).await, (now, 0), "{change:?}");
+        known = now;
+    }
+}
+
+#[tokio::test]
+async fn what_was_asked_for_belongs_to_the_state_of_a_history() {
+    let repo = busy();
+    let path = repo.path();
+    let hidden = ["refs/tags/a".to_string(), "refs/tags/b".to_string()];
+    let (state, _) = read_again(path, &[], None, None).await;
+    assert_eq!(read_again(path, &[], Some(2), Some(state)).await.1, 1);
+    let (some, models) = read_again(path, &hidden, None, Some(state)).await;
+    assert_eq!(models, 1);
+    let turned = [hidden[1].clone(), hidden[0].clone()];
+    assert_eq!(read_again(path, &turned, None, Some(some)).await, (some, 0), "their order says nothing");
+}
+
+#[tokio::test]
+async fn more_of_a_shallow_history_is_another_one() {
+    let mut import = Import::default();
+    import.line("refs/heads/main", None, 6);
+    let origin = import.repository(&[]);
+    let dir = TempDir::new().unwrap();
+    let url = format!("file://{}", origin.path().to_string_lossy().replace('\\', "/"));
+    git(dir.path(), &["clone", "-q", "--depth", "2", &url, "clone"]);
+    // From a worktree too, which has it from there.
+    git(&dir.path().join("clone"), &["worktree", "add", "-q", "--detach", "../worktree"]);
+    let clone = dir.path().join("worktree");
+    let (state, _) = read_again(&clone, &[], None, None).await;
+    assert_eq!(read_again(&clone, &[], None, Some(state)).await, (state, 0));
+    git(&clone, &["fetch", "-q", "--unshallow"]);
+    let (now, models) = read_again(&clone, &[], None, Some(state)).await;
+    assert!(now != state && models == 1, "no ref has moved, but there are more commits");
+}
+
+#[tokio::test]
+async fn a_replaced_commit_is_another_history() {
+    let mut import = Import::default();
+    import.line("refs/heads/main", None, 4);
+    let repo = import.repository(&[]);
+    let (state, _) = read_again(repo.path(), &[], None, None).await;
+    git(repo.path(), &["replace", "main~1", "main~3"]);
+    let (now, models) = read_again(repo.path(), &[], None, Some(state)).await;
+    assert!(now != state && models == 1);
+    let model = last_model(repo.path(), &[], None).await;
+    assert_eq!(model.refs(0).unwrap().all().len(), 1, "and it gets no chip");
+}
+
+#[tokio::test]
+async fn a_row_is_the_same_whichever_way_it_was_read() {
+    let repo = busy();
+    let feed = graph(&exec(), repo.path(), None, &[]).await.unwrap();
+    let model = last_model(repo.path(), &[], None).await;
+    let rows: Vec<GraphRow> = (0..).map_while(|row| GraphRow::of(&model, row)).collect();
+    let shown = |rows: &[GraphRow]| {
+        // The order of the refs is that of Git here, and by kind there.
+        let mut rows = serde_json::to_value(rows).unwrap();
+        for row in rows.as_array_mut().unwrap() {
+            row["refs"].as_array_mut().unwrap().sort_by_key(|info| info.to_string());
+        }
+        rows
+    };
+    assert_eq!(shown(&rows), shown(&feed.rows));
 }
