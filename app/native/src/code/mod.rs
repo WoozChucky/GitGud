@@ -311,11 +311,8 @@ impl CodeView {
                 self.take_sheet(sheet, cx);
                 Body::Code
             }
-            Part::Message { text, is_cut: true } => {
-                let text = format!("{text}\n\n{}", say(Word::IsCut, cx));
-                return self.say(text.into(), cx);
-            }
-            Part::Message { text, .. } | Part::Failed(text) => return self.say(text.into(), cx),
+            Part::Message { text, is_cut } => return self.say(message(text, is_cut, cx), cx),
+            Part::Failed(text) => return self.say(text.into(), cx),
             Part::Binary => Body::Hint(cx.t("tabs.changes.binaryNoHunks")),
             Part::Nothing => Body::Hint(cx.t("tabs.changes.noTextChanges")),
         };
@@ -575,6 +572,15 @@ impl CodeView {
     }
 }
 
+/// What Git said, and that there is more of it.
+fn message(text: String, is_cut: bool, cx: &App) -> SharedString {
+    if is_cut {
+        format!("{text}\n\n{}", say(Word::IsCut, cx)).into()
+    } else {
+        text.into()
+    }
+}
+
 /// Whether nothing changed, so that what is shown and selected can stay.
 fn same_hunks(old: &Sheet, new: &Sheet) -> bool {
     let (Lines::Hunks(old), Lines::Hunks(new)) = (&old.kind, &new.kind) else { return false };
@@ -625,5 +631,20 @@ impl Render for CodeView {
             .children(notes)
             .child(div().relative().flex_1().min_h_0().children(body))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui_kit::test]
+    fn a_message_says_when_there_is_more_of_it(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            crate::texts::init(Some("en"), cx);
+            assert_eq!(message("fatal: no".into(), false, cx), "fatal: no");
+            let cut = message("diff --cc a".into(), true, cx);
+            assert_eq!(cut, "diff --cc a\n\nThe rest is too long to be shown.");
+        });
     }
 }

@@ -44,6 +44,20 @@ fn looks_like_ascii(char: char) -> bool {
     ALIKE.partition_point(|&end| end <= char as u32) % 2 == 1
 }
 
+/// A number such as `.5` or `1.5em` is a word of its own, also when letters of
+/// another script follow it at once.
+fn without_number(before: &str) -> &str {
+    let start = before.char_indices().rev().take(WORD).take_while(|(_, char)| !is_separator(*char)).last();
+    let Some((word, rest)) = start.and_then(|(start, _)| before.split_at_checked(start)) else {
+        return before;
+    };
+    if word.ends_with('.') && rest.starts_with(|char: char| char.is_ascii_digit()) {
+        rest.trim_start_matches(|char: char| char.is_ascii_alphanumeric() || char == '_')
+    } else {
+        before
+    }
+}
+
 /// Whether the word around a character has letters of another script and
 /// nothing of ASCII. There these characters are where they belong.
 fn is_foreign_word(line: &str, at: usize) -> bool {
@@ -52,6 +66,7 @@ fn is_foreign_word(line: &str, at: usize) -> bool {
         return false; // it stands between words, and belongs to none
     }
     let is_in = |char: &char| !is_separator(*char);
+    let before = without_number(before);
     let before = before.chars().rev().take(WORD).take_while(is_in);
     let after = after.chars().skip(1).take(WORD).take_while(is_in);
     let mut has_other = false;
@@ -67,7 +82,7 @@ fn is_foreign_word(line: &str, at: usize) -> bool {
 
 fn is_picture(char: char) -> bool {
     matches!(char, '\u{a9}' | '\u{ae}' | '\u{203c}' | '\u{2049}' | '\u{2100}'..='\u{214f}'
-        | '\u{2190}'..='\u{2bff}' | '\u{3030}' | '\u{303d}' | '\u{3297}' | '\u{3299}'
+        | '\u{2190}'..='\u{27ff}' | '\u{2900}'..='\u{2bff}' | '\u{3030}' | '\u{303d}' | '\u{3297}' | '\u{3299}'
         | '\u{1f000}'..='\u{1faff}')
 }
 
@@ -262,6 +277,8 @@ mod tests {
         ] {
             assert!(unseen(text).is_empty(), "{text}");
         }
+        // Braille is writing, and its blank is one that nobody sees.
+        assert_eq!(unseen("\u{2800}\u{200d}\u{2800}"), [0x200d]);
         // The same without a picture.
         assert_eq!(unseen("a\u{fe0f}1\u{fe0f}"), [0xfe0f, 0xfe0f]);
         assert_eq!(unseen("👩\u{200d}a"), [0x200d]);
@@ -276,6 +293,11 @@ mod tests {
         // In a word of its own language it is the right letter.
         assert_eq!(misleading("// Он сказал"), "");
         assert_eq!(misleading("größe, naïve, 漢字、"), "");
+        // A number before it is a word of its own.
+        for text in ["x = .1где", "1.5где", "a.5em_где", "x.1.2где"] {
+            assert_eq!(misleading(text), "", "{text}");
+        }
+        assert_eq!(misleading("5где .v1где .1х"), "гегех", "one word, or nothing of another script");
         // A blank belongs to neither of the words beside it.
         assert_eq!(misleading("привет\u{a0}мир"), "\u{a0}");
         assert_eq!(misleading("漢字\u{3000}漢字"), "\u{3000}");
