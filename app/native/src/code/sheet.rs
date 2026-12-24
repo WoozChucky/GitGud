@@ -266,7 +266,10 @@ impl Sheet {
                 }
             }
         }
-        sheet.widest = sheet.new_columns.iter().copied().max().unwrap_or(0);
+        // A head that is too long is cut, so nobody has to scroll for it.
+        let is_head = |n: usize| matches!(&sheet.kind, Kind::Hunks(hunks) if hunks.heads.binary_search(&(n as u32)).is_ok());
+        let lines = sheet.new_columns.iter().enumerate().filter(|(n, _)| !is_head(*n));
+        sheet.widest = lines.map(|(_, columns)| *columns).max().unwrap_or(0);
         sheet
     }
 
@@ -802,6 +805,12 @@ mod tests {
 
     fn all(sheet: &Sheet, side: Option<Side>) -> Range<Place> {
         sheet.first(side)..sheet.last(side)
+    }
+
+    #[test]
+    fn the_head_of_a_hunk_does_not_make_the_text_wider() {
+        let head = format!("@@ -1 +1 @@ {}", "x".repeat(200));
+        assert_eq!(Sheet::hunks(vec![hunk(&head, &["-one", "+three"])], true).widest, 6);
     }
 
     #[test]
