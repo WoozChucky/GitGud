@@ -34,7 +34,7 @@ pub use icon::{Assets, Icon, IconName};
 pub use live::Live;
 pub use order::Order;
 pub use placed::{fit, placed, Placed};
-pub use press::{focus_of, is_ringed, outline, ring, tooltip, Paint, Press, Shown};
+pub use press::{focus_of, is_by_keyboard, is_ringed, outline, ring, tooltip, Paint, Press, Shown};
 pub(crate) use press::{hush, tooltips_only_in, watch_mouse};
 pub use select::{Select, SelectEvent, SelectOption};
 pub use splitter::{PaneSize, PaneSizeEvent, Side, Splitter};
@@ -67,6 +67,7 @@ pub fn init(cx: &mut App) {
     let styles = ScrollbarStyles::default().thumb(thumb).thumb_hover(thumb).thumb_active(thumb);
     theme.scrollbar = ScrollbarTheme::new().with_mode(ScrollbarMode::Always).with_styles(styles);
     field::init(cx);
+    press::init(cx);
 }
 
 /// What all text starts from. Overlays need it again: they are drawn apart

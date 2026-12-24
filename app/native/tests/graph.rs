@@ -17,8 +17,8 @@ use gitgud_native::memory;
 use gitgud_native::shell::Shell;
 use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
 use gpui_kit::{
-    point, px, AccessibleAction, App, Entity, Image, ImageFormat, Modifiers, MouseButton, MouseDownEvent,
-    MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, Task, TestAppContext,
+    point, px, AccessibleAction, App, Entity, Focusable as _, Image, ImageFormat, Modifiers, MouseButton,
+    MouseDownEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, Task, TestAppContext,
 };
 use gud_ui_core::changes::{OpenFile, Side};
 use gud_ui_core::repo::Scope;
@@ -1010,6 +1010,31 @@ fn a_label_is_dropped_on_another(cx: &mut TestAppContext) {
     graph.take(topic, main);
     graph.ui.move_to(main);
     assert!(graph.frame().dragged.is_none());
+}
+
+#[gpui_kit::test]
+fn the_ring_is_for_the_keyboard(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = two_branches(&place);
+    let mut graph = Graph::open(&place, &path, cx);
+    let is_ringed = |graph: &mut Graph| {
+        let focus = graph.view.read_with(graph.ui.cx, |view, cx| view.focus_handle(cx));
+        graph.ui.with(|window, cx| gitgud_native::ui::is_ringed(&focus, window, cx))
+    };
+    graph.click(Row::Commit(1));
+    assert!(!is_ringed(&mut graph), "the mouse put the focus there");
+    graph.ui.press("down");
+    assert!(is_ringed(&mut graph));
+    let at = graph.at(Row::Commit(0));
+    graph.ui.move_to(at);
+    assert!(is_ringed(&mut graph), "the mouse only has to press to end it");
+    graph.press_at(at, MouseButton::Right);
+    assert!(graph.ui.is_open() && !is_ringed(&mut graph));
+    graph.ui.press("escape");
+    assert!(is_ringed(&mut graph), "a key closed the menu and brought the focus back");
+    graph.press_at(at, MouseButton::Right);
+    graph.click(Row::Commit(1));
+    assert!(!graph.ui.is_open() && !is_ringed(&mut graph));
 }
 
 #[gpui_kit::test]

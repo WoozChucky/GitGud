@@ -14,7 +14,7 @@ use gpui_base::input::{
     Undo,
 };
 
-use super::press::{outline, Shown};
+use super::press::{is_by_keyboard, outline, Shown};
 use crate::overlay::{self, Menu, MenuItem};
 use crate::texts::Translate as _;
 use crate::theme::tokens;
@@ -206,7 +206,7 @@ impl TextField {
                     cx.emit(FieldEvent::Submit);
                 }
             }
-            InputEvent::Focus if window.last_input_was_keyboard() && cx.global::<Tabbed>().0 => {
+            InputEvent::Focus if is_by_keyboard(cx) && cx.global::<Tabbed>().0 => {
                 this.select_all(window, cx);
             }
             _ => {}

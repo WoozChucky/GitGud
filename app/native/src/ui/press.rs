@@ -52,10 +52,28 @@ pub fn outline(border: f32, gap: f32, width: f32, radius: Pixels, cx: &App) -> D
         .rounded(radius + px(out))
 }
 
-/// Whether to draw a ring: the focus is there and was not put there by the
-/// mouse.
-pub fn is_ringed(focus: &FocusHandle, window: &Window) -> bool {
-    focus.is_focused(window) && window.last_input_was_keyboard()
+/// Whether a key was pressed after the last button of the mouse. GPUI has an
+/// answer of its own, but there the mouse only has to move.
+#[derive(Default)]
+struct ByKeyboard(bool);
+
+impl Global for ByKeyboard {}
+
+pub(super) fn init(cx: &mut App) {
+    cx.set_global(ByKeyboard::default());
+    // GPUI draws everything again for the first key after the mouse.
+    cx.intercept_keystrokes(|_, _, cx| cx.global_mut::<ByKeyboard>().0 = true).detach();
+}
+
+/// Whether what has the focus shows it, as with `:focus-visible` in a browser:
+/// after any key, until the mouse is pressed somewhere.
+pub fn is_by_keyboard(cx: &App) -> bool {
+    cx.global::<ByKeyboard>().0
+}
+
+/// Whether to draw a ring around what has this focus.
+pub fn is_ringed(focus: &FocusHandle, window: &Window, cx: &App) -> bool {
+    focus.is_focused(window) && is_by_keyboard(cx)
 }
 
 /// The focus of an element that nobody else keeps one for.
@@ -110,7 +128,7 @@ impl Press {
         cx: &mut App,
     ) -> impl StatefulInteractiveElement + ParentElement + Styled + IntoElement + A11yDisabledExt {
         let focus = self.focus.unwrap_or_else(|| focus_of(&self.id, window, cx));
-        let ringed = self.shown == Shown::Focused || (!self.disabled && is_ringed(&focus, window));
+        let ringed = self.shown == Shown::Focused || (!self.disabled && is_ringed(&focus, window, cx));
         div()
             .id(self.id)
             .test_support()
@@ -216,8 +234,11 @@ pub(crate) fn tooltips_only_in(place: Option<&Anchor>, cx: &mut App) {
 /// Hears of every press in the window, before what is pressed does.
 pub(crate) fn watch_mouse() -> impl IntoElement {
     let listen = |_, (), window: &mut Window, _: &mut App| {
-        window.on_mouse_event(|_: &MouseDownEvent, phase, _, cx| {
+        window.on_mouse_event(|_: &MouseDownEvent, phase, window, cx| {
             if phase == DispatchPhase::Capture {
+                if std::mem::take(&mut cx.global_mut::<ByKeyboard>().0) {
+                    window.refresh(); // wherever the ring is
+                }
                 hush(cx);
                 cx.default_global::<Hush>().is_held = true;
             }

@@ -191,7 +191,7 @@ impl TerminalView {
         let focus = focus_of(&"terminal-resize".into(), window, cx);
         let accent = tokens(cx).accent_line;
         let label = texts::own(cx).resize;
-        let lit = self.drag.is_some() || is_ringed(&focus, window);
+        let lit = self.drag.is_some() || is_ringed(&focus, window, cx);
         let highest = (f32::from(window.viewport_size().height) - REST).max(SMALLEST);
         div()
             .id("terminal-resize")

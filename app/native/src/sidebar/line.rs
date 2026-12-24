@@ -329,7 +329,7 @@ impl SidebarView {
         let (icon, title) = self.title(section, cx);
         let is_cursor = self.cursor.0 == place.line;
         let has_focus = is_cursor && self.focus.is_focused(window);
-        let ringed = is_cursor && is_ringed(&self.focus, window);
+        let ringed = is_cursor && is_ringed(&self.focus, window, cx);
         let tabbed = is_cursor && self.focus.contains_focused(window, cx);
         let buttons: Vec<_> = self
             .head_buttons(section, cx)
@@ -499,7 +499,7 @@ impl SidebarView {
         let has_menu = Self::has_menu(row);
         let is_cursor = self.cursor.0 == place.line;
         let has_focus = is_cursor && self.focus.is_focused(window);
-        let ringed = is_cursor && is_ringed(&self.focus, window);
+        let ringed = is_cursor && is_ringed(&self.focus, window, cx);
         // Or one of its buttons has it.
         let focused = is_cursor && self.focus.contains_focused(window, cx);
         let is_menu_open = self.menu.as_deref() == Some(&key);

@@ -176,7 +176,7 @@ fn folder(row: &TreeRow, on_toggle: OnToggle, window: &mut Window, cx: &mut App)
     let tokens = tokens(cx);
     let id = ElementId::from(path.clone());
     let focus = focus_of(&id, window, cx);
-    let ringed = is_ringed(&focus, window);
+    let ringed = is_ringed(&focus, window, cx);
     let path = path.clone();
     let line = div()
         .id(id)

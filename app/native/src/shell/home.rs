@@ -322,7 +322,7 @@ impl Finder {
             let mut press = Press::new(what, label.clone());
             press.tooltip = Some(label);
             let focus = crate::ui::focus_of(&press.id, window, cx);
-            let shown = shown || crate::ui::is_ringed(&focus, window);
+            let shown = shown || crate::ui::is_ringed(&focus, window, cx);
             press.focus = Some(focus);
             (press, icon, shown)
         };

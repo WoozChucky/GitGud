@@ -58,7 +58,7 @@ impl RenderOnce for Checkbox {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = tokens(cx);
         let focus = self.focus.unwrap_or_else(|| focus_of(&self.id, window, cx));
-        let ringed = self.shown == Shown::Focused || (!self.disabled && is_ringed(&focus, window));
+        let ringed = self.shown == Shown::Focused || (!self.disabled && is_ringed(&focus, window, cx));
         let checked = self.checked;
         let tick = gpui::div()
             .relative()

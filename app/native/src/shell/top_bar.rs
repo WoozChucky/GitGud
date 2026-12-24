@@ -187,7 +187,7 @@ impl TopBar {
     ) -> impl IntoElement {
         let tokens = tokens(cx);
         let focus = self.focus.entry(shown.path.clone()).or_insert_with(|| cx.focus_handle()).clone();
-        let ringed = is_ringed(&focus, window);
+        let ringed = is_ringed(&focus, window, cx);
         let Shown { path, label, twin, title, is_under, is_active, is_missing, busy, changes } = shown;
         let group = SharedString::from(format!("tab-{path}"));
 

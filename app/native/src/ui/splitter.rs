@@ -195,7 +195,7 @@ impl RenderOnce for Splitter {
             (pane.side, pane.size, pane.min, pane.max, pane.is_dragged())
         };
         let stacked = side == Side::Top;
-        let lit = dragged || self.shown != Shown::Real || is_ringed(&focus, window);
+        let lit = dragged || self.shown != Shown::Real || is_ringed(&focus, window, cx);
         let line = div().absolute().bg(tokens.border);
         let line = if stacked {
             line.left_0().right_0().bottom_0().h(px(1.))

@@ -21,7 +21,7 @@ use crate::dates;
 use crate::shell::view_toggle;
 use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
-use crate::ui::{mono, tooltip, TreeRow, SCROLLBAR};
+use crate::ui::{is_by_keyboard, mono, tooltip, TreeRow, SCROLLBAR};
 
 /// The files of a commit with what happened to each.
 #[derive(Default)]
@@ -231,7 +231,7 @@ impl CommitView {
     // ---- the keyboard ----
 
     fn has_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.hand.at.is_none() && window.last_input_was_keyboard() {
+        if self.hand.at.is_none() && is_by_keyboard(cx) {
             let open = self.open.clone().and_then(|path| self.files.find(0, &Key::File(path)));
             self.hand.at = open.or_else(|| self.files.step(None, Step::First, 1));
             self.reveal();
@@ -422,7 +422,7 @@ impl CommitView {
         let row = self.files.row(0, line)?;
         let in_folders = self.in_folders;
         let active = self.hand.at.as_ref().is_some_and(|at| at.line == line);
-        let ringed = active && self.focus.is_focused(window) && window.last_input_was_keyboard();
+        let ringed = active && self.focus.is_focused(window) && is_by_keyboard(cx);
         let marks = Marks { selected: false, active, ringed };
         let role = if in_folders { Role::TreeItem } else { Role::ListBoxOption };
         let take = cx.listener(move |this, _: &MouseDownEvent, _, cx| {

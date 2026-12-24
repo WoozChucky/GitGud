@@ -126,7 +126,7 @@ pub fn all(
 impl Builder<'_> {
     fn focus(&mut self, id: &ElementId, row: usize, window: &mut Window, cx: &mut App) -> FocusHandle {
         let focus = focus_of(id, window, cx);
-        if is_ringed(&focus, window) {
+        if is_ringed(&focus, window, cx) {
             self.focused = Some(row);
         }
         focus
@@ -304,7 +304,7 @@ impl Builder<'_> {
     fn divider(&mut self, left: f32, window: &mut Window, cx: &mut App) {
         let (of, again, stepped) = (self.pane.downgrade(), self.pane.downgrade(), self.pane.downgrade());
         let focus = focus_of(&"divider".into(), window, cx);
-        let is_lit = is_ringed(&focus, window) || self.pane.read(cx).is_pulling_divider();
+        let is_lit = is_ringed(&focus, window, cx) || self.pane.read(cx).is_pulling_divider();
         let grip = div()
             .id("divider")
             .test_support()

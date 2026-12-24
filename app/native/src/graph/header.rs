@@ -134,7 +134,7 @@ impl GraphView {
         let (min, max) = edge.limits(columns, available);
         let focus = focus_of(&id.into(), window, cx);
         let is_held = self.header.moving.as_ref().is_some_and(|moving| moving.edge == edge);
-        let is_lit = is_held || is_ringed(&focus, window);
+        let is_lit = is_held || is_ringed(&focus, window, cx);
         let lit = tokens(cx).accent_line;
         div()
             .id(id)

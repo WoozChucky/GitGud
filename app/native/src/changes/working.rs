@@ -26,7 +26,10 @@ use crate::bridge::Epoch;
 use crate::memory;
 use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
-use crate::ui::{caps, tooltip, EmptyState, IconName, PaneSize, PaneSizeEvent, Splitter, TreeRow, SCROLLBAR};
+use crate::ui::{
+    caps, is_by_keyboard, tooltip, EmptyState, IconName, PaneSize, PaneSizeEvent, Splitter, TreeRow,
+    SCROLLBAR,
+};
 
 /// The lists in their order.
 const UNSTAGED: usize = 0;
@@ -239,7 +242,7 @@ impl ChangesView {
     /// It came with Tab: the line it is on has to show.
     fn has_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(listing) = &self.listing else { return };
-        if self.hand.at.is_none() && window.last_input_was_keyboard() {
+        if self.hand.at.is_none() && is_by_keyboard(cx) {
             let open = self.open.as_ref().and_then(|file| {
                 let list = if file.side == Side::Unstaged { UNSTAGED } else { STAGED };
                 listing.files.find(list, &Key::File(file.path.clone()))
@@ -459,11 +462,7 @@ impl ChangesView {
         let row = listing.files.row(list, line)?;
         let has_focus = self.focus.is_focused(window);
         let active = self.hand.at.as_ref().is_some_and(|at| at.list == list && at.line == line);
-        let marks = Marks {
-            selected: false,
-            active,
-            ringed: active && has_focus && window.last_input_was_keyboard(),
-        };
+        let marks = Marks { selected: false, active, ringed: active && has_focus && is_by_keyboard(cx) };
         let take = cx.listener(move |this, _: &MouseDownEvent, _, cx| {
             this.hand.at = this.listing.as_ref().and_then(|listing| listing.files.at(list, line));
             cx.notify();

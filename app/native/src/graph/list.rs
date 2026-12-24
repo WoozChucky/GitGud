@@ -151,7 +151,7 @@ impl Element for Rows {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let is_ringed = is_ringed(&self.focus, window);
+        let is_ringed = is_ringed(&self.focus, window, cx);
         let mask = ContentMask { bounds: self.frame.bounds };
         window.with_content_mask(Some(mask), |window| paint(&self.frame, is_ringed, window, cx));
         self.listen(hitbox, window);

@@ -12,6 +12,8 @@ differs is a mistake.
 - **The menu of a field** has GitGud's texts and look, in the language of the settings, instead of the browser's.
 - **Tooltips** look like GitGud's menus instead of the system's. A tooltip can cover a message.
 - **The smallest texts** (10 pixels) have lines of 13 pixels instead of 14: GPUI rounds each line.
+- **When a menu is closed with Escape** the focus goes back to where it was, with its ring. The web page loses the focus then.
+- **A press on what has the ring** ends it, also there.
 - **Colours change at once** under the mouse, without a fade of 120 ms.
 - **Scrollbars** have no arrows and do not change under the mouse.
 - **At 125 and 150 percent** a control can be a pixel wider or narrower: GPUI rounds each length, the browser only where something begins.

@@ -28,7 +28,7 @@ A file without a folder is in `app/native/tests`; `src/` is that of `app/native`
 |---|---|---|
 | `control.press` | Mouse, Enter and Space press a button; a disabled one does nothing and Tab passes it | `components.rs`: `buttons_are_pressed_with_both_and_not_while_disabled` |
 | `control.name` | Everything has a role and a name for screen readers | `gallery.rs`: `everything_has_a_role_and_a_name`; Narrator still by hand |
-| `control.ring` | A ring shows where the keyboard is, and not after a press with the mouse | look: `controls`, with Tab |
+| `control.ring` | A ring shows where the keyboard is, in all views by the rule of `:focus-visible`: after any key, until a button of the mouse is pressed. Moving the mouse does not end it, and Escape in a menu is a key | `graph.rs`: `the_ring_is_for_the_keyboard`; the rule itself was read from the web page in WebView2; look: `controls`, with Tab |
 | `control.tooltip` | A tooltip shows after half a second. What was pressed has none until the mouse has left it, and nothing has one that lies on a menu, a dialog or the list of the bell | `tooltips.rs`; `shell.rs`: `no_tooltip_lies_on_what_a_press_has_opened`, `the_list_of_the_bell_has_tooltips_and_what_is_beside_it_has_none` |
 | `field.type` | Typing, undo with Ctrl+Z, redo with Ctrl+Y and Ctrl+Shift+Z, Enter sends | `components.rs`: `a_field_is_typed_in` |
 | `field.focus.tab` | Tab selects the whole text, a press puts the caret where it is | `components.rs`: `the_keyboard_selects_all_of_a_field_and_the_mouse_does_not` |
