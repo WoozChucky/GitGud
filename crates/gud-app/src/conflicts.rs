@@ -1,6 +1,6 @@
 //! Files in conflict and how they are resolved.
 
-use gud_git::ops;
+use gud_git::{ops, GitError};
 
 use crate::run::RunningKind;
 use crate::Core;
@@ -37,11 +37,7 @@ impl Core {
             .await
             .map_err(|e| e.to_string())?;
         if run.code != Some(0) {
-            return Err(if run.stderr.trim().is_empty() {
-                format!("git exited with {:?}", run.code)
-            } else {
-                run.stderr
-            });
+            return Err(GitError::Failed { code: run.code, stderr: run.stderr }.to_string());
         }
         Ok(())
     }

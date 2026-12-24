@@ -27,7 +27,6 @@ differs is a mistake.
 - **Ctrl+Shift+Tab on the start page** goes to the last tab.
 - **Pressing the profile button or "More actions" again** closes its menu.
 - **A stash is found by its commit**, so that the wrong one is not deleted when their numbers change.
-- **The output of a failed command** leaves out "git exited with Some(1)".
 - **The status line** keeps to one line in a small window.
 - **There is no splash screen**: the first picture has the settings and the tabs.
 - **Ctrl+F and Ctrl+Alt+F** do nothing while a menu is open, like every other shortcut. Where AltGr+F writes something, a field gets that.

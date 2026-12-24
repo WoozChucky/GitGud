@@ -84,7 +84,7 @@ describe('background sync', () => {
   });
 
   it('tells the reason of a failure and tries less often until one works', async () => {
-    fake.handlers.fetch_in_background = () => { throw 'git exited with Some(128): fatal: could not read Username\nhint: x'; };
+    fake.handlers.fetch_in_background = () => { throw 'fatal: could not read Username\nhint: x'; };
     await pass(0);
     expect(report.mock.lastCall![1].error).toBe('fatal: could not read Username');
     await pass(MINUTE);

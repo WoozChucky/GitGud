@@ -98,5 +98,5 @@ async fn missing_socket_service_fails_cleanly() {
         .await
         .unwrap();
     assert_ne!(out.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("gud-askpass"));
+    assert!(String::from_utf8_lossy(&out.stderr).starts_with("error: GitGud cannot be reached"));
 }

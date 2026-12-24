@@ -334,7 +334,7 @@ fn busy_names_a_running_clone_and_a_waiting_prompt() {
 
     program.block_on(program.core.prompt_cancel("one".into())).unwrap();
     until("the prompt still counts", || program.core.busy().len() == 1);
-    assert_eq!(program.block_on(helper).unwrap()["e"], json!("credential prompt cancelled"));
+    assert_eq!(program.block_on(helper).unwrap()["e"], json!("the question for a password was cancelled"));
     program.core.cancel_clone("one".into()).unwrap();
     assert_eq!(wait(clone), Err("clone cancelled".into()));
     assert_eq!(program.core.busy(), []);

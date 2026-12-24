@@ -325,8 +325,8 @@ impl gud_ipc::server::DomainHandler for AskPassHandler {
         };
         match self.hub.request(&*self.events, req).await {
             Outcome::Answered(v) => Response::ok(json!(v)),
-            Outcome::Cancelled => Response::err("credential prompt cancelled"),
-            Outcome::TimedOut => Response::err("credential prompt timed out"),
+            Outcome::Cancelled => Response::err("the question for a password was cancelled"),
+            Outcome::TimedOut => Response::err("the question for a password was not answered in time"),
         }
     }
 }

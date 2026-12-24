@@ -70,7 +70,7 @@ export class Sync {
       }
     } catch (error) {
       this.tries.set(path, { at: Date.now(), failures: failures + 1 });
-      this.host.report(path, { at: Date.now(), error: failureReason(String(error).replace(/^git exited with [^:]*: /, '')) });
+      this.host.report(path, { at: Date.now(), error: failureReason(String(error)) });
     } finally {
       this.running = false;
     }

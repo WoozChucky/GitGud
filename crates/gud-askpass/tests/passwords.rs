@@ -175,6 +175,23 @@ impl Program {
         self.answering(async { fetch.await.map(drop) }, name, password, remember).await
     }
 
+    /// What it says when nobody wants to say who they are.
+    async fn cancel_fetch(&mut self) -> String {
+        let core = self.core.clone();
+        let fetch = core.fetch_remote(self.repo.display().to_string(), Some("origin".into()));
+        let cancelling = async {
+            while let Some(event) = self.events.recv().await {
+                if let Event::Prompt(prompt) = event {
+                    self.core.prompt_cancel(prompt.session_id).await.unwrap();
+                }
+            }
+        };
+        tokio::select! {
+            result = within(fetch) => result.map(drop).unwrap_err(),
+            () = cancelling => unreachable!("the core is still there"),
+        }
+    }
+
     /// Commits something new, and answers what the hooks ask for.
     async fn commit(&mut self, name: &str, password: &str, remember: bool) -> Fetched {
         self.commits += 1;
@@ -330,6 +347,15 @@ async fn only_passwords_that_work_are_remembered() {
     assert_eq!((result, &asked[..]), (Ok(()), &BOTH[..]));
     assert_eq!(program.remembered(), entries(&server));
     assert_eq!(program.fetch(origin, "-", "-", true).await, (Ok(()), vec![]));
+
+    // Who cancels is told that, and not what git could not read then.
+    for (kind, target) in entries(&server) {
+        program.core.forget_credential(kind, target).unwrap();
+    }
+    let error = program.cancel_fetch().await;
+    assert!(error.starts_with("error: the question for a password was cancelled"), "{error}");
+    assert!(!error.contains("askpass") && !error.contains("Some("), "{error}");
+    assert_eq!(program.fetch(origin, "ann", "right", true).await, (Ok(()), BOTH.to_vec()));
 
     // One that stops working is forgotten, and the next prompt asks.
     server.accepts("ann:new");

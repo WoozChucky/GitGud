@@ -139,7 +139,7 @@ fn tells_when_the_fetch_brought_commits_for_the_current_branch_and_only_then() {
 #[test]
 fn tells_the_reason_of_a_failure_and_tries_less_often_until_one_works() {
     let mut bench = Bench::new();
-    bench.answer = Err("git exited with Some(128): fatal: could not read Username\nhint: x");
+    bench.answer = Err("fatal: could not read Username\nhint: x");
     bench.pass(0);
     assert_eq!(bench.error(), Some("fatal: could not read Username"));
     bench.pass(MINUTE);

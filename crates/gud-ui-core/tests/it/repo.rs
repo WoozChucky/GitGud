@@ -170,7 +170,7 @@ mod operations {
         let failed = outcome(Operation::Fetch, Ok((Some(1), "", "hint: x\nfatal: no\n")), 0);
         assert_eq!(failed.failure.unwrap().reason(), "fatal: no");
         assert_eq!(outcome(Operation::Fetch, Ok((None, "", "")), 0).failure.unwrap().reason(), "Fetch");
-        let refused = outcome(Operation::Fetch, Err("git exited with Some(128): fatal: gone"), 0);
+        let refused = outcome(Operation::Fetch, Err("fatal: gone"), 0);
         assert_eq!(refused.log.as_deref(), Some("fatal: gone"));
     }
 
@@ -197,8 +197,8 @@ mod failures {
     #[test]
     fn say_what_went_wrong_without_the_words_around_it() {
         for (text, reason) in [
-            ("git exited with Some(128): fatal: no such ref", "fatal: no such ref"),
-            ("git exited with None: hint: a\n\nerror: b\nfatal: c", "error: b"),
+            ("fatal: no such ref", "fatal: no such ref"),
+            ("hint: a\n\nerror: b\nfatal: c", "error: b"),
             (
                 "To github.com:o/r\n ! [rejected] main -> main (fetch first)",
                 "! [rejected] main -> main (fetch first)",

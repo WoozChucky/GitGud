@@ -30,7 +30,7 @@ pub mod env {
 pub enum GitError {
     #[error("failed to spawn git: {0}")]
     Spawn(#[source] std::io::Error),
-    #[error("git exited with {code:?}: {stderr}")]
+    #[error("{}", said(*code, stderr))]
     Failed { code: Option<i32>, stderr: String },
     #[error("git output was not valid UTF-8")]
     NonUtf8,
@@ -51,6 +51,18 @@ pub enum GitError {
     /// rejected something.
     #[error("{0}")]
     InvalidArg(String),
+}
+
+/// Git's own words. They say what went wrong, and a number does not.
+fn said(code: Option<i32>, stderr: &str) -> String {
+    // The helper that asks for passwords has said why there is no answer.
+    let tells = |line: &&str| !line.contains("unable to read askpass response");
+    let words = stderr.trim().lines().filter(tells).collect::<Vec<_>>().join("\n");
+    match (words.is_empty(), code) {
+        (false, _) => words,
+        (true, Some(code)) => format!("git exited with {code}"),
+        (true, None) => "git was stopped".to_owned(),
+    }
 }
 
 /// Askpass wiring for spawned git processes (Phase 2). When
@@ -730,6 +742,16 @@ async fn read_pieces(
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failure_is_told_in_the_words_of_git() {
+        let told = |code, stderr: &str| GitError::Failed { code, stderr: stderr.into() }.to_string();
+        assert_eq!(told(Some(128), "fatal: not a repository\n"), "fatal: not a repository");
+        assert_eq!(told(Some(1), " \n"), "git exited with 1");
+        assert_eq!(told(None, ""), "git was stopped");
+        let cancelled = "error: cancelled\nerror: unable to read askpass response from 'x.exe'\nfatal: no";
+        assert_eq!(told(Some(128), cancelled), "error: cancelled\nfatal: no");
+    }
 
     /// Git is often ahead of the reading, so that there is always more.
     #[tokio::test]

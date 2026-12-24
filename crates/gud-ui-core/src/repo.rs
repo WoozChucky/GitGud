@@ -297,10 +297,8 @@ pub struct Failure {
 }
 
 impl Failure {
-    /// Without `git exited with Some(128): `, which helps nobody.
     pub fn new(text: &str) -> Self {
-        let said = text.strip_prefix("git exited with ").and_then(|rest| rest.split_once(": "));
-        Failure { text: said.map_or(text, |(_, said)| said).to_owned() }
+        Failure { text: text.to_owned() }
     }
 
     /// The line that says what went wrong.

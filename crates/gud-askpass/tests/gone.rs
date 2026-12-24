@@ -106,7 +106,7 @@ async fn a_prompt_is_gone_with_the_helper_or_with_git() {
     commit.unwrap();
     let answer = || std::fs::read_to_string(folder.path().join("answer")).unwrap_or_default();
     timeout(LIMIT, async {
-        while !answer().contains("timed out") || !core.busy().is_empty() {
+        while !answer().contains("not answered in time") || !core.busy().is_empty() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })

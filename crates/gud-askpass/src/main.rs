@@ -156,8 +156,9 @@ async fn request_credential(
         Some(p) => p,
         None => gud_ipc::portfile::read().ok_or("no socket service port (env or port file)")?,
     };
-    let mut client =
-        SocketClient::connect(port, DOMAIN_ASK_PASS).await.map_err(|e| format!("connect: {e}"))?;
+    let mut client = SocketClient::connect(port, DOMAIN_ASK_PASS)
+        .await
+        .map_err(|e| format!("GitGud cannot be reached: {e}"))?;
     let req = AskPassRequest {
         session_id: session_id.to_string(),
         ppid: asker::id(),
@@ -244,7 +245,8 @@ async fn main() {
                     0
                 }
                 Err(e) => {
-                    eprintln!("gud-askpass: {e}");
+                    // Like git's own, and before them: this one says why.
+                    eprintln!("error: {e}");
                     1
                 }
             }
@@ -252,7 +254,7 @@ async fn main() {
         Mode::GpgProxy => match gpg_proxy(&env, &args).await {
             Ok(code) => code,
             Err(e) => {
-                eprintln!("gud-askpass: {e}");
+                eprintln!("error: {e}");
                 1
             }
         },
