@@ -277,7 +277,7 @@ async fn quiet_fetch_brings_new_commits_and_leaves_fetch_head_alone() {
 #[tokio::test]
 async fn quiet_fetch_never_asks_and_never_hangs() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let (_tmp, repo) = fixture().await;
+    let (tmp, repo) = fixture().await;
     let server = |answers: bool| async move {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/x.git", listener.local_addr().unwrap());
@@ -296,7 +296,10 @@ async fn quiet_fetch_never_asks_and_never_hangs() {
         url
     };
     // Running this would fail with its name in git's output.
-    let asking = exec().with_askpass(gud_git::AskpassConfig { bin: "the-prompt".into(), socket_port: None });
+    let asking = exec()
+        .with_askpass(gud_git::AskpassConfig { bin: "the-prompt".into(), socket_port: None })
+        // Git Credential Manager notes every server in the user's settings.
+        .with_env("GIT_CONFIG_GLOBAL", tmp.path().join("settings").to_string_lossy());
 
     git(&repo, &["remote", "add", "origin", &server(true).await]).await;
     let error = fetch_quietly(&asking, &repo, Duration::from_secs(30)).await.unwrap_err().to_string();
