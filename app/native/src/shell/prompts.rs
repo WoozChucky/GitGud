@@ -8,7 +8,7 @@ use gpui::{
     div, prelude::*, px, uniform_list, App, Context, Entity, FocusHandle, Focusable as _, SharedString,
     Subscription, UniformListScrollHandle, WeakEntity, Window,
 };
-use gpui_base::{A11yDisabledExt as _, Scrollbar};
+use gpui_base::Scrollbar;
 use gud_app::editor::MessageInfo;
 use gud_app::prompts::PromptInfo;
 use gud_app::rebase::TodoInfo;
@@ -599,7 +599,7 @@ impl Todo {
         self.asker.settle(Answer::Todo { order, actions }, window, cx);
     }
 
-    fn row(&self, at: usize, window: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn row(&self, at: usize, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let tokens = tokens(cx);
         let line = self.lines.get(at)?;
         let text = match (&line.action, &line.line.commit) {
@@ -608,7 +608,7 @@ impl Todo {
             (None, _) => line.line.raw.clone(),
         };
         let (up, down) = (cx.t("settings.tools.moveUp"), cx.t("settings.tools.moveDown"));
-        let mut step = |id: &'static str, arrow: &'static str, label, to: Option<usize>| {
+        let step = |id: &'static str, arrow: &'static str, label, to: Option<usize>| {
             let mut press = Press::new(id, label);
             let disabled = to.is_none();
             press.disabled = disabled;
@@ -619,7 +619,7 @@ impl Todo {
                 }
             })));
             press
-                .element(1., tokens.radius_sm, window, cx)
+                .element(1., tokens.radius_sm)
                 .px(px(8.))
                 .py(px(2.))
                 .bg(tokens.btn_bg)
@@ -627,7 +627,6 @@ impl Todo {
                 .border_color(tokens.border)
                 .rounded(tokens.radius_sm)
                 .child(arrow)
-                .a11y_disabled(disabled)
         };
         let below = Some(at + 1).filter(|below| *below < self.lines.len());
         let steps = line
@@ -675,8 +674,8 @@ impl Render for Todo {
         let rows = uniform_list(
             "lines",
             self.lines.len(),
-            cx.processor(|this, range: std::ops::Range<usize>, window, cx| {
-                range.filter_map(|at| this.row(at, window, cx)).collect::<Vec<_>>()
+            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                range.filter_map(|at| this.row(at, cx)).collect::<Vec<_>>()
             }),
         );
         div()

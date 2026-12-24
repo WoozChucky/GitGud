@@ -440,7 +440,7 @@ impl Pane {
     }
 
     /// The box at the top right.
-    pub fn render_finder(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    pub fn render_finder(&mut self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let bar = self.finder.bar.as_ref()?;
         let (tokens, asks, field, focus) = (tokens(cx), bar.asks, bar.field.clone(), bar.focus.clone());
         let query = &self.finder.query;
@@ -464,13 +464,13 @@ impl Pane {
         let is_wrong =
             self.finder.is_bad || (total == 0 && !query.text.is_empty() && self.finder.work.is_none());
 
-        let mut option = |word: Word, on: bool, key: &str, look: gpui::AnyElement, cx: &mut Context<Self>| {
+        let option = |word: Word, on: bool, key: &str, look: gpui::AnyElement, cx: &mut Context<Self>| {
             let name = say(word, cx);
             let mut press = Press::new(("option", word as usize), name.clone());
             press.tooltip = Some(format!("{name} ({key})").into());
             press.pressed = Some(on);
             press.on_click = Some(Box::new(cx.listener(move |this, _, _, cx| this.set_option(word, cx))));
-            let press = press.element(1., tokens.radius_xs, window, cx).size(px(20.)).justify_center();
+            let press = press.element(1., tokens.radius_xs).size(px(20.)).justify_center();
             press
                 .border_1()
                 .border_color(if on { tokens.accent } else { gpui::transparent_black() })

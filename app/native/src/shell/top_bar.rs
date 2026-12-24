@@ -7,7 +7,7 @@ use gpui::{
     div, prelude::*, px, App, BoxShadow, ClickEvent, Context, Entity, FocusHandle, KeyDownEvent, Pixels,
     Point, Role, ScrollHandle, SharedString, Subscription, Window,
 };
-use gpui_base::{A11yDisabledExt as _, TestSupportExt as _};
+use gpui_base::TestSupportExt as _;
 use gud_app::external::ExternalTarget;
 use gud_ui_core::tabs::repo_name;
 
@@ -204,7 +204,7 @@ impl TopBar {
         // Reached with Delete on the tab, not with Tab.
         close.mouse_only = true;
         let close = close
-            .element(0., tokens.radius_sm, window, cx)
+            .element(0., tokens.radius_sm)
             .p(px(4.))
             .rounded(tokens.radius_sm)
             .text_color(tokens.fg_dim)
@@ -331,7 +331,7 @@ impl TopBar {
         window.defer(cx, move |window, cx| actions::open_menu_below(below, items, closed, window, cx));
     }
 
-    fn switcher(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn switcher(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let model = self.model.read(cx);
         let is_switching = model.is_switching();
         let profile = model.profile()?;
@@ -346,7 +346,7 @@ impl TopBar {
             false => Icon::new(IconName::Down).size(px(11.)).colour(tokens.fg_dim).into_any_element(),
         };
         let button = press
-            .element(1., tokens.radius_sm, window, cx)
+            .element(1., tokens.radius_sm)
             .aria_expanded(self.is_profile_open)
             .h(px(28.))
             .gap(px(7.))
@@ -360,8 +360,7 @@ impl TopBar {
             .hover(|style| style.bg(tokens.wash_white))
             .child(badge)
             .child(div().max_w(px(140.)).truncate().font_weight(tokens.medium).child(name))
-            .child(arrow)
-            .a11y_disabled(is_switching);
+            .child(arrow);
         Some(self.profile.around(button))
     }
 }
@@ -397,7 +396,7 @@ impl Render for TopBar {
             .bg(tokens.bg_chrome)
             .border_b_1()
             .border_color(tokens.border)
-            .children(self.switcher(window, cx))
+            .children(self.switcher(cx))
             .child(
                 div()
                     .flex_none()

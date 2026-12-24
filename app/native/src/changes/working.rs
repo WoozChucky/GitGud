@@ -510,7 +510,7 @@ impl ChangesView {
             }
         });
         let shows_actions = self.hovered == Some((list, line)) || (active && has_focus);
-        let buttons = if shows_actions { self.buttons(change, list, window, cx) } else { Vec::new() };
+        let buttons = if shows_actions { self.buttons(change, list, cx) } else { Vec::new() };
         Some(
             rows::line(
                 change.path.to_owned().into(),
@@ -533,13 +533,7 @@ impl ChangesView {
         )
     }
 
-    fn buttons(
-        &self,
-        change: Change,
-        list: usize,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
+    fn buttons(&self, change: Change, list: usize, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let discard = cx.t("menu.discardFile");
         let (stage, unstage) = (cx.t("tabs.changes.stage"), cx.t("tabs.changes.unstage"));
         let mut button = |icon, label, action: Option<Action>| {
@@ -547,7 +541,7 @@ impl ChangesView {
             let act = move |_: &gpui::ClickEvent, window: &mut Window, cx: &mut gpui::App| {
                 run(&repo, action.clone(), window, cx, |_| ());
             };
-            Some(rows::action(icon, label, act, window, cx).into_any_element())
+            Some(rows::action(icon, label, act, cx).into_any_element())
         };
         let buttons = if list == UNSTAGED {
             [

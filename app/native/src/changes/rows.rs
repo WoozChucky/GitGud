@@ -118,7 +118,6 @@ pub fn action(
     icon: IconName,
     label: SharedString,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
     let tokens = tokens(cx);
@@ -131,7 +130,7 @@ pub fn action(
         on_click(event, window, cx);
     }));
     press
-        .element(0., tokens.radius_sm, window, cx)
+        .element(0., tokens.radius_sm)
         .justify_center()
         .size(px(24.))
         .rounded(tokens.radius_sm)

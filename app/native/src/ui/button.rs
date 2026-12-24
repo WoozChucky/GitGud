@@ -2,7 +2,6 @@ use gpui::{
     div, prelude::*, px, svg, App, ClickEvent, ElementId, FocusHandle, SharedString, TimedTransformation,
     Transformation, Window,
 };
-use gpui_base::A11yDisabledExt as _;
 
 use super::press::{lit_when, Paint, Press, Shown, DISABLED};
 use super::{Icon, IconName};
@@ -125,7 +124,7 @@ impl Button {
 }
 
 impl RenderOnce for Button {
-    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = tokens(cx);
         let (kind, disabled, label) = (self.kind, self.press.disabled, self.press.label.clone());
         let mut now = kind.paint(&tokens, self.press.shown);
@@ -142,7 +141,7 @@ impl RenderOnce for Button {
         let hovered = kind.paint(&tokens, Shown::Hovered);
         let pressed = kind.paint(&tokens, Shown::Pressed);
         self.press
-            .element(1., tokens.radius_sm, window, cx)
+            .element(1., tokens.radius_sm)
             .justify_center()
             .gap(px(6.))
             .px(px(10.))
@@ -161,7 +160,6 @@ impl RenderOnce for Button {
             .when(!disabled, |this| this.active(|style| style.bg(pressed.bg).border_color(pressed.border)))
             .children(self.icon.map(|icon| Icon::new(icon).size(px(15.))))
             .child(label)
-            .a11y_disabled(disabled)
     }
 }
 
@@ -220,7 +218,7 @@ impl IconButton {
 }
 
 impl RenderOnce for IconButton {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = tokens(cx);
         let on = self.press.pressed == Some(true);
         let lit = matches!(self.press.shown, Shown::Hovered | Shown::Pressed);
@@ -234,7 +232,7 @@ impl RenderOnce for IconButton {
             if on { icon.colour(tokens.accent) } else { icon }.into_any_element()
         };
         self.press
-            .element(1., tokens.radius_sm, window, cx)
+            .element(1., tokens.radius_sm)
             .justify_center()
             .size(px(28.))
             .border_1()
@@ -244,7 +242,6 @@ impl RenderOnce for IconButton {
             .when(lit, |this| this.bg(tokens.wash_white_strong))
             .hover(lit_when(!disabled, |style| style.bg(tokens.wash_white_strong).text_color(tokens.fg)))
             .child(icon)
-            .a11y_disabled(disabled)
     }
 }
 
@@ -311,7 +308,7 @@ impl Tool {
 }
 
 impl RenderOnce for Tool {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = tokens(cx);
         let on = self.press.pressed == Some(true);
         let (id, disabled, label) = (self.press.id.clone(), self.press.disabled, self.press.label.clone());
@@ -333,7 +330,7 @@ impl RenderOnce for Tool {
                 .child(count)
         });
         self.press
-            .element(1., tokens.radius_sm, window, cx)
+            .element(1., tokens.radius_sm)
             .h(px(30.))
             .px(px(if self.narrow { 6. } else { 9. }))
             .gap(px(if self.narrow { 3. } else { 6. }))
@@ -348,7 +345,6 @@ impl RenderOnce for Tool {
             .child(icon)
             .when(self.text, |this| this.child(label))
             .children(badge)
-            .a11y_disabled(disabled)
     }
 }
 
@@ -525,7 +521,7 @@ pub struct Segment(Choices);
 choices!(Segment);
 
 impl RenderOnce for Segment {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = tokens(cx);
         let (id, disabled) = (self.0.id.clone(), self.0.disabled);
         let last = self.0.options.len().saturating_sub(1);
@@ -542,7 +538,7 @@ impl RenderOnce for Segment {
                 let lit = matches!(press.shown, Shown::Hovered | Shown::Pressed);
                 let label = press.label.clone();
                 press
-                    .element(0., px(0.), window, cx)
+                    .element(0., px(0.))
                     .px(px(10.))
                     .py(px(3.))
                     .text_size(tokens.text_sm)
@@ -555,7 +551,6 @@ impl RenderOnce for Segment {
                     .when(at > 0, |this| this.border_l_1().border_color(tokens.border))
                     .hover(lit_when(!disabled, |style| style.bg(tokens.wash_white).text_color(tokens.fg)))
                     .child(label)
-                    .a11y_disabled(disabled)
             }))
     }
 }
@@ -567,14 +562,14 @@ pub struct ToggleRow(Choices);
 choices!(ToggleRow);
 
 impl RenderOnce for ToggleRow {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = tokens(cx);
         let (id, disabled) = (self.0.id.clone(), self.0.disabled);
         div().id(id).flex_none().flex().gap(px(4.)).children(self.0.presses().map(|(_, on, press)| {
             let shown = press.shown;
             let label = press.label.clone();
             press
-                .element(1., tokens.radius_sm, window, cx)
+                .element(1., tokens.radius_sm)
                 .px(px(10.))
                 .py(px(4.))
                 .border_1()
@@ -593,7 +588,6 @@ impl RenderOnce for ToggleRow {
                         .active(|style| style.bg(tokens.btn_bg_active))
                 })
                 .child(label)
-                .a11y_disabled(disabled)
         }))
     }
 }

@@ -9,7 +9,7 @@ use super::surface::{Lane, Link, BAR, GUTTER};
 use super::words::{hidden, say, Word};
 use crate::dates::when;
 use crate::theme::tokens;
-use crate::ui::{focus_of, is_ringed, mono, tooltip, Button, Press, SCROLLBAR};
+use crate::ui::{focus_in_view, is_ringed, mono, tooltip, Button, Press, SCROLLBAR};
 use gpui::{
     canvas, div, point, prelude::*, px, rgb, size, AnyElement, App, Bounds, ClickEvent, CursorStyle,
     ElementId, Entity, FocusHandle, Hsla, KeyDownEvent, MouseButton, Orientation, Pixels, Role, SharedString,
@@ -125,7 +125,7 @@ pub fn all(
 
 impl Builder<'_> {
     fn focus(&mut self, id: &ElementId, row: usize, window: &mut Window, cx: &mut App) -> FocusHandle {
-        let focus = focus_of(id, window, cx);
+        let focus = focus_in_view(id, window, cx);
         if is_ringed(&focus, window, cx) {
             self.focused = Some(row);
         }
@@ -292,7 +292,7 @@ impl Builder<'_> {
                 press.on_click = Some(Box::new(move |_, window, cx| {
                     let _ = of.update(cx, |pane, cx| pane.fold_region(region, window, cx));
                 }));
-                let press = press.element(0., px(2.), window, cx).size_full().justify_center();
+                let press = press.element(0., px(2.)).size_full().justify_center();
                 let press = press.block_mouse_except_scroll().child(Glyph::Fold.element(10., rgb(BAR_TEXT)));
                 self.all.push((self.at(lane.left + x, y, 10., ROW), press.into_any_element()));
             }
@@ -303,7 +303,7 @@ impl Builder<'_> {
     /// twice puts it back in the middle.
     fn divider(&mut self, left: f32, window: &mut Window, cx: &mut App) {
         let (of, again, stepped) = (self.pane.downgrade(), self.pane.downgrade(), self.pane.downgrade());
-        let focus = focus_of(&"divider".into(), window, cx);
+        let focus = focus_in_view(&"divider".into(), window, cx);
         let is_lit = is_ringed(&focus, window, cx) || self.pane.read(cx).is_pulling_divider();
         let grip = div()
             .id("divider")
@@ -374,7 +374,7 @@ impl Builder<'_> {
         let show_too = show.clone();
         press.on_click = Some(Box::new(move |_, window, cx| show(window, cx)));
         let icon = press
-            .element(0., px(2.), window, cx)
+            .element(0., px(2.))
             .size(px(16.))
             .justify_center()
             .on_key_down(move |event: &KeyDownEvent, window, cx| {
@@ -478,7 +478,7 @@ impl Builder<'_> {
             }));
             let who = is_start.then(|| format!("{} · {}", commit.author, when(commit.author_time, cx)));
             let gutter = press
-                .element(0., px(0.), window, cx)
+                .element(0., px(0.))
                 .size_full()
                 .block_mouse_except_scroll()
                 .gap(px(8.))

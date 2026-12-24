@@ -86,6 +86,33 @@ fn the_start_page_finds_a_repository(cx: &mut TestAppContext) {
     assert_eq!(active(&mut ui, &model), None);
 }
 
+/// Rows are made of the same parts, so what has the keyboard has to be found by
+/// where it is and not only by what it is.
+#[gpui_kit::test]
+fn the_keyboard_opens_the_repository_that_it_is_on(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let paths = [place.repo("one"), place.repo("two"), place.repo("three")];
+    let (mut ui, model) = start(&place, &[], cx);
+    for path in &paths {
+        ui.with(|_, cx| model.update(cx, |model, cx| model.set_favorite(path, true, cx)));
+        until(ui.cx, "it is a favourite", |cx| {
+            model.read_with(cx, |model, _| model.library().favorites.contains(path))
+        });
+    }
+    let listed = model.read_with(ui.cx, |model, _| model.library().favorites.clone());
+    let names: Vec<_> = listed.iter().map(|path| path.rsplit(['/', '\\']).next().unwrap()).collect();
+    ui.tab_to(names[0]);
+    // Its star, and then the next one.
+    ui.press("tab");
+    assert_eq!(ui.focused().len(), 1);
+    ui.press("tab");
+    assert_eq!(ui.focused(), [names[1]]);
+    ui.press("enter");
+    until(ui.cx, "it is open", |cx| model.read_with(cx, |model, _| model.active().is_some()));
+    is_read(&mut ui, &model);
+    assert_eq!(active(&mut ui, &model).as_ref(), listed.get(1));
+}
+
 #[gpui_kit::test]
 fn tabs_open_and_close(cx: &mut TestAppContext) {
     let place = Place::new(cx);
@@ -548,6 +575,22 @@ fn the_steps_of_a_rebase_can_be_put_in_another_order(cx: &mut TestAppContext) {
     ui.click("Apply");
     assert_eq!(answered(asked).exit_code, Some(0));
     assert_eq!(written(), "pick bbbbbbb Two\npick aaaaaaa One\nfixup ccccccc Three\n\n# A comment\n");
+    shows(&mut ui, "it closes", |ui| !ui.is_open());
+}
+
+#[gpui_kit::test]
+fn the_keyboard_moves_the_step_that_it_is_on(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (path, file) = (place.repo("a"), place.path("git-rebase-todo"));
+    let (mut ui, model) = start(&place, &[&path], cx);
+    std::fs::write(&file, "pick aaaaaaa One\npick bbbbbbb Two\npick ccccccc Three\n").unwrap();
+    let asked = edit(&mut ui, &model, DOMAIN_SEQ_EDITOR, "1", &file);
+    ui.tab_to("Move down"); // of the first
+    ui.press("enter");
+    ui.click("Apply");
+    assert_eq!(answered(asked).exit_code, Some(0));
+    let written = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(written, "pick bbbbbbb Two\npick aaaaaaa One\npick ccccccc Three\n");
     shows(&mut ui, "it closes", |ui| !ui.is_open());
 }
 

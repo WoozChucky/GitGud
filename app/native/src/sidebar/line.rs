@@ -9,7 +9,7 @@ use gpui::{
     div, linear_color_stop, linear_gradient, prelude::*, px, AnyElement, App, ClickEvent, Context, ElementId,
     Entity, Hsla, Role, SharedString, Window,
 };
-use gpui_base::{A11yDisabledExt as _, TestSupportExt as _};
+use gpui_base::TestSupportExt as _;
 use gud_git::{BranchInfo, SubmoduleInfo, SubmoduleState, WorktreeInfo};
 use gud_ui_core::menus::Action;
 use gud_ui_core::tabs::repo_name;
@@ -38,24 +38,17 @@ pub(super) fn height(row: &Row) -> Line {
 }
 
 /// A button with an icon that is smaller than the others.
-pub(super) fn small_button(
-    press: Press,
-    icon: IconName,
-    size: f32,
-    window: &mut Window,
-    cx: &mut App,
-) -> impl IntoElement {
+pub(super) fn small_button(press: Press, icon: IconName, size: f32, cx: &mut App) -> impl IntoElement {
     let tokens = tokens(cx);
     let disabled = press.disabled;
     press
-        .element(1., tokens.radius_sm, window, cx)
+        .element(1., tokens.radius_sm)
         .size(px(size))
         .justify_center()
         .rounded(tokens.radius_sm)
         .text_color(tokens.fg_dim)
         .hover(lit_when(!disabled, |style| style.bg(tokens.wash_white_strong).text_color(tokens.fg)))
         .child(Icon::new(icon).size(px(15.)))
-        .a11y_disabled(disabled)
 }
 
 /// A few letters at the end of a line.
@@ -241,7 +234,7 @@ impl SidebarView {
                 let state = EmptyState::new(IconName::Search, cx.t("empty.filterTitle"));
                 wide(state.hint(cx.t("empty.filterHint")).compact())
             }
-            Row::Connect => connect(window, cx).into_any_element(),
+            Row::Connect => connect(cx).into_any_element(),
         }
     }
 
@@ -347,7 +340,7 @@ impl SidebarView {
                     let _ = this.update(cx, |this, cx| this.press(&key, cx));
                     run(&repo, window, cx);
                 }));
-                small_button(press, button.icon, 24., window, cx)
+                small_button(press, button.icon, 24., cx)
             })
             .collect();
         let small = |icon| Icon::new(icon).size(px(13.));
@@ -648,7 +641,7 @@ impl SidebarView {
                 });
                 actions::perform(&repo, action.clone(), window, cx);
             }));
-            buttons.push(small_button(press, button.icon, 24., window, cx).into_any_element());
+            buttons.push(small_button(press, button.icon, 24., cx).into_any_element());
         }
         if has_menu {
             let label = cx.t("common.actions");
@@ -661,7 +654,7 @@ impl SidebarView {
                 cx.stop_propagation();
                 this.open_menu(&key, MenuAt::Button(below.bounds()), window, cx);
             })));
-            let button = small_button(press, IconName::More, 24., window, cx);
+            let button = small_button(press, IconName::More, 24., cx);
             buttons.push(anchor.around(button).into_any_element());
         }
         let width = 10. + 24. * count as f32;
@@ -732,21 +725,20 @@ fn frame(colour: Hsla) -> impl IntoElement {
 }
 
 /// Leads to the settings, which are not there yet.
-fn connect(window: &mut Window, cx: &mut App) -> impl IntoElement {
+fn connect(cx: &mut App) -> impl IntoElement {
     let tokens = tokens(cx);
     let label = cx.t("sidebar.connectTracker");
     let mut press = Press::new("connect-tracker", label.clone());
     press.disabled = true;
     let button = press
-        .element(1., tokens.radius_sm, window, cx)
+        .element(1., tokens.radius_sm)
         .gap(px(7.))
         .px(px(11.))
         .py(px(5.))
         .text_size(tokens.text_md)
         .text_color(tokens.fg_dim)
         .child(Icon::new(IconName::Plug).size(px(13.)))
-        .child(label)
-        .a11y_disabled(true);
+        .child(label);
     // Not margins: they are no part of how high the line is.
     div().flex().px(px(6.)).py(px(8.)).child(button)
 }

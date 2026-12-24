@@ -7,7 +7,7 @@ use gpui::{
 };
 use gpui_base::{Scrollbar, TestSupportExt as _};
 
-use super::press::{focus_of, is_ringed};
+use super::press::{is_ringed, with_focus};
 use super::{Order, SCROLLBAR};
 use crate::theme::tokens;
 
@@ -169,23 +169,20 @@ impl FileTree {
     }
 }
 
-fn folder(row: &TreeRow, on_toggle: OnToggle, window: &mut Window, cx: &mut App) -> AnyElement {
+fn folder(row: &TreeRow, on_toggle: OnToggle, cx: &App) -> AnyElement {
     let TreeRow::Folder { path, name, depth, files, collapsed } = row else {
         return gpui::Empty.into_any_element();
     };
     let tokens = tokens(cx);
     let id = ElementId::from(path.clone());
-    let focus = focus_of(&id, window, cx);
-    let ringed = is_ringed(&focus, window, cx);
     let path = path.clone();
     let line = div()
-        .id(id)
+        .id(id.clone())
         .test_support()
         .role(Role::TreeItem)
         .aria_label(name.clone())
         .aria_expanded(!collapsed)
         .aria_level(depth + 1)
-        .track_focus(&focus.tab_stop(true))
         .relative()
         .w_full()
         .h(FileTree::LINE)
@@ -206,10 +203,13 @@ fn folder(row: &TreeRow, on_toggle: OnToggle, window: &mut Window, cx: &mut App)
         .child(div().flex_1().min_w_0().truncate().child(format!("{name}/")))
         .child(
             div().flex_none().text_size(tokens.text_xs).text_color(tokens.fg_faint).child(files.to_string()),
-        )
-        .when(ringed, |this| {
+        );
+    let line = with_focus(id, move |focus, window, cx| {
+        let ringed = is_ringed(&focus, window, cx);
+        line.track_focus(&focus.tab_stop(true)).when(ringed, |this| {
             this.child(div().absolute().inset_0().border_1().border_color(tokens.accent_line))
-        });
+        })
+    });
     line.into_any_element()
 }
 
@@ -226,7 +226,7 @@ impl RenderOnce for FileTree {
             lines
                 .map(|row| match row {
                     TreeRow::File { index, depth } => render_file(*index, *depth, window, cx),
-                    TreeRow::Folder { .. } => folder(row, on_toggle.clone(), window, cx),
+                    TreeRow::Folder { .. } => folder(row, on_toggle.clone(), cx),
                 })
                 .map(|line| div().w_full().when(bar, |this| this.pr(SCROLLBAR)).child(line))
                 .collect()

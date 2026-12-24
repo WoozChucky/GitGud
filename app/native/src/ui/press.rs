@@ -7,11 +7,11 @@ use std::rc::Weak;
 use std::time::Duration;
 
 use gpui::{
-    canvas, div, prelude::*, px, AnyView, App, Bounds, ClickEvent, DispatchPhase, Div, ElementId,
-    FocusHandle, Global, Hsla, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point,
-    Role, SharedString, StyleRefinement, Task, Toggled, Window,
+    canvas, div, prelude::*, px, AnyElement, AnyView, App, Bounds, ClickEvent, DispatchPhase, Div, ElementId,
+    FocusHandle, Global, Hsla, Interactivity, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    PlatformInput, Point, Role, SharedString, Stateful, StyleRefinement, Task, Toggled, Window,
 };
-use gpui_base::{A11yDisabledExt, TestSupportExt as _};
+use gpui_base::{A11yDisabledExt as _, ObservedElement, TestSupportExt as _};
 
 use super::Anchor;
 use crate::overlay;
@@ -94,10 +94,48 @@ pub fn is_ringed(focus: &FocusHandle, window: &Window, cx: &App) -> bool {
     focus.is_focused(window) && is_by_keyboard(cx)
 }
 
-/// The focus of an element that nobody else keeps one for.
-pub fn focus_of(id: &ElementId, window: &mut Window, cx: &mut App) -> FocusHandle {
+/// The focus of an element that nobody else keeps one for. GPUI finds it again
+/// by the names of all elements around the one that is being drawn *now*. So
+/// this is for an element that is made where it stands, which [`Press`] and
+/// [`with_focus`] see to: asked for while the parts of a row are put together,
+/// before the row is there, all rows would get the same one.
+pub(super) fn focus_of(id: &ElementId, window: &mut Window, cx: &mut App) -> FocusHandle {
     let key = ElementId::from((id.clone(), "focus"));
     window.use_keyed_state(key, cx, |_, cx| cx.focus_handle()).read(cx).clone()
+}
+
+/// The same for elements that a view lays out by itself, and of which it has to
+/// know before that which one has the keyboard. Their ids have to be different
+/// in all of the view.
+pub(crate) fn focus_in_view(id: &ElementId, window: &mut Window, cx: &mut App) -> FocusHandle {
+    focus_of(id, window, cx)
+}
+
+type Make = Box<dyn FnOnce(FocusHandle, &mut Window, &mut App) -> AnyElement>;
+
+/// An element with a focus of its own, which it keeps as long as it is drawn.
+#[derive(IntoElement)]
+pub struct WithFocus {
+    id: ElementId,
+    make: Make,
+}
+
+/// `make` is given the focus for the element with this id.
+pub fn with_focus<E: IntoElement>(
+    id: impl Into<ElementId>,
+    make: impl FnOnce(FocusHandle, &mut Window, &mut App) -> E + 'static,
+) -> WithFocus {
+    WithFocus {
+        id: id.into(),
+        make: Box::new(move |focus, window, cx| make(focus, window, cx).into_any_element()),
+    }
+}
+
+impl RenderOnce for WithFocus {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = focus_of(&self.id, window, cx);
+        (self.make)(focus, window, cx)
+    }
 }
 
 /// The parts of a control that is not drawn yet.
@@ -136,19 +174,10 @@ impl Press {
         }
     }
 
-    /// The element, with a ring that fits its border and its corners. If it can
-    /// be disabled, `a11y_disabled` has to come last: it hides the rest.
-    pub fn element(
-        self,
-        border: f32,
-        radius: Pixels,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> impl StatefulInteractiveElement + ParentElement + Styled + IntoElement + A11yDisabledExt {
-        let focus = self.focus.unwrap_or_else(|| focus_of(&self.id, window, cx));
-        let ringed = self.shown == Shown::Focused || (!self.disabled && is_ringed(&focus, window, cx));
-        div()
-            .id(self.id)
+    /// The element, with a ring that fits its border and its corners.
+    pub fn element(self, border: f32, radius: Pixels) -> Pressed {
+        let element = div()
+            .id(self.id.clone())
             .test_support()
             .role(self.role)
             .aria_label(self.label)
@@ -166,13 +195,80 @@ impl Press {
                     return this.opacity(paler).cursor_default();
                 }
                 let this = this.cursor_pointer();
-                let this = if self.mouse_only { this } else { this.track_focus(&focus.tab_stop(true)) };
                 match self.on_click {
                     Some(on_click) => this.on_click(on_click),
                     None => this,
                 }
+            });
+        Pressed {
+            element,
+            id: self.id,
+            disabled: self.disabled,
+            focus: self.focus,
+            mouse_only: self.mouse_only,
+            shown: self.shown,
+            seen_in: None,
+            border,
+            radius,
+        }
+    }
+}
+
+/// What can be pressed, as an element. It gets its focus when it is drawn, so
+/// that it is its own wherever it stands.
+#[derive(IntoElement)]
+pub struct Pressed {
+    element: ObservedElement<Stateful<Div>>,
+    id: ElementId,
+    disabled: bool,
+    focus: Option<FocusHandle>,
+    mouse_only: bool,
+    shown: Shown,
+    seen_in: Option<SharedString>,
+    border: f32,
+    radius: Pixels,
+}
+
+impl Pressed {
+    /// Only seen while the mouse is on this group, or the keyboard on it.
+    pub fn seen_in(mut self, group: impl Into<SharedString>) -> Self {
+        self.seen_in = Some(group.into());
+        self
+    }
+}
+
+impl Styled for Pressed {
+    fn style(&mut self) -> &mut StyleRefinement {
+        self.element.style()
+    }
+}
+
+impl InteractiveElement for Pressed {
+    fn interactivity(&mut self) -> &mut Interactivity {
+        self.element.interactivity()
+    }
+}
+
+impl StatefulInteractiveElement for Pressed {}
+
+impl ParentElement for Pressed {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.element.extend(elements);
+    }
+}
+
+impl RenderOnce for Pressed {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let focus = self.focus.unwrap_or_else(|| focus_of(&self.id, window, cx));
+        let is_reached = !self.disabled && !self.mouse_only;
+        let ringed = self.shown == Shown::Focused || (!self.disabled && is_ringed(&focus, window, cx));
+        self.element
+            .when(is_reached, |this| this.track_focus(&focus.tab_stop(true)))
+            .when_some(self.seen_in.filter(|_| !ringed), |this, group| {
+                this.opacity(0.).group_hover(group, |style| style.opacity(1.))
             })
-            .when(ringed, |this| this.child(ring(border, radius, cx)))
+            .when(ringed, |this| this.child(ring(self.border, self.radius, cx)))
+            .a11y_disabled(self.disabled)
     }
 }
 

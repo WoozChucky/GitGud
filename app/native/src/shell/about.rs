@@ -27,7 +27,7 @@ fn report(cx: &mut App) {
 }
 
 impl Render for About {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = tokens(cx);
         let about = AppModel::get(cx).read(cx).about().cloned();
         let name = match &about {
@@ -94,7 +94,7 @@ impl Render for About {
                 .child(div().font_weight(gpui::FontWeight::BOLD).child(label))
                 .child(div().text_size(tokens.text_md).text_color(tokens.fg_dim).child(hint));
             press
-                .element(1., tokens.radius_sm, window, cx)
+                .element(1., tokens.radius_sm)
                 .w_full()
                 .gap(px(12.))
                 .px(px(12.))

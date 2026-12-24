@@ -36,7 +36,7 @@ use crate::app::{AppModel, RepoState};
 use crate::memory;
 use crate::texts::Translate as _;
 use crate::theme::tokens;
-use crate::ui::{focus_of, is_ringed, tooltip, Icon, IconButton, IconName};
+use crate::ui::{is_ringed, tooltip, with_focus, Icon, IconButton, IconName};
 use screen_view::{ScreenView, CONTEXT};
 
 const HEIGHT: &str = "gg.terminal.height";
@@ -188,12 +188,11 @@ impl TerminalView {
 
     /// Lies over the border between the panel and what is above it.
     fn strip(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let focus = focus_of(&"terminal-resize".into(), window, cx);
         let accent = tokens(cx).accent_line;
         let label = texts::own(cx).resize;
-        let lit = self.drag.is_some() || is_ringed(&focus, window, cx);
+        let is_held = self.drag.is_some();
         let highest = (f32::from(window.viewport_size().height) - REST).max(SMALLEST);
-        div()
+        let strip = div()
             .id("terminal-resize")
             .test_support()
             .role(Role::Splitter)
@@ -202,7 +201,6 @@ impl TerminalView {
             .aria_numeric_value(limited(self.height, window).into())
             .aria_min_numeric_value(SMALLEST.into())
             .aria_max_numeric_value(highest.into())
-            .track_focus(&focus.tab_stop(true))
             .absolute()
             .top(px(-3.))
             .left_0()
@@ -210,9 +208,8 @@ impl TerminalView {
             .h(px(6.))
             .occlude()
             .cursor_row_resize()
-            .when(lit, |this| this.bg(accent))
             .hover(|style| style.bg(accent))
-            .when(self.drag.is_none(), |this| this.tooltip(tooltip(label)))
+            .when(!is_held, |this| this.tooltip(tooltip(label)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
@@ -238,7 +235,11 @@ impl TerminalView {
                 this.choose_height(limited(this.height, window) + step, window, cx);
                 cx.stop_propagation();
             }))
-            .when(self.drag.is_some(), |this| this.child(self.follow(cx)))
+            .when(is_held, |this| this.child(self.follow(cx)));
+        with_focus("terminal-resize", move |focus, window, cx| {
+            let lit = is_held || is_ringed(&focus, window, cx);
+            strip.track_focus(&focus.tab_stop(true)).when(lit, |this| this.bg(accent))
+        })
     }
 }
 

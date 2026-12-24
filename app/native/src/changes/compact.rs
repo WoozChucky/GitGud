@@ -2,7 +2,6 @@
 //! conflicts and the commit box.
 
 use gpui::{prelude::*, px, App, ClickEvent, ElementId, Hsla, Pixels, SharedString, Window};
-use gpui_base::A11yDisabledExt as _;
 
 use crate::theme::tokens;
 use crate::ui::{lit_when, Icon, IconName, Press};
@@ -87,7 +86,7 @@ impl Compact {
 }
 
 impl RenderOnce for Compact {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = tokens(cx);
         let none = gpui::transparent_black();
         let (disabled, label) = (self.press.disabled, self.press.label.clone());
@@ -117,7 +116,7 @@ impl RenderOnce for Compact {
             }
         });
         self.press
-            .element(1., tokens.radius_sm, window, cx)
+            .element(1., tokens.radius_sm)
             .justify_center()
             .gap(px(6.))
             .px(px(self.room.0))
@@ -135,6 +134,5 @@ impl RenderOnce for Compact {
             .when(!disabled, |this| this.active(|style| style.bg(bg[2])))
             .children(icon)
             .child(label)
-            .a11y_disabled(disabled)
     }
 }

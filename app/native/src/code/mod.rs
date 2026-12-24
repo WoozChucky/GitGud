@@ -489,7 +489,7 @@ impl CodeView {
 
     // ---- how it looks ----
 
-    fn header(&self, open: &Open, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn header(&self, open: &Open, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = tokens(cx);
         let path = SharedString::from(open.path().to_owned());
         let name = mono(div(), cx)
@@ -544,7 +544,7 @@ impl CodeView {
                 head.child(badge(side, cx)).child(div().flex_1()).children(button)
             }
             Open::Commit { .. } => {
-                let split = (self.mode == Mode::Diff).then(|| self.split_button(window, cx));
+                let split = (self.mode == Mode::Diff).then(|| self.split_button(cx));
                 let names =
                     [cx.t("diffSurface.diffView"), cx.t("diffSurface.fileView"), cx.t("tabs.commits.blame")];
                 let chosen = Mode::ALL.iter().position(|mode| *mode == self.mode).unwrap_or(0);
@@ -563,7 +563,7 @@ impl CodeView {
     }
 
     /// It says how it is now, not what pressing it does, as in the web interface.
-    fn split_button(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn split_button(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = tokens(cx);
         let label = if self.is_split { cx.t("diffSurface.sideBySide") } else { cx.t("diffSurface.inline") };
         let mut press = Press::new("split", label.clone());
@@ -576,7 +576,7 @@ impl CodeView {
         });
         press.on_click = Some(Box::new(cx.listener(|this, _, _, cx| this.toggle_split(cx))));
         press
-            .element(1., tokens.radius_sm, window, cx)
+            .element(1., tokens.radius_sm)
             .px(px(10.))
             .py(px(3.))
             .border_1()
@@ -626,7 +626,7 @@ fn same_hunks(old: &Sheet, new: &Sheet) -> bool {
 }
 
 impl Render for CodeView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = tokens(cx);
         let Some(open) = self.open.clone() else { return div().into_any_element() };
         let hint = |n: usize, text: SharedString| {
@@ -664,7 +664,7 @@ impl Render for CodeView {
             .flex()
             .flex_col()
             .bg(tokens.bg)
-            .child(self.header(&open, window, cx))
+            .child(self.header(&open, cx))
             .children(notes)
             .child(div().relative().flex_1().min_h_0().children(body))
             .into_any_element()

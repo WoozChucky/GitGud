@@ -96,7 +96,7 @@ impl Bell {
         }
     }
 
-    fn row(&self, notice: &Notice, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn row(&self, notice: &Notice, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = tokens(cx);
         let text: SharedString = notice.facts.label().text(&texts(cx)).into();
         let is_error = matches!(notice.facts, Facts::Error { .. });
@@ -142,7 +142,7 @@ impl Bell {
             let of = notice.clone();
             press.on_click =
                 Some(Box::new(cx.listener(move |this, _, window, cx| this.follow(&of, window, cx))));
-            let element = press.element(0., tokens.radius_sm, window, cx).flex_1().min_w_0();
+            let element = press.element(0., tokens.radius_sm).flex_1().min_w_0();
             element.hover(|style| style.text_color(tokens.fg).underline()).child(body).into_any_element()
         } else {
             div().flex_1().min_w_0().child(body).into_any_element()
@@ -198,7 +198,7 @@ impl Bell {
         let shown: Vec<_> = items
             .iter()
             .filter(|item| !self.only_unread || !item.read)
-            .map(|item| self.row(item, window, cx).into_any_element())
+            .map(|item| self.row(item, cx).into_any_element())
             .collect();
         let content = if shown.is_empty() {
             let text = if is_empty { cx.t("notices.none") } else { cx.t("notices.noneUnread") };

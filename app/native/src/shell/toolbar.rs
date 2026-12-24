@@ -65,7 +65,7 @@ impl Toolbar {
     }
 
     /// Back to the repository that this one is a submodule of.
-    fn parent(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn parent(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let path = self.repo.read(cx).path().to_owned();
         let model = AppModel::get(cx);
         let parent = model.read(cx).tabs().get(&path)?.parent.clone()?;
@@ -75,7 +75,7 @@ impl Toolbar {
         let mut press = Press::new("parent-repo", name.clone());
         press.tooltip = Some(texts(cx).with("repoTabs.backTo", &[("name", &name)]).into());
         press.on_click = Some(Box::new(move |_, _, cx| model.update(cx, |model, cx| model.close(&path, cx))));
-        let element = press.element(1., tokens.radius_sm, window, cx);
+        let element = press.element(1., tokens.radius_sm);
         Some(
             element
                 .flex_shrink_1()
@@ -133,7 +133,7 @@ impl Toolbar {
             }))
     }
 
-    fn content(&mut self, width: f32, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn content(&mut self, width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let (icon_only, narrow) = (width <= 680., width <= 480.);
         let tokens = tokens(cx);
         let repo = self.repo.clone();
@@ -209,7 +209,7 @@ impl Toolbar {
             .gap(px(2.))
             .pr(px(8.))
             .pl(px(12.))
-            .children(self.parent(window, cx))
+            .children(self.parent(cx))
             .child(self.branch(!narrow, cx))
             .child(div().flex_1())
             .child(fetch)
@@ -242,8 +242,8 @@ impl Render for Toolbar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity();
         // How much fits depends on the width of the middle, not of the window.
-        let content = container_query(move |size, window, cx| {
-            this.update(cx, |this, cx| this.content(size.width.into(), window, cx).into_any_element())
+        let content = container_query(move |size, _, cx| {
+            this.update(cx, |this, cx| this.content(size.width.into(), cx).into_any_element())
         });
         div().size_full().overflow_hidden().border_b_1().border_color(tokens(cx).border).child(content)
     }

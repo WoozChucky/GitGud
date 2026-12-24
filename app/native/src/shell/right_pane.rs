@@ -153,14 +153,14 @@ impl RightPane {
         pane_head(cx).child(pane_title(title, cx)).child(view_toggle("changes-view", &self.repo, cx))
     }
 
-    fn commit_head(&self, oid: &str, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn commit_head(&self, oid: &str, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = tokens(cx);
         let short: SharedString = oid.get(..7).unwrap_or(oid).to_owned().into();
         let (back, copied) = (self.repo.clone(), oid.to_owned());
         let mut press = Press::new("oid", short.clone());
         press.tooltip = Some(cx.t("menu.copyId"));
         press.on_click = Some(Box::new(move |_, _, cx| actions::copy(copied.clone(), cx)));
-        let id = crate::ui::mono(press.element(1., tokens.radius_sm, window, cx), cx)
+        let id = crate::ui::mono(press.element(1., tokens.radius_sm), cx)
             .px(px(7.))
             .py(px(2.))
             .border_1()
@@ -209,7 +209,7 @@ impl RightPane {
     }
 
     /// Above a commit: there are changes that are not in one yet.
-    fn dirty(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn dirty(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let n = self.total(cx);
         if n == 0 {
             return None;
@@ -219,7 +219,7 @@ impl RightPane {
         let back = self.repo.clone();
         let mut press = Press::new("dirty", text.clone());
         press.on_click = Some(Box::new(move |_, _, cx| back.update(cx, |repo, cx| repo.select(None, cx))));
-        let element = press.element(0., px(0.), window, cx);
+        let element = press.element(0., px(0.));
         Some(
             element
                 .w_full()
@@ -247,15 +247,15 @@ pub fn view_toggle(id: &'static str, repo: &Entity<RepoState>, cx: &gpui::App) -
 }
 
 impl Render for RightPane {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match self.commit.clone() {
             Some((oid, view)) => div()
                 .flex_1()
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .child(self.commit_head(&oid, window, cx))
-                .children(self.dirty(window, cx))
+                .child(self.commit_head(&oid, cx))
+                .children(self.dirty(cx))
                 .child(div().flex_1().min_h_0().child(view.cached(filling()))),
             None => div()
                 .flex_1()

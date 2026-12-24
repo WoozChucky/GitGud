@@ -555,7 +555,7 @@ impl SidebarView {
                 this.clear(window, cx);
                 this.filter.focus_handle(cx).focus(window, cx);
             })));
-            let button = line::small_button(press, IconName::Cross, 22., window, cx);
+            let button = line::small_button(press, IconName::Cross, 22., cx);
             div().absolute().right(px(12.)).child(button)
         });
         let focused = self.filter.focus_handle(cx).is_focused(window);

@@ -221,7 +221,7 @@ impl Finder {
         cx.notify();
     }
 
-    fn row(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn row(&mut self, at: usize, cx: &mut Context<Self>) -> gpui::AnyElement {
         let Some(row) = self.rows.get(at).cloned() else { return div().into_any_element() };
         let tokens = tokens(cx);
         // Without anything typed Enter still opens the first one, unmarked.
@@ -240,14 +240,14 @@ impl Finder {
                 .child(div().text_size(tokens.text_sm).text_color(tokens.fg_faint).child(count.to_string()))
                 .into_any_element(),
             Row::Repo { group, path, name } => {
-                self.repo(group, path, name, is_selected && is_typed, window, cx).into_any_element()
+                self.repo(group, path, name, is_selected && is_typed, cx).into_any_element()
             }
             Row::Path(path) => {
                 let label = texts(cx).with("repoDialog.openPath", &[("path", &path)]);
                 let mut press = Press::new("path", label.clone());
                 press.on_click = Some(Box::new(move |_, _, cx| open(&path, cx)));
                 press
-                    .element(1., tokens.radius_sm, window, cx)
+                    .element(1., tokens.radius_sm)
                     .w_full()
                     .px(px(10.))
                     .py(px(4.))
@@ -286,7 +286,6 @@ impl Finder {
         path: String,
         name: String,
         is_marked: bool,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let tokens = tokens(cx);
@@ -295,7 +294,7 @@ impl Finder {
         let opened = path.clone();
         press.on_click = Some(Box::new(move |_, _, cx| open(&opened, cx)));
         let main = press
-            .element(0., tokens.radius_sm, window, cx)
+            .element(0., tokens.radius_sm)
             .flex_1()
             .min_w_0()
             .gap(px(10.))
@@ -313,54 +312,41 @@ impl Finder {
             )
             .child(div().flex_1().min_w_0().truncate().text_color(tokens.fg_dim).child(id.clone()));
         let hover = SharedString::from("repo");
-        let button = |what: &'static str,
-                      icon: Icon,
-                      label: SharedString,
-                      shown: bool,
-                      window: &mut Window,
-                      cx: &mut App| {
-            let mut press = Press::new(what, label.clone());
-            press.tooltip = Some(label);
-            let focus = crate::ui::focus_of(&press.id, window, cx);
-            let shown = shown || crate::ui::is_ringed(&focus, window, cx);
-            press.focus = Some(focus);
-            (press, icon, shown)
-        };
-        let draw = |(press, icon, shown): (Press, Icon, bool), window: &mut Window, cx: &mut App| {
+        let button = |mut press: Press, icon: Icon, is_always_seen: bool| {
+            press.tooltip = Some(press.label.clone());
             press
-                .element(1., tokens.radius_sm, window, cx)
+                .element(1., tokens.radius_sm)
                 .justify_center()
                 .size(px(28.))
                 .border_1()
                 .border_color(gpui::transparent_black())
                 .rounded(tokens.radius_sm)
                 .text_color(tokens.fg_dim)
-                .when(!shown, |this| this.opacity(0.).group_hover(hover.clone(), |style| style.opacity(1.)))
+                .when(!is_always_seen, |this| this.seen_in(hover.clone()))
                 .hover(|style| style.bg(tokens.wash_white_strong).text_color(tokens.fg))
                 .child(icon.size(px(15.)))
         };
         let forget = (group == Group::Recent).then(|| {
-            let icon = Icon::new(IconName::Cross);
-            let mut parts = button("forget", icon, cx.t("mgmt.removeRecentTitle"), false, window, cx);
+            let mut press = Press::new("forget", cx.t("mgmt.removeRecentTitle"));
             let (model, path) = (self.model.clone(), path.clone());
-            parts.0.on_click =
+            press.on_click =
                 Some(Box::new(move |_, _, cx| model.update(cx, |model, cx| model.remove_recent(&path, cx))));
-            draw(parts, window, cx)
+            button(press, Icon::new(IconName::Cross), false)
         });
         let is_favorite = group == Group::Favorites;
         let label = if is_favorite { cx.t("mgmt.unstarTitle") } else { cx.t("mgmt.starTitle") };
         let star = Icon::star(is_favorite);
         let star = if is_favorite { star.colour(tokens.amber) } else { star };
-        let mut parts = button("star", star, label, is_favorite, window, cx);
-        parts.0.pressed = Some(is_favorite);
+        let mut press = Press::new("star", label);
+        press.pressed = Some(is_favorite);
         let model = self.model.clone();
-        parts.0.on_click = Some(Box::new(move |_, _, cx| {
+        press.on_click = Some(Box::new(move |_, _, cx| {
             model.update(cx, |model, cx| model.set_favorite(&path, !is_favorite, cx));
         }));
-        let star = draw(parts, window, cx);
+        let star = button(press, star, is_favorite);
         div()
             .id(id.clone())
-            .group(SharedString::from("repo"))
+            .group(hover)
             .flex()
             .items_center()
             .rounded(tokens.radius_sm)
@@ -465,8 +451,8 @@ impl Render for Finder {
         let is_long = room > px(0.) && self.height() > room;
         let rows = list(
             self.list.clone(),
-            cx.processor(move |this, at, window, cx| {
-                let row = this.row(at, window, cx);
+            cx.processor(move |this, at, _, cx| {
+                let row = this.row(at, cx);
                 div().w_full().when(is_long, |this| this.pr(SCROLLBAR)).child(row).into_any_element()
             }),
         );

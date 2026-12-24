@@ -14,7 +14,7 @@ use super::{Frame, GraphView};
 use crate::memory;
 use crate::texts::Translate as _;
 use crate::theme::tokens;
-use crate::ui::{focus_of, is_ringed, spaced, tooltip};
+use crate::ui::{is_ringed, spaced, tooltip, with_focus};
 
 /// Where the widths are remembered. They are the same for all repositories.
 const WIDTHS: &str = "gg.graph.columns";
@@ -123,7 +123,6 @@ impl GraphView {
         edge: Edge,
         label: SharedString,
         frame: &Frame,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let (columns, available) = (frame.columns(), f64::from(frame.width()));
@@ -132,11 +131,9 @@ impl GraphView {
             Edge::Band => ("column-band", columns.refs + columns.band),
         };
         let (min, max) = edge.limits(columns, available);
-        let focus = focus_of(&id.into(), window, cx);
         let is_held = self.header.moving.as_ref().is_some_and(|moving| moving.edge == edge);
-        let is_lit = is_held || is_ringed(&focus, window, cx);
         let lit = tokens(cx).accent_line;
-        div()
+        let element = div()
             .id(id)
             .test_support()
             .role(Role::Splitter)
@@ -145,7 +142,6 @@ impl GraphView {
             .aria_numeric_value(edge.of(columns))
             .aria_min_numeric_value(min)
             .aria_max_numeric_value(max)
-            .track_focus(&focus.tab_stop(true))
             .absolute()
             .top_0()
             .bottom_0()
@@ -153,7 +149,6 @@ impl GraphView {
             .w(px(10.))
             .cursor_col_resize()
             .hover(|style| style.bg(lit))
-            .when(is_lit, |this| this.bg(lit))
             .when(!is_held, |this| this.tooltip(tooltip(label)))
             .on_mouse_down(
                 MouseButton::Left,
@@ -182,7 +177,11 @@ impl GraphView {
                 this.save_widths(Some(edge.moved(columns, direction * step, available)), cx);
                 cx.stop_propagation();
             }))
-            .when(is_held, |this| this.child(follow(cx.entity())))
+            .when(is_held, |this| this.child(follow(cx.entity())));
+        with_focus(id, move |focus, window, cx| {
+            let is_lit = is_held || is_ringed(&focus, window, cx);
+            element.track_focus(&focus.tab_stop(true)).when(is_lit, |this| this.bg(lit))
+        })
     }
 
     pub(super) fn header(
@@ -192,8 +191,8 @@ impl GraphView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let refs = self.edge(Edge::Refs, cx.t("tabs.commits.resizeBranchTitle"), frame, window, cx);
-        let band = self.edge(Edge::Band, cx.t("tabs.commits.resizeGraphTitle"), frame, window, cx);
+        let refs = self.edge(Edge::Refs, cx.t("tabs.commits.resizeBranchTitle"), frame, cx);
+        let band = self.edge(Edge::Band, cx.t("tabs.commits.resizeGraphTitle"), frame, cx);
         let edges = [refs.into_any_element(), band.into_any_element()];
         let tokens = tokens(cx);
         let Columns { refs, band } = frame.columns();

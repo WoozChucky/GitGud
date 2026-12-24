@@ -42,7 +42,7 @@ impl EmptyState {
 }
 
 impl RenderOnce for EmptyState {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = tokens(cx);
         let small = self.compact;
         let or = |full: f32, compact: f32| px(if small { compact } else { full });
@@ -51,7 +51,7 @@ impl RenderOnce for EmptyState {
             let mut press = Press::new(id, label.clone());
             press.on_click = Some(on_click);
             press
-                .element(1., tokens.radius_sm, window, cx)
+                .element(1., tokens.radius_sm)
                 .mt(px(4.))
                 .px(px(12.))
                 .py(px(6.))

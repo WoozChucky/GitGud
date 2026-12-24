@@ -1007,8 +1007,8 @@ impl Pane {
 }
 
 impl Render for Pane {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let finder = self.render_finder(window, cx);
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let finder = self.render_finder(cx);
         div()
             .id("code")
             .test_support()

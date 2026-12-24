@@ -314,6 +314,6 @@ impl Render for Overlay {
                 prompt.element(layer::PROMPT + layer::MODAL * at, window, cx).into_any_element()
             }))
             .children(self.menu.as_ref().map(OpenMenu::element))
-            .children(self.toast.as_ref().map(|toast| toast.element(window, cx)))
+            .children(self.toast.as_ref().map(|toast| toast.element(cx)))
     }
 }

@@ -34,10 +34,11 @@ pub use icon::{Assets, Icon, IconName};
 pub use live::Live;
 pub use order::Order;
 pub use placed::{fit, placed, Placed};
+pub(crate) use press::{focus_in_view, hush, tooltips_only_in, watch_mouse};
 pub use press::{
-    focus_of, is_by_keyboard, is_ringed, lit_when, outline, ring, steady, tooltip, Paint, Press, Shown,
+    is_by_keyboard, is_ringed, lit_when, outline, ring, steady, tooltip, with_focus, Paint, Press, Pressed,
+    Shown,
 };
-pub(crate) use press::{hush, tooltips_only_in, watch_mouse};
 pub use select::{Select, SelectEvent, SelectOption};
 pub use splitter::{PaneSize, PaneSizeEvent, Side, Splitter};
 pub use type_ahead::{letter, TypeAhead};

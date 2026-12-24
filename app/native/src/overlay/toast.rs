@@ -2,7 +2,6 @@ use std::time::Duration;
 
 use gpui::{
     deferred, div, prelude::*, px, Animation, AnimationExt as _, App, Element, Role, SharedString, Task,
-    Window,
 };
 use gpui_base::{Easing, TestSupportExt as _};
 
@@ -60,7 +59,7 @@ impl Overlay {
 }
 
 impl Shown {
-    pub fn element(&self, window: &mut Window, cx: &mut Context<Overlay>) -> impl IntoElement + use<> {
+    pub fn element(&self, cx: &mut Context<Overlay>) -> impl IntoElement + use<> {
         let tokens = tokens(cx);
         let (id, this) = (self.id, cx.weak_entity());
         let label = cx.t("toasts.close");
@@ -70,7 +69,7 @@ impl Shown {
             let _ = this.update(cx, |this, cx| this.close_toast(id, cx));
         }));
         let close = close
-            .element(0., tokens.radius_sm, window, cx)
+            .element(0., tokens.radius_sm)
             .justify_center()
             .size(px(20.))
             .rounded(tokens.radius_sm)

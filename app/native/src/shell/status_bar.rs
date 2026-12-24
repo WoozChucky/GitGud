@@ -67,7 +67,6 @@ impl StatusBar {
         &self,
         what: Plain,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let tokens = tokens(cx);
@@ -75,7 +74,7 @@ impl StatusBar {
         press.tooltip = Some(what.title);
         press.on_click = Some(Box::new(on_click));
         press
-            .element(1., tokens.radius_sm, window, cx)
+            .element(1., tokens.radius_sm)
             .gap(px(5.))
             .px(px(7.))
             .py(px(2.))
@@ -90,7 +89,7 @@ impl StatusBar {
 
     /// How fresh the remote branches are. Pressing it fetches, and that fetch
     /// may ask for the password that a background one had to do without.
-    fn last_look(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn last_look(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let model = self.model.read(cx);
         let repo = model.active()?.clone();
         let look = model.last_look(repo.read(cx).path())?.clone();
@@ -105,10 +104,10 @@ impl StatusBar {
             }
         };
         let what = Plain { id: "fetched", icon: Some(IconName::Fetch), label, title, colour };
-        Some(self.button(what, move |_, window, cx| actions::fetch(&repo, window, cx), window, cx))
+        Some(self.button(what, move |_, window, cx| actions::fetch(&repo, window, cx), cx))
     }
 
-    fn log(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn log(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let model = self.model.read(cx);
         let (log, is_open) = (model.log()?.clone(), model.is_log_open());
         let (icon, label, colour) = match log.failed {
@@ -120,12 +119,12 @@ impl StatusBar {
         let toggle = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
             model.update(cx, |model, cx| model.show_log(!is_open, cx));
         };
-        Some(self.button(what, toggle, window, cx))
+        Some(self.button(what, toggle, cx))
     }
 }
 
 impl Render for StatusBar {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = tokens(cx);
         let model = self.model.read(cx);
         let version = model.about().map(|about| SharedString::from(format!("v{}", about.version)));
@@ -182,10 +181,10 @@ impl Render for StatusBar {
             .text_color(tokens.fg_dim)
             .children(state)
             .child(div().flex_1())
-            .children(self.last_look(window, cx))
-            .children(self.log(window, cx))
-            .child(self.button(keys, |_, window, cx| shortcuts::open(window, cx), window, cx))
-            .child(self.button(about, |_, window, cx| about::open(window, cx), window, cx))
+            .children(self.last_look(cx))
+            .children(self.log(cx))
+            .child(self.button(keys, |_, window, cx| shortcuts::open(window, cx), cx))
+            .child(self.button(about, |_, window, cx| about::open(window, cx), cx))
     }
 }
 

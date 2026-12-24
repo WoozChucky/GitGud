@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use common::Ui;
 use gitgud_native::ui::{
-    Button, Checkbox, FieldEvent, FileTree, HoverCard, IconButton, IconName, PaneSize, PaneSizeEvent,
+    Button, Checkbox, FieldEvent, FileTree, HoverCard, IconButton, IconName, PaneSize, PaneSizeEvent, Press,
     Segment, Select, SelectEvent, SelectOption, Side, SortedFiles, Splitter, TextArea, TextField, ToggleRow,
 };
 use gpui_kit::test::{TestInput, TestQueryExt};
@@ -51,6 +51,39 @@ fn open<T>(
 
 fn log<T>(ui: &mut Ui, page: &Entity<Page<T>>) -> Vec<String> {
     page.update(ui.cx, |page, _| std::mem::take(&mut page.log))
+}
+
+/// Rows are put together before they are drawn, and their parts have the same
+/// names. Each has to have a focus of its own anyway.
+#[gpui_kit::test]
+fn what_is_in_a_row_is_not_what_is_in_the_others(cx: &mut TestAppContext) {
+    let (mut ui, page) = open(
+        cx,
+        |_, _| ((), Vec::new()),
+        |(), _, cx| {
+            let rows = ["one", "two", "three"].map(|name| {
+                let mut press = Press::new("open", name);
+                press.on_click = Some(Box::new(cx.listener(move |page: &mut Page<()>, _, _, _| {
+                    page.log.push(name.into());
+                })));
+                let pressed = press.element(0., px(0.)).child(name);
+                // Made here too, but asks for its choices only when it is drawn.
+                let how = Segment::new("how", [format!("{name} a"), format!("{name} b")]);
+                div().id(name).child(pressed).child(how).into_any_element()
+            });
+            div().children(rows).into_any_element()
+        },
+    );
+    let mut seen = Vec::new();
+    for _ in 0..9 {
+        ui.press("tab");
+        let focused = ui.focused();
+        assert_eq!(focused.len(), 1, "{focused:?}");
+        seen.extend(focused);
+        ui.press("enter");
+    }
+    assert_eq!(seen, ["one", "one a", "one b", "two", "two a", "two b", "three", "three a", "three b"]);
+    assert_eq!(log(&mut ui, &page), ["one", "two", "three"]);
 }
 
 #[gpui_kit::test]
