@@ -9,7 +9,6 @@
 mod commit_commands;
 mod profile_commands;
 mod pull_commands;
-mod repo_commands;
 mod sink;
 mod updating;
 mod webview;
@@ -21,12 +20,14 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+use gud_app::repos::RepoSummary;
 use gud_app::{editor, problems, prompts, rebase, uri, Core, CoreOptions, Event, EventSink};
 use gud_git::ops;
 use gud_integrations::{
     GitHubAdapter, HostingAdapter, IssueState, IssueTrackerAdapter, MergeMethod, PrState,
 };
 use gud_ipc::{protocol, DomainHandler, Response, SocketService};
+use gud_repos::RepoInfo;
 use gud_store::{Settings, UiSettings};
 use gud_terminal::{Output, PtySession, ShellCandidate, SpawnOpts};
 use md5::{Digest as _, Md5};
@@ -84,63 +85,39 @@ impl DomainHandler for CliHandler {
     }
 }
 
-/// Take the repo path from a first-launch argument: a
-/// `gitgud://repo/…` URI or a plain directory, resolved in `setup`. The
-/// frontend pulls this once at boot; taking leaves `None` behind so it is
-/// a one-shot.
 #[tauri::command]
 fn take_pending_open(state: State<'_, Core>) -> Option<String> {
-    state.pending_open.lock().ok().and_then(|mut pending| pending.take())
+    state.take_pending_open()
 }
 
-/// Recently opened repos, most recent first (repo management view, part 3).
 #[tauri::command]
 fn list_recent(state: State<'_, Core>) -> Result<Vec<String>, String> {
-    let s = state.settings.lock().map_err(|e| e.to_string())?;
-    Ok(s.recent_repos.iter().map(|p| p.display().to_string()).collect())
+    state.list_recent()
 }
 
-/// Drop one repo from the recent list (repo management view, part 3).
 #[tauri::command]
 fn remove_recent(state: State<'_, Core>, path: String) -> Result<(), String> {
-    let p = PathBuf::from(&path);
-    let mut s = state.settings.lock().map_err(|e| e.to_string())?;
-    s.recent_repos.retain(|x| *x != p);
-    s.save().map_err(|e| e.to_string())
+    state.remove_recent(path)
 }
 
-/// Starred repos, most recently favorited first.
 #[tauri::command]
 fn list_favorites(state: State<'_, Core>) -> Result<Vec<String>, String> {
-    let s = state.settings.lock().map_err(|e| e.to_string())?;
-    Ok(s.favorite_repos.iter().map(|p| p.display().to_string()).collect())
+    state.list_favorites()
 }
 
-/// Star a repo (dedup, moves to front).
 #[tauri::command]
 fn add_favorite(state: State<'_, Core>, path: String) -> Result<(), String> {
-    let mut s = state.settings.lock().map_err(|e| e.to_string())?;
-    s.add_favorite(PathBuf::from(path));
-    s.save().map_err(|e| e.to_string())
+    state.add_favorite(path)
 }
 
-/// Unstar a repo (no-op when not favorited).
 #[tauri::command]
 fn remove_favorite(state: State<'_, Core>, path: String) -> Result<(), String> {
-    let p = PathBuf::from(&path);
-    let mut s = state.settings.lock().map_err(|e| e.to_string())?;
-    s.remove_favorite(&p);
-    s.save().map_err(|e| e.to_string())
+    state.remove_favorite(path)
 }
 
-/// Replace the favorites order wholesale (drag-reorder): the
-/// frontend sends the full new order; the command is the single persistence
-/// path (same replace-wholesale shape as `set_ui_settings`).
 #[tauri::command]
 fn reorder_favorites(state: State<'_, Core>, order: Vec<String>) -> Result<(), String> {
-    let mut s = state.settings.lock().map_err(|e| e.to_string())?;
-    s.favorite_repos = order.iter().map(PathBuf::from).collect();
-    s.save().map_err(|e| e.to_string())
+    state.reorder_favorites(order)
 }
 
 // ---- external tools (part 4c-ii) ----
@@ -347,74 +324,49 @@ async fn pick_file(app: AppHandle) -> Result<Option<String>, String> {
     })
 }
 
-#[derive(Serialize)]
-struct RepoSummary {
-    path: String,
-    report: ops::StatusReport,
-}
-
 #[tauri::command]
 async fn open_repo(
     state: State<'_, Core>,
     path: String,
-    // `false` when restoring tabs: that must not reorder the recent list.
     remember: Option<bool>,
 ) -> Result<RepoSummary, String> {
-    let p = repo_commands::repo_root(&state, &repo_commands::normalize(&path)).await?;
-    let path = p.display().to_string();
-    let report = ops::status::status(&state.executor, &p).await.map_err(|e| e.to_string())?;
-    if remember.unwrap_or(true) {
-        let mut s = state.settings.lock().map_err(|e| e.to_string())?;
-        s.add_recent(p.clone());
-        let _ = s.save();
-    }
-    // Phase 4 part 1: live status. Watch the working tree; once
-    // quiet, emit gud://fs-changed so the frontend refreshes. Best-effort:
-    // a watch failure only disables live refresh, never fails opening.
-    // Part 3: one watcher per open repo, keyed by path.
-    {
-        let mut w = state.watcher.lock().map_err(|e| e.to_string())?;
-        if !w.contains_key(&p) {
-            let (events, emit_path) = (state.events.clone(), path.clone());
-            match gud_watch::spawn(p.clone(), gud_watch::DEFAULT_QUIET, move || {
-                events.send(Event::FsChanged { path: emit_path.clone() });
-            }) {
-                Ok(watcher) => {
-                    w.insert(p.clone(), watcher);
-                }
-                Err(e) => eprintln!("GitGud: FS watch failed for {path}; live refresh disabled: {e}"),
-            }
-        }
-    }
-    Ok(RepoSummary { path, report })
+    state.open_repo(path, remember).await
 }
 
-/// Close a repo tab (Phase 4 part 3): stop its FS watcher and kill
-/// any terminal sessions opened for it. Idempotent — closing an unwatched /
-/// terminal-less path is a no-op.
 #[tauri::command]
 fn close_repo(state: State<'_, Core>, path: String) -> Result<(), String> {
-    let p = PathBuf::from(&path);
-    {
-        let mut w = state.watcher.lock().map_err(|e| e.to_string())?;
-        w.remove(&p); // dropping the entry stops the watcher
-    }
-    {
-        let mut terms = state.terms.lock().map_err(|e| e.to_string())?;
-        let doomed: Vec<String> =
-            terms.iter().filter(|(_, (repo, _))| **repo == p).map(|(id, _)| id.clone()).collect();
-        for id in doomed {
-            if let Some((_, session)) = terms.remove(&id) {
-                let _ = session.kill(); // emitter sees EOF and cleans up
-            }
-        }
-    }
-    Ok(())
+    state.close_repo(path)
+}
+
+#[tauri::command]
+async fn list_repos(state: State<'_, Core>) -> Result<Vec<RepoInfo>, String> {
+    state.list_repos().await
+}
+
+#[tauri::command]
+fn clone_dir(state: State<'_, Core>) -> Result<String, String> {
+    state.clone_dir()
+}
+
+#[tauri::command]
+async fn clone_repo(
+    state: State<'_, Core>,
+    id: String,
+    url: String,
+    parent: String,
+    name: String,
+) -> Result<String, String> {
+    state.clone_repo(id, url, parent, name).await
+}
+
+#[tauri::command]
+fn cancel_clone(state: State<'_, Core>, id: String) -> Result<(), String> {
+    state.cancel_clone(id)
 }
 
 #[tauri::command]
 async fn repo_status(state: State<'_, Core>, path: String) -> Result<ops::StatusReport, String> {
-    ops::status::status(&state.executor, std::path::Path::new(&path)).await.map_err(|e| e.to_string())
+    state.repo_status(path).await
 }
 
 // ---- Phase 1: graph feed, staging, branches, remotes ----
@@ -426,14 +378,7 @@ async fn repo_graph(
     limit: Option<u32>,
     exclude: Option<Vec<String>>,
 ) -> Result<ops::GraphFeed, String> {
-    ops::graph::graph(
-        &state.executor,
-        std::path::Path::new(&path),
-        limit.map(|l| l as usize),
-        &exclude.unwrap_or_default(),
-    )
-    .await
-    .map_err(|e| e.to_string())
+    state.repo_graph(path, limit, exclude).await
 }
 
 #[tauri::command]
@@ -3128,10 +3073,10 @@ fn main() {
             profile_commands::delete_profile,
             profile_commands::switch_profile,
             profile_commands::set_session,
-            repo_commands::list_repos,
-            repo_commands::clone_dir,
-            repo_commands::clone_repo,
-            repo_commands::cancel_clone,
+            list_repos,
+            clone_dir,
+            clone_repo,
+            cancel_clone,
             list_account_repos,
             discard_files,
             add_remote,

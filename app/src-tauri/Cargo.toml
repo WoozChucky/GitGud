@@ -29,7 +29,6 @@ gud-repos = { path = "../../crates/gud-repos" }
 gud-git = { path = "../../crates/gud-git" }
 gud-ipc = { path = "../../crates/gud-ipc" }
 gud-ai = { path = "../../crates/gud-ai" }
-gud-watch = { path = "../../crates/gud-watch" }
 gud-terminal = { path = "../../crates/gud-terminal" }
 gud-integrations = { path = "../../crates/gud-integrations" }
 tauri-plugin-updater = "2"

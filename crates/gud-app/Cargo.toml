@@ -14,6 +14,7 @@ serde_json.workspace = true
 tokio.workspace = true
 gud-git = { path = "../gud-git" }
 gud-ipc = { path = "../gud-ipc" }
+gud-repos = { path = "../gud-repos" }
 gud-store = { path = "../gud-store" }
 gud-terminal = { path = "../gud-terminal" }
 gud-watch = { path = "../gud-watch" }
