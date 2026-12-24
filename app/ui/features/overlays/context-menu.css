@@ -2,7 +2,7 @@
    Menus are the tooltip family made interactive: fixed card at the
    cursor, same surface/border/shadow recipe, thin scrollbar past 70vh.
    Dialogs join the #prompt-modal card family. z-ladder (at :root):
-   tooltip 30 < menu 35 < modal 40 < toast 45. */
+   tooltip 30 < menu 35 < modal 40 < git-prompts 42 < toast 45. */
 
 .gg-menu {
   position: fixed;

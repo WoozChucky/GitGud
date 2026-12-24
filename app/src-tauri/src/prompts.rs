@@ -40,11 +40,22 @@ pub struct PromptInfo {
 }
 
 /// How a prompt ended.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum Outcome {
     Answered(String),
     Cancelled,
     TimedOut,
+}
+
+/// By hand, so that no log or panic message ever shows the answer.
+impl std::fmt::Debug for Outcome {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Answered(_) => "Answered(..)",
+            Self::Cancelled => "Cancelled",
+            Self::TimedOut => "TimedOut",
+        })
+    }
 }
 
 /// The profile a git command was started in: the executor puts it in front
@@ -317,6 +328,12 @@ mod tests {
         let outcome = request(&hub, req("s-fast", PromptKind::Password, Some(&target))).await;
         let _ = Vault::new(DEFAULT_PROFILE).delete("pw", &target);
         assert!(matches!(outcome, Outcome::Answered(v) if v == "stored-secret"));
+    }
+
+    #[test]
+    fn the_answer_is_not_printed() {
+        let printed = format!("{:?}", Outcome::Answered("hunter2".into()));
+        assert!(printed.starts_with("Answered") && !printed.contains("hunter2"), "{printed}");
     }
 
     #[test]

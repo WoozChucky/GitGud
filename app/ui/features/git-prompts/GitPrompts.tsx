@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Modal } from '../../shared/Modal';
 import type { Translate } from '../../shared/shell';
+import { PromptLayer } from './PromptLayer';
 import { useSessionQueue, type GitPromptBridge } from './useSessionQueue';
 import './git-prompts.css';
 
@@ -23,8 +24,11 @@ export function GitPrompts({ bridge, t }: { bridge: GitPromptBridge; t: Translat
   const messages = useSessionQueue<MessageRequest>(bridge, 'gud://editor-message', 'editor_pending');
   const credentials = useSessionQueue<CredentialRequest>(bridge, 'gud://prompt', 'prompt_pending');
   const [remember, setRemember] = useState(true);
+  const top = credentials.current ? 'credential' + credentials.current.revision
+    : messages.current ? 'message' + messages.current.revision
+    : todos.current ? 'todo' + todos.current.revision : null;
 
-  return <>
+  return <PromptLayer top={top}>
     {todos.current && <RebaseTodoEditor key={'todo' + todos.current.revision} lines={todos.current.item.lines} busy={todos.busy} t={t}
       onApply={(order, actions) => void todos.settle('rebase_todo_apply', { order, actions })}
       onCancel={() => void todos.settle('rebase_todo_cancel')}/>}
@@ -35,7 +39,7 @@ export function GitPrompts({ bridge, t }: { bridge: GitPromptBridge; t: Translat
       remember={remember} onRemember={setRemember}
       onAnswer={value => void credentials.settle('prompt_answer', { value, remember })}
       onCancel={() => void credentials.settle('prompt_cancel')}/>}
-  </>;
+  </PromptLayer>;
 }
 
 function CredentialPrompt(props: {

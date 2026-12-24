@@ -1,3 +1,6 @@
+/* z-42: above every dialog, below the toast. */
+#git-prompts { position: fixed; inset: 0; z-index: 42; }
+
 /* ---- credential prompt modal (Phase 2) ---- */
 
 #prompt-overlay {

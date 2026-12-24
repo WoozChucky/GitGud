@@ -2,6 +2,7 @@ import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mount } from '../../mount';
 import { $, click, createHost, deferred, press, settle, t, texts, type } from '../../test-utils';
+import { openForm } from '../overlays/overlays';
 import { GitPrompts } from './GitPrompts';
 import type { GitPromptBridge } from './useSessionQueue';
 
@@ -65,6 +66,80 @@ describe('credential prompts', () => {
     await click($('#prompt-cancel'));
     expect(onError).toHaveBeenCalledWith('timed out');
     expect($('#prompt-overlay')).toBeNull();
+  });
+});
+
+describe('prompts and other dialogs', () => {
+  const password = { session_id: 'a', kind: 'pw', url_or_key: null };
+  const field = () => $<HTMLInputElement>('input[name="name"]');
+  const card = () => field().closest<HTMLElement>('.gg-modal-overlay')!;
+  const dialogs = () => [...document.querySelectorAll('[aria-modal="true"]')].map(dialog => dialog.id || 'form');
+  const form = (submit = async (): Promise<string | null> => null) => act(async () => {
+    void openForm({ title: 'New remote', confirmLabel: 'Add', fields: [{ name: 'name', label: 'Name' }], submit }, t);
+  });
+  afterEach(async () => { if (field()) await press(field(), 'Escape'); });
+
+  it('a password prompt covers an open form', async () => {
+    await render();
+    await form();
+    expect(document.activeElement).toBe(field());
+    await emit('gud://prompt', password);
+    expect(dialogs()).toEqual(['form', 'prompt-modal']);
+    expect(document.activeElement).toBe($('#prompt-input'));
+    await press($('#prompt-input'), 'Enter');
+    expect(dialogs()).toEqual(['form']);
+    expect(document.activeElement).toBe(field());
+  });
+
+  it('a form that opens under a password prompt gets the focus only afterwards', async () => {
+    await render();
+    await emit('gud://prompt', password);
+    await form();
+    expect(document.activeElement).toBe($('#prompt-input'));
+    await press($('#prompt-input'), 'Enter');
+    expect(card().contains(document.activeElement)).toBe(true);
+  });
+
+  it('a form that closes under a password prompt does not take the focus along', async () => {
+    const button = document.body.appendChild(document.createElement('button'));
+    button.focus();
+    await render();
+    await form();
+    await emit('gud://prompt', password);
+    await press(field(), 'Escape');
+    expect(document.activeElement).toBe($('#prompt-input'));
+    button.remove();
+  });
+
+  it('the focus returns to the form after a user name and a password', async () => {
+    await render();
+    await form();
+    await emit('gud://prompt', { ...password, kind: 'u' });
+    await emit('gud://prompt', password);
+    expect(document.activeElement).toBe($('#prompt-input'));
+    await press($('#prompt-input'), 'Enter');
+    expect(document.activeElement).toBe(field());
+  });
+
+  it('a form that waits for git still has the keyboard after the answer', async () => {
+    await render();
+    await form(() => new Promise(() => {}));
+    await type(field(), 'origin');
+    await click(card().querySelector('[type="submit"]')!);
+    act(() => (document.activeElement as HTMLElement).blur()); // as the browser does with a disabled button
+    await emit('gud://prompt', password);
+    await press($('#prompt-input'), 'Enter');
+    expect(card().contains(document.activeElement)).toBe(true);
+  });
+
+  it('a message to edit stays under a password prompt', async () => {
+    await render();
+    await emit('gud://prompt', password);
+    await emit('gud://editor-message', { session_id: 'm', content: 'subject' });
+    expect(dialogs()).toEqual(['editor-modal', 'prompt-modal']);
+    expect(document.activeElement).toBe($('#prompt-input'));
+    await press($('#prompt-input'), 'Enter');
+    expect($('#editor-overlay').contains(document.activeElement)).toBe(true);
   });
 });
 
