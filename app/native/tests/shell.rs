@@ -5,13 +5,13 @@ mod common;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use common::place::{commit, git, runtime, until, wait, write, Place};
+use common::whole::{is_read, shows, start};
 use common::Ui;
 use gitgud_native::app::{self, AppModel, RepoEvent};
 use gitgud_native::overlay::ConfirmDialog;
-use gitgud_native::shell::{self, Shell};
 use gitgud_native::terminal::TerminalView;
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{point, px, ElementId, Entity, MouseButton, Role, TestAppContext};
@@ -21,39 +21,7 @@ use gud_ipc::protocol::{
     AskPassRequest, PromptKind, Response, SeqEditorRequest, DOMAIN_ASK_PASS, DOMAIN_EDITOR, DOMAIN_SEQ_EDITOR,
 };
 use gud_ipc::server::DomainHandler as _;
-use gud_store::{ProfileDraft, Session, SessionTab};
-
-/// The whole window, with these repositories open and the last one in front.
-fn start<'a>(place: &Place, open: &[&str], cx: &'a mut TestAppContext) -> (Ui<'a>, Entity<AppModel>) {
-    let model = place.model(cx);
-    let core = model.read_with(cx, |model, _| model.bridge().core().clone());
-    let tab = |path: &&str| SessionTab { path: (*path).into(), alias: None, parent: None };
-    let session =
-        Session { tabs: open.iter().map(tab).collect(), active: open.last().map(|path| (*path).to_owned()) };
-    core.set_session(session, core.list_profiles().unwrap().active).unwrap();
-    let of = model.clone();
-    let (mut ui, _) = Ui::open(cx, |window, cx| Shell::new(&of, window, cx));
-    ui.cx.update(shell::init); // after the keys of the fields, as in the program
-    ui.with(|_, cx| model.update(cx, |model, cx| model.start(cx)));
-    if !open.is_empty() {
-        is_read(&mut ui, &model);
-    }
-    (ui, model)
-}
-
-/// Waits until all of what is in front is there.
-fn is_read(ui: &mut Ui, model: &Entity<AppModel>) {
-    until(ui.cx, "it is read", |cx| {
-        model.read_with(cx, |model, cx| {
-            let repo = model.active().map(|repo| repo.read(cx));
-            repo.is_some_and(|repo| {
-                let data = repo.data();
-                repo.error().is_some() || (data.stashes.is_some() && data.remotes.is_some())
-            })
-        })
-    });
-    ui.with(|_, _| ());
-}
+use gud_store::ProfileDraft;
 
 fn active(ui: &mut Ui, model: &Entity<AppModel>) -> Option<String> {
     model.read_with(ui.cx, |model, _| model.tabs().active().map(str::to_owned))
@@ -79,15 +47,6 @@ fn hears<R>(ui: &mut Ui, model: &Entity<AppModel>, event: &'static str, act: imp
 fn send(ui: &mut Ui, model: &Entity<AppModel>, event: Event) {
     let events = model.read_with(ui.cx, |model, _| model.bridge().core().events().clone());
     hears(ui, model, event.name(), |_| events.send(event));
-}
-
-/// `until` for what the window shows.
-fn shows(ui: &mut Ui, what: &str, is_there: impl Fn(&mut Ui) -> bool) {
-    let start = Instant::now();
-    while !is_there(ui) {
-        assert!(start.elapsed() < Duration::from_secs(60), "{what}");
-        wait(ui.cx, 5);
-    }
 }
 
 #[gpui_kit::test]

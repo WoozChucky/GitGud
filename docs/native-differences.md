@@ -101,7 +101,7 @@ for servers (it says so in English until then), and everything of the AI.
 
 ## Sidebar
 
-- **A branch can be dragged** onto another one in the sidebar, with the menu that the graph has for it.
+- **A branch can be dragged** in the sidebar too, onto another one there, into the graph and from the graph, with the menu that the graph has for it. A commit is marked only when the branch can be dropped there.
 - **The lines of the sidebar** are one stop for Tab. Arrows, Page Up and Down, Home and End also reach the headings; Left and Right close and open; Tab goes on to the buttons of the line.
 - **While the sidebar is filtered**, a click on a folder does nothing, instead of closing it for later. Hiding a folder means all of it, not only what was found.
 - **The filter of the sidebar** stays when another tab was in front. Typing in it scrolls to the top; Down and Escape lead from it to the lines.

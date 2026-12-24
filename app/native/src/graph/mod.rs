@@ -25,9 +25,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    deferred, div, point, prelude::*, px, size, AnyElement, App, Bounds, Context, Entity, FocusHandle,
-    Focusable, KeyDownEvent, MouseButton, Pixels, Point, Role, ScrollEvent, SharedString, Subscription, Task,
-    Window,
+    div, point, prelude::*, px, size, AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable,
+    KeyDownEvent, MouseButton, Pixels, Point, Role, ScrollEvent, SharedString, Subscription, Task, Window,
 };
 use gpui_base::TestSupportExt as _;
 use gud_git::ops::graph::GraphRow;
@@ -42,7 +41,6 @@ use gud_ui_core::links::split_remote_ref;
 use gud_ui_core::menus::{self, Action};
 
 use self::avatars::Avatars;
-use self::drag::{Drag, Label};
 use self::find::Find;
 use self::frame::Pictures;
 pub use self::frame::{Frame, Part, Under};
@@ -51,9 +49,9 @@ pub use self::rows::Row;
 use self::rows::{RowTexts, Shape, Shaper};
 use self::scroll::{wheel, Extent, Scroll};
 use crate::app::actions::{open_menu, perform};
-use crate::app::{now, settings, AppModel, RepoEvent, RepoState};
+use crate::app::{now, settings, AppModel, DraggedRef, Grip, RepoEvent, RepoState};
 use crate::texts::{texts, Translate as _};
-use crate::ui::{placed, tooltip, EmptyState, IconName, SCROLLBAR};
+use crate::ui::{steady, tooltip, EmptyState, IconName, SCROLLBAR};
 
 /// So long after the last movement the list counts as standing still.
 const AT_REST: Duration = Duration::from_millis(100);
@@ -123,6 +121,9 @@ impl Shown {
     }
 }
 
+/// A label that can be dragged, and where it is.
+type Label = (Grip, Bounds<Pixels>);
+
 pub struct GraphView {
     repo: Entity<RepoState>,
     focus: FocusHandle,
@@ -151,7 +152,8 @@ pub struct GraphView {
     grip: Option<f64>,
     /// What the button of the mouse went down on.
     pressed: Option<(MouseButton, Under)>,
-    drag: Option<Drag>,
+    /// The label under it, and where that is, until it is let go.
+    held: Option<Label>,
     find: Option<Find>,
     /// Until the list has stood still for a moment, and where it stood then.
     rest: Option<(f64, u64, Task<()>)>,
@@ -192,7 +194,7 @@ impl GraphView {
             hover: None,
             grip: None,
             pressed: None,
-            drag: None,
+            held: None,
             find: None,
             rest: None,
             author_date: settings(cx).display.author_date.clone(),
@@ -437,20 +439,22 @@ impl GraphView {
         perform(&self.repo, action, window, cx);
     }
 
-    /// The menu with what can be done with a label and what it is dropped on.
-    fn drop_label(&self, label: &Label, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    /// The label there, if it can be dragged.
+    fn label(&self, frame: &Frame, under: Under) -> Option<Label> {
+        let Under { row, part: Part::Chip(chip) } = under else { return None };
+        let chip = frame.chips(row).get(chip)?;
+        Some((drag::grip(chip.kind, &chip.name)?, frame.chip_bounds(row, chip)))
+    }
+
+    /// What something would be dropped on there, and its commit.
+    fn target(&self, frame: &Frame, at: Point<Pixels>) -> Option<(u32, Grip, String)> {
         let model = &self.shown.model;
-        let Some(Under { row: Row::Commit(row), part }) = self.frame.under(at, model.len()) else { return };
+        let Under { row: Row::Commit(row), part } = frame.under(at, model.len())? else { return None };
         let chip = match part {
-            Part::Chip(chip) => self.frame.chips(Row::Commit(row)).get(chip),
+            Part::Chip(chip) => frame.chips(Row::Commit(row)).get(chip),
             _ => None,
         };
-        let Some(oid) = model.oid(row) else { return };
-        let target = drag::target(model, row, chip);
-        let facts = self.repo.read(cx).facts();
-        if let Some(entries) = menus::after_drop(&facts, label.end(), target, &oid.to_string()) {
-            open_menu(&self.repo, entries, at, window, cx);
-        }
+        Some((row, drag::target(model, row, chip), model.oid(row)?.to_string()))
     }
 
     // ---- one frame ----
@@ -534,14 +538,19 @@ impl GraphView {
             loading,
             selected: self.selected,
             hover: None,
-            dragged: self.drag.as_ref().filter(|drag| drag.at().is_some()).map(|drag| drag.label.clone()),
+            dragged: None,
             drop_row: None,
         };
         self.unfold(&mut frame, &shaper);
         self.hover = frame.hover;
-        let above = self.drag.as_ref().and_then(Drag::at);
-        let above = above.and_then(|at| frame.under(at, self.shown.model.len()));
-        frame.drop_row = above.map(|under| under.row).filter(|row| *row != Row::Changes);
+        if let Some(dragged) = DraggedRef::current(cx) {
+            // That was no click.
+            (self.pressed, self.held) = (None, None);
+            frame.dragged = Some(dragged.grip().clone());
+            let target = self.target(&frame, window.mouse_position());
+            let fits = target.filter(|(_, onto, oid)| dragged.fits(&self.repo, onto, oid, cx));
+            frame.drop_row = fits.map(|(row, ..)| Row::Commit(row));
+        }
         self.frame = Rc::new(frame);
         self.after_frame(cx);
         self.frame.clone()
@@ -680,7 +689,7 @@ impl GraphView {
         let frame = self.prepare(Bounds::new(below, room), window, cx);
         let header = self.header(&frame, bounds.size.width, window, cx);
         // The rows are no elements, so what is told about them needs one.
-        let cut = frame.cut_text().filter(|_| self.drag.is_none() && !self.scroll.is_moving());
+        let cut = frame.cut_text().filter(|_| !self.scroll.is_moving());
         let cut = cut.zip(frame.hover).map(|((bounds, text), Under { row, part })| {
             let at = bounds.origin - below;
             div()
@@ -691,6 +700,20 @@ impl GraphView {
                 .w(bounds.size.width)
                 .h(bounds.size.height)
                 .tooltip(tooltip(text))
+        });
+        let held = self.held.clone().or_else(|| self.label(&frame, frame.hover?));
+        let held = held.map(|(grip, bounds)| {
+            let at = bounds.origin - below;
+            div()
+                .id("held")
+                .absolute()
+                .left(at.x)
+                .top(at.y)
+                .w(bounds.size.width)
+                .h(bounds.size.height)
+                .cursor_grab()
+                .on_drag(DraggedRef::new(&self.repo, grip), DraggedRef::ghost)
+                .child(steady())
         });
         let label = cx.t("tabLabels.commits");
         let told = told::Told::default();
@@ -709,7 +732,13 @@ impl GraphView {
             .relative()
             .size_full()
             .child(rows)
-            .children(cut);
+            .children(cut)
+            .children(held)
+            .on_drop(cx.listener(|this, dragged: &DraggedRef, window, cx| {
+                if let Some((_, onto, oid)) = this.target(&this.frame, window.mouse_position()) {
+                    dragged.drop_on(&this.repo, &onto, &oid, window, cx);
+                }
+            }));
         (header.into_any_element(), list.into_any_element(), below)
     }
 }
@@ -728,16 +757,11 @@ impl Render for GraphView {
             let nothing = nothing.hint(cx.t("empty.graphHint"));
             div().absolute().inset_0().flex().items_center().justify_center().child(nothing)
         });
-        let dragged = self.drag.as_ref().and_then(|drag| {
-            let at = drag.at()? + point(px(10.), px(8.));
-            Some(deferred(placed(list::dragged(&drag.label, cx), move |_, _| at)))
-        });
         div()
             .size_full()
             .relative()
             .child(list::List::new(cx.entity()))
             .children(empty)
             .children(self.find_box(cx))
-            .children(dragged)
     }
 }

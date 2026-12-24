@@ -3,6 +3,7 @@
 #![allow(dead_code)] // each file of tests takes what it needs
 
 pub mod place;
+pub mod whole;
 
 use std::time::Duration;
 

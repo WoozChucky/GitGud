@@ -163,7 +163,7 @@ impl ChangesView {
         let changes = [
             cx.observe(repo, |this, _, cx| this.read(cx)),
             cx.observe(&share, |_, _, cx| cx.notify()),
-            cx.on_focus(&focus, window, |this, window, cx| this.has_focus(window, cx)),
+            cx.on_focus(&focus, window, |this, _, cx| this.has_focus(cx)),
             cx.on_blur(&focus, window, |this, _, cx| this.show_waiting(cx)),
         ];
         let mut this = Self {
@@ -240,7 +240,7 @@ impl ChangesView {
     // ---- the keyboard ----
 
     /// It came with Tab: the line it is on has to show.
-    fn has_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn has_focus(&mut self, cx: &mut Context<Self>) {
         let Some(listing) = &self.listing else { return };
         if self.hand.at.is_none() && is_by_keyboard(cx) {
             let open = self.open.as_ref().and_then(|file| {

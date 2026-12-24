@@ -18,7 +18,7 @@ use crate::app::{actions, AppModel};
 use crate::overlay::{self, Menu, MenuItem};
 use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
-use crate::ui::{is_ringed, tooltip, Anchor, Icon, IconButton, IconName, Press, Spinner, Tool};
+use crate::ui::{is_ringed, steady, tooltip, Anchor, Icon, IconButton, IconName, Press, Spinner, Tool};
 
 pub struct TopBar {
     model: Entity<AppModel>,
@@ -277,6 +277,7 @@ impl TopBar {
             }))
             .on_key_down(cx.listener(move |this, event, window, cx| this.on_key(at, event, window, cx)))
             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| Ghost(dragged.label.clone())))
+            .child(steady())
             .drag_over(move |style, dragged: &Dragged, _, _| {
                 if dragged.path == over {
                     return style;

@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use gpui::{
     canvas, div, prelude::*, px, AnyView, App, Bounds, ClickEvent, DispatchPhase, Div, ElementId,
-    FocusHandle, Global, Hsla, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Role,
-    SharedString, Task, Toggled, Window,
+    FocusHandle, Global, Hsla, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point,
+    Role, SharedString, Task, Toggled, Window,
 };
 use gpui_base::{A11yDisabledExt, TestSupportExt as _};
 
@@ -61,8 +61,15 @@ impl Global for ByKeyboard {}
 
 pub(super) fn init(cx: &mut App) {
     cx.set_global(ByKeyboard::default());
-    // GPUI draws everything again for the first key after the mouse.
-    cx.intercept_keystrokes(|_, _, cx| cx.global_mut::<ByKeyboard>().0 = true).detach();
+    let watch = cx.intercept_keystrokes(|event, window, cx| {
+        // GPUI draws everything again for the first key after the mouse.
+        cx.global_mut::<ByKeyboard>().0 = true;
+        // It ends dragging, whatever has the focus, and is not for that then.
+        if event.keystroke.key == "escape" && cx.stop_active_drag(window) {
+            cx.stop_propagation();
+        }
+    });
+    watch.detach();
 }
 
 /// Whether what has the focus shows it, as with `:focus-visible` in a browser:
@@ -184,8 +191,8 @@ const MARGIN: Duration = Duration::from_millis(20);
 struct Hush {
     /// How often it was asked for. What showed before is gone.
     count: u64,
-    /// A button of the mouse is down.
-    is_held: bool,
+    /// Where a button of the mouse went down, while it is.
+    held_at: Option<Point<Pixels>>,
     /// Runs until everything that waited has had its turn.
     timer: Option<Task<()>>,
     /// The list of the bell, while it is open.
@@ -204,7 +211,7 @@ impl Hush {
             .as_ref()
             .and_then(Weak::upgrade)
             .is_some_and(|only_in| !only_in.get().contains(&window.mouse_position()));
-        let is_quiet = hush.is_held
+        let is_quiet = hush.held_at.is_some()
             || hush.timer.is_some()
             || is_menu_open
             // A dialog is above the list, and what it covers has no mouse.
@@ -234,13 +241,13 @@ pub(crate) fn tooltips_only_in(place: Option<&Anchor>, cx: &mut App) {
 /// Hears of every press in the window, before what is pressed does.
 pub(crate) fn watch_mouse() -> impl IntoElement {
     let listen = |_, (), window: &mut Window, _: &mut App| {
-        window.on_mouse_event(|_: &MouseDownEvent, phase, window, cx| {
+        window.on_mouse_event(|event: &MouseDownEvent, phase, window, cx| {
             if phase == DispatchPhase::Capture {
                 if std::mem::take(&mut cx.global_mut::<ByKeyboard>().0) {
                     window.refresh(); // wherever the ring is
                 }
                 hush(cx);
-                cx.default_global::<Hush>().is_held = true;
+                cx.default_global::<Hush>().held_at = Some(event.position);
             }
         });
         window.on_mouse_event(|_: &MouseUpEvent, phase, window, cx| {
@@ -248,21 +255,46 @@ pub(crate) fn watch_mouse() -> impl IntoElement {
                 window.defer(cx, wait_again);
             }
         });
-        window.on_mouse_event(|event: &MouseMoveEvent, phase, _, cx| {
+        window.on_mouse_event(|event: &MouseMoveEvent, phase, window, cx| {
             // It was let go where the window could not hear of it.
             if phase == DispatchPhase::Capture && event.pressed_button.is_none() {
                 release(cx);
+                cx.stop_active_drag(window);
             }
         });
     };
     canvas(|_, _, _| (), listen).absolute().size_0()
 }
 
+/// Belongs into everything with `.on_drag(…)`, which has to be `relative` or
+/// `absolute`: only from here on a press is taken for more than that, as in the
+/// graph of the web page. GPUI asks for two pixels, which a quick click often
+/// moves, and would then do nothing.
+pub fn steady() -> impl IntoElement {
+    const START: f32 = 5.;
+    let listen = |bounds: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+            if phase != DispatchPhase::Bubble || cx.has_active_drag() {
+                return;
+            }
+            let held_at = cx.try_global::<Hush>().and_then(|hush| hush.held_at);
+            let is_still = held_at.is_some_and(|at| {
+                let moved = event.position - at;
+                bounds.contains(&at) && f32::from(moved.x).abs() + f32::from(moved.y).abs() < START
+            });
+            if is_still {
+                cx.stop_propagation();
+            }
+        });
+    };
+    canvas(|_, _, _| (), listen).absolute().inset_0()
+}
+
 /// Whether a button was down.
 fn release(cx: &mut App) -> bool {
-    let was_held = cx.try_global::<Hush>().is_some_and(|hush| hush.is_held);
+    let was_held = cx.try_global::<Hush>().is_some_and(|hush| hush.held_at.is_some());
     if was_held {
-        cx.default_global::<Hush>().is_held = false;
+        cx.default_global::<Hush>().held_at = None;
         hush(cx);
     }
     was_held

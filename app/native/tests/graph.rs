@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use common::place::{commit, commits, git, many_commits, until, wait, write, Place};
 use common::Ui;
-use gitgud_native::app::{settings, AppModel, RepoEvent, RepoState};
+use gitgud_native::app::{settings, AppModel, Grip, RepoEvent, RepoState};
 use gitgud_native::dates;
 use gitgud_native::graph::{avatars, Frame, GraphView, Part, Row};
 use gitgud_native::memory;
@@ -982,7 +982,7 @@ fn a_label_is_dropped_on_another(cx: &mut TestAppContext) {
 
     graph.take(topic, main);
     let frame = graph.frame();
-    assert_eq!(frame.dragged.as_ref().unwrap().name.as_ref(), "topic");
+    assert_eq!(frame.dragged, Some(Grip::Branch("topic".into())));
     assert_eq!(frame.drop_row, Some(Row::Commit(0)));
     graph.let_go(main);
     assert!(graph.ui.has("Merge topic into main"));

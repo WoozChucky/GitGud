@@ -9,9 +9,9 @@ use gpui::{px, Bounds, Pixels, Point, RenderImage, ShapedLine, SharedString};
 use gud_graph::geometry::{row_top, Columns, Scale, ROW_HEIGHT};
 use gud_graph::paint::GraphPaint;
 
-use super::drag::Label;
 use super::rows::{Chip, Row, RowText, REFS_PAD};
 use super::scroll::Extent;
+use crate::app::Grip;
 use crate::ui::SCROLLBAR;
 
 /// The height of a label, in the middle of its row.
@@ -42,8 +42,9 @@ pub struct Frame {
     pub loading: Option<ShapedLine>,
     pub selected: Option<Row>,
     pub hover: Option<Under>,
-    /// The label that is dragged, and the commit it is above.
-    pub dragged: Option<Label>,
+    /// The branch that is dragged, and the commit it is above if it can be
+    /// dropped there.
+    pub dragged: Option<Grip>,
     pub drop_row: Option<Row>,
 }
 

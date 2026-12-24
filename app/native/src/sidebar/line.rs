@@ -20,7 +20,7 @@ use super::{is_same_path, MenuAt, SidebarView};
 use crate::app::{actions, DraggedRef, Grip, RepoState};
 use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
-use crate::ui::{caps, is_ringed, tooltip, Anchor, EmptyState, Icon, IconName, Press};
+use crate::ui::{caps, is_ringed, steady, tooltip, Anchor, EmptyState, Icon, IconName, Press};
 
 const ROW: f32 = 26.;
 const HEAD: f32 = 30.;
@@ -594,11 +594,12 @@ impl SidebarView {
             }));
         }
         if let Some((grip, oid)) = shown.grip {
-            let dragged = DraggedRef::new(&self.repo, grip.clone(), oid.clone());
+            let dragged = DraggedRef::new(&self.repo, grip.clone());
             let over = (self.repo.clone(), grip, oid);
             let on = over.clone();
             element = element
                 .on_drag(dragged, DraggedRef::ghost)
+                .child(steady())
                 .drag_over::<DraggedRef>(move |style, dragged, _, cx| {
                     let (repo, grip, oid) = &over;
                     if dragged.fits(repo, grip, oid, cx) {

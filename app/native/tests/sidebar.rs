@@ -1122,7 +1122,7 @@ fn a_branch_of_another_repository_fits_nowhere(cx: &mut TestAppContext) {
     until(ui.cx, "the other one is read", |cx| read(cx).is_some());
     let other = read(ui.cx).unwrap();
     let (side, main) = (Grip::Branch("side".into()), Grip::Branch("main".into()));
-    let dragged = DraggedRef::new(&repo, side, "1".repeat(40));
+    let dragged = DraggedRef::new(&repo, side);
     let fits = |ui: &mut Ui, onto: &Entity<RepoState>| {
         ui.with(|_, cx| dragged.fits(onto, &main, &"2".repeat(40), cx))
     };

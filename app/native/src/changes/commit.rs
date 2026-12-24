@@ -111,7 +111,7 @@ impl CommitView {
         let focus = cx.focus_handle();
         let changes = [
             cx.observe(repo, |this, _, cx| this.follow(cx)),
-            cx.on_focus(&focus, window, |this, window, cx| this.has_focus(window, cx)),
+            cx.on_focus(&focus, window, |this, _, cx| this.has_focus(cx)),
             cx.on_blur(&focus, window, |this, _, cx| this.show_waiting(cx)),
         ];
         let mut this = Self {
@@ -230,7 +230,7 @@ impl CommitView {
 
     // ---- the keyboard ----
 
-    fn has_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn has_focus(&mut self, cx: &mut Context<Self>) {
         if self.hand.at.is_none() && is_by_keyboard(cx) {
             let open = self.open.clone().and_then(|path| self.files.find(0, &Key::File(path)));
             self.hand.at = open.or_else(|| self.files.step(None, Step::First, 1));

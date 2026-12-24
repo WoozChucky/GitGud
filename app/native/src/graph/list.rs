@@ -4,18 +4,18 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    div, fill, outline, point, prelude::*, px, relative, size, AnyElement, App, AvailableSpace, BorderStyle,
-    Bounds, ContentMask, CursorStyle, DispatchPhase, Element, ElementId, Entity, FocusHandle,
-    GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, MouseButton, MouseDownEvent,
-    MouseExitEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PathStyle, Pixels, Point, RenderImage,
-    ScrollEvent, ShapedLine, StrokeOptions, Style, TextAlign, TransformationMatrix, Window,
+    fill, outline, point, px, relative, size, AnyElement, App, AvailableSpace, BorderStyle, Bounds,
+    ContentMask, CursorStyle, DispatchPhase, Element, ElementId, Entity, FocusHandle, GlobalElementId,
+    Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, MouseButton, MouseDownEvent, MouseExitEvent,
+    MouseMoveEvent, MouseUpEvent, PathBuilder, PathStyle, Pixels, Point, RenderImage, ScrollEvent,
+    ShapedLine, StrokeOptions, Style, TextAlign, TransformationMatrix, Window,
 };
 use gud_graph::geometry::ROW_HEIGHT;
 use gud_graph::model::RefKind;
 use gud_graph::paint::{Dot, GraphPaint, Step, LINE_WIDTH};
 
-use super::drag::{Drag, Label};
-use super::frame::{Frame, Part, Under, CHIP_HEIGHT};
+use super::drag::grip;
+use super::frame::{Frame, Part, CHIP_HEIGHT};
 use super::rows::{Chip, Row};
 use super::told::{listen, Told};
 use super::GraphView;
@@ -162,19 +162,7 @@ impl Element for Rows {
 impl Rows {
     fn listen(&self, hitbox: &Hitbox, window: &mut Window) {
         let is_on_bar = window.mouse_position().x >= self.frame.bounds.left() + self.frame.width();
-        let is_on_label = self.frame.hover.is_some_and(|under| match under.part {
-            Part::Chip(chip) => {
-                let chip = self.frame.chips(under.row).get(chip);
-                chip.is_some_and(|chip| chip.kind.is_some_and(|kind| kind != RefKind::Tag))
-            }
-            _ => false,
-        });
-        let cursor = match () {
-            () if self.frame.dragged.is_some() => CursorStyle::ClosedHand,
-            () if is_on_bar => CursorStyle::Arrow,
-            () if is_on_label => CursorStyle::OpenHand,
-            () => CursorStyle::PointingHand,
-        };
+        let cursor = if is_on_bar { CursorStyle::Arrow } else { CursorStyle::PointingHand };
         window.set_cursor_style(cursor, hitbox);
 
         let (view, over) = (self.view.clone(), hitbox.clone());
@@ -229,42 +217,7 @@ impl GraphView {
             }
             return;
         }
-        if let Some(drag) = &mut self.drag {
-            if event.pressed_button != Some(MouseButton::Left) {
-                self.end_drag(cx);
-            } else if drag.move_to(event.position) {
-                cx.notify();
-            }
-        }
         self.point(at, cx);
-    }
-
-    fn end_drag(&mut self, cx: &mut gpui::Context<Self>) -> Option<Drag> {
-        let drag = self.drag.take()?;
-        cx.notify();
-        Some(drag)
-    }
-
-    /// The label under a press can be taken somewhere else from now on.
-    fn may_drag(&mut self, under: Under, at: Point<Pixels>, cx: &mut gpui::Context<Self>) {
-        let Under { row: Row::Commit(row), part: Part::Chip(chip) } = under else { return };
-        let label = self.frame.chips(under.row).get(chip).zip(self.shown.model.oid(row));
-        let Some(label) = label.and_then(|(chip, oid)| Label::of(chip, oid)) else { return };
-        let view = cx.weak_entity();
-        let escape = cx.intercept_keystrokes(move |event, _, cx| {
-            if event.keystroke.key != "escape" {
-                return;
-            }
-            let ended = view.update(cx, |view, cx| {
-                view.pressed = None;
-                view.end_drag(cx)
-            });
-            // Before it went anywhere Escape is for somebody else.
-            if ended.is_ok_and(|drag| drag.is_some_and(|drag| drag.at().is_some())) {
-                cx.stop_propagation();
-            }
-        });
-        self.drag = Some(Drag::new(label, at, Some(escape)));
     }
 
     fn drag_grip(&mut self, at: Point<Pixels>, held: f64, cx: &mut gpui::Context<Self>) {
@@ -289,19 +242,12 @@ impl GraphView {
         }
         let under = self.frame.under(event.position, self.shown.model.len());
         self.pressed = under.map(|under| (event.button, under));
-        if let Some(under) = under.filter(|_| is_left) {
-            self.may_drag(under, event.position, cx);
-        }
+        self.held = under.filter(|_| is_left).and_then(|under| self.label(&self.frame, under));
     }
 
     fn mouse_goes_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut gpui::Context<Self>) {
         if event.button == MouseButton::Left {
-            self.grip = None;
-            if let Some((drag, _)) = self.end_drag(cx).and_then(|drag| drag.at().map(|at| (drag, at))) {
-                self.pressed = None;
-                self.drop_label(&drag.label, event.position, window, cx);
-                return;
-            }
+            (self.grip, self.held) = (None, None);
         }
         let Some((_, pressed)) = self.pressed.take_if(|(button, _)| *button == event.button) else { return };
         let under = self.frame.under(event.position, self.shown.model.len());
@@ -397,9 +343,9 @@ fn paint(frame: &Frame, is_ringed: bool, window: &mut Window, cx: &mut App) {
             let grip = Bounds::new(origin, size(px(6.), px(height as f32)));
             window.paint_quad(fill(grip, tokens.bg_raised).corner_radii(px(3.)));
         }
-        if let Some(label) = &frame.dragged {
+        if let Some(dragged) = &frame.dragged {
             // Paler, by some of what is behind it.
-            let is_it = |chip: &&Chip| chip.kind == Some(label.kind) && chip.name == label.name;
+            let is_it = |chip: &&Chip| grip(chip.kind, &chip.name).as_ref() == Some(dragged);
             for (row, _) in &frame.rows {
                 for chip in frame.chips(*row).iter().filter(is_it) {
                     let pale = fill(frame.chip_bounds(*row, chip), tokens.bg.opacity(0.55));
@@ -501,29 +447,6 @@ fn paint_chips(frame: &Frame, row: Row, chips: &[Chip], tokens: &Tokens, window:
     for chip in chips {
         paint_chip(chip, frame.chip_bounds(row, chip), lane, tokens, window, cx);
     }
-}
-
-/// The label at the mouse. It is not in a row, whose colour it would have.
-pub fn dragged(label: &Label, cx: &App) -> impl IntoElement {
-    let tokens = tokens(cx);
-    let (border, background) = match label.kind {
-        RefKind::Remote => (tokens.fg_faint, tokens.bg_raised),
-        RefKind::Branch | RefKind::Tag => (tokens.blue, tokens.ref_chip),
-    };
-    div()
-        .h(CHIP_HEIGHT)
-        .flex()
-        .items_center()
-        .px(px(7.))
-        .bg(background)
-        .border_1()
-        .border_color(border)
-        .rounded(tokens.radius_xs)
-        .shadow(tokens.shadow_menu.boxes())
-        .whitespace_nowrap()
-        .text_size(tokens.text_md)
-        .text_color(tokens.fg)
-        .child(label.name.clone())
 }
 
 fn paint_chip(
