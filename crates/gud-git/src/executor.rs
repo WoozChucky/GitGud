@@ -475,6 +475,54 @@ impl GitExecutor {
         Ok(Some(status.code()))
     }
 
+    /// Runs git and reports what it prints as it arrives, in pieces that end
+    /// anywhere. `input` goes to its stdin. Returns the exit code and stderr, or
+    /// `None` when `cancel` completed first, in which case git has been stopped.
+    /// If the caller drops this instead, git ends when it next prints something.
+    ///
+    /// `on_output` may take a while to be there: git starts at once, and when
+    /// the pipe is full it waits.
+    pub async fn run_reading<F: FnMut(&[u8])>(
+        &self,
+        cwd: &Path,
+        args: &[&str],
+        input: &[u8],
+        on_output: impl std::future::Future<Output = F>,
+        cancel: impl std::future::Future<Output = ()>,
+    ) -> Result<Option<(Option<i32>, String)>, GitError> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let command_id = self.command_id();
+        let mut cmd = self.build_command(cwd, args, &command_id, Stdio::piped());
+        cmd.kill_on_drop(true);
+        let mut child = cmd.spawn().map_err(GitError::Spawn)?;
+        let missing = || GitError::Io(std::io::Error::other("pipe missing"));
+        let mut stdin = child.stdin.take().ok_or_else(missing)?;
+        let mut stdout = child.stdout.take().ok_or_else(missing)?;
+        let mut stderr = child.stderr.take().ok_or_else(missing)?;
+        // All at once, or git could wait for a pipe that nobody empties.
+        let work = async {
+            let write = async {
+                // Git may end without reading it all; its exit code tells why.
+                let _ = stdin.write_all(input).await;
+                drop(stdin);
+            };
+            let read = async { read_pieces(&mut stdout, on_output.await).await };
+            let mut errors = Vec::new();
+            let (_, read, _) = tokio::join!(write, read, stderr.read_to_end(&mut errors));
+            read.map(|()| String::from_utf8_lossy(&errors).into_owned()).map_err(GitError::Io)
+        };
+        let stderr = tokio::select! {
+            biased; // or another piece could be reported after `cancel`
+            () = cancel => {
+                stop(&mut child).await;
+                return Ok(None);
+            }
+            result = work => result?,
+        };
+        let status = child.wait().await.map_err(GitError::Spawn)?;
+        Ok(Some((status.code(), stderr)))
+    }
+
     /// Raw-byte capture: stdout stays `Vec<u8>` (no UTF-8 decoding), stderr
     /// decodes lossily (diagnostics only, never parsed). For ops where git
     /// emits file content verbatim — blob extraction for external merge
@@ -509,9 +557,48 @@ async fn stop(child: &mut tokio::process::Child) {
     let _ = child.kill().await;
 }
 
+/// Reports what `from` has, piece by piece.
+async fn read_pieces(
+    mut from: impl tokio::io::AsyncRead + Unpin,
+    mut on_piece: impl FnMut(&[u8]),
+) -> std::io::Result<()> {
+    use tokio::io::AsyncReadExt;
+    let mut piece = vec![0; 64 * 1024];
+    loop {
+        let n = from.read(&mut piece).await?;
+        if n == 0 {
+            return Ok(());
+        }
+        on_piece(&piece[..n]);
+        // While there is always more, nothing else would get a turn: not even
+        // the look at whether to stop.
+        tokio::task::yield_now().await;
+    }
+}
+
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    /// Git is often ahead of the reading, so that there is always more.
+    #[tokio::test]
+    async fn cancelling_is_noticed_after_each_piece() {
+        let output = vec![b'x'; 1024 * 1024];
+        let (cancel, cancelled) = tokio::sync::oneshot::channel();
+        let (mut cancel, mut pieces) = (Some(cancel), 0);
+        let read = read_pieces(&output[..], |_| {
+            pieces += 1;
+            if let Some(cancel) = cancel.take() {
+                cancel.send(()).unwrap();
+            }
+        });
+        tokio::select! {
+            biased;
+            _ = cancelled => {}
+            _ = read => {}
+        }
+        assert_eq!(pieces, 1);
+    }
 
     /// The askpass env contract must reach the spawned child. Uses `cmd`
     /// to echo the GUD_* vars back (CI + dev are both Windows).
