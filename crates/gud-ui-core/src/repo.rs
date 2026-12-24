@@ -124,6 +124,18 @@ pub enum Operation {
     UpdateSubmodules,
 }
 
+/// What these are called, each name once.
+pub fn titles<'a>(operations: impl IntoIterator<Item = &'a Operation>, texts: &Texts) -> String {
+    let mut titles: Vec<String> = Vec::new();
+    for operation in operations {
+        let title = operation.title().text(texts);
+        if !titles.contains(&title) {
+            titles.push(title);
+        }
+    }
+    titles.join(", ")
+}
+
 impl Operation {
     pub fn title(&self) -> Label {
         match self {

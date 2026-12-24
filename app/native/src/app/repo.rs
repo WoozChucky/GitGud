@@ -204,12 +204,12 @@ impl RepoState {
         &self.operations
     }
 
-    /// What to say that it is doing: what others wait for, if they do, or else
-    /// the oldest command.
-    pub fn doing(&self) -> Option<&Operation> {
+    /// What to say that it is doing, and what waits for that: the command whose
+    /// turn it is to change the index, or else the oldest one.
+    pub fn doing(&self) -> Option<(&Operation, Vec<Operation>)> {
         let mut turns = self.operations.all().filter(|operation| takes_turns(operation));
-        let holds = turns.next();
-        holds.filter(|_| turns.next().is_some()).or(self.operations.first())
+        let first = turns.next();
+        first.or(self.operations.first()).map(|first| (first, turns.cloned().collect()))
     }
 
     /// From the press of the button to the end of the commit, with all that it
@@ -240,14 +240,17 @@ impl RepoState {
     /// The same for what must not wait, because by the time it came to it the
     /// user could have gone on: it is refused while anything else has a turn or
     /// waits for one. The error is what that is.
-    pub fn index_turn_now(&self) -> Result<OwnedMutexGuard<()>, Operation> {
-        let runs = self.operations.all().find(|operation| takes_turns(operation)).cloned();
-        if runs.is_some() || self.is_committing {
-            return Err(runs.unwrap_or(Operation::Commit));
+    pub fn index_turn_now(&self) -> Result<OwnedMutexGuard<()>, Vec<Operation>> {
+        let mut runs: Vec<_> = self.operations.all().filter(|other| takes_turns(other)).cloned().collect();
+        if self.is_committing && !runs.contains(&Operation::Commit) {
+            runs.push(Operation::Commit);
+        }
+        if !runs.is_empty() {
+            return Err(runs);
         }
         // Only who is about to solve a conflict or to discard something has a
         // turn before its command runs, for the moment in which it looks.
-        self.index.clone().try_lock_owned().map_err(|_| Operation::ResolveConflict)
+        self.index.clone().try_lock_owned().map_err(|_| vec![Operation::ResolveConflict])
     }
 
     /// How many commands in a turn have failed as far as the user knows. Who

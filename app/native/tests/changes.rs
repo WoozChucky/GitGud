@@ -947,7 +947,7 @@ fn a_commit_is_not_made_in_the_name_of_another_profile(cx: &mut TestAppContext) 
         model.read_with(cx, |model, _| !model.is_switching() && model.tabs().tabs().is_empty())
     });
     let_on(&path);
-    let text = "Nothing was committed in a, because another profile was chosen before.";
+    let text = "Nothing was committed in a, because the profile was switched. The message is still there.";
     until(ui.cx, "it is told", |cx| cx.update(last_error).as_deref() == Some(text));
     assert_eq!(count(&path), "2");
     assert_eq!(git(&path, &["status", "--short"]), "A  c.slow");
@@ -988,7 +988,7 @@ fn a_commit_waits_until_the_profile_is_known(cx: &mut TestAppContext) {
         model.update(cx, |model, cx| model.switch_profile(&other, cx));
         drop(turn);
     });
-    let text = "Nothing was committed in a, because another profile was chosen before.";
+    let text = "Nothing was committed in a, because the profile was switched. The message is still there.";
     until(ui.cx, "it is told", |cx| cx.update(last_error).as_deref() == Some(text));
     assert_eq!(count(&path), "2");
 }
@@ -1009,7 +1009,7 @@ fn a_commit_goes_only_to_the_branch_that_was_shown(cx: &mut TestAppContext) {
     // Somebody does it in a terminal.
     git(&path, &["symbolic-ref", "HEAD", "refs/heads/other"]);
     let_on(&path);
-    fails(&mut ui, &repo, "Nothing was committed, because another branch is checked out by now.");
+    fails(&mut ui, &repo, "Nothing was committed, because something else has been checked out meanwhile.");
     assert_eq!(count(&path), "1");
     assert_eq!(text(&mut ui, SUMMARY), "Second");
 
@@ -1058,13 +1058,13 @@ fn what_is_waited_for_can_be_seen(cx: &mut TestAppContext) {
     has_begun(&mut ui, &path);
     ui.click("+ c.txt");
     ui.press("space");
-    assert_eq!(doing(&mut ui).as_deref(), Some("Commit…"), "that is what the file waits for");
+    assert_eq!(doing(&mut ui).as_deref(), Some("Commit… Waiting: Stage"));
 
     ui.with(|_, cx| model.update(cx, |model, cx| model.close(&path, cx)));
     ui.with(|_, cx| model.update(cx, |model, cx| model.open(&path, cx)));
     is_read(&mut ui, &model);
     let repo = front(&mut ui, &model);
-    assert_eq!(doing(&mut ui).as_deref(), Some("Commit…"));
+    assert_eq!(doing(&mut ui).as_deref(), Some("Commit… Waiting: Stage"));
     assert_eq!(git(&path, &["status", "--short"]), "A  b.txt\n?? c.txt", "it still waits");
     let _ = end.send(());
     let_on(&path);
@@ -1154,7 +1154,7 @@ fn read(path: &str, file: &str) -> String {
 /// By the time its turn came the user would have gone on writing.
 #[gpui_kit::test]
 fn nothing_is_discarded_while_a_commit_runs(cx: &mut TestAppContext) {
-    const STOPPED: &str = "Nothing was discarded, because this is still running: Commit.";
+    const STOPPED: &str = "Nothing was discarded, because this is not finished yet: Commit.";
     let place = Place::new(cx);
     let path = place.repo("a");
     write(&path, ".git/hooks/pre-commit", &format!("#!/bin/sh\n{HOLD}\n"));
@@ -1209,7 +1209,7 @@ fn a_file_that_could_not_be_staged_is_not_discarded(cx: &mut TestAppContext) {
     ui.click("Discard all…");
     assert!(!ui.is_open(), "it does not even ask");
     let said = ui.cx.update(last_error).unwrap();
-    assert!(said.starts_with("Nothing was discarded, because this is still running: Stage."), "{said}");
+    assert!(said.starts_with("Nothing was discarded, because this is not finished yet: Stage."), "{said}");
     let other = taken(&path, "b.txt");
     drop(turn);
     is_quiet(&mut ui, &repo);
@@ -1223,7 +1223,7 @@ fn a_file_that_could_not_be_staged_is_not_discarded(cx: &mut TestAppContext) {
     git(&path, &["add", "b.txt"]);
     write(&path, "b.txt", "more\n");
     ui.press("enter");
-    fails(&mut ui, &repo, "Nothing was discarded, because the files have changed meanwhile.");
+    fails(&mut ui, &repo, "Nothing was discarded: b.txt has changed meanwhile.");
     assert_eq!(read(&path, "b.txt"), "more\n");
     are(&mut ui, &["M b.txt"], &["A b.txt"]);
 
@@ -1287,7 +1287,7 @@ fn a_side_does_not_replace_what_was_written_meanwhile(cx: &mut TestAppContext) {
         ui.click(button);
         let said = ui.cx.update(last_error).unwrap();
         assert!(
-            said.starts_with("The conflict was not resolved, because this is still running: Commit."),
+            said.starts_with("The conflict was not resolved, because this is not finished yet: Commit."),
             "{said}"
         );
         write(&path, "a.txt", "my own work\n");

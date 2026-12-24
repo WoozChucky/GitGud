@@ -1,12 +1,12 @@
 //! What the user can do to a repository, from whatever menu or button: every
 //! [`Action`] of `gud-ui-core` with its questions, and what the toolbar does.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use gpui::{point, px, App, Bounds, Entity, PathPromptOptions, Pixels, Point, Task, Window};
 use gud_app::external::{open_in_browser, ExternalTarget};
 use gud_git::StatusReport;
-use gud_ui_core::changes::{Change, Discard, Kind, Side};
+use gud_ui_core::changes::{Change, Discard};
 use gud_ui_core::links::pull_request_url;
 use gud_ui_core::menus::{delete_remote_branch, Action, Entry, ResetMode, Start};
 use gud_ui_core::repo::{after_pull, find_stash, AfterPull, Operation, Push, RemoteCheckout, Review, Scope};
@@ -14,7 +14,6 @@ use gud_ui_core::{t, Label};
 
 use super::flow::{self, Ended, Flow};
 use super::{settings, tell, tell_error, AppModel, RepoState};
-use crate::changes::{says, Says};
 use crate::clipboard;
 use crate::overlay::{self, FormField, Menu, MenuItem, PromptDialog};
 use crate::texts::{texts, Translate as _};
@@ -205,23 +204,21 @@ pub fn perform(repo: &Entity<RepoState>, action: Action, window: &mut Window, cx
     }
 }
 
-/// What a user who discards files has seen of them.
-fn seen(status: &StatusReport, files: &Discard) -> Vec<(String, Kind, char, Option<String>)> {
+/// What a user who discards files has seen of them: Git's two letters and the
+/// old name.
+fn seen(status: &StatusReport, files: &Discard) -> HashMap<String, (String, Option<String>)> {
     let names: HashSet<&str> = files.tracked.iter().chain(&files.untracked).map(String::as_str).collect();
     let changes = status.entries.iter().filter_map(Change::of);
     let changes = changes.filter(|change| names.contains(change.path));
-    let seen = |change: Change| {
-        let old_path = change.old_path.map(str::to_owned);
-        (change.path.to_owned(), change.kind, change.letter(Side::Unstaged), old_path)
-    };
-    changes.map(seen).collect()
+    let seen = |change: Change| (change.xy.to_owned(), change.old_path.map(str::to_owned));
+    changes.map(|change| (change.path.to_owned(), seen(change))).collect()
 }
 
 /// What is discarded is gone for good, so this never waits for its turn: until
 /// then the user could have written something new into the files, or staging one
 /// that Git does not have yet could have failed.
 async fn discard(flow: &mut Flow, files: Discard) {
-    let Some(before) = flow.turn_now(Says::not_discarded) else { return };
+    let Some(before) = flow.turn_now("toasts.discardBusy") else { return };
     drop(before); // nobody waits for the answer
     let known = flow.read(|repo| repo.data().status.as_ref().map(|status| seen(status, &files)));
     if let Some(question) = Action::Discard(files.clone()).question() {
@@ -229,14 +226,17 @@ async fn discard(flow: &mut Flow, files: Discard) {
             return;
         }
     }
-    let Some(turn) = flow.turn_now(Says::not_discarded) else { return };
+    let Some(turn) = flow.turn_now("toasts.discardBusy") else { return };
     let status = flow.get(|core, path| async move { core.repo_status(path).await }).await;
     let Some(status) = status else { return };
-    if known.is_none_or(|known| known != seen(&status, &files)) {
+    // One without changes by now has nothing to lose.
+    let known = known.unwrap_or_default();
+    let now = seen(&status, &files);
+    if let Some((file, _)) = now.iter().find(|(name, change)| known.get(*name) != Some(*change)) {
         drop(turn);
         flow.refresh(Scope::Files).await;
-        let text = flow.with(|cx| says(cx).discard_outdated());
-        return flow.fail(text);
+        let text = flow.with(|cx| texts(cx).with("toasts.discardChanged", &[("file", file)]));
+        return flow.fail(&text);
     }
     let (tracked, untracked) = files.into_paths();
     let work = |core: gud_app::Core, path| async move { core.discard_files(path, tracked, untracked).await };

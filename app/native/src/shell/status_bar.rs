@@ -7,6 +7,8 @@ use gpui_base::TestSupportExt as _;
 
 use super::parts::{pane_head, pane_title};
 use super::{about, shortcuts};
+use gud_ui_core::repo::titles;
+
 use crate::app::{actions, AppModel};
 use crate::dates;
 use crate::texts::{texts, Translate as _};
@@ -130,19 +132,26 @@ impl Render for StatusBar {
         let state = model.active().map(|repo| {
             let repo = repo.read(cx);
             match repo.doing() {
-                Some(operation) => {
+                Some((operation, waiting)) => {
                     let text = format!("{}…", operation.title().text(&texts(cx)));
+                    let waiting = (!waiting.is_empty()).then(|| {
+                        let titles = titles(&waiting, &texts(cx));
+                        texts(cx).with("statusbar.waiting", &[("titles", &titles)])
+                    });
+                    let whole = [Some(text.clone()), waiting.clone()];
+                    let whole = whole.into_iter().flatten().collect::<Vec<_>>().join(" ");
                     div()
                         .id("running")
                         .test_support()
                         .role(gpui::Role::Status)
-                        .aria_label(text.clone())
+                        .aria_label(whole)
                         .flex()
                         .items_center()
                         .gap(px(7.))
                         .text_color(tokens.fg)
                         .child(Spinner::new("spinner"))
                         .child(text)
+                        .children(waiting.map(|text| div().text_color(tokens.fg_dim).child(text)))
                 }
                 None => {
                     let path = SharedString::from(repo.path().to_owned());

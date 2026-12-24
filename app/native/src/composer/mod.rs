@@ -259,7 +259,7 @@ async fn has_failed(flow: &mut flow::Flow, known: usize) -> bool {
     let Some(failure) = flow.read(|repo| repo.failed_since(known).cloned()) else { return false };
     // Only one message shows at a time, and the other one comes first.
     flow.refresh(Scope::Files).await;
-    let text = flow.with(|cx| says(cx).not_committed(failure.reason()));
+    let text = flow.with(|cx| texts(cx).with("toasts.notCommitted", &[("reason", &failure.reason())]));
     flow.fail(&text);
     true
 }
@@ -290,8 +290,7 @@ async fn plan(flow: &mut flow::Flow, pressed: &Pressed) -> Option<Plan> {
     if !is_ready || first.as_ref().is_some_and(Vec::is_empty) {
         // The lists and the button show it when it is said.
         flow.refresh(Scope::Files).await;
-        let nothing = flow.with(|cx| says(cx).nothing_committed());
-        flow.tell(nothing);
+        flow.tell(t("toasts.stagedChanged"));
         return None;
     }
     Some(Plan { turn, first })
@@ -325,7 +324,13 @@ async fn commit(flow: &mut flow::Flow, pressed: Pressed, questions: Vec<gud_ui_c
     };
     // The user looks at something else by now and would count on the commit.
     if !flow.holds() {
-        flow.with(|cx| tell_error(says(cx).not_committed_in(&name, refusal), cx));
+        flow.with(|cx| {
+            let text = match refusal {
+                Some(reason) => says(cx).not_committed_in(&name, reason),
+                None => texts(cx).with("toasts.commitDropped", &[("name", &name)]),
+            };
+            tell_error(text, cx);
+        });
     }
 }
 
@@ -357,8 +362,8 @@ async fn try_commit(flow: &mut flow::Flow, pressed: &Pressed, questions: Vec<gud
     let Some(branch) = branch else { return Made::Not };
     if branch != pressed.branch {
         flow.refresh(Scope::All).await;
-        let text = flow.with(|cx| says(cx).other_branch());
-        flow.fail(text);
+        let text = flow.with(|cx| cx.t("toasts.otherCheckedOut"));
+        flow.fail(&text);
         return Made::Not;
     }
     let made = Arc::new(OnceLock::new());

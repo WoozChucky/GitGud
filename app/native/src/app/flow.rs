@@ -19,13 +19,12 @@ use std::future::Future;
 use gpui::{App, AsyncWindowContext, Entity, Task, Window};
 use gud_app::remotes::RemoteOpOutput;
 use gud_app::Core;
-use gud_ui_core::repo::{judge, Failure, Operation, Scope};
+use gud_ui_core::repo::{judge, titles, Failure, Operation, Scope};
 use gud_ui_core::{Label, Question};
 use tokio::sync::OwnedMutexGuard;
 
 use super::{now, tell, tell_error, AppModel, CommandLog, RepoState};
 use crate::bridge::Ticket;
-use crate::changes::{says, Says};
 use crate::overlay::{ConfirmDialog, FormDialog, FormField, FormValues};
 use crate::texts::{texts, Translate as _};
 
@@ -260,13 +259,13 @@ impl Flow {
     }
 
     /// For what must not wait for its turn: when something else has it, this
-    /// says so, with the name of what runs.
-    pub(crate) fn turn_now(&mut self, refusal: fn(&Says, &str) -> String) -> Option<OwnedMutexGuard<()>> {
+    /// says so in this text, with the names of what is not finished.
+    pub(crate) fn turn_now(&mut self, refusal: &str) -> Option<OwnedMutexGuard<()>> {
         let runs = match self.read(RepoState::index_turn_now) {
             Ok(turn) => return Some(turn),
             Err(runs) => runs,
         };
-        let text = self.with(|cx| refusal(says(cx), &runs.title().text(&texts(cx))));
+        let text = self.with(|cx| texts(cx).with(refusal, &[("titles", &titles(&runs, &texts(cx)))]));
         self.fail(&text);
         None
     }

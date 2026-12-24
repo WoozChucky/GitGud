@@ -13,7 +13,7 @@ use gud_ui_core::repo::Operation;
 use gud_ui_core::t;
 use tokio::sync::OwnedMutexGuard;
 
-use super::{says, Compact, Says};
+use super::{says, Compact};
 use crate::app::{flow, RepoState};
 use crate::overlay::{self, close_modal, open_modal, Modal, ModalId};
 use crate::texts::{texts, Translate as _};
@@ -392,7 +392,7 @@ async fn may_replace(
 ) -> Option<OwnedMutexGuard<()>> {
     let mut agreed = None;
     loop {
-        let turn = flow.turn_now(Says::unresolved)?;
+        let turn = flow.turn_now("toasts.resolveBusy")?;
         let read = |core: gud_app::Core, repo| async move { core.repo_conflicts(repo).await };
         let mut conflicts = flow.get(read).await?.into_iter();
         // None once it is solved, and in it None when it is no text or gone.
