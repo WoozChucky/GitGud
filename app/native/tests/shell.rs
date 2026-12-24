@@ -752,3 +752,64 @@ fn the_width_of_a_pane_is_remembered(cx: &mut TestAppContext) {
         core.ui_state_all().is_ok_and(|state| state.values.contains_key("gg.split.l"))
     });
 }
+
+const NONE: [&str; 0] = [];
+
+/// Goes there, presses at once, and stays.
+fn press_quickly(ui: &mut Ui, label: &str, button: MouseButton) {
+    let at = ui.find(label).bounds().center();
+    ui.move_to(at);
+    ui.wait(100);
+    ui.with(|window, cx| window.pointer_down(at, button, cx));
+    ui.with(|window, cx| window.pointer_up(at, button, cx));
+    ui.wait(1000);
+}
+
+/// What the tooltips say after the mouse has come to something and rests.
+fn tooltips_of(ui: &mut Ui, label: &str) -> Vec<String> {
+    let at = ui.find(label).bounds().center();
+    ui.move_to(point(px(500.), px(400.)));
+    ui.move_to(at);
+    ui.wait(600);
+    ui.tooltips()
+}
+
+#[gpui_kit::test]
+fn no_tooltip_lies_on_what_a_press_has_opened(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (a, b) = (place.repo("a"), place.repo("b"));
+    let (mut ui, model) = start(&place, &[&a, &b], cx);
+    for label in ["Branch", "More actions"] {
+        press_quickly(&mut ui, label, MouseButton::Left);
+        assert!(ui.is_open(), "{label}");
+        assert_eq!(ui.tooltips(), NONE, "{label}");
+        ui.press("escape");
+    }
+    press_quickly(&mut ui, "a", MouseButton::Right);
+    assert!(ui.is_open());
+    assert_eq!(ui.tooltips(), NONE, "the menu of a tab");
+    ui.press("escape");
+    press_quickly(&mut ui, "a", MouseButton::Left);
+    is_read(&mut ui, &model);
+    assert_eq!(active(&mut ui, &model), Some(a.clone()));
+    assert_eq!(ui.tooltips(), NONE, "a tab");
+    for _ in 0..2 {
+        assert_eq!(tooltips_of(&mut ui, "More actions"), ["More actions"]);
+        assert_eq!(tooltips_of(&mut ui, "a"), [a.as_str()]);
+    }
+}
+
+#[gpui_kit::test]
+fn the_list_of_the_bell_has_tooltips_and_what_is_beside_it_has_none(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let (mut ui, _) = start(&place, &[&path], cx);
+    ui.with(|_, cx| gitgud_native::app::tell_error("It did not work.", cx));
+    press_quickly(&mut ui, "Notifications", MouseButton::Left);
+    assert!(ui.has("Delete all"));
+    assert_eq!(ui.tooltips(), NONE);
+    assert_eq!(tooltips_of(&mut ui, "Fetch"), NONE, "it would lie on the list");
+    assert_eq!(tooltips_of(&mut ui, "Delete all"), ["Delete all"]);
+    ui.press("escape");
+    assert_eq!(tooltips_of(&mut ui, "Fetch").len(), 1);
+}

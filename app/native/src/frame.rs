@@ -52,6 +52,8 @@ impl Render for Frame {
             .size_full()
             .overflow_hidden()
             .bg(tokens(cx).bg)
+            // Before the content, so that it hears of a press first.
+            .child(crate::ui::watch_mouse())
             .child(
                 div()
                     .when(!covered, |this| this.key_context(WORKSPACE))

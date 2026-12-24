@@ -9,8 +9,8 @@ use std::time::Duration;
 use gitgud_native::{frame::Frame, overlay, texts, ui};
 use gpui_kit::test::{ClickOptions, ElementSnapshot, TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
-    px, size, AnyWindowHandle, App, AppContext, Context, Entity, Focusable, MouseButton, Pixels, Point,
-    Render, TestAppContext, Window,
+    px, size, AnyWindowHandle, App, AppContext, Context, ElementId, Entity, Focusable, MouseButton, Pixels,
+    PlatformInput, Point, Render, TestAppContext, Window,
 };
 
 pub struct Ui<'a> {
@@ -49,6 +49,13 @@ impl<'a> Ui<'a> {
     fn settle(&mut self) {
         self.cx.run_until_parked();
         self.cx.update_window(self.window, |_, window, cx| window.render_frame(cx)).unwrap();
+        self.cx.run_until_parked();
+    }
+
+    /// Tells the window of something and draws only if that asks for it.
+    pub fn send(&mut self, event: PlatformInput, then_wait: u64) {
+        self.cx.update_window(self.window, |_, window, cx| window.dispatch_event(event, cx)).unwrap();
+        self.cx.executor().advance_clock(Duration::from_millis(then_wait));
         self.cx.run_until_parked();
     }
 
@@ -95,6 +102,18 @@ impl<'a> Ui<'a> {
 
     pub fn elements(&mut self) -> Vec<ElementSnapshot> {
         self.with(|window, _| window.elements())
+    }
+
+    /// What the tooltips say that can be seen.
+    pub fn tooltips(&mut self) -> Vec<String> {
+        let elements = self.elements();
+        let ids = elements.iter().filter_map(|element| element.path().last());
+        let tooltip = ElementId::from("tooltip");
+        ids.filter_map(|id| match id {
+            ElementId::NamedChild(of, text) if **of == tooltip => Some(text.to_string()),
+            _ => None,
+        })
+        .collect()
     }
 
     /// The names of what has the focus.

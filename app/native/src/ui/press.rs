@@ -2,12 +2,19 @@
 //! screen readers, the ring that shows the keyboard where it is, a tooltip,
 //! and that nothing happens while it is disabled.
 
+use std::cell::Cell;
+use std::rc::Weak;
+use std::time::Duration;
+
 use gpui::{
-    div, prelude::*, px, AnyView, App, ClickEvent, Div, ElementId, FocusHandle, Hsla, Pixels, Role,
-    SharedString, Toggled, Window,
+    canvas, div, prelude::*, px, AnyView, App, Bounds, ClickEvent, DispatchPhase, Div, ElementId,
+    FocusHandle, Global, Hsla, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Role,
+    SharedString, Task, Toggled, Window,
 };
 use gpui_base::{A11yDisabledExt, TestSupportExt as _};
 
+use super::Anchor;
+use crate::overlay;
 use crate::theme::tokens;
 
 pub type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -141,12 +148,130 @@ pub struct Paint {
     pub text: Hsla,
 }
 
-struct Tooltip(SharedString);
+/// GPUI shows a tooltip this long after the mouse has come to an element, unless
+/// it has left it by then.
+const DELAY: Duration = Duration::from_millis(500);
+/// Longer than timers of Windows are out of step.
+const MARGIN: Duration = Duration::from_millis(20);
+
+/// Keeps tooltips from lying on what a press has opened. GPUI goes on waiting
+/// when an element is pressed, begins again when the mouse moves on it
+/// afterwards, and does not see what covers it by then.
+///
+/// GPUI does not say which element a tooltip is for, so this goes by the time:
+/// what is under the mouse at a press has had its turn one [`DELAY`] later. An
+/// empty tooltip is shown then instead, and GPUI keeps that until the mouse has
+/// left the element.
+#[derive(Default)]
+struct Hush {
+    /// How often it was asked for. What showed before is gone.
+    count: u64,
+    /// A button of the mouse is down.
+    is_held: bool,
+    /// Runs until everything that waited has had its turn.
+    timer: Option<Task<()>>,
+    /// The list of the bell, while it is open.
+    only_in: Option<Weak<Cell<Bounds<Pixels>>>>,
+}
+
+impl Global for Hush {}
+
+impl Hush {
+    /// Which count a tooltip belongs to that shows now, unless none may.
+    fn allows(window: &Window, cx: &mut App) -> Option<u64> {
+        let (is_menu_open, is_open) = (overlay::is_menu_open(cx), overlay::is_open(cx));
+        let hush = cx.default_global::<Self>();
+        let is_beside = hush
+            .only_in
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .is_some_and(|only_in| !only_in.get().contains(&window.mouse_position()));
+        let is_quiet = hush.is_held
+            || hush.timer.is_some()
+            || is_menu_open
+            // A dialog is above the list, and what it covers has no mouse.
+            || (is_beside && !is_open);
+        (!is_quiet).then_some(hush.count)
+    }
+}
+
+/// What is under the mouse now has no tooltip until the mouse has left it. For
+/// presses, and for what opens by itself.
+pub(crate) fn hush(cx: &mut App) {
+    let timer = cx.spawn(async |cx| {
+        cx.background_executor().timer(DELAY + MARGIN).await;
+        cx.update(|cx| cx.default_global::<Hush>().timer = None);
+    });
+    let hush = cx.default_global::<Hush>();
+    hush.count += 1;
+    hush.timer = Some(timer);
+}
+
+/// While something is open that has tooltips of its own, but does not keep the
+/// mouse from what is beside it.
+pub(crate) fn tooltips_only_in(place: Option<&Anchor>, cx: &mut App) {
+    cx.default_global::<Hush>().only_in = place.map(Anchor::weak);
+}
+
+/// Hears of every press in the window, before what is pressed does.
+pub(crate) fn watch_mouse() -> impl IntoElement {
+    let listen = |_, (), window: &mut Window, _: &mut App| {
+        window.on_mouse_event(|_: &MouseDownEvent, phase, _, cx| {
+            if phase == DispatchPhase::Capture {
+                hush(cx);
+                cx.default_global::<Hush>().is_held = true;
+            }
+        });
+        window.on_mouse_event(|_: &MouseUpEvent, phase, window, cx| {
+            if phase == DispatchPhase::Capture && release(cx) && !window.last_input_was_touch() {
+                window.defer(cx, wait_again);
+            }
+        });
+        window.on_mouse_event(|event: &MouseMoveEvent, phase, _, cx| {
+            // It was let go where the window could not hear of it.
+            if phase == DispatchPhase::Capture && event.pressed_button.is_none() {
+                release(cx);
+            }
+        });
+    };
+    canvas(|_, _, _| (), listen).absolute().size_0()
+}
+
+/// Whether a button was down.
+fn release(cx: &mut App) -> bool {
+    let was_held = cx.try_global::<Hush>().is_some_and(|hush| hush.is_held);
+    if was_held {
+        cx.default_global::<Hush>().is_held = false;
+        hush(cx);
+    }
+    was_held
+}
+
+/// A press ends the waiting. With the next move of the mouse it would begin
+/// again, and nobody could tell whether that is still on the same element. So
+/// it begins at once, with a move to where the mouse is.
+fn wait_again(window: &mut Window, cx: &mut App) {
+    let (position, modifiers) = (window.mouse_position(), window.modifiers());
+    let here = MouseMoveEvent { position, pressed_button: None, modifiers };
+    window.dispatch_event(PlatformInput::MouseMove(here), cx);
+    hush(cx);
+}
+
+struct Tooltip {
+    text: SharedString,
+    /// See [`Hush::allows`].
+    of: Option<u64>,
+}
 
 impl Render for Tooltip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.of != cx.try_global::<Hush>().map(|hush| hush.count) {
+            return gpui::Empty.into_any_element();
+        }
         let tokens = tokens(cx);
         super::text(cx)
+            .id(ElementId::from((ElementId::from("tooltip"), self.text.clone())))
+            .test_support()
             .max_w(px(480.))
             .px(px(8.))
             .py(px(4.))
@@ -155,12 +280,17 @@ impl Render for Tooltip {
             .border_color(tokens.border)
             .rounded(tokens.radius_sm)
             .text_size(tokens.text_md)
-            .child(self.0.clone())
+            .child(self.text.clone())
+            .into_any_element()
     }
 }
 
-/// For `.tooltip(…)` of an element.
+/// For `.tooltip(…)` of an element. It does not show after a press until the
+/// mouse has left the element, nor beside a menu or the list of the bell.
 pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView {
     let text = text.into();
-    move |_, cx| cx.new(|_| Tooltip(text.clone())).into()
+    move |window, cx| {
+        let of = Hush::allows(window, cx);
+        cx.new(|_| Tooltip { text: text.clone(), of }).into()
+    }
 }

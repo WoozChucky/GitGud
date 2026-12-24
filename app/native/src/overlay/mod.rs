@@ -102,6 +102,10 @@ pub fn is_open(cx: &App) -> bool {
     current(cx).is_some_and(|overlay| overlay.read(cx).is_open())
 }
 
+pub(crate) fn is_menu_open(cx: &App) -> bool {
+    current(cx).is_some_and(|overlay| overlay.read(cx).menu.is_some())
+}
+
 /// Shows a menu instead of the one that may be open. The number is for
 /// [`update_menu`].
 pub fn open_menu(menu: Menu, window: &mut Window, cx: &mut App) -> u64 {
@@ -165,6 +169,7 @@ pub fn menu_focus(cx: &App) -> Option<FocusHandle> {
 pub fn open_modal(modal: Modal, window: &mut Window, cx: &mut App) -> ModalId {
     // Before the focus is looked at: what the menu was opened from gets it.
     close_menu(window, cx);
+    crate::ui::hush(cx);
     let Some(overlay) = current(cx) else { return ModalId::NONE };
     overlay.update(cx, |overlay, cx| {
         let id = ModalId(overlay.next());
@@ -226,6 +231,7 @@ pub fn close_top_modal(window: &mut Window, cx: &mut App) {
 /// below it.
 pub(crate) fn show_prompt(rank: usize, prompt: Modal, window: &mut Window, cx: &mut App) -> ModalId {
     close_menu(window, cx);
+    crate::ui::hush(cx);
     let Some(overlay) = current(cx) else { return ModalId::NONE };
     overlay.update(cx, |overlay, cx| {
         let id = ModalId(overlay.next());

@@ -12,11 +12,13 @@ use crate::dates;
 use crate::overlay::layer;
 use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
-use crate::ui::{tooltip, Anchor, Icon, IconButton, IconName, Press, ToggleRow};
+use crate::ui::{tooltip, tooltips_only_in, Anchor, Icon, IconButton, IconName, Press, ToggleRow};
 
 pub struct Bell {
     store: Entity<NoticeStore>,
     place: Anchor,
+    /// Where the list is.
+    card: Anchor,
     button: FocusHandle,
     /// The list has the keyboard while it is open.
     list: FocusHandle,
@@ -41,6 +43,7 @@ impl Bell {
         let store = notices(cx);
         Self {
             place: Anchor::default(),
+            card: Anchor::default(),
             button: cx.focus_handle(),
             list: cx.focus_handle(),
             is_open: false,
@@ -61,6 +64,7 @@ impl Bell {
         }
         self.is_open = true;
         self.only_unread = false;
+        tooltips_only_in(Some(&self.card), cx);
         self.list.focus(window, cx);
         cx.notify();
     }
@@ -70,6 +74,7 @@ impl Bell {
             self.button.focus(window, cx);
         }
         self.is_open = false;
+        tooltips_only_in(None, cx);
         cx.notify();
     }
 
@@ -286,6 +291,7 @@ impl Bell {
                     this.close(window, cx);
                 }
             }))
+            .child(self.card.within())
             .child(head)
             .child(content);
         // As large as the window, wherever the bell is.
