@@ -316,7 +316,7 @@ fn open_editor(repo: &Entity<RepoState>, file: &ConflictFile, window: &mut Windo
     let title: SharedString = texts(cx).with("conflictModal.title", &[("path", &file.path)]).into();
     let editor = cx.new(|cx: &mut Context<Editor>| {
         let field = cx.new(|cx| {
-            let field = TextArea::new(title.clone(), window, cx).in_panel().rows(14);
+            let field = TextArea::new(title.clone(), window, cx).in_panel().outlined().rows(14);
             field.set_text(text.clone(), window, cx);
             field
         });
@@ -389,7 +389,7 @@ impl Render for Editor {
             .flex_col()
             .gap(px(10.))
             .child(overlay::title(title.into(), cx))
-            .child(div().text_color(tokens.fg_dim).child(cx.t("conflictModal.hint")))
+            .child(div().my(px(13.)).text_color(tokens.fg_dim).child(cx.t("conflictModal.hint")))
             .child(mono(div(), cx).child(self.field.clone()))
             .child(
                 overlay::actions()

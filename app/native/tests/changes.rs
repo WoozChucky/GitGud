@@ -12,7 +12,7 @@ use gitgud_native::app::{self, flow, AppModel, RepoState};
 use gitgud_native::shell::{self, Shell};
 use gpui_kit::test::{ElementSnapshot, TestEventExt as _};
 use gpui_kit::{ElementId, Entity, MouseButton, Role, TestAppContext};
-use gud_store::{Session, SessionTab};
+use gud_store::{ProfileDraft, Session, SessionTab};
 use gud_ui_core::changes::Side;
 use gud_ui_core::repo::Operation;
 
@@ -543,6 +543,109 @@ fn a_hook_that_refuses_keeps_the_message(cx: &mut TestAppContext) {
     });
     assert_eq!(text(&mut ui, SUMMARY), "Refused");
     assert_eq!(button(&mut ui), says("Commit 1 staged", true));
+}
+
+/// What was begun is finished, and its message does not wait there for a
+/// second commit.
+#[gpui_kit::test]
+fn a_commit_is_made_while_its_tab_closes_or_the_profile_changes(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (a, b) = (place.repo("a"), place.repo("b"));
+    for path in [&a, &b] {
+        write(path, ".git/hooks/pre-commit", "#!/bin/sh\ntouch .git/begun\nsleep 1\n");
+        write(path, "b.txt", "new\n");
+    }
+    let (mut ui, model) = start(&place, &[&a, &b], cx);
+    let begin = |ui: &mut Ui, path: &str| {
+        ui.click(SUMMARY);
+        ui.write("Late");
+        ui.press("ctrl-enter");
+        let begun = std::path::Path::new(path).join(".git/begun");
+        until(ui.cx, "the hook runs", |_| begun.exists());
+    };
+    let ended = |ui: &mut Ui, path: &str| {
+        until(ui.cx, "it is committed", |_| git(path, &["log", "-1", "--format=%s"]) == "Late");
+        until(ui.cx, "its message is gone", |cx| {
+            cx.update(|cx| app::drafts(cx).read(cx).get(path).summary.is_empty())
+        });
+        ui.with(|_, _| ());
+    };
+    begin(&mut ui, &b);
+    model.update(ui.cx, |model, cx| model.close(&b, cx));
+    ended(&mut ui, &b);
+
+    is_read(&mut ui, &model);
+    begin(&mut ui, &a);
+    let work = ProfileDraft { name: "Work".into(), ..ProfileDraft::default() };
+    model.update(ui.cx, |model, cx| model.create_profile(work, cx).detach());
+    until(ui.cx, "the other profile", |cx| {
+        model.read_with(cx, |model, _| !model.is_switching() && model.tabs().tabs().is_empty())
+    });
+    ended(&mut ui, &a);
+}
+
+/// Only the lines in view are made, and none of the keys has to look at all
+/// of them. With `--release -- --ignored` it tells how long that takes.
+fn with_many_files(ui: &mut Ui, repo: &Entity<RepoState>) -> Vec<(&'static str, f64)> {
+    let mut took = Vec::new();
+    let mut time = |what, ui: &mut Ui, act: &mut dyn FnMut(&mut Ui)| {
+        let start = std::time::Instant::now();
+        act(ui);
+        took.push((what, start.elapsed().as_secs_f64() * 1000.));
+    };
+    time("a frame", ui, &mut |ui| ui.with(|window, _| window.refresh()));
+    time("End", ui, &mut |ui| ui.press("end"));
+    let last = Some(("part-39/module_899/48599.txt".to_owned(), Side::Staged));
+    assert_eq!(shown(ui, repo), last);
+    time("Up", ui, &mut |ui| ui.press("up"));
+    time("PageUp", ui, &mut |ui| ui.press("pageup"));
+    time("Home", ui, &mut |ui| ui.press("home"));
+    assert_eq!(shown(ui, repo), unstaged("part-00/module_000/00000.txt"));
+    let lines = both(ui).map(|lines| lines.len());
+    assert!(lines.iter().all(|lines| (1..60).contains(lines)), "{lines:?} lines are made");
+    took
+}
+
+fn many_files(place: &Place) -> String {
+    let path = place.repo("a");
+    git(&path, &["config", "core.fscache", "true"]); // as Git for Windows comes
+    let blob = git(&path, &["rev-parse", "HEAD:a.txt"]);
+    // Only in the index: each is new there and gone from the disk.
+    let entries: String = (0..50_000)
+        .map(|at| format!("100644 {blob}\tpart-{:02}/module_{:03}/{at:05}.txt\n", at % 40, at % 900))
+        .collect();
+    write(&path, ".git/entries", &entries);
+    let from = std::fs::File::open(std::path::Path::new(&path).join(".git/entries")).unwrap();
+    let mut add = std::process::Command::new("git");
+    let added = add.args(["update-index", "--index-info"]).current_dir(&path).stdin(from).status().unwrap();
+    assert!(added.success());
+    path
+}
+
+#[gpui_kit::test]
+fn fifty_thousand_files_are_walked_through(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = many_files(&place);
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    let files =
+        repo.read_with(ui.cx, |repo, _| repo.data().status.as_ref().map(|status| status.entries.len()));
+    assert_eq!(files, Some(50_000));
+    to_lists(&mut ui);
+    with_many_files(&mut ui, &repo);
+}
+
+#[gpui_kit::test]
+#[ignore = "only prints how long it takes"]
+fn measure_fifty_thousand_files(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = many_files(&place);
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    to_lists(&mut ui);
+    for _ in 0..7 {
+        println!("{:.1?}", with_many_files(&mut ui, &repo));
+    }
 }
 
 /// Without a commit there is nothing to amend, and Git refuses to commit

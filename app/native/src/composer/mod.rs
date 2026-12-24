@@ -344,7 +344,7 @@ impl Render for Composer {
                     .child(div().flex_1().min_w_0().child(self.summary.clone()))
                     .child(counter),
             )
-            .child(div().mt(px(8.)).h(height).child(self.description.clone()))
+            .child(div().mt(px(8.)).mb(px(4.)).h(height).child(self.description.clone()))
             .child(
                 div()
                     .flex()
