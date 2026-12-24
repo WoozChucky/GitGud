@@ -1,0 +1,309 @@
+//! Work that takes several steps: ask, run Git, read the repository again, say
+//! how it went. It is written from top to bottom:
+//!
+//! ```ignore
+//! flow::start(&repo, window, cx, async move |flow| {
+//!     if flow.ask(question).await {
+//!         let ended = flow.run(Operation::Merge, |core, path| core.repo_merge(path, oid, None)).await;
+//!         flow.say(ended, t("toasts.merged").with("name", name));
+//!     }
+//! });
+//! ```
+//!
+//! A command that has begun runs to its end, also when its tab is closed. When
+//! another profile was chosen meanwhile, it is the last step: no other command
+//! starts, nothing is asked and nothing is said. The steps go on as after a no.
+
+use std::future::Future;
+
+use gpui::{App, AsyncWindowContext, Entity, Task, Window};
+use gud_app::remotes::RemoteOpOutput;
+use gud_app::Core;
+use gud_ui_core::repo::{judge, Failure, Operation, Scope};
+use gud_ui_core::{Label, Question};
+
+use super::{now, tell, tell_error, AppModel, CommandLog, RepoState};
+use crate::bridge::Ticket;
+use crate::overlay::{ConfirmDialog, FormDialog, FormField, FormValues};
+use crate::texts::{texts, Translate as _};
+
+/// What a command of the core gives back when it worked.
+pub trait Output: Send + 'static {
+    /// The exit code of Git, and what it said on both of its channels.
+    fn parts(&self) -> (Option<i32>, &str, &str);
+}
+
+impl Output for () {
+    fn parts(&self) -> (Option<i32>, &str, &str) {
+        (Some(0), "", "")
+    }
+}
+
+impl Output for RemoteOpOutput {
+    fn parts(&self) -> (Option<i32>, &str, &str) {
+        (self.code, &self.stdout, &self.stderr)
+    }
+}
+
+/// How a command ended.
+#[derive(Debug)]
+#[must_use = "a failure has to be told: give it to `Flow::say`"]
+pub enum Ended {
+    Worked,
+    Failed(Failure),
+    /// Nothing is left to say: it stopped on conflicts, which was told, or it
+    /// belongs to another profile.
+    Told,
+}
+
+/// The repository that something is done to, and the window to ask in.
+#[derive(Clone)]
+pub struct Flow {
+    repo: Entity<RepoState>,
+    /// The profile it was started in.
+    profile: Ticket,
+    cx: AsyncWindowContext,
+}
+
+/// Begins, and goes on by itself.
+pub fn start(
+    repo: &Entity<RepoState>,
+    window: &mut Window,
+    cx: &mut App,
+    steps: impl AsyncFnOnce(&mut Flow) + 'static,
+) {
+    begin(repo, window, cx, steps).detach();
+}
+
+/// The same with an answer, such as for a form that waits for it.
+pub fn begin<R: 'static>(
+    repo: &Entity<RepoState>,
+    window: &mut Window,
+    cx: &mut App,
+    steps: impl AsyncFnOnce(&mut Flow) -> R + 'static,
+) -> Task<R> {
+    let profile = AppModel::get(cx).read(cx).ticket();
+    begin_in(profile, repo, window, cx, steps)
+}
+
+fn begin_in<R: 'static>(
+    profile: Ticket,
+    repo: &Entity<RepoState>,
+    window: &mut Window,
+    cx: &mut App,
+    steps: impl AsyncFnOnce(&mut Flow) -> R + 'static,
+) -> Task<R> {
+    let repo = repo.clone();
+    window.spawn(cx, async move |cx| steps(&mut Flow { repo, profile, cx: cx.clone() }).await)
+}
+
+impl Flow {
+    /// Runs a command, reads the repository again and waits for both. While it
+    /// runs, `RepoState::operations` has it.
+    pub async fn run<T: Output, Fut>(
+        &mut self,
+        operation: Operation,
+        work: impl FnOnce(Core, String) -> Fut,
+    ) -> Ended
+    where
+        Fut: Future<Output = Result<T, String>> + Send + 'static,
+    {
+        if !self.profile.holds() {
+            return Ended::Told;
+        }
+        let (repo, profile) = (self.repo.clone(), self.profile.clone());
+        let (core, path, number) = self.with(|cx| {
+            repo.update(cx, |repo, cx| {
+                let number = repo.start(operation.clone(), cx);
+                (repo.bridge().core().clone(), repo.path().to_owned(), number)
+            })
+        });
+        let result = core.run(|core| work(core, path.clone())).await;
+        let scope = operation.changes();
+        self.with(|cx| repo.update(cx, |repo, cx| repo.refresh(scope, cx))).await;
+        self.with(|cx| {
+            repo.update(cx, |repo, cx| repo.end(number, cx));
+            if !profile.holds() {
+                return Ended::Told;
+            }
+            let texts = texts(cx);
+            let conflicts = repo.read(cx).data().conflicts.len();
+            let result = result.as_ref().map(Output::parts).map_err(String::as_str);
+            let outcome = judge(&operation, result, conflicts, &texts);
+            if let Some(output) = outcome.log {
+                let model = AppModel::get(cx);
+                model.update(cx, |model, cx| {
+                    let title = format!("{} — {}", model.label(&path), operation.title().text(&texts));
+                    let failed = outcome.failure.is_some();
+                    model.set_log(CommandLog { title: title.into(), output: output.into(), failed }, cx);
+                });
+            }
+            match (outcome.failure, outcome.conflict) {
+                (None, _) => Ended::Worked,
+                (Some(_), Some(conflict)) => {
+                    tell_error(conflict.text(&texts), cx);
+                    Ended::Told
+                }
+                (Some(failure), None) => Ended::Failed(failure),
+            }
+        })
+    }
+
+    /// Says how it ended, and whether it worked.
+    pub fn say(&mut self, ended: Ended, done: impl Into<Option<Label>>) -> bool {
+        match ended {
+            Ended::Worked => {
+                if let Some(done) = done.into() {
+                    self.tell(done);
+                }
+                true
+            }
+            Ended::Failed(failure) => {
+                self.fail(failure.reason());
+                false
+            }
+            Ended::Told => false,
+        }
+    }
+
+    /// Asks the core for something that changes nothing. A failure is told.
+    /// None then, and when another profile was chosen meanwhile.
+    pub async fn get<T: Send + 'static, Fut>(&mut self, work: impl FnOnce(Core, String) -> Fut) -> Option<T>
+    where
+        Fut: Future<Output = Result<T, String>> + Send + 'static,
+    {
+        if !self.profile.holds() {
+            return None;
+        }
+        let (core, path) = self.read(|repo| (repo.bridge().core().clone(), repo.path().to_owned()));
+        match core.run(|core| work(core, path)).await {
+            Ok(answer) => self.profile.holds().then_some(answer),
+            Err(error) => {
+                self.fail(&error);
+                None
+            }
+        }
+    }
+
+    pub fn tell(&mut self, text: Label) {
+        if self.profile.holds() {
+            self.with(|cx| tell(text.text(&texts(cx)), cx));
+        }
+    }
+
+    pub fn fail(&mut self, text: &str) {
+        if self.profile.holds() {
+            self.with(|cx| tell_error(text.to_owned(), cx));
+        }
+    }
+
+    /// The repository as it is now.
+    pub fn read<R>(&mut self, look: impl FnOnce(&RepoState) -> R) -> R {
+        let repo = self.repo.clone();
+        self.with(|cx| look(repo.read(cx)))
+    }
+
+    /// Whatever else has to be done on the way. After waiting for something
+    /// else than a command look first whether it still [`holds`](Self::holds).
+    pub fn with<R>(&mut self, act: impl FnOnce(&mut App) -> R) -> R {
+        // Not through the window, which may be gone while Git still runs.
+        let app: &mut gpui::AsyncApp = &mut self.cx;
+        app.update(act)
+    }
+
+    /// Whether its profile is still the one that is shown.
+    pub fn holds(&self) -> bool {
+        self.profile.holds()
+    }
+
+    pub fn repo(&self) -> &Entity<RepoState> {
+        &self.repo
+    }
+
+    /// The same for another repository.
+    pub fn on(&self, repo: Entity<RepoState>) -> Self {
+        Self { repo, profile: self.profile.clone(), cx: self.cx.clone() }
+    }
+
+    pub async fn ask(&mut self, question: Question) -> bool {
+        self.ask_with(question, None).await
+    }
+
+    /// With another paragraph below, such as what would be lost.
+    pub async fn ask_with(&mut self, question: Question, warning: Option<Label>) -> bool {
+        if !self.profile.holds() {
+            return false;
+        }
+        let answer = self.cx.update(|window, cx| {
+            let texts = texts(cx);
+            let Question { title, message, yes, danger } = question;
+            let mut message = message.text(&texts);
+            if let Some(warning) = warning {
+                message = format!("{message}\n\n{}", warning.text(&texts));
+            }
+            let mut dialog = ConfirmDialog::new(title.text(&texts)).message(message);
+            if let Some(yes) = yes {
+                dialog = dialog.confirm_label(yes.text(&texts));
+            }
+            if danger {
+                dialog = dialog.danger();
+            }
+            dialog.ask(window, cx)
+        });
+        match answer {
+            Ok(answer) => answer.await && self.profile.holds(),
+            Err(_) => false, // the window is gone
+        }
+    }
+
+    /// Asks with a form. `submit` runs when it is sent; what [`Flow::form_error`]
+    /// makes of a failure is shown in the form, which then stays open.
+    pub fn form(
+        &mut self,
+        title: Label,
+        message: Option<Label>,
+        confirm: &'static str,
+        fields: impl FnOnce(&App) -> Vec<FormField>,
+        submit: impl AsyncFn(&mut Flow, FormValues) -> Result<(), String> + Clone + 'static,
+    ) {
+        if !self.profile.holds() {
+            return;
+        }
+        let (repo, profile) = (self.repo.clone(), self.profile.clone());
+        let _ = self.cx.update(|window, cx| {
+            let texts = texts(cx);
+            let submit = move |values, window: &mut Window, cx: &mut App| {
+                let submit = submit.clone();
+                begin_in(profile.clone(), &repo, window, cx, async move |flow| submit(flow, values).await)
+            };
+            let mut form = FormDialog::new(title.text(&texts), cx.t(confirm), fields(cx), submit);
+            if let Some(message) = message {
+                form = form.message(message.text(&texts));
+            }
+            drop(form.ask(window, cx)); // `submit` does what there is to do
+        });
+    }
+
+    /// The answer of a form to a command. A form of another profile closes.
+    pub fn form_error(&mut self, ended: Ended, done: impl Into<Option<Label>>) -> Result<(), String> {
+        match ended {
+            Ended::Failed(failure) => Err(failure.text),
+            ended => {
+                self.say(ended, done);
+                Ok(())
+            }
+        }
+    }
+
+    /// Reads the repository again and waits for it.
+    pub async fn refresh(&mut self, scope: Scope) {
+        let repo = self.repo.clone();
+        self.with(|cx| repo.update(cx, |repo, cx| repo.refresh(scope, cx))).await;
+    }
+
+    /// A fetch of all remotes that the user asked for.
+    pub(super) fn fetched(&mut self) {
+        let path = self.read(|repo| repo.path().to_owned());
+        self.with(|cx| AppModel::get(cx).update(cx, |model, cx| model.fetched(&path, now(), cx)));
+    }
+}

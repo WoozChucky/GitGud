@@ -14,12 +14,14 @@
 pub mod app;
 pub mod bridge;
 pub mod changes;
+mod clipboard;
 pub mod code;
 pub mod composer;
 pub mod frame;
 #[cfg(debug_assertions)]
 pub mod gallery;
 pub mod graph;
+pub mod memory;
 pub mod overlay;
 pub mod problems;
 pub mod shell;

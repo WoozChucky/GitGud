@@ -2,6 +2,8 @@
 
 #![allow(dead_code)] // each file of tests takes what it needs
 
+pub mod place;
+
 use std::time::Duration;
 
 use gitgud_native::{frame::Frame, overlay, texts, ui};
