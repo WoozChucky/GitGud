@@ -24,6 +24,7 @@ use super::Compact;
 use crate::app::{actions, flow, RepoState};
 use crate::bridge::Epoch;
 use crate::memory;
+use crate::overlay::{self, Menu};
 use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
 use crate::ui::{
@@ -150,6 +151,8 @@ pub struct ChangesView {
     open: Option<OpenFile>,
     hand: Hand,
     hovered: Option<(usize, usize)>,
+    /// Whose menu is open: the list and the path.
+    menu_of: Option<(usize, String)>,
     /// These are being staged or unstaged with a key. The next press is meant
     /// for another file.
     leaving: HashSet<(usize, String)>,
@@ -186,6 +189,7 @@ impl ChangesView {
             open: None,
             hand: Hand::default(),
             hovered: None,
+            menu_of: None,
             leaving: HashSet::new(),
             share,
             unstaged: UniformListScrollHandle::new(),
@@ -353,10 +357,27 @@ impl ChangesView {
         });
     }
 
-    fn open_menu(&self, at: &Cursor, place: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_menu(&mut self, at: &Cursor, place: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(change) = self.listing.as_ref().and_then(|listing| listing.at(at)) else { return };
         let (entries, repo) = (menus::change(&change, side(at.list)), self.repo.clone());
-        window.defer(cx, move |window, cx| actions::open_menu(&repo, entries, place, window, cx));
+        let of = (at.list, change.path.to_owned());
+        let this = cx.weak_entity();
+        window.defer(cx, move |window, cx| {
+            // One that was open before closes now, and tells that first.
+            let menu = Menu::new(place, actions::menu_items(&repo, entries, cx));
+            let mark = |of: Option<(usize, String)>| {
+                let this = this.clone();
+                move |cx: &mut gpui::App| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.menu_of = of;
+                        cx.notify();
+                    });
+                }
+            };
+            let (opened, closed) = (mark(Some(of)), mark(None));
+            overlay::open_menu(menu.on_close(move |_, cx| closed(cx)), window, cx);
+            opened(cx);
+        });
     }
 
     // ---- drawing ----
@@ -476,7 +497,8 @@ impl ChangesView {
         let row = listing.files.row(list, line)?;
         let has_focus = self.focus.is_focused(window);
         let active = self.hand.at.as_ref().is_some_and(|at| at.list == list && at.line == line);
-        let marks = Marks { selected: false, active, ringed: active && has_focus && is_by_keyboard(cx) };
+        let marks =
+            Marks { selected: false, lit: false, active, ringed: active && has_focus && is_by_keyboard(cx) };
         let take = cx.listener(move |this, _: &MouseDownEvent, _, cx| {
             this.hand.at = this.listing.as_ref().and_then(|listing| listing.files.at(list, line));
             cx.notify();
@@ -523,14 +545,15 @@ impl ChangesView {
                 this.open_menu(&at, event.position, window, cx);
             }
         });
-        let shows_actions = self.hovered == Some((list, line)) || (active && has_focus);
+        let lit = self.menu_of.as_ref().is_some_and(|(of, path)| *of == list && path == change.path);
+        let shows_actions = lit || self.hovered == Some((list, line)) || (active && has_focus);
         let buttons = if shows_actions { self.buttons(change, list, cx) } else { Vec::new() };
         Some(
             rows::line(
                 change.path.to_owned().into(),
                 label.into(),
                 (role, depth),
-                Marks { selected, ..marks },
+                Marks { selected, lit, ..marks },
                 cx,
             )
             .tooltip(tooltip(hint))

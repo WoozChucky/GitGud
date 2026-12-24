@@ -19,6 +19,8 @@ pub const LINE: Pixels = FileTree::LINE;
 pub struct Marks {
     /// What it shows is in the middle.
     pub selected: bool,
+    /// As under the mouse: its menu is open.
+    pub lit: bool,
     /// The keyboard is on it, and whether that shows.
     pub active: bool,
     pub ringed: bool,
@@ -52,6 +54,7 @@ pub fn line(
         .cursor_pointer()
         .map(|this| match marks.selected {
             true => this.bg(tokens.wash_selected),
+            false if marks.lit => this.bg(tokens.wash_row),
             false => this.hover(|style| style.bg(tokens.wash_row)),
         })
         .when(marks.ringed, |this| {

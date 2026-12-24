@@ -423,7 +423,7 @@ impl CommitView {
         let in_folders = self.in_folders;
         let active = self.hand.at.as_ref().is_some_and(|at| at.line == line);
         let ringed = active && self.focus.is_focused(window) && is_by_keyboard(cx);
-        let marks = Marks { selected: false, active, ringed };
+        let marks = Marks { active, ringed, ..Marks::default() };
         let role = if in_folders { Role::TreeItem } else { Role::ListBoxOption };
         let take = cx.listener(move |this, _: &MouseDownEvent, _, cx| {
             this.hand.at = this.files.at(0, line);
