@@ -1083,6 +1083,33 @@ fn only_a_side_that_is_there_can_be_chosen(cx: &mut TestAppContext) {
     assert_eq!(file(&by_theirs), changed);
 }
 
+/// Git swaps the sides in a rebase, and only the hint says so.
+#[gpui_kit::test]
+fn a_rebase_says_that_theirs_is_the_own_commit(cx: &mut TestAppContext) {
+    const REBASE: &str =
+        "Ours is the branch you are rebasing onto, theirs is your own commit. Resolve every file to continue.";
+    const MERGE: &str =
+        "Ours is the current branch, theirs is what is being brought in. Resolve every file to continue.";
+    let place = Place::new(cx);
+    let merging = conflicted(&place, "merging", "base\n");
+    let path = place.repo("a");
+    git(&path, &["checkout", "-q", "-b", "mine"]);
+    commit(&path, "a.txt", "mine\n", "Mine");
+    git(&path, &["checkout", "-q", "main"]);
+    commit(&path, "a.txt", "main\n", "Main");
+    git(&path, &["checkout", "-q", "mine"]);
+    stops(&path, &["rebase", "main"]);
+    let (mut ui, model) = start(&place, &[&merging, &path], cx);
+    let repo = front(&mut ui, &model);
+    assert!(ui.has(REBASE) && !ui.has(MERGE));
+    ui.click("Theirs");
+    is_solved(&mut ui, &repo);
+    assert_eq!(std::fs::read_to_string(format!("{path}/a.txt")).unwrap(), "mine\n");
+    ui.click("merging");
+    is_read(&mut ui, &model);
+    assert!(ui.has(MERGE) && !ui.has(REBASE));
+}
+
 #[gpui_kit::test]
 fn a_conflict_waits_while_it_is_being_solved(cx: &mut TestAppContext) {
     let place = Place::new(cx);
@@ -1175,6 +1202,48 @@ fn what_cannot_be_saved_stays_in_the_editor(cx: &mut TestAppContext) {
     is_quiet(&mut ui, &repo);
     assert!(!ui.is_open());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "both");
+}
+
+/// Neither the text in the editor nor what somebody else made of the file is
+/// lost without a question.
+#[gpui_kit::test]
+fn the_editor_asks_before_it_replaces_the_work_of_others(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = conflicted(&place, "a", "base\n");
+    let file = format!("{path}/a.txt");
+    let now = || std::fs::read_to_string(&file).unwrap();
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    ui.click("Edit");
+    ui.press("ctrl-a");
+    ui.write("mine");
+
+    // Another program has changed it, and nobody has noticed yet.
+    write(&path, "a.txt", "merged with a tool\n");
+    ui.press("ctrl-enter");
+    sees(&mut ui, "File has changed");
+    ui.press("escape");
+    assert_eq!(now(), "merged with a tool\n");
+    assert_eq!(text(&mut ui, "Resolve conflict — a.txt"), "mine");
+    assert!(git(&path, &["status", "--short"]).contains("UU a.txt"));
+
+    // It is solved and committed in a terminal, also while the question is there.
+    ui.press("ctrl-enter");
+    sees(&mut ui, "File has changed");
+    git(&path, &["add", "a.txt"]);
+    git(&path, &["commit", "-q", "-m", "Merged"]);
+    ui.press("enter");
+    sees(&mut ui, "Conflict already resolved");
+    ui.press("escape");
+    refresh(&mut ui, &repo);
+    is_solved(&mut ui, &repo);
+    assert_eq!((now().as_str(), ui.is_open()), ("merged with a tool\n", true));
+    ui.press("ctrl-enter");
+    sees(&mut ui, "Conflict already resolved");
+    ui.click("Replace");
+    until(ui.cx, "it is saved", |cx| cx.update(|cx| !gitgud_native::overlay::is_open(cx)));
+    is_quiet(&mut ui, &repo);
+    assert_eq!((now().as_str(), git(&path, &["status", "--short"]).as_str()), ("mine", "M  a.txt"));
 }
 
 /// What is typed there exists nowhere else.

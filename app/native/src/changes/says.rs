@@ -1,0 +1,85 @@
+//! What only the native interface says here: the web interface does not notice
+//! these cases, so the shared language files have no text for them.
+
+use gpui::App;
+use gud_ui_core::{Label, Question};
+
+use crate::texts::locale;
+
+pub(crate) struct Says {
+    changed: &'static str,
+    changed_hint: &'static str,
+    resolved: &'static str,
+    resolved_hint: &'static str,
+    replace: &'static str,
+}
+
+const ENGLISH: Says = Says {
+    changed: "File has changed",
+    changed_hint: "{path} has changed since you opened it here.\nReplace it with your text?",
+    resolved: "Conflict already resolved",
+    resolved_hint: "The conflict in {path} was resolved elsewhere.\nReplace that result with your text?",
+    replace: "Replace",
+};
+
+const SPANISH: Says = Says {
+    changed: "El archivo ha cambiado",
+    changed_hint: "{path} ha cambiado desde que lo abriste aquí.\n¿Reemplazarlo por tu texto?",
+    resolved: "Conflicto ya resuelto",
+    resolved_hint:
+        "El conflicto de {path} se resolvió en otro sitio.\n¿Reemplazar ese resultado por tu texto?",
+    replace: "Reemplazar",
+};
+
+const PORTUGUESE: Says = Says {
+    changed: "O ficheiro mudou",
+    changed_hint: "{path} mudou desde que o abriu aqui.\nSubstituí-lo pelo seu texto?",
+    resolved: "Conflito já resolvido",
+    resolved_hint:
+        "O conflito em {path} foi resolvido noutro sítio.\nSubstituir esse resultado pelo seu texto?",
+    replace: "Substituir",
+};
+
+impl Says {
+    /// Before the text of the editor replaces what somebody else has written:
+    /// into a file that is still in conflict, or as its solution.
+    pub(super) fn replace(&self, path: &str, is_resolved: bool) -> Question {
+        let (title, hint) = match is_resolved {
+            true => (self.resolved, self.resolved_hint),
+            false => (self.changed, self.changed_hint),
+        };
+        Question {
+            title: Label::Plain(title.into()),
+            message: Label::Plain(hint.replace("{path}", path)),
+            yes: Some(Label::Plain(self.replace.into())),
+            danger: true,
+        }
+    }
+}
+
+pub(crate) fn says(cx: &App) -> &'static Says {
+    of(locale(cx))
+}
+
+fn of(locale: &str) -> &'static Says {
+    match locale {
+        "es" => &SPANISH,
+        "pt-PT" => &PORTUGUESE,
+        _ => &ENGLISH,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_language_has_texts_of_its_own() {
+        for (locale, _) in gud_i18n::LANGUAGES.iter().filter(|(locale, _)| *locale != "en") {
+            assert_ne!(of(locale).changed, ENGLISH.changed, "{locale}");
+        }
+        for says in [&ENGLISH, &SPANISH, &PORTUGUESE] {
+            assert!(says.changed_hint.contains("{path}") && says.resolved_hint.contains("{path}"));
+        }
+    }
+}

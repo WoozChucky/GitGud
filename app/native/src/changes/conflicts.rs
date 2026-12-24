@@ -11,8 +11,9 @@ use gpui_base::{Scrollbar, TestSupportExt as _};
 use gud_git::ops::conflicts::ConflictFile;
 use gud_ui_core::repo::Operation;
 use gud_ui_core::t;
+use tokio::sync::OwnedMutexGuard;
 
-use super::Compact;
+use super::{says, Compact};
 use crate::app::{flow, RepoState};
 use crate::overlay::{self, close_modal, open_modal, Modal, ModalId};
 use crate::texts::{texts, Translate as _};
@@ -72,7 +73,7 @@ impl ConflictsView {
         cx.notify();
         let this = cx.weak_entity();
         flow::start(&self.repo, window, cx, async move |flow| {
-            resolve(flow, &path, strategy, None).await;
+            resolve(flow, None, &path, strategy, None).await;
             let _ = flow.with(|cx| {
                 this.update(cx, |this, cx| {
                     this.busy.remove(&path);
@@ -201,12 +202,18 @@ fn kind(xy: &str, cx: &App) -> SharedString {
 }
 
 /// Whether it worked. If not, that was told.
-async fn resolve(flow: &mut flow::Flow, file: &str, strategy: &'static str, content: Option<String>) -> bool {
+async fn resolve(
+    flow: &mut flow::Flow,
+    turn: Option<OwnedMutexGuard<()>>,
+    file: &str,
+    strategy: &'static str,
+    content: Option<String>,
+) -> bool {
     let file = file.to_owned();
     let work = |core: gud_app::Core, path| async move {
         core.repo_resolve_conflict(path, file, strategy.to_owned(), content).await
     };
-    let ended = flow.run(Operation::ResolveConflict, work).await;
+    let ended = flow.run_in(turn, Operation::ResolveConflict, work).await;
     flow.say(ended, None)
 }
 
@@ -261,7 +268,17 @@ impl Render for ConflictsView {
                     .text_color(tokens.red)
                     .child(cx.t("tabs.changes.conflicts")),
             )
-            .child(div().mb(px(6.)).text_color(tokens.fg_dim).child(hint))
+            .child(
+                // Only this tells which side is which.
+                div()
+                    .id("hint")
+                    .test_support()
+                    .role(Role::Paragraph)
+                    .aria_label(hint.clone())
+                    .mb(px(6.))
+                    .text_color(tokens.fg_dim)
+                    .child(hint),
+            )
             .child(files)
     }
 }
@@ -303,6 +320,9 @@ struct Editor {
     path: String,
     form: Form,
     before: String,
+    /// What the file may be when it is replaced without a question: as it was
+    /// opened, and as this editor has written it when Git then refused it.
+    known: Vec<String>,
     field: Entity<TextArea>,
     saving: bool,
     /// None until it is open.
@@ -311,8 +331,8 @@ struct Editor {
 }
 
 fn open_editor(repo: &Entity<RepoState>, file: &ConflictFile, window: &mut Window, cx: &mut App) {
-    let Some(text) = &file.worktree else { return };
-    let (form, text) = Form::split(text);
+    let Some(opened) = file.worktree.clone() else { return };
+    let (form, text) = Form::split(&opened);
     let title: SharedString = texts(cx).with("conflictModal.title", &[("path", &file.path)]).into();
     let editor = cx.new(|cx: &mut Context<Editor>| {
         let field = cx.new(|cx| {
@@ -326,7 +346,8 @@ fn open_editor(repo: &Entity<RepoState>, file: &ConflictFile, window: &mut Windo
             }
         });
         let (repo, path) = (repo.clone(), file.path.clone());
-        Editor { repo, path, form, before: text, field, saving: false, id: None, _submit: submit }
+        let known = vec![opened];
+        Editor { repo, path, form, before: text, known, field, saving: false, id: None, _submit: submit }
     });
     let first = editor.read(cx).field.focus_handle(cx);
     let of = editor.downgrade();
@@ -347,6 +368,30 @@ fn plain(text: &str) -> String {
     text.replace("\r\n", "\n")
 }
 
+/// Whether the text of an editor can take the place of the file, which another
+/// program may have changed or solved since. The answer is the turn in which it
+/// was looked at.
+async fn may_replace(flow: &mut flow::Flow, path: &str, known: &[String]) -> Option<OwnedMutexGuard<()>> {
+    let mut agreed = None;
+    loop {
+        let turn = flow.read(RepoState::index_turn).await;
+        let read = |core: gud_app::Core, repo| async move { core.repo_conflicts(repo).await };
+        let mut conflicts = flow.get(read).await?.into_iter();
+        // None once it is solved, and in it None when it is no text or gone.
+        let now = conflicts.find(|file| file.path == path).map(|file| file.worktree);
+        let is_known = matches!(&now, Some(Some(text)) if known.contains(text));
+        if is_known || agreed.as_ref() == Some(&now) {
+            return Some(turn);
+        }
+        drop(turn); // the others do not wait for the answer
+        let question = flow.with(|cx| says(cx).replace(path, now.is_none()));
+        if !flow.ask(question).await {
+            return None;
+        }
+        agreed = Some(now);
+    }
+}
+
 impl Editor {
     fn close(&self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.id else { return };
@@ -361,14 +406,19 @@ impl Editor {
         self.saving = true;
         cx.notify();
         let content = self.form.join(&self.field.read(cx).text(cx));
-        let (this, path) = (cx.weak_entity(), self.path.clone());
+        let (this, path, known) = (cx.weak_entity(), self.path.clone(), self.known.clone());
         let handle = window.window_handle();
         flow::start(&self.repo, window, cx, async move |flow| {
-            let saved = resolve(flow, &path, "manual", Some(content)).await;
+            let turn = may_replace(flow, &path, &known).await;
+            let may = turn.is_some();
+            let saved = may && resolve(flow, turn, &path, "manual", Some(content.clone())).await;
             flow.with(|cx| {
                 let _ = handle.update(cx, |_, window, cx| {
                     let _ = this.update(cx, |this, cx| {
                         this.saving = false;
+                        if may {
+                            this.known.push(content);
+                        }
                         cx.notify();
                         if saved {
                             this.close(window, cx);

@@ -10,6 +10,7 @@ mod compact;
 mod conflicts;
 mod files;
 mod rows;
+mod says;
 mod working;
 
 use gpui::App;
@@ -17,6 +18,7 @@ use gpui::App;
 pub use commit::CommitView;
 pub(crate) use compact::Compact;
 pub use conflicts::ConflictsView;
+pub(crate) use says::says;
 pub use working::ChangesView;
 
 /// Before the first window: the keys of this folder.
