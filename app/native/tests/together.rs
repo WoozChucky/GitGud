@@ -6,7 +6,7 @@ mod common;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use common::place::{commit, git, until, write, Place};
+use common::place::{commit, git, many_commits, until, write, Place};
 use common::whole::{is_read, shows, start};
 use common::Ui;
 use gitgud_native::app::{AppModel, DraggedRef, Grip, RepoState};
@@ -775,4 +775,47 @@ fn everything_fits_in_each_language(cx: &mut TestAppContext) {
             }
         }
     }
+}
+
+/// `cargo test --release -p gitgud-native --test together -- --ignored --nocapture`
+#[gpui_kit::test]
+#[ignore = "only prints how long it takes"]
+fn measure_dragging(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    for (name, count, branches) in [("small", 100, 10), ("large", 100_000, 10_000)] {
+        println!("{count} commits and {branches} branches");
+        drag_in(&place, name, count, branches, &mut cx.clone());
+    }
+}
+
+fn drag_in(place: &Place, name: &str, count: usize, branches: usize, cx: &mut TestAppContext) {
+    let path = place.empty_repo(name);
+    many_commits(&path, count);
+    let commits = git(&path, &["rev-list", "-n", &branches.to_string(), "main"]);
+    let refs = commits.lines().enumerate();
+    let refs: Vec<_> = refs.map(|(at, oid)| format!("{oid} refs/heads/team-{}/{at}", at % 40)).collect();
+    write(
+        &path,
+        ".git/packed-refs",
+        &format!("# pack-refs with: peeled fully-peeled \n{}\n", refs.join("\n")),
+    );
+    let mut whole = Whole::open(place, &[&path], cx);
+    whole.ui.resize(1600., 1000.);
+    let from = whole.line("branch:main");
+    let times = |ui: &mut Ui, what: &str, button: Option<MouseButton>| {
+        let mut times: Vec<_> = (0..200u16)
+            .map(|at| {
+                let to = from + point(px(f32::from(at) * 5.), px(f32::from(at) * 3.));
+                let start = std::time::Instant::now();
+                ui.with(|window, cx| window.pointer_move(to, button, cx));
+                start.elapsed()
+            })
+            .collect();
+        times.sort_unstable();
+        println!("{what}: {:?} in the middle, {:?} at most", times[100], times[199]);
+    };
+    times(&mut whole.ui, "the mouse alone", None);
+    whole.ui.with(|window, cx| window.pointer_down(from, MouseButton::Left, cx));
+    times(&mut whole.ui, "with a branch", Some(MouseButton::Left));
+    assert!(dragged(&mut whole.ui).is_some());
 }
