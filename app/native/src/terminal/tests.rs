@@ -328,6 +328,23 @@ fn the_cursor_blinks_only_where_one_types(cx: &mut TestAppContext) {
     assert_eq!(typed.watch().1, 0, "it is hidden");
 }
 
+/// GPUI tells about the focus while it draws, and forgets a view that wants to be
+/// drawn again then.
+#[gpui_kit::test]
+fn the_cursor_shows_at_once_that_the_focus_is_back(cx: &mut TestAppContext) {
+    let mut typed = Typed::new(cx);
+    let question = Question { title: "Title".into(), hint: None, what: "what".into(), confirm: "Yes".into() };
+    let _answer = typed.with(|_, window, cx| question.ask(window, cx));
+    assert_eq!(typed.caret(), Caret::Hollow);
+    let count = Arc::<AtomicUsize>::default();
+    let seen = count.clone();
+    let _watch =
+        typed.cx.update(|cx| cx.observe(&typed.view, move |_, _| _ = seen.fetch_add(1, Ordering::Relaxed)));
+    typed.press("escape");
+    assert_eq!(typed.caret(), Caret::Solid);
+    assert!(count.load(Ordering::Relaxed) > 0, "nobody draws it");
+}
+
 #[gpui_kit::test]
 fn a_hidden_terminal_wakes_nobody(cx: &mut TestAppContext) {
     let mut typed = Typed::new(cx);

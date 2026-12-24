@@ -329,7 +329,9 @@ impl ScreenView {
         if let Some(screen) = self.running() {
             screen.focus(focused);
         }
-        cx.notify();
+        // GPUI is drawing now, and would forget that this has to be drawn again.
+        let this = cx.weak_entity();
+        cx.defer(move |cx| _ = this.update(cx, |_, cx| cx.notify()));
     }
 
     /// Takes over what is new, before it is drawn.
