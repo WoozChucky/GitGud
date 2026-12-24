@@ -275,6 +275,10 @@ impl GitExecutor {
             // Reading must not write: a status that refreshes the index would
             // wake the file watcher, and could block a commit in a terminal.
             .env("GIT_OPTIONAL_LOCKS", "0")
+            // GitGud and its interfaces look for git's own words. For messages
+            // this counts more than any other variable, LC_ALL included, and
+            // hooks keep the user's locale in everything else.
+            .env("LANGUAGE", "en")
             .env(env::COMMAND_ID, command_id);
         if let Some(cfg) = &self.askpass {
             // Askpass env contract: the
