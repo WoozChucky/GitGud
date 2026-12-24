@@ -20,6 +20,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+use gud_app::remotes::RemoteOpOutput;
 use gud_app::repos::RepoSummary;
 use gud_app::{editor, problems, prompts, rebase, uri, Core, CoreOptions, Event, EventSink};
 use gud_git::ops;
@@ -450,7 +451,7 @@ async fn commit(
 
 #[tauri::command]
 async fn list_branches(state: State<'_, Core>, path: String) -> Result<Vec<ops::BranchInfo>, String> {
-    ops::branch::branches(&state.executor, std::path::Path::new(&path)).await.map_err(|e| e.to_string())
+    state.list_branches(path).await
 }
 
 /// Gravatar URL for a commit author (Phase 7d): MD5 of the
@@ -472,15 +473,12 @@ fn gravatar_url(email: String) -> String {
     format!("https://www.gravatar.com/avatar/{hex}?d=404&s=40")
 }
 
-/// Remote-tracking branches for the sidebar REMOTE section (Phase 7c).
 #[tauri::command]
 async fn list_remote_branches(
     state: State<'_, Core>,
     path: String,
 ) -> Result<Vec<ops::RemoteBranchInfo>, String> {
-    ops::branch::remote_branches(&state.executor, std::path::Path::new(&path))
-        .await
-        .map_err(|e| e.to_string())
+    state.list_remote_branches(path).await
 }
 
 #[tauri::command]
@@ -490,10 +488,7 @@ async fn create_branch(
     name: String,
     start_point: Option<String>,
 ) -> Result<(), String> {
-    ops::branch::create_branch(&state.executor, std::path::Path::new(&path), &name, start_point.as_deref())
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    state.create_branch(path, name, start_point).await
 }
 
 #[tauri::command]
@@ -503,13 +498,9 @@ async fn delete_branch(
     name: String,
     force: Option<bool>,
 ) -> Result<(), String> {
-    ops::branch::delete_branch(&state.executor, std::path::Path::new(&path), &name, force.unwrap_or(false))
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    state.delete_branch(path, name, force).await
 }
 
-/// Commits that deleting these branches would leave on no branch or tag.
 #[tauri::command]
 async fn commits_only_on(
     state: State<'_, Core>,
@@ -517,14 +508,7 @@ async fn commits_only_on(
     local: Option<String>,
     remote: Option<String>,
 ) -> Result<usize, String> {
-    ops::branch::commits_only_on(
-        &state.executor,
-        std::path::Path::new(&path),
-        local.as_deref(),
-        remote.as_deref(),
-    )
-    .await
-    .map_err(|e| e.to_string())
+    state.commits_only_on(path, local, remote).await
 }
 
 #[tauri::command]
@@ -534,32 +518,19 @@ async fn delete_remote_branch(
     remote: String,
     name: String,
 ) -> Result<RemoteOpOutput, String> {
-    let _turn = state.remote_turn(&path).await;
-    ops::branch::delete_remote_branch(&state.executor, std::path::Path::new(&path), &remote, &name)
-        .await
-        .map(remote_out)
-        .map_err(|e| e.to_string())
+    state.delete_remote_branch(path, remote, name).await
 }
 
 #[tauri::command]
 async fn checkout_branch(state: State<'_, Core>, path: String, target: String) -> Result<(), String> {
-    ops::branch::checkout(&state.executor, std::path::Path::new(&path), &target)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    state.checkout_branch(path, target).await
 }
 
-/// Rename a branch (`git branch -m`), sidebar branch menu.
 #[tauri::command]
 async fn rename_branch(state: State<'_, Core>, path: String, old: String, new: String) -> Result<(), String> {
-    ops::branch::rename_branch(&state.executor, std::path::Path::new(&path), &old, &new)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    state.rename_branch(path, old, new).await
 }
 
-/// Point a branch at an upstream without pushing (`git branch
-/// --set-upstream-to=`), sidebar branch menu.
 #[tauri::command]
 async fn set_upstream(
     state: State<'_, Core>,
@@ -567,23 +538,17 @@ async fn set_upstream(
     name: String,
     upstream: String,
 ) -> Result<(), String> {
-    ops::branch::set_upstream(&state.executor, std::path::Path::new(&path), &name, &upstream)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    state.set_upstream(path, name, upstream).await
 }
 
 #[tauri::command]
 async fn list_remotes(state: State<'_, Core>, path: String) -> Result<Vec<ops::RemoteInfo>, String> {
-    ops::branch::remotes(&state.executor, std::path::Path::new(&path)).await.map_err(|e| e.to_string())
+    state.list_remotes(path).await
 }
 
 #[tauri::command]
 async fn add_remote(state: State<'_, Core>, path: String, name: String, url: String) -> Result<(), String> {
-    ops::branch::add_remote(&state.executor, std::path::Path::new(&path), &name, &url)
-        .await
-        .map(drop)
-        .map_err(|e| e.to_string())
+    state.add_remote(path, name, url).await
 }
 
 #[tauri::command]
@@ -593,28 +558,12 @@ async fn set_remote_url(
     name: String,
     url: String,
 ) -> Result<(), String> {
-    ops::branch::set_remote_url(&state.executor, std::path::Path::new(&path), &name, &url)
-        .await
-        .map(drop)
-        .map_err(|e| e.to_string())
+    state.set_remote_url(path, name, url).await
 }
 
 #[tauri::command]
 async fn remove_remote(state: State<'_, Core>, path: String, name: String) -> Result<(), String> {
-    ops::branch::remove_remote(&state.executor, std::path::Path::new(&path), &name)
-        .await
-        .map(drop)
-        .map_err(|e| e.to_string())
-}
-
-/// fetch/pull/push return git's combined output so the UI can show it
-/// (remote ops surface in the output pane).
-#[derive(Serialize)]
-struct RemoteOpOutput {
-    /// `None` when the process was killed before exiting.
-    code: Option<i32>,
-    stdout: String,
-    stderr: String,
+    state.remove_remote(path, name).await
 }
 
 fn remote_out(run: gud_git::GitRun) -> RemoteOpOutput {
@@ -758,37 +707,17 @@ async fn fetch_remote(
     path: String,
     remote: Option<String>,
 ) -> Result<RemoteOpOutput, String> {
-    let _turn = state.remote_turn(&path).await;
-    let run =
-        ops::branch::fetch(&state.executor, std::path::Path::new(&path), remote.as_deref().unwrap_or(""))
-            .await
-            .map_err(|e| e.to_string())?;
-    Ok(remote_out(run))
+    state.fetch_remote(path, remote).await
 }
 
-/// How long a background fetch may take, and with it how long a command the
-/// user gives meanwhile may have to wait for its turn.
-const BACKGROUND_FETCH_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// Fetches all remotes without ever asking for a password. Returns false when
-/// another command is talking to them already.
 #[tauri::command]
 async fn fetch_in_background(state: State<'_, Core>, path: String) -> Result<bool, String> {
-    let Ok(_turn) = state.remote_turns(&path).try_lock_owned() else {
-        return Ok(false);
-    };
-    ops::branch::fetch_quietly(&state.executor, std::path::Path::new(&path), BACKGROUND_FETCH_LIMIT)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(true)
+    state.fetch_in_background(path).await
 }
 
 #[tauri::command]
 async fn pull_repo(state: State<'_, Core>, path: String) -> Result<RemoteOpOutput, String> {
-    let _turn = state.remote_turn(&path).await;
-    let run =
-        ops::branch::pull(&state.executor, std::path::Path::new(&path)).await.map_err(|e| e.to_string())?;
-    Ok(remote_out(run))
+    state.pull_repo(path).await
 }
 
 #[tauri::command]
@@ -799,17 +728,7 @@ async fn push_repo(
     branch: Option<String>,
     set_upstream: Option<bool>,
 ) -> Result<RemoteOpOutput, String> {
-    let _turn = state.remote_turn(&path).await;
-    let run = ops::branch::push(
-        &state.executor,
-        std::path::Path::new(&path),
-        remote.as_deref().unwrap_or(""),
-        branch.as_deref().unwrap_or(""),
-        set_upstream.unwrap_or(false),
-    )
-    .await
-    .map_err(|e| e.to_string())?;
-    Ok(remote_out(run))
+    state.push_repo(path, remote, branch, set_upstream).await
 }
 
 // ---- Phase 2: credential prompts ----
@@ -1231,9 +1150,6 @@ async fn repo_rebase_onto(
     Ok(remote_out(run))
 }
 
-/// `git push <remote> HEAD:refs/heads/<branch>` — push the checked-out
-/// commit onto a remote branch of any name (branch-drag "Push X to
-/// origin/Y").
 #[tauri::command]
 async fn repo_push_head_to(
     state: State<'_, Core>,
@@ -1241,11 +1157,7 @@ async fn repo_push_head_to(
     remote: String,
     branch: String,
 ) -> Result<RemoteOpOutput, String> {
-    let _turn = state.remote_turn(&path).await;
-    let run = ops::branch::push_head_to(&state.executor, std::path::Path::new(&path), &remote, &branch)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(remote_out(run))
+    state.repo_push_head_to(path, remote, branch).await
 }
 
 /// Open a URL in the system browser (branch-drag "Push … and start a pull

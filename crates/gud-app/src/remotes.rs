@@ -1,1 +1,116 @@
 //! Remotes: listing and changing them, fetch, pull and push.
+
+use gud_git::ops;
+use serde::Serialize;
+
+use crate::Core;
+
+/// fetch/pull/push return git's combined output so the UI can show it
+/// (remote ops surface in the output pane).
+#[derive(Serialize)]
+pub struct RemoteOpOutput {
+    /// `None` when the process was killed before exiting.
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+pub(crate) fn remote_out(run: gud_git::GitRun) -> RemoteOpOutput {
+    RemoteOpOutput { code: run.code, stdout: run.stdout, stderr: run.stderr }
+}
+
+/// How long a background fetch may take, and with it how long a command the
+/// user gives meanwhile may have to wait for its turn.
+const BACKGROUND_FETCH_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+impl Core {
+    pub async fn list_remotes(&self, path: String) -> Result<Vec<ops::RemoteInfo>, String> {
+        ops::branch::remotes(self.executor(), std::path::Path::new(&path)).await.map_err(|e| e.to_string())
+    }
+
+    pub async fn add_remote(&self, path: String, name: String, url: String) -> Result<(), String> {
+        ops::branch::add_remote(self.executor(), std::path::Path::new(&path), &name, &url)
+            .await
+            .map(drop)
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn set_remote_url(&self, path: String, name: String, url: String) -> Result<(), String> {
+        ops::branch::set_remote_url(self.executor(), std::path::Path::new(&path), &name, &url)
+            .await
+            .map(drop)
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn remove_remote(&self, path: String, name: String) -> Result<(), String> {
+        ops::branch::remove_remote(self.executor(), std::path::Path::new(&path), &name)
+            .await
+            .map(drop)
+            .map_err(|e| e.to_string())
+    }
+
+    pub async fn fetch_remote(&self, path: String, remote: Option<String>) -> Result<RemoteOpOutput, String> {
+        let _turn = self.remote_turn(&path).await;
+        let run =
+            ops::branch::fetch(self.executor(), std::path::Path::new(&path), remote.as_deref().unwrap_or(""))
+                .await
+                .map_err(|e| e.to_string())?;
+        Ok(remote_out(run))
+    }
+
+    /// Fetches all remotes without ever asking for a password. Returns false when
+    /// another command is talking to them already.
+    pub async fn fetch_in_background(&self, path: String) -> Result<bool, String> {
+        let Ok(_turn) = self.remote_turns(&path).try_lock_owned() else {
+            return Ok(false);
+        };
+        ops::branch::fetch_quietly(self.executor(), std::path::Path::new(&path), BACKGROUND_FETCH_LIMIT)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+
+    pub async fn pull_repo(&self, path: String) -> Result<RemoteOpOutput, String> {
+        let _turn = self.remote_turn(&path).await;
+        let run = ops::branch::pull(self.executor(), std::path::Path::new(&path))
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(remote_out(run))
+    }
+
+    pub async fn push_repo(
+        &self,
+        path: String,
+        remote: Option<String>,
+        branch: Option<String>,
+        set_upstream: Option<bool>,
+    ) -> Result<RemoteOpOutput, String> {
+        let _turn = self.remote_turn(&path).await;
+        let run = ops::branch::push(
+            self.executor(),
+            std::path::Path::new(&path),
+            remote.as_deref().unwrap_or(""),
+            branch.as_deref().unwrap_or(""),
+            set_upstream.unwrap_or(false),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        Ok(remote_out(run))
+    }
+
+    /// `git push <remote> HEAD:refs/heads/<branch>` — push the checked-out
+    /// commit onto a remote branch of any name (branch-drag "Push X to
+    /// origin/Y").
+    pub async fn repo_push_head_to(
+        &self,
+        path: String,
+        remote: String,
+        branch: String,
+    ) -> Result<RemoteOpOutput, String> {
+        let _turn = self.remote_turn(&path).await;
+        let run = ops::branch::push_head_to(self.executor(), std::path::Path::new(&path), &remote, &branch)
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(remote_out(run))
+    }
+}
