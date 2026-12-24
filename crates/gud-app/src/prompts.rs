@@ -24,6 +24,7 @@ use serde_json::{json, Value};
 use tokio::sync::{oneshot, Mutex};
 
 use crate::events::{Event, EventSink};
+use crate::Core;
 
 /// How long to wait for a user answer before failing the git command.
 pub const PROMPT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
@@ -228,6 +229,38 @@ impl gud_ipc::server::DomainHandler for AskPassHandler {
             Outcome::Cancelled => Response::err("credential prompt cancelled"),
             Outcome::TimedOut => Response::err("credential prompt timed out"),
         }
+    }
+}
+
+impl Core {
+    /// Pending credential prompts (UI rehydration on startup).
+    pub async fn prompt_pending(&self) -> Result<Vec<PromptInfo>, String> {
+        Ok(self.hub().pending_list().await)
+    }
+
+    /// User answered a prompt. `remember` persists the credential to the OS
+    /// credential store (auto-answered on future prompts for the same target).
+    pub async fn prompt_answer(
+        &self,
+        session_id: String,
+        value: String,
+        remember: Option<bool>,
+    ) -> Result<(), String> {
+        if let Some(stored) = self.hub().answer(&session_id, value, remember.unwrap_or(false)).await? {
+            let _ = self.update_settings(&stored.profile, |s| s.note_remembered(stored.kind, &stored.target));
+        }
+        Ok(())
+    }
+
+    /// User cancelled a prompt (the git command fails cleanly).
+    pub async fn prompt_cancel(&self, session_id: String) -> Result<(), String> {
+        self.hub().cancel(&session_id).await
+    }
+
+    /// Escape hatch: delete a stored credential (kind: `u`/`pw`/`p`, target:
+    /// the URL or key path). Wrong/stale secrets otherwise auto-answer forever.
+    pub fn forget_credential(&self, kind: String, target: String) -> Result<(), String> {
+        self.vault()?.delete(&kind, &target).map_err(|e| e.to_string())
     }
 }
 

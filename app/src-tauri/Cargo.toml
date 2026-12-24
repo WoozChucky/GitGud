@@ -41,7 +41,6 @@ windows-core = "0.62"
 [dev-dependencies]
 # Reads the sources for tests/contract.rs.
 syn = { version = "3", features = ["full", "visit"] }
-tempfile = "3"
 
 [lints]
 workspace = true

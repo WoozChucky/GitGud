@@ -21,15 +21,14 @@ use gud_app::diffs::HunkDiffView;
 use gud_app::remotes::RemoteOpOutput;
 use gud_app::repos::RepoSummary;
 use gud_app::{
-    ai, commits, editor, hosting, problems, prompts, pulls, rebase, sign_in, trackers, uri, Core,
+    ai, commits, editor, external, hosting, problems, prompts, pulls, rebase, sign_in, trackers, uri, Core,
     CoreOptions, Event, EventSink,
 };
 use gud_git::ops;
 use gud_ipc::{protocol, DomainHandler, Response, SocketService};
 use gud_repos::RepoInfo;
 use gud_store::{ProfileDraft, Profiles, Session, Settings, UiSettings};
-use gud_terminal::{Output, PtySession, ShellCandidate, SpawnOpts};
-use serde::Serialize;
+use gud_terminal::{Output, PtySession, SpawnOpts};
 use serde_json::{json, Value};
 use sink::TauriSink;
 use tauri::{AppHandle, Manager, State};
@@ -120,102 +119,21 @@ fn reorder_favorites(state: State<'_, Core>, order: Vec<String>) -> Result<(), S
 
 // ---- external tools (part 4c-ii) ----
 
-/// What the repo header's ⋯ menu can launch for a repo.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum ExternalTarget {
-    Editor,
-    Terminal,
-    Explorer,
-}
-
-/// The external editor in effect right now: the user's override when set,
-/// else VS Code's `code` when on PATH. `None` = nothing usable — the ⋯ menu
-/// disables the editor item and points at Settings → General.
 #[tauri::command]
 fn resolve_editor(state: State<'_, Core>) -> Result<Option<String>, String> {
-    let s = state.settings.lock().map_err(|e| e.to_string())?;
-    match s.ui.external_editor.as_deref() {
-        Some(p) if !p.trim().is_empty() => Ok(Some(p.to_string())),
-        _ if gud_terminal::on_path("code") => Ok(Some("code".to_string())),
-        _ => Ok(None),
-    }
+    state.resolve_editor()
 }
 
-/// Launch an external program for a repo: `editor`, `terminal` or
-/// `explorer`. Fire-and-forget — the spawned program owns its window; we
-/// only report whether the spawn itself failed. `editor_profile`
-/// names a saved named-editor profile for the `editor` target; its program
-/// replaces the default resolution. Runs off the UI thread: Windows
-/// may first ask the user whether the program may start.
+/// Off the UI thread: Windows may first ask the user whether the program
+/// may start.
 #[tauri::command(async)]
 fn open_externally(
     state: State<'_, Core>,
     path: String,
-    what: ExternalTarget,
+    what: external::ExternalTarget,
     editor_profile: Option<String>,
 ) -> Result<(), String> {
-    let repo = PathBuf::from(&path);
-    if !repo.is_dir() {
-        return Err(format!("not a directory: {path}"));
-    }
-    let (shell_override, editor_override) = {
-        let s = state.settings.lock().map_err(|e| e.to_string())?;
-        (s.ui.terminal_shell.clone(), s.ui.external_editor.clone())
-    };
-    match what {
-        ExternalTarget::Editor => {
-            let named = editor_profile.as_deref().map(str::trim).filter(|n| !n.is_empty());
-            let editor = match named {
-                Some(name) => {
-                    let s = state.settings.lock().map_err(|e| e.to_string())?;
-                    s.ui.editor_profiles
-                        .iter()
-                        .find(|p| p.name == name)
-                        .map(|p| p.program.clone())
-                        .ok_or_else(|| {
-                            format!(
-                                "named editor '{name}' not found — edit the \
-                                 profiles in Settings → General"
-                            )
-                        })?
-                }
-                None => editor_override
-                    .filter(|p| !p.trim().is_empty())
-                    .or_else(|| gud_terminal::on_path("code").then(|| "code".to_string()))
-                    .ok_or_else(|| {
-                        "No external editor found: set one in Settings → General \
-                         (or install VS Code)."
-                            .to_string()
-                    })?,
-            };
-            spawn_external_editor(&editor, &repo)
-        }
-        ExternalTarget::Terminal => {
-            // Override → Windows Terminal → Command Prompt.
-            #[cfg(windows)]
-            let shell = shell_override
-                .filter(|p| !p.trim().is_empty())
-                .or_else(|| gud_terminal::on_path("wt.exe").then(|| "wt.exe".to_string()))
-                .unwrap_or_else(|| "cmd.exe".to_string());
-            #[cfg(not(windows))]
-            let shell = shell_override
-                .filter(|p| !p.trim().is_empty())
-                .unwrap_or_else(|| std::env::var("SHELL").unwrap_or_else(|_| "sh".to_string()));
-            spawn_external_terminal(&shell, &repo)
-        }
-        ExternalTarget::Explorer => {
-            gud_terminal::open_folder(&repo).map_err(|e| format!("cannot open the folder: {e}"))
-        }
-    }
-}
-
-fn spawn_external_editor(editor: &str, path: &std::path::Path) -> Result<(), String> {
-    gud_terminal::open_in_editor(editor, path).map_err(|e| format!("failed to launch {editor}: {e}"))
-}
-
-fn spawn_external_terminal(shell: &str, path: &std::path::Path) -> Result<(), String> {
-    gud_terminal::open_terminal(shell, path).map_err(|e| format!("failed to launch {shell}: {e}"))
+    state.open_externally(path, what, editor_profile)
 }
 
 // ---- profiles ----
@@ -262,23 +180,16 @@ fn set_ui_settings(state: State<'_, Core>, ui: UiSettings) -> Result<(), String>
     state.set_ui_settings(ui)
 }
 
-/// Shell-picker data: what "Auto" resolves to now, plus the candidate list.
 #[tauri::command]
-fn list_shells() -> Result<ShellList, String> {
-    Ok(ShellList { default: gud_terminal::default_shell(), candidates: gud_terminal::shell_candidates() })
-}
-
-#[derive(Serialize)]
-struct ShellList {
-    default: Option<String>,
-    candidates: Vec<ShellCandidate>,
+fn list_shells() -> Result<external::ShellList, String> {
+    external::list_shells()
 }
 
 // ---- updates and problems ----
 
 #[tauri::command]
-async fn about(state: State<'_, Core>) -> Result<updating::About, String> {
-    Ok(updating::about(&state.executor).await)
+async fn about(state: State<'_, Core>) -> Result<problems::About, String> {
+    state.about().await
 }
 
 #[tauri::command]
@@ -300,25 +211,22 @@ fn install_update(ready: State<'_, updating::Ready>) -> Result<(), String> {
     updating::install(&ready)
 }
 
-/// Notes a problem the page noticed.
 #[tauri::command]
 fn note_problem(text: String) {
-    problems::note(&text.chars().take(2000).collect::<String>());
+    problems::note_problem(text);
 }
 
-/// The latest noted problems, for a bug report.
 #[tauri::command]
 fn recent_problems() -> String {
-    problems::recent(4000)
+    problems::recent_problems()
 }
 
 #[tauri::command]
 fn open_problem_log() -> Result<(), String> {
-    let folder = problems::folder();
-    std::fs::create_dir_all(&folder)
-        .and_then(|()| gud_terminal::open_folder(&folder))
-        .map_err(|e| format!("cannot open {}: {e}", folder.display()))
+    problems::open_problem_log()
 }
+
+// ---- dialogs ----
 
 #[tauri::command]
 async fn pick_folder(app: AppHandle) -> Result<Option<String>, String> {
@@ -673,14 +581,11 @@ async fn push_repo(
 
 // ---- Phase 2: credential prompts ----
 
-/// Pending credential prompts (UI rehydration on startup).
 #[tauri::command]
 async fn prompt_pending(state: State<'_, Core>) -> Result<Vec<prompts::PromptInfo>, String> {
-    Ok(state.hub.pending_list().await)
+    state.prompt_pending().await
 }
 
-/// User answered a prompt. `remember` persists the credential to the OS
-/// credential store (auto-answered on future prompts for the same target).
 #[tauri::command]
 async fn prompt_answer(
     state: State<'_, Core>,
@@ -688,23 +593,17 @@ async fn prompt_answer(
     value: String,
     remember: Option<bool>,
 ) -> Result<(), String> {
-    if let Some(stored) = state.hub.answer(&session_id, value, remember.unwrap_or(false)).await? {
-        let _ = state.update_settings(&stored.profile, |s| s.note_remembered(stored.kind, &stored.target));
-    }
-    Ok(())
+    state.prompt_answer(session_id, value, remember).await
 }
 
-/// User cancelled a prompt (the git command fails cleanly).
 #[tauri::command]
 async fn prompt_cancel(state: State<'_, Core>, session_id: String) -> Result<(), String> {
-    state.hub.cancel(&session_id).await
+    state.prompt_cancel(session_id).await
 }
 
-/// Escape hatch: delete a stored credential (kind: `u`/`pw`/`p`, target:
-/// the URL or key path). Wrong/stale secrets otherwise auto-answer forever.
 #[tauri::command]
 fn forget_credential(state: State<'_, Core>, kind: String, target: String) -> Result<(), String> {
-    state.vault()?.delete(&kind, &target).map_err(|e| e.to_string())
+    state.forget_credential(kind, target)
 }
 
 // ---- Phase 3: interactive rebase ----
@@ -736,16 +635,11 @@ async fn repo_rebase_abort(state: State<'_, Core>, path: String) -> Result<Remot
     state.repo_rebase_abort(path).await
 }
 
-/// Pending rebase todo edits (UI rehydration on startup).
 #[tauri::command]
 async fn rebase_todo_pending(state: State<'_, Core>) -> Result<Vec<rebase::TodoInfo>, String> {
-    Ok(state.rebase_hub.pending_list().await)
+    state.rebase_todo_pending().await
 }
 
-// `order[i]` is the original todo line index for output position `i`
-// (a permutation); `actions[i]` replaces the command word for editable
-// lines ("" = keep). The hub writes the edited todo and answers the
-// editor, so git proceeds.
 #[tauri::command]
 async fn rebase_todo_apply(
     state: State<'_, Core>,
@@ -753,37 +647,29 @@ async fn rebase_todo_apply(
     order: Vec<usize>,
     actions: Vec<String>,
 ) -> Result<(), String> {
-    state.rebase_hub.apply(&session_id, order, actions).await
+    state.rebase_todo_apply(session_id, order, actions).await
 }
 
-/// User cancelled a todo edit (the editor answers non-zero; git aborts
-/// the todo edit cleanly — no rebase state, branch untouched).
 #[tauri::command]
 async fn rebase_todo_cancel(state: State<'_, Core>, session_id: String) -> Result<(), String> {
-    state.rebase_hub.cancel(&session_id).await
+    state.rebase_todo_cancel(session_id).await
 }
 
 // ---- Phase 3 part 2: commit-message editor ----
 
-/// Pending commit-message edits (UI rehydration on startup).
 #[tauri::command]
 async fn editor_pending(state: State<'_, Core>) -> Result<Vec<editor::MessageInfo>, String> {
-    Ok(state.editor_hub.pending_list().await)
+    state.editor_pending().await
 }
 
-/// User applied a message edit: `content` is written back to git's
-/// message file verbatim and the editor answers 0, so git commits with
-/// it (rebase --continue, reword/squash, plain commit).
 #[tauri::command]
 async fn editor_apply(state: State<'_, Core>, session_id: String, content: String) -> Result<(), String> {
-    state.editor_hub.apply(&session_id, content).await
+    state.editor_apply(session_id, content).await
 }
 
-/// User cancelled a message edit (the editor answers non-zero; git fails
-/// the operation cleanly — rebase state / index preserved).
 #[tauri::command]
 async fn editor_cancel(state: State<'_, Core>, session_id: String) -> Result<(), String> {
-    state.editor_hub.cancel(&session_id).await
+    state.editor_cancel(session_id).await
 }
 
 // ---- Phase 3 part 3: conflict resolver ----
@@ -806,122 +692,18 @@ async fn repo_resolve_conflict(
 
 // ---- Phase 6 part 6c: external merge tool ----
 
-/// Resolve a tool program token for spawning: a path (absolute
-/// or containing a separator) is used as-is; a bare name is scanned
-/// against PATH across executable extensions — CreateProcess only appends
-/// `.exe`, so `.cmd`/`.bat` shims (the common shape for Windows git
-/// tools) need the explicit scan.
-fn resolve_tool_program(program: &str) -> Result<String, String> {
-    let p = std::path::Path::new(program);
-    if p.is_absolute() || program.contains('/') || program.contains('\\') {
-        return if p.is_file() {
-            Ok(program.to_string())
-        } else {
-            Err(format!("merge/diff tool not found: {program}"))
-        };
-    }
-    let path_var = std::env::var_os("PATH").unwrap_or_default();
-    for dir in std::env::split_paths(&path_var) {
-        for ext in ["exe", "cmd", "bat", "com"] {
-            let cand = dir.join(format!("{program}.{ext}"));
-            if cand.is_file() {
-                return Ok(cand.to_string_lossy().into_owned());
-            }
-        }
-        // The token may already carry an extension (e.g. `code.cmd`).
-        let bare = dir.join(program);
-        if bare.is_file() {
-            return Ok(bare.to_string_lossy().into_owned());
-        }
-    }
-    Err(format!(
-        "'{program}' was not found on PATH — install it, or set the full \
-         program path in Settings → General → External tools"
-    ))
-}
-
-/// Fire-and-forget spawn for a tool launch. CREATE_NO_WINDOW
-/// applies to ALL tool spawns: it kills the console flash that
-/// `cmd`-builtin templates (`cmd /C copy …`) would produce, and GUI tools
-/// ignore the flag. std wraps `.cmd`/`.bat` natively — never wrap
-/// manually (a manual `cmd /C` wrap breaks spaced program
-/// paths via cmd's strip-first-and-last-quote rule). When the tool is cmd
-/// itself, std would quote its arguments for any other program, so the plan
-/// brings the command line along.
-#[cfg(windows)]
-fn spawn_tool(program: &str, plan: &ops::LaunchPlan) -> std::io::Result<()> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut cmd = std::process::Command::new(program);
-    match &plan.cmd {
-        Some(own) => cmd.raw_arg(&own.line).envs(own.variables.iter().map(|(name, file)| (name, file))),
-        None => cmd.args(&plan.args),
-    };
-    cmd.creation_flags(CREATE_NO_WINDOW).spawn().map(|_| ())
-}
-
-#[cfg(not(windows))]
-fn spawn_tool(program: &str, plan: &ops::LaunchPlan) -> std::io::Result<()> {
-    std::process::Command::new(program).args(&plan.args).spawn().map(|_| ())
-}
-
-fn launch_tool(plan: &ops::LaunchPlan) -> Result<(), String> {
-    let program = resolve_tool_program(&plan.program)?;
-    spawn_tool(&program, plan).map_err(|e| format!("failed to launch {program}: {e}"))
-}
-
-/// Launch the configured merge tool for one conflicted file.
-/// Resolution order: settings override (Settings → General → External
-/// tools) → `merge.guitool` → `merge.tool` → actionable Err. Fire-and-
-/// forget (documented deviation from `git mergetool`: no exit-code trust,
-/// no backups — the tool owns the worktree file); the conflicts panel
-/// refreshes when the file changes (watcher + window focus). Returns the
-/// tool label for the launch toast.
 #[tauri::command]
 async fn open_in_merge_tool(state: State<'_, Core>, path: String, file: String) -> Result<String, String> {
-    let override_tool = {
-        let s = state.settings.lock().map_err(|e| e.to_string())?;
-        s.ui.tools.merge_tool.clone().filter(|t| !t.trim().is_empty())
-    };
-    let plan =
-        ops::merge_tool_launch(&state.executor, std::path::Path::new(&path), override_tool.as_deref(), &file)
-            .await
-            .map_err(|e| e.to_string())?;
-    launch_tool(&plan)?;
-    Ok(plan.label)
+    state.open_in_merge_tool(path, file).await
 }
 
 // ---- Phase 6 part 6d: file-level actions ----
 
-/// Open one file from a repo in the external editor. Same
-/// resolution as the ⋯ menu's editor target (settings override → `code` on
-/// PATH). Returns the editor label for the launch toast.
 #[tauri::command(async)]
 fn open_file_in_editor(state: State<'_, Core>, path: String, file: String) -> Result<String, String> {
-    let editor_override = {
-        let s = state.settings.lock().map_err(|e| e.to_string())?;
-        s.ui.external_editor.clone()
-    };
-    let editor = editor_override
-        .filter(|p| !p.trim().is_empty())
-        .or_else(|| gud_terminal::on_path("code").then(|| "code".to_string()))
-        .ok_or_else(|| {
-            "No external editor found: set one in Settings → General \
-             (or install VS Code)."
-                .to_string()
-        })?;
-    let abs = PathBuf::from(&path).join(&file);
-    if !abs.is_file() {
-        return Err(format!("file not found: {file}"));
-    }
-    spawn_external_editor(&editor, &abs)?;
-    Ok(editor)
+    state.open_file_in_editor(path, file)
 }
 
-/// Open one file's diff in the configured diff tool. `staged` picks the comparison shape: a
-/// staged-only file compares HEAD vs index (`git difftool --cached` shape),
-/// anything with worktree changes compares worktree vs index (plain
-/// `git difftool` shape). Resolution + spawn mirror `open_in_merge_tool`.
 #[tauri::command]
 async fn open_in_diff_tool(
     state: State<'_, Core>,
@@ -929,22 +711,7 @@ async fn open_in_diff_tool(
     file: String,
     staged: bool,
 ) -> Result<String, String> {
-    let override_tool = {
-        let s = state.settings.lock().map_err(|e| e.to_string())?;
-        s.ui.tools.diff_tool.clone().filter(|t| !t.trim().is_empty())
-    };
-    let mode = if staged { ops::DiffMode::HeadVsIndex } else { ops::DiffMode::WorktreeVsIndex };
-    let plan = ops::diff_tool_launch(
-        &state.executor,
-        std::path::Path::new(&path),
-        override_tool.as_deref(),
-        &file,
-        mode,
-    )
-    .await
-    .map_err(|e| e.to_string())?;
-    launch_tool(&plan)?;
-    Ok(plan.label)
+    state.open_in_diff_tool(path, file, staged).await
 }
 
 // ---- Phase 3 part 4: cherry-pick + stash ----
@@ -1022,12 +789,9 @@ async fn repo_push_head_to(
     state.repo_push_head_to(path, remote, branch).await
 }
 
-/// Open a URL in the system browser (branch-drag "Push … and start a pull
-/// request", links in answers and settings). http(s) only — this must never
-/// become a general program launcher.
 #[tauri::command(async)]
 fn open_in_browser(url: String) -> Result<(), String> {
-    gud_terminal::open_url(&url).map_err(|e| format!("cannot open the browser: {e}"))
+    external::open_in_browser(url)
 }
 
 #[tauri::command]
@@ -2135,66 +1899,4 @@ fn main() {
         }
     });
     gud_ipc::portfile::clear();
-}
-
-#[cfg(all(test, windows))]
-mod tool_tests {
-    use std::path::Path;
-    use std::time::{Duration, Instant};
-
-    use super::*;
-
-    /// Let the template write what is staged over the file, and return the
-    /// files that are there afterwards.
-    async fn restore(template: &str, name: &str) -> Result<Vec<String>, String> {
-        let dir = tempfile::tempdir().unwrap();
-        let (repo, file) = (dir.path(), dir.path().join(name));
-        let git = gud_git::GitExecutor::system();
-        git.run_ok(repo, &["init", "-q"]).await.unwrap();
-        git.run_ok(repo, &["config", "core.autocrlf", "false"]).await.unwrap();
-        git.run_ok(repo, &["config", "difftool.restore.cmd", template]).await.unwrap();
-        std::fs::write(&file, "staged").unwrap();
-        git.run_ok(repo, &["add", "."]).await.unwrap();
-        std::fs::write(&file, "changed").unwrap();
-        let mode = ops::DiffMode::WorktreeVsIndex;
-        let plan = ops::diff_tool_launch(&git, repo, Some("restore"), name, mode).await.unwrap();
-        launch_tool(&plan)?;
-        let start = Instant::now();
-        // It cannot be read while cmd still writes it.
-        while std::fs::read(&file).ok().as_deref() != Some(b"staged") {
-            if start.elapsed() > Duration::from_secs(3) {
-                return Err(format!("not restored, but there is {:?}", files(repo)));
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        Ok(files(repo))
-    }
-
-    fn files(folder: &Path) -> Vec<String> {
-        let entries = std::fs::read_dir(folder).unwrap();
-        entries.map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| n != ".git").collect()
-    }
-
-    #[tokio::test]
-    async fn a_file_name_is_never_a_command_for_cmd() {
-        let mut wrong = Vec::new();
-        for template in [
-            r#"cmd /C copy /y "$REMOTE" "$LOCAL""#,
-            r#"cmd /C copy /y $REMOTE $LOCAL"#,
-            r#"cmd.exe /d /c "copy /y $REMOTE $LOCAL""#,
-            r#"cmd /c 'copy /y "$REMOTE" "$LOCAL"'"#,
-            r#"cmd /c type $REMOTE >$LOCAL && echo done"#,
-        ] {
-            // Never try %CMDCMDLINE% here: when this fails, cmd starts itself
-            // again without end.
-            for name in ["plain.txt", "with blank.txt", "a&b.txt", "a b&c.txt", "%OS%^(1)&b.txt"] {
-                let result = restore(template, name).await;
-                if result != Ok(vec![name.to_string()]) {
-                    wrong.push(format!("{template} with {name}: {result:?}"));
-                }
-            }
-        }
-        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    }
 }

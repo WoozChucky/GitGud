@@ -6,6 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use serde::Serialize;
+
+use crate::Core;
+
 /// Beyond this the older half goes.
 const LIMIT: usize = 64 * 1024;
 /// One problem can report itself over and over; that is noted once.
@@ -97,6 +101,23 @@ fn now() -> String {
     since.map(|time| time.as_secs()).unwrap_or(0).to_string()
 }
 
+/// Notes a problem the page noticed.
+pub fn note_problem(text: String) {
+    note(&text.chars().take(2000).collect::<String>());
+}
+
+/// The latest noted problems, for a bug report.
+pub fn recent_problems() -> String {
+    recent(4000)
+}
+
+pub fn open_problem_log() -> Result<(), String> {
+    let folder = folder();
+    std::fs::create_dir_all(&folder)
+        .and_then(|()| gud_terminal::open_folder(&folder))
+        .map_err(|e| format!("cannot open {}: {e}", folder.display()))
+}
+
 pub fn note_panics() {
     std::panic::set_hook(Box::new(|info| {
         let payload = info.payload();
@@ -108,6 +129,42 @@ pub fn note_panics() {
         let place = info.location().map(ToString::to_string).unwrap_or_default();
         note(&format!("crash at {place}: {what}"));
     }));
+}
+
+/// What a bug report should say about this computer.
+#[derive(Serialize)]
+pub struct About {
+    pub version: &'static str,
+    /// Such as `Windows 11 24H2 (26100), Git 2.56.1.windows.2`.
+    pub system: String,
+}
+
+async fn about(git: &gud_git::GitExecutor, version: &'static str) -> About {
+    let answer = git.run(&std::env::temp_dir(), &["--version"]).await.ok();
+    let git = answer.as_ref().and_then(|run| run.stdout.trim().strip_prefix("git version "));
+    let parts = [windows_version(), git.map(|version| format!("Git {version}"))];
+    About { version, system: parts.into_iter().flatten().collect::<Vec<_>>().join(", ") }
+}
+
+/// The registry still calls Windows 11 "Windows 10"; the build tells.
+#[cfg(windows)]
+fn windows_version() -> Option<String> {
+    let key = winreg::HKLM.open_subkey(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion").ok()?;
+    let build: String = key.get_value("CurrentBuild").ok()?;
+    let release: String = key.get_value("DisplayVersion").unwrap_or_default();
+    let name = if build.parse::<u32>().ok()? >= 22000 { "Windows 11" } else { "Windows 10" };
+    Some(format!("{name} {release} ({build})").replace("  ", " "))
+}
+
+#[cfg(not(windows))]
+fn windows_version() -> Option<String> {
+    None
+}
+
+impl Core {
+    pub async fn about(&self) -> Result<About, String> {
+        Ok(about(self.executor(), self.version()).await)
+    }
 }
 
 #[cfg(test)]
@@ -134,5 +191,13 @@ mod tests {
         let log = std::fs::read_to_string(&file).unwrap();
         assert!(log.len() <= LIMIT + 100 && log.ends_with("2999 something went wrong somewhere\n"));
         assert!(log.lines().all(|line| line.ends_with(" something went wrong somewhere")));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn about_names_windows_and_git() {
+        let about = about(&gud_git::GitExecutor::system(), "1.2.3").await;
+        assert!(about.system.starts_with("Windows 1"), "{}", about.system);
+        assert!(about.system.contains("), Git 2."), "{}", about.system);
     }
 }

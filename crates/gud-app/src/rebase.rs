@@ -24,6 +24,7 @@ use serde_json::Value;
 use tokio::sync::{oneshot, Mutex};
 
 use crate::events::{Event, EventSink};
+use crate::Core;
 
 /// Parity with `PROMPT_TIMEOUT`: an ignored modal fails the editor
 /// (git aborts the todo edit) instead of hanging git forever.
@@ -199,6 +200,32 @@ impl gud_ipc::server::DomainHandler for SeqEditorHandler {
             Err(e) => return Response::err(format!("bad seq editor request: {e}")),
         };
         self.hub.request(&*self.events, req).await
+    }
+}
+
+impl Core {
+    /// Pending rebase todo edits (UI rehydration on startup).
+    pub async fn rebase_todo_pending(&self) -> Result<Vec<TodoInfo>, String> {
+        Ok(self.rebase_hub().pending_list().await)
+    }
+
+    // `order[i]` is the original todo line index for output position `i`
+    // (a permutation); `actions[i]` replaces the command word for editable
+    // lines ("" = keep). The hub writes the edited todo and answers the
+    // editor, so git proceeds.
+    pub async fn rebase_todo_apply(
+        &self,
+        session_id: String,
+        order: Vec<usize>,
+        actions: Vec<String>,
+    ) -> Result<(), String> {
+        self.rebase_hub().apply(&session_id, order, actions).await
+    }
+
+    /// User cancelled a todo edit (the editor answers non-zero; git aborts
+    /// the todo edit cleanly — no rebase state, branch untouched).
+    pub async fn rebase_todo_cancel(&self, session_id: String) -> Result<(), String> {
+        self.rebase_hub().cancel(&session_id).await
     }
 }
 

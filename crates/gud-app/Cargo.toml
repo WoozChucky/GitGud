@@ -23,6 +23,7 @@ gud-terminal = { path = "../gud-terminal" }
 gud-watch = { path = "../gud-watch" }
 
 [target.'cfg(windows)'.dependencies]
+winreg = "0.56"
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_SystemInformation"] }
 
 [dev-dependencies]

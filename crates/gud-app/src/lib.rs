@@ -10,6 +10,7 @@ pub mod core;
 pub mod diffs;
 pub mod editor;
 pub mod events;
+pub mod external;
 pub mod hosting;
 pub mod operations;
 pub mod problems;

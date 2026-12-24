@@ -29,6 +29,7 @@ use serde_json::Value;
 use tokio::sync::{oneshot, Mutex};
 
 use crate::events::{Event, EventSink};
+use crate::Core;
 
 /// Parity with `PROMPT_TIMEOUT`/`REBASE_TIMEOUT`: an ignored modal fails
 /// the editor (git aborts the operation) instead of hanging git forever.
@@ -194,6 +195,26 @@ impl gud_ipc::server::DomainHandler for EditorHandler {
             Err(e) => return Response::err(format!("bad editor request: {e}")),
         };
         self.hub.request(&*self.events, req).await
+    }
+}
+
+impl Core {
+    /// Pending commit-message edits (UI rehydration on startup).
+    pub async fn editor_pending(&self) -> Result<Vec<MessageInfo>, String> {
+        Ok(self.editor_hub().pending_list().await)
+    }
+
+    /// User applied a message edit: `content` is written back to git's
+    /// message file verbatim and the editor answers 0, so git commits with
+    /// it (rebase --continue, reword/squash, plain commit).
+    pub async fn editor_apply(&self, session_id: String, content: String) -> Result<(), String> {
+        self.editor_hub().apply(&session_id, content).await
+    }
+
+    /// User cancelled a message edit (the editor answers non-zero; git fails
+    /// the operation cleanly — rebase state / index preserved).
+    pub async fn editor_cancel(&self, session_id: String) -> Result<(), String> {
+        self.editor_hub().cancel(&session_id).await
     }
 }
 
