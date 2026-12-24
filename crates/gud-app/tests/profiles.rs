@@ -10,7 +10,7 @@ use std::task::Poll;
 
 use common::{init_repo, text, Events};
 use gud_app::{Core, Event};
-use gud_store::{ProfileDraft, Settings};
+use gud_store::{DamagedFile, ProfileDraft, Settings};
 use tempfile::TempDir;
 use tokio::sync::{Mutex, MutexGuard};
 
@@ -131,4 +131,43 @@ async fn a_clone_belongs_to_the_profile_that_asked() {
     assert_eq!((recent(&home), recent(&work)), (vec![parent.join("copy")], vec![]));
     assert_eq!(Settings::load_profile(&home).clone_dir, Some(parent));
     assert_eq!(Settings::load_profile(&work).clone_dir, None);
+}
+
+#[tokio::test]
+async fn a_damaged_settings_file_is_told_about_once() {
+    let _turn = turn().await;
+    let folder = common::config();
+    let damage = |name: &str| {
+        std::fs::write(folder.join(name), "oops").unwrap();
+        let copy = Some(folder.join(format!("{name}.broken")));
+        DamagedFile { file: folder.join(name), copy }
+    };
+    let (core, _) = common::core();
+    let home = core.list_profiles().unwrap().active;
+    let work = add_profile(&core, "Work");
+    let play = add_profile(&core, "Play");
+    assert_eq!(core.take_damaged_settings(), []);
+
+    // At the start.
+    let settings = damage("settings.toml");
+    let (core, _) = common::core();
+    assert_eq!(core.take_damaged_settings(), [settings]);
+    assert_eq!(core.take_damaged_settings(), []);
+
+    // When another profile becomes the active one, or is changed meanwhile.
+    let (work_file, play_file) = (damage("profiles\\work.toml"), damage("profiles\\play.toml"));
+    core.switch_profile(work.clone()).unwrap();
+    core.update_settings(&play, |s| s.discover_depth = 7).unwrap();
+    assert_eq!(core.take_damaged_settings(), [work_file, play_file]);
+    assert_eq!(Settings::load_profile(&play).discover_depth, 7);
+
+    // Both are still as damaged as before.
+    core.switch_profile(home).unwrap();
+    core.switch_profile(work).unwrap();
+    assert_eq!(core.take_damaged_settings(), []);
+
+    // The list of profiles is a file like the others.
+    let list = damage("profiles.toml");
+    let (core, _) = common::core();
+    assert_eq!(core.take_damaged_settings()[0], list);
 }

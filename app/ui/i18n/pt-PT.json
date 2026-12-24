@@ -839,6 +839,8 @@
     "rebased": "Rebase sobre {base} concluído.",
     "resetTo": "Reset para {oid} concluído.",
     "reverted": "{oid} revertido.",
+    "settingsDamaged": "O GitGud não conseguiu ler {file} e começou com as predefinições. O conteúdo anterior está em {copy}.",
+    "settingsLost": "O GitGud não conseguiu ler {file} e começou com as predefinições. Não foi possível copiar o conteúdo anterior: guarde o ficheiro antes de continuar.",
     "stashApplied": "Stash aplicado.",
     "stashConflicts": "O stash foi aplicado com conflitos e mantido. Resolva-os e depois elimine-o.",
     "stashDropped": "Stash eliminado.",

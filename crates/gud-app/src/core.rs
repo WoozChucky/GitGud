@@ -1,7 +1,8 @@
 //! The state of a running GitGud and the few rules for using it.
 //!
-//! Lock order: `profiles`, then `settings`, then `watchers`; nothing else is
-//! held together, and no lock is held across an `.await`.
+//! Lock order: `profiles`, then `settings`, then one of `watchers` and
+//! `damaged`; nothing else is held together, and no lock is held across an
+//! `.await`.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -10,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use gud_git::{GitExecutor, GitScope};
 use gud_ipc::SocketService;
-use gud_store::{Profiles, Settings, Vault};
+use gud_store::{DamagedFile, Profiles, Settings, Vault};
 use gud_terminal::PtySession;
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
@@ -49,6 +50,9 @@ struct Inner {
     profiles: Mutex<Profiles>,
     /// Settings of the active profile.
     settings: Mutex<Settings>,
+    /// Settings files that could not be read since the start, and how many of
+    /// them the interface has asked for.
+    damaged: Mutex<(Vec<DamagedFile>, usize)>,
     /// The folder of the program, where Git's helpers are.
     helpers: PathBuf,
     /// Git without its helpers. Shares its scope with the one below.
@@ -113,6 +117,10 @@ impl Core {
     /// Settings of the active profile.
     pub(crate) fn settings(&self) -> &Mutex<Settings> {
         &self.0.settings
+    }
+
+    pub(crate) fn damaged(&self) -> MutexGuard<'_, (Vec<DamagedFile>, usize)> {
+        self.0.damaged.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn executor(&self) -> &GitExecutor {
@@ -183,15 +191,17 @@ impl Core {
         // only "which git" surface until a diagnostics UI exists.
         eprintln!("GitGud: using git: {}", git.bin().display());
 
-        let profiles = Profiles::load();
+        let (profiles, damaged_list) = Profiles::read_from(&Settings::dir());
         git.set_scope(scope(&profiles));
+        let (settings, damaged) = Settings::read_from(&Settings::dir(), &profiles.active);
 
         Self(Arc::new(Inner {
             opening: Arc::new(Opening::new(options.events.clone())),
             events: options.events,
             runtime: options.runtime,
             version: options.version,
-            settings: Mutex::new(Settings::load_profile(&profiles.active)),
+            settings: Mutex::new(settings),
+            damaged: Mutex::new((damaged_list.into_iter().chain(damaged).collect(), 0)),
             profiles: Mutex::new(profiles),
             clones: Mutex::new(HashMap::new()),
             sign_in: Mutex::new(None),
@@ -217,6 +227,19 @@ impl Core {
         Ok(self.settings().lock().map_err(|e| e.to_string())?.vault())
     }
 
+    /// The settings of `profile` as they are on disk.
+    pub(crate) fn load_settings(&self, profile: &str) -> Settings {
+        let (settings, damaged) = Settings::read_from(&Settings::dir(), profile);
+        if let Some(damaged) = damaged {
+            let (known, _) = &mut *self.damaged();
+            // It stays damaged until something is saved in it.
+            if known.iter().all(|other| other.file != damaged.file) {
+                known.push(damaged);
+            }
+        }
+        settings
+    }
+
     /// Changes and saves the settings of `profile`, active or not.
     pub fn update_settings(&self, profile: &str, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
         let profiles = self.profiles().lock().map_err(|e| e.to_string())?;
@@ -227,7 +250,7 @@ impl Core {
         if active.profile == profile {
             return active.change(change).map_err(|e| e.to_string());
         }
-        Settings::load_profile(profile).change(change).map_err(|e| e.to_string())
+        self.load_settings(profile).change(change).map_err(|e| e.to_string())
     }
 
     /// Stores a token, unless its profile was deleted while the provider

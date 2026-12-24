@@ -314,9 +314,14 @@ impl Settings {
     }
 
     pub fn load_from(dir: &Path, id: &str) -> Self {
-        let mut settings: Self = read_toml(&profiles::settings_file(dir, id)).unwrap_or_default();
-        settings.profile = id.to_string();
-        settings
+        Self::read_from(dir, id).0
+    }
+
+    /// Like [`load_from`](Self::load_from), and says when the defaults are
+    /// there because the file is damaged.
+    pub fn read_from(dir: &Path, id: &str) -> (Self, Option<DamagedFile>) {
+        let (settings, damaged) = read_toml::<Self>(&profiles::settings_file(dir, id));
+        (Self { profile: id.to_string(), ..settings.unwrap_or_default() }, damaged)
     }
 
     /// Writes the file of a new profile. One that exists is replaced, whatever
@@ -414,24 +419,38 @@ pub fn is_repo_root(path: &Path) -> bool {
     path.join(".git").exists()
 }
 
-/// `None` when the file is missing or damaged. A damaged file is copied
+/// A file that is there but could not be read. GitGud goes on as if it were
+/// missing, and the next save replaces it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DamagedFile {
+    pub file: PathBuf,
+    /// Where its content was copied to, unless that failed too.
+    pub copy: Option<PathBuf>,
+}
+
+/// Nothing when the file is missing or damaged. A damaged file is copied
 /// aside first: the next save would otherwise replace it for good.
-fn read_toml<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
-    let text = while_in_use(|| std::fs::read_to_string(path)).ok()?;
-    match toml::from_str(&text) {
-        Ok(value) => Some(value),
-        Err(e) => {
-            put_aside(path, &e);
-            None
-        }
+fn read_toml<T: serde::de::DeserializeOwned>(path: &Path) -> (Option<T>, Option<DamagedFile>) {
+    let read = match while_in_use(|| std::fs::read_to_string(path)) {
+        Ok(text) => toml::from_str(&text).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (None, None),
+        Err(e) => Err(e.to_string()),
+    };
+    match read {
+        Ok(value) => (Some(value), None),
+        Err(reason) => (None, Some(put_aside(path, &reason))),
     }
 }
 
-fn put_aside(damaged: &Path, reason: &toml::de::Error) {
+fn put_aside(damaged: &Path, reason: &impl std::fmt::Display) -> DamagedFile {
     let mut aside = damaged.as_os_str().to_owned();
     aside.push(".broken");
+    let copy = Some(PathBuf::from(aside)).filter(|aside| std::fs::copy(damaged, aside).is_ok());
     eprintln!("GitGud: {} is damaged and gets replaced: {reason}", damaged.display());
-    let _ = std::fs::copy(damaged, aside);
+    if let Some(copy) = &copy {
+        eprintln!("GitGud: what was in it is in {}", copy.display());
+    }
+    DamagedFile { file: damaged.to_path_buf(), copy }
 }
 
 fn write_toml<T: Serialize>(path: &Path, value: &T) -> Result<(), StoreError> {

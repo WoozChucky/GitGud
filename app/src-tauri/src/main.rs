@@ -29,7 +29,7 @@ use gud_app::{
 };
 use gud_git::ops;
 use gud_repos::RepoInfo;
-use gud_store::{ProfileDraft, Profiles, Session, Settings, UiSettings};
+use gud_store::{DamagedFile, ProfileDraft, Profiles, Session, Settings, UiSettings};
 use serde_json::Value;
 use sink::TauriSink;
 use tauri::webview::PageLoadEvent;
@@ -138,6 +138,11 @@ fn ui_state_import(state: State<'_, Core>, values: BTreeMap<String, Value>) -> R
 }
 
 // ---- settings UI (Phase 4 part 4) ----
+
+#[tauri::command]
+fn take_damaged_settings(state: State<'_, Core>) -> Vec<DamagedFile> {
+    state.take_damaged_settings()
+}
 
 #[tauri::command]
 fn get_settings(state: State<'_, Core>) -> Result<Settings, String> {
@@ -1529,6 +1534,7 @@ fn main() {
             open_in_diff_tool,
             take_pending_open,
             get_settings,
+            take_damaged_settings,
             set_ui_settings,
             list_shells,
             check_for_updates,

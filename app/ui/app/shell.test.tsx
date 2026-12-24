@@ -250,6 +250,27 @@ describe('repositories GitGud is started with', () => {
   });
 });
 
+describe('a damaged settings file', () => {
+  const damaged = (name: string, copy = true) => ({ file: `/conf/${name}.toml`, copy: copy ? `/conf/${name}.toml.broken` : null });
+  const told = () => app.notices.store.get().items.map(notice => [notice.kind === 'error' && notice.text, notice.read]);
+
+  it('is told about at the start and when the profile is switched, also after the toast is gone', async () => {
+    fake.handlers.take_damaged_settings = () => [damaged('settings')];
+    await boot();
+    const text = 'GitGud could not read /conf/settings.toml and started from defaults instead. Its old content is in /conf/settings.toml.broken.';
+    expect($('#toast.error').textContent).toBe(text);
+    expect(told()).toEqual([[text, false]]);
+
+    fake.handlers.take_damaged_settings = () => [damaged('work', false), damaged('play')];
+    await act(() => app.switchProfile('work'));
+    await settle();
+    expect(told()).toEqual([
+      [expect.stringContaining('/conf/play.toml.broken'), false],
+      ['GitGud could not read /conf/work.toml and started from defaults instead. Its old content could not be copied: save the file yourself before you go on.', false],
+    ]);
+  });
+});
+
 describe('closing a repository', () => {
   it('also counts for one that is still opening by another name', async () => {
     await boot();

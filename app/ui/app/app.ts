@@ -170,6 +170,7 @@ export class App {
     } catch (error) { this.fail(error); }
     await this.loadProfile();
     this.store.set({ ready: true });
+    void this.tellDamaged();
     this.sync.start();
     // Launched with repositories (command line or gitgud:// links).
     await this.openAsked(invoke<string[]>('take_pending_open').catch(() => []));
@@ -209,6 +210,16 @@ export class App {
     if (active) void this.workspace.open(active);
     void this.news.look();
     if (tabs.length < session.tabs.length) this.notify(this.t('toasts.tabsMissing', { n: session.tabs.length - tabs.length }), true);
+  }
+
+  /** Settings that are back to their defaults without anybody having asked. */
+  private async tellDamaged(): Promise<void> {
+    const files = await this.backend.invoke<{ file: string; copy: string | null }[]>('take_damaged_settings').catch(() => []);
+    for (const { file, copy } of files) {
+      const text = copy ? this.t('toasts.settingsDamaged', { file, copy }) : this.t('toasts.settingsLost', { file });
+      this.notify(text, true);
+      this.notices.add({ kind: 'error', text }); // unread, the toast is easily missed at the start
+    }
   }
 
   private queueSession(wait = SESSION_WAIT): void {
@@ -303,6 +314,7 @@ export class App {
         repoDialog: null, pullJump: null, trackers: { jira: false, trello: false }, revision: revision + 1,
       }));
       await this.loadProfile();
+      void this.tellDamaged();
     } catch (error) {
       this.fail(error);
     } finally {

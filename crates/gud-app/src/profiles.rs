@@ -59,7 +59,7 @@ impl Core {
         {
             // Every change is saved as it is made, so nothing is lost here.
             let mut settings = self.settings().lock().map_err(|e| e.to_string())?;
-            *settings = Settings::load_profile(&id);
+            *settings = self.load_settings(&id);
             // The open repositories were those of the other profile. Still
             // under the lock, so that none is of the new one yet.
             self.stop_watching(None);

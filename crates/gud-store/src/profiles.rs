@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{read_toml, shared, write_toml, Settings, StoreError};
+use crate::{read_toml, shared, write_toml, DamagedFile, Settings, StoreError};
 
 pub const DEFAULT_PROFILE: &str = "default";
 const DEFAULT_COLOR: &str = "#45c4b0";
@@ -95,9 +95,16 @@ impl Profiles {
     }
 
     pub fn load_from(dir: &Path) -> Self {
-        let mut list: Self = read_toml(&dir.join("profiles.toml")).unwrap_or_default();
+        Self::read_from(dir).0
+    }
+
+    /// Like [`load_from`](Self::load_from), and says when the list is the
+    /// default one because the file is damaged.
+    pub fn read_from(dir: &Path) -> (Self, Option<DamagedFile>) {
+        let (list, damaged) = read_toml::<Self>(&dir.join("profiles.toml"));
+        let mut list = list.unwrap_or_default();
         list.tidy();
-        list
+        (list, damaged)
     }
 
     /// Whoever wrote the file, what is used of it makes sense.
@@ -333,16 +340,43 @@ mod tests {
     }
 
     #[test]
-    fn an_unreadable_file_is_kept_aside_before_it_is_replaced() {
+    fn a_damaged_file_is_kept_aside_before_it_is_replaced() {
         let dir = Dir::new("broken");
-        std::fs::write(dir.0.join("settings.toml"), "recent_repos = [oops").unwrap();
-        let settings = Settings::load_from(&dir.0, DEFAULT_PROFILE);
-        assert!(settings.recent_repos.is_empty());
-        settings.save_to(&dir.0).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(dir.0.join("settings.toml.broken")).unwrap(),
-            "recent_repos = [oops"
-        );
+        let (file, copy) = (dir.0.join("settings.toml"), dir.0.join("settings.toml.broken"));
+        assert_eq!(Settings::read_from(&dir.0, DEFAULT_PROFILE).1, None, "a missing file is not damaged");
+        // Cut off, and not even text.
+        for text in [&b"recent_repos = [oops"[..], b"discover_depth = 7\n# \xE9\n", b"\0\0\0\0"] {
+            std::fs::write(&file, text).unwrap();
+            let (settings, damaged) = Settings::read_from(&dir.0, DEFAULT_PROFILE);
+            assert_eq!(damaged, Some(DamagedFile { file: file.clone(), copy: Some(copy.clone()) }));
+            assert!(settings.recent_repos.is_empty());
+            assert_eq!(settings.profile, DEFAULT_PROFILE);
+            settings.save_to(&dir.0).unwrap();
+            assert_eq!(std::fs::read(&copy).unwrap(), text);
+            assert_eq!(Settings::read_from(&dir.0, DEFAULT_PROFILE).1, None);
+        }
+
+        std::fs::write(dir.0.join("profiles.toml"), "active = ").unwrap();
+        let (list, damaged) = Profiles::read_from(&dir.0);
+        assert_eq!(list.active, DEFAULT_PROFILE);
+        assert_eq!(damaged.unwrap().copy, Some(dir.0.join("profiles.toml.broken")));
+    }
+
+    /// Nobody may be told of a copy that is not there.
+    #[test]
+    fn a_damaged_file_that_cannot_be_copied_has_no_copy() {
+        let dir = Dir::new("uncopied");
+        let file = dir.0.join("settings.toml");
+        std::fs::write(&file, "oops").unwrap();
+        std::fs::create_dir(dir.0.join("settings.toml.broken")).unwrap();
+        let damaged = Settings::read_from(&dir.0, DEFAULT_PROFILE).1;
+        assert_eq!(damaged, Some(DamagedFile { file: file.clone(), copy: None }));
+
+        // Something else in its place cannot even be read.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        let damaged = Settings::read_from(&dir.0, DEFAULT_PROFILE).1;
+        assert_eq!(damaged, Some(DamagedFile { file, copy: None }));
     }
 
     #[test]
