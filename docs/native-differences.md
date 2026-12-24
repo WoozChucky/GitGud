@@ -36,6 +36,17 @@ updates, repositories of an account when cloning, and everything of the AI.
 
 ## Graph
 
+## Changes and composer
+
+- **Lists of files** are one stop for Tab. Home, End, PageUp and PageDown work in them, Left and Right close and open folders, and the menu key opens the menu at the line.
+- **Space on a changed file** goes on to the next one at once, and the keyboard stays in the list.
+- **The description of a commit** grows with its text, from 3 to 10 lines.
+- **Commit is disabled while there are conflicts**, its tooltip says why, and it does not count files in conflict as staged.
+- **"Amend last commit"** is disabled when there is no commit.
+- **A row of a conflict** is disabled while its command runs.
+- **The editor for a conflict** keeps the line ends and the byte order mark of the file, stays open when saving fails, and Escape closes it only while nothing was changed.
+- **The first line of a commit message** keeps showing its end when the focus leaves it, instead of its beginning.
+
 ## Code
 
 - **Ctrl+F also searches** hunks and blame, and between the lines of a diff also the removed ones.

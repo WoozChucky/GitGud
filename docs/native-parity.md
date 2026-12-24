@@ -150,6 +150,35 @@ Rules that are there already, for the views that will use them.
 
 ## Changes and composer
 
+Tests are in `changes.rs`.
+
+| Id | Behaviour | Checked by |
+|---|---|---|
+| `changes.look` | Both lists, their letters, headings and actions, as paths and in folders; a long folder gives way before the name | by eye, next to the web interface |
+| `changes.keys` | Up and Down go through both lists as one and show the file; Enter shows it, Space stages or unstages it | `files_are_shown_and_staged_with_the_keyboard`; `src/changes/files.rs`: `the_keyboard_goes_through_both_lists` |
+| `changes.hold` | A held key moves at once and shows the file where it is released, or where the keyboard goes elsewhere | `a_key_that_is_held_shows_the_file_where_it_stops` |
+| `changes.mouse` | A press shows the file, its buttons stage, unstage and discard it, discarding asks | `the_mouse_opens_stages_and_asks` |
+| `changes.menu` | The right button and Shift+F10, or the menu key, open the menu of a file | `the_mouse_opens_stages_and_asks` |
+| `changes.tree` | Folders before files, closed and opened with both; closed ones stay closed in both lists | `files_can_be_in_folders`; `src/changes/files.rs`: `closing_a_folder_leaves_its_line` |
+| `changes.follow` | After every change the keyboard stays at its file, or goes to the neighbour of one that is gone | `src/changes/files.rs`: `what_is_gone_makes_room_for_its_neighbour` |
+| `changes.many` | With 50,000 files only the lines in view are made | `fifty_thousand_files_are_walked_through`; `measure_fifty_thousand_files` tells the time |
+| `changes.turns` | Commands that change the index run one after the other, in the order they were given | `commands_that_change_the_index_take_turns` |
+| `changes.conflicted` | "Stage all" leaves files in conflict out, and they have no button to stage | `conflicts_are_not_staged_by_mistake` |
+| `composer.look` | The box empty, with text, with too long a first line and while amending | by eye, next to the web interface |
+| `composer.commit` | What is staged is committed, or everything when nothing is, as the button says; Ctrl+Enter in both fields | `a_commit_is_written_and_made` |
+| `composer.signoff` | "Sign off" adds the line and stays ticked | `a_commit_is_written_and_made` |
+| `composer.draft` | Each repository keeps its message, whatever is typed, undone or answers late | `a_message_stays_with_its_repository` |
+| `composer.amend` | Amending brings the message of the last commit into an empty box; when another commit came meanwhile it is off again, and the message is gone unless it was changed | `the_last_commit_is_amended`; `core/drafts.rs` |
+| `composer.ask` | The questions before a commit; a no leaves everything as it was | `a_no_stages_nothing` |
+| `composer.refused` | When a hook refuses, the message stays | `a_hook_that_refuses_keeps_the_message` |
+| `composer.outlives` | A commit is finished while its tab closes or the profile changes, and its message is gone then | `a_commit_is_made_while_its_tab_closes_or_the_profile_changes` |
+| `commit.look` | Message, author, parents and files of a commit | by eye, next to the web interface |
+| `commit.files` | The files of a commit as paths or in folders, with the mouse and the keyboard; a parent leads to its commit | `a_commit_shows_its_message_and_files` |
+| `conflicts.look` | The panel and the editor | by eye, next to the web interface |
+| `conflicts.side` | Ours, theirs, resolved and deleted, each only where it is possible | `a_side_is_chosen_for_a_conflict`, `a_conflict_is_solved_in_each_way` |
+| `conflicts.edit` | A conflict is merged in an editor; Ctrl+Enter saves, and the text stays when that fails | `a_conflict_is_merged_by_hand`, `what_cannot_be_saved_stays_in_the_editor` |
+| `conflicts.form` | Line ends and the byte order mark of the file stay | `src/changes/conflicts.rs`: `a_file_keeps_its_line_ends_and_its_mark` |
+
 ## Code
 
 | Id | Behaviour | Checked by |

@@ -757,6 +757,59 @@ fn a_side_is_chosen_for_a_conflict(cx: &mut TestAppContext) {
     are(&mut ui, &[], &["M a.txt"]);
 }
 
+#[gpui_kit::test]
+fn a_conflict_is_solved_in_each_way(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let paths = ["ours", "deleted", "by hand"].map(|name| conflicted(&place, name, "base\n"));
+    let [ours, deleted, by_hand] = &paths;
+    write(by_hand, "a.txt", "solved elsewhere\n");
+    let (mut ui, model) = start(&place, &[ours, deleted, by_hand], cx);
+    for (path, name, press) in
+        [(by_hand, "by hand", "Mark resolved"), (ours, "ours", "Ours"), (deleted, "deleted", "Delete")]
+    {
+        ui.click(name);
+        is_read(&mut ui, &model);
+        let repo = front(&mut ui, &model);
+        assert_eq!(repo.read_with(ui.cx, |repo, _| repo.path().to_owned()), *path);
+        sees(&mut ui, "Both changed: a.txt");
+        ui.click(press);
+        until(ui.cx, press, |cx| repo.read_with(cx, |repo, _| repo.data().conflicts.is_empty()));
+        is_quiet(&mut ui, &repo);
+    }
+    let file = |path: &str| std::fs::read_to_string(format!("{path}/a.txt")).ok();
+    assert_eq!(file(by_hand).as_deref(), Some("solved elsewhere\n"));
+    assert_eq!(file(ours).as_deref(), Some("ours\nbase\n"));
+    assert_eq!(file(deleted), None);
+    for path in &paths {
+        assert_eq!(git(path, &["diff", "--name-only", "--diff-filter=U"]), "", "{path}");
+    }
+}
+
+#[gpui_kit::test]
+fn what_cannot_be_saved_stays_in_the_editor(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = conflicted(&place, "a", "base\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    ui.click("Edit");
+    ui.press("ctrl-a");
+    ui.write("both");
+    let file = format!("{path}/a.txt");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap(); // so that nothing can be written there
+    ui.press("ctrl-enter");
+    until(ui.cx, "it says so", |cx| cx.update(|cx| !app::notices(cx).read(cx).items().is_empty()));
+    is_quiet(&mut ui, &repo);
+    assert!(ui.is_open());
+    assert_eq!(text(&mut ui, "Resolve conflict — a.txt"), "both");
+    std::fs::remove_dir(&file).unwrap();
+    ui.press("ctrl-enter");
+    until(ui.cx, "it is saved", |cx| repo.read_with(cx, |repo, _| repo.data().conflicts.is_empty()));
+    is_quiet(&mut ui, &repo);
+    assert!(!ui.is_open());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "both");
+}
+
 /// What is typed there exists nowhere else.
 #[gpui_kit::test]
 fn a_conflict_is_merged_by_hand(cx: &mut TestAppContext) {

@@ -344,14 +344,15 @@ impl Render for Composer {
                     .child(div().flex_1().min_w_0().child(self.summary.clone()))
                     .child(counter),
             )
-            .child(div().mt(px(8.)).mb(px(4.)).h(height).child(self.description.clone()))
+            .child(div().mt(px(8.)).h(height).child(self.description.clone()))
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .gap_x(px(16.))
                     .gap_y(px(4.))
-                    .mt(px(8.))
+                    // With what a page leaves below a `textarea`.
+                    .mt(px(12.))
                     .text_size(tokens.text_md)
                     .text_color(tokens.fg_dim)
                     .child(amend)
