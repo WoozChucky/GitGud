@@ -255,6 +255,40 @@ mod tests {
         assert_eq!(handing_over(&[], unsaved.clone(), Ok(())), (vec!["save"], unsaved));
     }
 
+    /// The same with the real parts. Nothing would start, even by mistake: the
+    /// installer is no program.
+    #[test]
+    fn a_text_that_cannot_be_saved_stops_the_update() {
+        struct Nobody;
+        impl EventSink for Nobody {
+            fn send(&self, _: Event) {}
+        }
+        let folder = tempfile::tempdir().unwrap();
+        // Nobody can write a file that is a folder.
+        std::fs::create_dir(folder.path().join("ui-state.json")).unwrap();
+        std::env::set_var("GUD_CONFIG_DIR", folder.path());
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let core = Core::new(gud_app::CoreOptions {
+            events: std::sync::Arc::new(Nobody),
+            runtime: runtime.handle().clone(),
+            helpers: Default::default(),
+            version: "1.2.3",
+        });
+        let app = tauri::test::mock_app();
+        let updates = Updates {
+            updater: Updater::new("1.2.3"),
+            args: Vec::new(),
+            ready: Mutex::new(Some(Ready::unverified("1.2.4", b"no program".to_vec()))),
+        };
+        let install = || install(app.handle(), &core, &updates, || panic!("GitGud must stay"));
+        let draft = serde_json::json!({ "summary": "half done" });
+        core.ui_state_set("gg.draft.C:\\a".into(), draft).unwrap();
+        assert_eq!(install(), Err(UNSAVED_TEXT.into()));
+        core.ui_state_set("gg.draft.C:\\a".into(), serde_json::Value::Null).unwrap();
+        let next = install().unwrap_err();
+        assert!(next.starts_with("update: notStarted"), "{next}");
+    }
+
     #[test]
     fn nothing_starts_while_something_would_be_cut_off() {
         use RunningKind::*;

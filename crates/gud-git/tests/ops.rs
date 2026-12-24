@@ -679,12 +679,13 @@ async fn one_badly_encoded_commit_does_not_hide_the_log() {
 async fn the_log_is_readable_whatever_encoding_git_prints() {
     let (_tmp, repo) = unmerged_branches().await;
     git(&repo, &["config", "user.name", "Zoë Čapek"]).await;
-    git(&repo, &["commit", "-q", "--allow-empty", "-m", "café", "-m", "crème"]).await;
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "café", "-m", "kávé"]).await;
     git(&repo, &["config", "i18n.logOutputEncoding", "ISO-8859-2"]).await;
+    // Git prints UTF-8 anyway when a text has a letter the encoding lacks.
     let entry = log(&exec(), &repo, Some(1)).await.unwrap().remove(0);
     assert_eq!((entry.author_name.as_str(), entry.subject.as_str()), ("Zoë Čapek", "café"));
     let texts = commits_between(&exec(), &repo, "main~1", "main", 10).await.unwrap();
-    assert_eq!(texts, [CommitText { subject: "café".into(), body: "crème".into() }]);
+    assert_eq!(texts, [CommitText { subject: "café".into(), body: "kávé".into() }]);
 }
 
 /// What Git printed before it gave up is not a history.

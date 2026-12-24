@@ -106,6 +106,11 @@ describe('what is remembered between starts', () => {
       uiState.set('gg.split.r', 400);
       expect([uiState.get('gg.split.l'), uiState.get('gg.split.r')]).toEqual([300, 400]);
     } finally { vi.unstubAllGlobals(); }
+    // An import happens once: what could not be read now is taken over later.
+    expect([fake.calls('ui_state_import'), fake.state.remembered.imported]).toEqual([[], false]);
+    localStorage.setItem('gg.split.changes', '50');
+    await uiState.load(fake.backend);
+    expect([fake.state.remembered.imported, uiState.get('gg.split.changes'), uiState.get('gg.split.r')]).toEqual([true, 50, 400]);
   });
 
   it('is the only place that touches localStorage', () => {

@@ -379,17 +379,21 @@ mod tests {
     /// Going back to an older GitGud and forth again must not cost a draft.
     #[test]
     fn a_file_of_a_newer_version_is_kept_apart_from_damaged_ones() {
-        let folder = tempdir().unwrap();
-        let newer = r#"{"version":2,"imported":true,"values":["another shape"]}"#;
-        fs::write(folder.path().join(FILE), newer).unwrap();
-        let (store, trouble) = Store::open(folder.path());
-        assert_eq!(
-            trouble.as_deref(),
-            Some("ui-state.json is from a newer GitGud; it is kept as ui-state.json.v2")
-        );
-        assert_eq!(store.state(), UiState::default());
-        assert_eq!(fs::read_to_string(folder.path().join("ui-state.json.v2")).unwrap(), newer);
-        assert!(!folder.path().join("ui-state.json.bad").exists());
+        // Also when it looks like one of this version: the values may mean
+        // something else by then.
+        for values in [r#"["another shape"]"#, r#"{"gg.draft.C:\\a":{"summary":"half done"}}"#] {
+            let folder = tempdir().unwrap();
+            let newer = format!(r#"{{"version":2,"imported":true,"values":{values}}}"#);
+            fs::write(folder.path().join(FILE), &newer).unwrap();
+            let (store, trouble) = Store::open(folder.path());
+            assert_eq!(
+                trouble.as_deref(),
+                Some("ui-state.json is from a newer GitGud; it is kept as ui-state.json.v2")
+            );
+            assert_eq!(store.state(), UiState::default());
+            assert_eq!(fs::read_to_string(folder.path().join("ui-state.json.v2")).unwrap(), newer);
+            assert!(!folder.path().join("ui-state.json.bad").exists());
+        }
     }
 
     /// Whatever is in the way is left alone, and GitGud works without it.

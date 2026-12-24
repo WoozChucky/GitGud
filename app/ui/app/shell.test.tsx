@@ -371,7 +371,16 @@ describe('settings that cannot be loaded', () => {
       app.drafts.change('/src/alpha', { summary: 'New words', amend: true });
       await act(async () => { void app.commands.commit('/src/alpha'); });
       await press($('.gg-modal-card'), 'Escape');
+      // Nor without a branch, where a commit is easily lost.
+      const status = fake.handlers.repo_status;
+      fake.handlers.repo_status = args => ({ ...status(args) as object, branch: null });
+      await act(async () => { fake.emit('gud://fs-changed', { path: '/src/alpha' }); await vi.advanceTimersByTimeAsync(100); });
+      app.drafts.change('/src/alpha', { amend: false });
+      await act(async () => { void app.commands.commit('/src/alpha'); });
+      expect($('.gg-modal-card').textContent).toContain('HEAD');
+      await press($('.gg-modal-card'), 'Escape');
       expect(fake.calls('commit')).toEqual([]);
+      fake.handlers.repo_status = status;
       fake.handlers.list_profiles = list_profiles;
       await pass(20_000);
       expect(fake.calls('set_session')).toEqual([]);

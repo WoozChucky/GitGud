@@ -39,6 +39,9 @@ windows-core = "0.62"
 [dev-dependencies]
 # An app without windows of Windows, to see in which order Tauri reports things.
 tauri = { version = "2", features = ["test"] }
+# An update that was not downloaded.
+gud-update = { path = "../../crates/gud-update", features = ["test-feed"] }
+tempfile = "3"
 # Reads the sources for tests/contract.rs.
 syn = { version = "3", features = ["full", "visit"] }
 
