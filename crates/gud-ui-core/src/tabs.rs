@@ -223,6 +223,29 @@ impl Tabs {
         }
     }
 
+    /// The core knows the repository by another path than the one that was
+    /// saved. False when that one has a tab already, which then is in front if
+    /// this one was: close this one.
+    pub fn set_path(&mut self, path: &str, known: &str) -> bool {
+        if self.get(known).is_some() {
+            if self.active.as_deref() == Some(path) {
+                self.active = Some(known.to_owned());
+            }
+            return path == known;
+        }
+        let rename = |name: &mut String| {
+            if name == path {
+                *name = known.to_owned();
+            }
+        };
+        for tab in &mut self.tabs {
+            rename(&mut tab.path);
+            tab.parent.as_mut().map(rename);
+        }
+        self.active.as_mut().map(rename);
+        true
+    }
+
     /// Moves a tab in front of another one; None for the end.
     pub fn move_before(&mut self, path: &str, before: Option<&str>) {
         let Some(at) = self.tabs.iter().position(|tab| tab.path == path && before != Some(path)) else {

@@ -225,6 +225,11 @@ impl Operations {
     pub fn is_any(&self) -> bool {
         !self.running.is_empty()
     }
+
+    /// The oldest of them, to say what is going on.
+    pub fn first(&self) -> Option<&Operation> {
+        self.running.first().map(|(_, operation)| operation)
+    }
 }
 
 /// How an operation ended.

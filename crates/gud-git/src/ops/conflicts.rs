@@ -21,7 +21,7 @@ use crate::ops::status::{status, StatusEntry};
 
 /// One conflicted file: which stages exist, plus the current worktree
 /// content (conflict markers intact) for the manual-edit prefill.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ConflictFile {
     pub path: String,
     /// Porcelain v2 unmerged flags: DD AA UU AU UA DU UD.

@@ -188,6 +188,26 @@ fn a_repository_that_is_not_there_keeps_its_place() {
 }
 
 #[test]
+fn a_repository_known_by_another_path_keeps_its_place() {
+    let mut tabs = open();
+    assert!(tabs.show("b"));
+    assert!(tabs.set_path("b", "B") && tabs.set_path("a", "a"));
+    assert_eq!(order(&tabs), ["a", "B", "b/sub", "b/sub/deep", "c", "d"]);
+    assert_eq!((tabs.active(), tabs.get("b/sub").unwrap().parent.as_deref()), (Some("B"), Some("B")));
+    assert!(!tabs.set_path("c", "d"), "it is open already");
+    assert_eq!((order(&tabs).len(), tabs.active()), (6, Some("B")));
+
+    // Two saved paths lead to the same one: that is what the user looked at.
+    tabs.show("c");
+    let asked = tabs.ask_to_show();
+    assert!(!tabs.set_path("c", "d"));
+    assert_eq!(tabs.active(), Some("d"));
+    tabs.close("c");
+    assert_eq!(tabs.active(), Some("d"));
+    assert!(tabs.show_if_wanted(asked, "a"), "what is still opening comes to the front");
+}
+
+#[test]
 fn another_profile_starts_without_tabs() {
     let mut tabs = open();
     tabs.show("a");

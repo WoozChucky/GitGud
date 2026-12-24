@@ -79,11 +79,13 @@ mod operations {
         let first = running.start(Operation::Push);
         let second = running.start(Operation::Push);
         let other = running.start(Operation::Fetch);
+        assert_eq!(running.first(), Some(&Operation::Push));
         running.end(first);
         assert!(running.is_running(&Operation::Push) && running.is_running(&Operation::Fetch));
         running.end(first); // of a repository that was closed and opened again
         assert!(running.is_running(&Operation::Push));
         running.end(second);
+        assert_eq!(running.first(), Some(&Operation::Fetch));
         running.end(other);
         assert!(!running.is_any());
     }

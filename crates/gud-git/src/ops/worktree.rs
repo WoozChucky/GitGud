@@ -21,7 +21,7 @@ use serde::Serialize;
 use crate::executor::{GitError, GitExecutor, GitRun};
 
 /// One `git worktree list --porcelain` record.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct WorktreeInfo {
     /// Absolute path, forward slashes (git's own output format).
     pub path: String,

@@ -23,7 +23,7 @@ use crate::executor::{GitError, GitExecutor};
 use crate::ops::log::{parse_log, LogEntry};
 
 /// A ref pointing at a commit.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RefInfo {
     /// Short name: `main`, `v1.2.0` (prefix stripped).
     pub name: String,
@@ -32,7 +32,7 @@ pub struct RefInfo {
 }
 
 /// One rendered graph row.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GraphRow {
     pub oid: String,
     /// Lane column (0 = first-parent spine).
@@ -50,7 +50,7 @@ pub struct GraphRow {
 
 /// One drawable edge (parent → child), lane-resolved. A `from_oid` without a
 /// row is a parent beyond the loaded commits: the line runs off the bottom.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GraphEdge {
     pub from_oid: String,
     pub from_lane: u32,
@@ -60,7 +60,7 @@ pub struct GraphEdge {
     pub lane: u32,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct GraphFeed {
     /// Branch name; None = detached HEAD.
     pub head_branch: Option<String>,

@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use crate::executor::{GitError, GitExecutor, GitRun};
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BranchInfo {
     pub name: String,
     pub oid: String,
@@ -20,14 +20,14 @@ pub struct BranchInfo {
     pub subject: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RemoteInfo {
     pub name: String,
     pub url: String,
 }
 
 /// One ref under `refs/remotes` (Phase 7c sidebar REMOTE section).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RemoteBranchInfo {
     /// Branch name with the remote prefix stripped (`main` from `origin/main`).
     pub name: String,

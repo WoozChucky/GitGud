@@ -19,7 +19,7 @@ use crate::executor::{GitError, GitExecutor, GitRun};
 /// Cherry-pick in-progress state, read from the git dir (resolved via
 /// `git rev-parse --absolute-git-dir`, so linked worktrees work — the
 /// `rebase_status` pattern).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CherryPickStatus {
     pub in_progress: bool,
     /// oid recorded in `.git/CHERRY_PICK_HEAD` while a pick is stopped.

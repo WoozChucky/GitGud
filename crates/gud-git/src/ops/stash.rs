@@ -21,7 +21,7 @@ use crate::executor::{GitError, GitExecutor, GitRun};
 
 /// One `git stash list` entry. `index` (`stash@{N}`) is only valid until
 /// the next mutation — re-list after every push/pop/drop.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StashEntry {
     pub index: String,
     /// oid of the stash commit.

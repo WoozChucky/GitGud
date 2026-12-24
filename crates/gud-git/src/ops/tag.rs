@@ -23,7 +23,7 @@ const TAG_FORMAT: &str =
     "--format=%(refname:short)\x1f%(objecttype)\x1f%(objectname)\x1f%(subject)\x1f%(creatordate:iso8601)";
 
 /// One tag from `git for-each-ref refs/tags`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TagInfo {
     /// Bare tag name (`refname:short`).
     pub name: String,
