@@ -43,6 +43,8 @@ what you fixed or added.
   you do not speak one of the languages, say so in the pull request.
 - Tests must not use real accounts or tokens. The hosts are simulated in
   `crates/gud-integrations/tests`, the backend in `app/ui/app/fake-backend.ts`.
+- What the native interface does gets an id in `docs/native-parity.md`, and what it
+  does differently on purpose a line in `docs/native-differences.md`.
 - One topic per pull request, with a commit message that says why. Its first line
   ends up in the release notes, so let it say what changes for users.
 
@@ -53,6 +55,7 @@ what you fixed or added.
 | `app/ui` | React frontend: `app` is the shell, `features` the screens |
 | `app/frontend` | Page the bundle loads into, and vendored Monaco and xterm.js |
 | `app/src-tauri` | Desktop app and the commands the frontend calls |
+| `app/native` | The same interface drawn with GPUI, without a browser. Not shipped yet: try it with `cargo run -p gitgud-native -- --gallery` |
 | `crates/gud-app` | What GitGud does, whichever interface shows it: no Tauri, no window |
 | `crates/gud-update` | Finds, verifies and starts updates |
 | `crates/gud-git`, `gud-graph` | Git operations; commit graph layout |
