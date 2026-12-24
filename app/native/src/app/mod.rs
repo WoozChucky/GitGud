@@ -9,6 +9,7 @@
 
 pub mod actions;
 mod asked;
+mod dragged;
 pub mod flow;
 mod library;
 mod profile;
@@ -34,6 +35,7 @@ use gud_ui_core::sync::Schedule;
 use gud_ui_core::tabs::{Closed, Saving, Tabs};
 use gud_ui_core::Millis;
 
+pub use dragged::{DraggedRef, Ghost, Grip};
 pub use library::Library;
 pub use repo::{Data, RepoEvent, RepoState};
 pub use stores::{DraftStore, NoticeStore};
