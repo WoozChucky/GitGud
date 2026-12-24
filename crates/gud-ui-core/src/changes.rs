@@ -129,6 +129,14 @@ fn some(paths: Vec<String>) -> Option<Vec<String>> {
     (!paths.is_empty()).then_some(paths)
 }
 
+/// The names of a change on one side. A renamed file has two there, and with
+/// only the new one the old one stays deleted. The file that a copy was made
+/// from has nothing to do with it.
+fn names<'a>(change: Change<'a>, side: Side) -> impl Iterator<Item = &'a str> {
+    let old_path = change.old_path.filter(|_| change.flag(side) == 'R');
+    iter::once(change.path).chain(old_path)
+}
+
 /// What to give to `Core::stage`. Conflicts are left out, because staging one
 /// says that it is solved. None when nothing is left: an empty list would
 /// stage everything.
@@ -137,23 +145,19 @@ pub fn to_stage<'a>(changes: impl IntoIterator<Item = Change<'a>>) -> Option<Vec
         changes
             .into_iter()
             .filter(|change| change.kind != Kind::Conflicted && change.is_on(Side::Unstaged))
-            .map(|change| change.path.to_owned())
+            .flat_map(|change| names(change, Side::Unstaged))
+            .map(str::to_owned)
             .collect(),
     )
 }
 
-/// What to give to `Core::unstage`, by the same rules. A renamed file has two
-/// names in the index, and with only the new one the old one stays deleted. The
-/// file that a copy was made from has nothing to do with it.
+/// What to give to `Core::unstage`, by the same rules.
 pub fn to_unstage<'a>(changes: impl IntoIterator<Item = Change<'a>>) -> Option<Vec<String>> {
     some(
         changes
             .into_iter()
             .filter(|change| change.kind != Kind::Conflicted && change.is_on(Side::Staged))
-            .flat_map(|change| {
-                let old_path = change.old_path.filter(|_| change.flag(Side::Staged) == 'R');
-                iter::once(change.path).chain(old_path)
-            })
+            .flat_map(|change| names(change, Side::Staged))
             .map(str::to_owned)
             .collect(),
     )
@@ -165,6 +169,16 @@ pub struct Discard {
     pub tracked: Vec<String>,
     /// Are deleted for good.
     pub untracked: Vec<String>,
+    /// The old names of files renamed in the folder, which come back too. They
+    /// do not count as files of their own.
+    pub old_names: Vec<String>,
+}
+
+impl Discard {
+    /// What `Core::discard_files` takes: tracked and untracked files.
+    pub fn into_paths(self) -> (Vec<String>, Vec<String>) {
+        (self.tracked.into_iter().chain(self.old_names).collect(), self.untracked)
+    }
 }
 
 /// What to give to `Core::discard`, by the same rules.
@@ -175,7 +189,9 @@ pub fn to_discard<'a>(changes: impl IntoIterator<Item = Change<'a>>) -> Option<D
             Kind::Conflicted => {}
             Kind::Untracked => discard.untracked.push(change.path.to_owned()),
             Kind::Modified | Kind::Renamed if change.is_on(Side::Unstaged) => {
-                discard.tracked.push(change.path.to_owned())
+                let mut names = names(change, Side::Unstaged).map(str::to_owned);
+                discard.tracked.extend(names.next());
+                discard.old_names.extend(names);
             }
             Kind::Modified | Kind::Renamed => {}
         }

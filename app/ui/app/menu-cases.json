@@ -89,6 +89,7 @@
       { "Modified": { "path": "src/staged.ts", "xy": "A." } },
       { "Modified": { "path": "src/open.ts", "xy": ".D" } },
       { "Renamed": { "path": "src/now.ts", "orig_path": "src/then.ts", "xy": "RM" } },
+      { "Renamed": { "path": "src/here.ts", "orig_path": "src/there.ts", "xy": ".R" } },
       { "Conflicted": { "path": "both.ts", "xy": "UU" } }
     ]
   }

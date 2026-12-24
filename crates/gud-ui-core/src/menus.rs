@@ -219,7 +219,7 @@ impl Action {
                 t("tabs.submodules.downloadHint").with("name", path),
             )
             .yes(t("tabs.submodules.download")),
-            Action::Discard(Discard { tracked, untracked }) => {
+            Action::Discard(Discard { tracked, untracked, .. }) => {
                 let message = match (tracked.as_slice(), untracked.as_slice()) {
                     ([file], []) | ([], [file]) => t("modal.discardFileHint").with("file", file),
                     _ => t("modal.discardAllHint").with("n", tracked.len() + untracked.len()),

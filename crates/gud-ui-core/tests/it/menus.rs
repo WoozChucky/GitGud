@@ -303,7 +303,8 @@ impl Repo {
             Action::OpenSubmodule { .. } | Action::UpdateSubmodule { .. } => panic!("in no menu"),
             Action::Stage(paths) => call("stage_files", json!({ "paths": paths })),
             Action::Unstage(paths) => call("unstage_files", json!({ "paths": paths })),
-            Action::Discard(Discard { tracked, untracked }) => {
+            Action::Discard(discard) => {
+                let (tracked, untracked) = discard.clone().into_paths();
                 call("discard_files", json!({ "tracked": tracked, "untracked": untracked }))
             }
             Action::OpenInEditor(path) => call("open_file_in_editor", json!({ "file": path })),
@@ -513,7 +514,7 @@ fn several_files_are_discarded_with_one_question() {
     let texts = Texts::new("en");
     let ask = |tracked: &[&str], untracked: &[&str]| {
         let own = |paths: &[&str]| paths.iter().map(|path| path.to_string()).collect();
-        let discard = Discard { tracked: own(tracked), untracked: own(untracked) };
+        let discard = Discard { tracked: own(tracked), untracked: own(untracked), ..Discard::default() };
         Action::Discard(discard).question().unwrap().message.text(&texts)
     };
     assert!(ask(&[], &["new.ts"]).contains("new.ts"));

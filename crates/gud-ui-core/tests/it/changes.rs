@@ -60,7 +60,7 @@ fn what_is_staged_unstaged_and_discarded_is_named() {
     assert_eq!(to_unstage(all().skip(1)).unwrap(), ["a", "now", "old"]);
     assert_eq!(
         to_discard(all()).unwrap(),
-        Discard { tracked: vec!["a".into(), "now".into()], untracked: vec!["new".into()] }
+        Discard { tracked: vec!["a".into(), "now".into()], untracked: vec!["new".into()], old_names: vec![] }
     );
     let only_conflicts = || all().filter(|change| change.kind == Kind::Conflicted);
     assert_eq!(to_stage(only_conflicts()), None);
@@ -77,6 +77,16 @@ fn a_copy_is_unstaged_alone() {
     assert_eq!(copy.old_path, Some("src"));
     // Renamed in the folder only: the index knows nothing of it.
     assert_eq!(to_unstage([Change::of(&noticed).unwrap()]), None);
+}
+
+#[test]
+fn a_file_renamed_in_the_folder_is_staged_and_discarded_under_both_names() {
+    let entries = [renamed("old", "now", ".R"), renamed("src", "copy", ".C")];
+    let changes = || entries.iter().map(|entry| Change::of(entry).unwrap());
+    assert_eq!(to_stage(changes()).unwrap(), ["now", "old", "copy"]);
+    let discard = to_discard(changes()).unwrap();
+    assert_eq!(discard.tracked, ["now", "copy"], "the question counts these");
+    assert_eq!(discard.into_paths().0, ["now", "copy", "old"]);
 }
 
 #[test]

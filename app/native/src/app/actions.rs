@@ -4,7 +4,6 @@
 use gpui::{point, px, App, Bounds, Entity, PathPromptOptions, Pixels, Point, Task, Window};
 use gud_app::external::{open_in_browser, ExternalTarget};
 use gud_git::StatusReport;
-use gud_ui_core::changes::Discard;
 use gud_ui_core::links::pull_request_url;
 use gud_ui_core::menus::{delete_remote_branch, Action, Entry, ResetMode, Start};
 use gud_ui_core::repo::{after_pull, find_stash, AfterPull, Operation, Push, RemoteCheckout, Review};
@@ -373,7 +372,8 @@ async fn act(flow: &mut Flow, action: Action) {
             let ended = flow.run(Operation::Unstage, work).await;
             flow.say(ended, None);
         }
-        Action::Discard(Discard { tracked, untracked }) => {
+        Action::Discard(discard) => {
+            let (tracked, untracked) = discard.into_paths();
             let work = |core: gud_app::Core, path| async move { core.discard_files(path, tracked, untracked).await };
             let ended = flow.run(Operation::Discard, work).await;
             flow.say(ended, t("toasts.discarded"));

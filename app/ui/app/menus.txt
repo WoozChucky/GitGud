@@ -1025,6 +1025,15 @@ Open in external editor => open_file_in_editor file="src/now.ts"
 Open in diff tool => open_in_diff_tool file="src/now.ts" staged=true
 Copy path => copy "src/now.ts"
 
+## unstaged src/here.ts
+Stage => stage_files paths=["src/here.ts","src/there.ts"]
+---
+Open in external editor => open_file_in_editor file="src/here.ts"
+Open in diff tool => open_in_diff_tool file="src/here.ts" staged=false
+Copy path => copy "src/here.ts"
+---
+Discard changes… (red) => ask in red "Discard changes" "Discard the changes in src/here.ts? This cannot be undone." "Discard"; discard_files tracked=["src/here.ts","src/there.ts"] untracked=[]
+
 ## unstaged both.ts
 Open in external editor => open_file_in_editor file="both.ts"
 Open in diff tool (off)
