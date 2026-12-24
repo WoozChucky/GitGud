@@ -47,7 +47,7 @@ export type RepoState = {
   viewMode: 'path' | 'tree';
   /** Local branches left out of the graph. */
   hidden: string[];
-  /** Labels of the operations running right now. */
+  /** Labels of the operations that have not ended yet. */
   busy: string[];
   error: string | null;
   /** Asks the graph to scroll to a commit; a new object is a new request. */
@@ -76,13 +76,20 @@ export type OperationOptions = {
   changes?: Scope;
   /** It changes the index, so it waits for others that do. */
   index?: boolean;
+  /** Announced when the profile was switched before its turn came. */
+  dropped?: string;
   /** Handles the failure text instead of announcing it. */
   onError?: (text: string) => void;
 };
 
-/** A command that changes the index of a repository or waits to do so. It is
- * one until the user has been told how it ended. */
-export type IndexChange = { path: string; failure: string | null; over: Promise<void>; end: () => void };
+/** A git operation from its start until the user has been told how it ended.
+ * It outlives its tab. `over` resolves when git is done with it. */
+type Operation = { path: string; title: string; index: boolean; failure: string | null; over: Promise<void> };
+
+function signal(): [Promise<void>, () => void] {
+  let send!: () => void;
+  return [new Promise<void>(resolve => { send = resolve; }), send];
+}
 
 export const GRAPH_WINDOW = 500;
 const HIDDEN_KEY = 'gg.hiddenBranches.', VIEW_KEY = 'gg.rpView.';
@@ -117,8 +124,10 @@ export class Workspace {
   readonly store = new Store<WorkspaceState>({ tabs: [], active: null, repos: {}, log: null });
   private refreshing = new Map<string, { again: Scope | null; done: Promise<void> }>();
   private activation = 0;
-  private indexing: IndexChange[] = [];
-  private departures = 0;
+  private operations: Operation[] = [];
+  /** The profile's end, and the switch that may bring it. */
+  private departure = signal();
+  private leaving: Promise<void> | null = null;
   /** For each repository that is opening, what was closed since it began. */
   private opening = new Set<{ closed: Set<string>; all: boolean }>();
 
@@ -167,7 +176,7 @@ export class Workspace {
   }
 
   addTab(tab: RepoTab): void {
-    this.store.set(({ tabs, repos }) => repos[tab.path] ? {} : { tabs: grouped([...tabs, tab]), repos: { ...repos, [tab.path]: newRepo(tab.path) } });
+    this.store.set(({ tabs, repos }) => repos[tab.path] ? {} : { tabs: grouped([...tabs, tab]), repos: { ...repos, [tab.path]: { ...newRepo(tab.path), ...this.running(tab.path) } } });
   }
 
   /** Shows the start page while keeping the tabs open. */
@@ -354,42 +363,62 @@ export class Workspace {
 
   // ---- operations ----
 
-  indexChanges = (path: string): IndexChange[] => this.indexing.filter(change => change.path === path);
-
-  private beginIndexChange(path: string): IndexChange {
-    let end!: () => void;
-    const over = new Promise<void>(resolve => { end = resolve; });
-    const change = { path, failure: null, over, end };
-    this.indexing.push(change);
-    return change;
+  private running(path: string): Pick<RepoState, 'busy'> {
+    return { busy: this.operations.filter(operation => operation.path === path).map(({ title }) => title) };
   }
 
-  /** False when the profile was left meanwhile: what waited belonged to it. */
-  async waitFor(changes: IndexChange[]): Promise<boolean> {
-    const { departures } = this;
-    await Promise.all(changes.map(change => change.over));
-    return departures === this.departures;
-  }
+  /** What changes the index of a repository or waits to do so. */
+  indexChanges = (path: string): Operation[] => this.operations.filter(operation => operation.index && operation.path === path);
 
-  /** Nothing that still waits for its turn is done in another profile. */
-  leaveProfile(): void { this.departures++; }
+  /** Until all of them are over or the profile was left. */
+  waitFor = async (operations: Operation[]): Promise<void> => {
+    await Promise.race([Promise.all(operations.map(({ over }) => over)), this.departure[0]]);
+  };
+
+  /** Tells later whether the profile of now is still there. While it is being
+   * switched, the answer waits for how that ends. */
+  sameProfile = (): (() => Promise<boolean>) => {
+    const { departure } = this;
+    return async () => {
+      while (this.leaving) await this.leaving;
+      return departure === this.departure;
+    };
+  };
+
+  /** `change` switches the profile. When it does, what still waits is dropped:
+   * it would be done under the wrong name. */
+  async leaveProfile(change: () => Promise<unknown>): Promise<void> {
+    const changed = change();
+    this.leaving = changed.then(() => {
+      const [, leave] = this.departure;
+      this.departure = signal();
+      leave();
+    }, () => {});
+    try { await changed; } finally { this.leaving = null; }
+  }
 
   /** Runs one git operation, then refreshes. Git's words go to the output
    * panel; a failure is also announced. Resolves to whether it succeeded.
    * Git locks the index while it changes it, and a second command would fail,
    * so those of one repository run in the order they were asked for. */
   async operate(path: string, title: string, run: () => Promise<unknown>, options: OperationOptions = {}): Promise<boolean> {
-    const before = options.index ? this.indexChanges(path) : [];
-    const change = options.index ? this.beginIndexChange(path) : null;
-    this.update(path, repo => ({ busy: [...repo.busy, title] }));
-    const settle = () => {
-      this.indexing = this.indexing.filter(other => other !== change);
-      this.update(path, ({ busy }) => ({ busy: busy.filter((_, index) => index !== busy.indexOf(title)) }));
+    const before = this.indexChanges(path), stays = this.sameProfile();
+    const [over, end] = signal();
+    const operation: Operation = { path, title, index: !!options.index, failure: null, over };
+    this.operations.push(operation);
+    this.update(path, this.running(path));
+    const forget = () => {
+      end();
+      this.operations = this.operations.filter(other => other !== operation);
+      this.update(path, this.running(path));
     };
-    if (before.length && !await this.waitFor(before)) {
-      change?.end();
-      settle();
-      return false;
+    if (options.index) {
+      await this.waitFor(before);
+      if (!await stays()) {
+        forget();
+        if (options.dropped) this.notify(options.dropped, true);
+        return false;
+      }
     }
     let failure: string | null = null;
     let output = '';
@@ -402,12 +431,10 @@ export class Workspace {
     } catch (error) {
       failure = output = String(error);
     }
-    if (change) {
-      change.failure = failure;
-      change.end();
-    }
+    operation.failure = failure;
+    end();
     await this.refresh(path, options.changes);
-    settle();
+    forget();
     if (output || failure !== null) this.store.set({ log: { title: `${this.label(path)} — ${title}`, output, failed: failure !== null } });
     if (failure !== null) {
       const stopped = options.conflict && this.repo(path)?.conflicts.length;

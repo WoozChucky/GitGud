@@ -860,6 +860,8 @@
     "amendOutdated": "Mientras tanto ha llegado un commit más nuevo, así que no se ha enmendado nada.",
     "notCommitted": "No se ha creado ningún commit, porque falló el paso anterior: {reason}",
     "stagedChanged": "No se ha creado ningún commit: los archivos preparados acaban de cambiar.",
+    "otherCheckedOut": "No se ha creado ningún commit, porque mientras tanto se ha cambiado a otra rama o a otro commit.",
+    "commitDropped": "No se ha creado ningún commit en {name}, porque se ha cambiado de perfil. El mensaje sigue ahí.",
     "confirmAmend": "¿Enmendar el último commit?\nSu mensaje y contenido serán reemplazados.",
     "confirmDefaultBranch": "¿Hacer commit directamente en {branch}?",
     "confirmDeleteBranch": "¿Eliminar la rama {name}?",

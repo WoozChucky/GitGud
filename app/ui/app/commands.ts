@@ -751,9 +751,10 @@ export class Commands {
   /** Commits what is staged once the files on their way to or from there have
    * arrived. */
   private makeCommit = async (path: string, all: ChangeEntry[]): Promise<boolean> => {
-    const { drafts } = this.context;
+    const { drafts, workspace } = this.context;
     const { draft } = drafts.get(path);
-    const before = this.workspace.indexChanges(path);
+    const before = workspace.indexChanges(path), stays = workspace.sameProfile();
+    const status = this.repo(path)?.status;
     if (!draft.summary.trim()) {
       this.notify(this.t('toasts.commitEmpty'), true);
       return false;
@@ -761,7 +762,6 @@ export class Commands {
     // Asks while the settings are not known.
     const gates = this.context.ui()?.confirm ?? { amend: true, detached_head_commit: true, default_branch_commit: false };
     if (draft.amend && gates.amend && !await this.confirm({ title: this.t('modal.confirmAmend'), message: this.t('toasts.confirmAmend') })) return false;
-    const status = this.repo(path)?.status;
     if (status && !status.branch && gates.detached_head_commit
       && !await this.confirm({ title: this.t('modal.confirmDetached'), message: this.t('toasts.confirmDetached') })) return false;
     if (status && (status.branch === 'main' || status.branch === 'master') && gates.default_branch_commit
@@ -772,22 +772,31 @@ export class Commands {
       this.notify(this.t('toasts.amendOutdated'), true);
       return false;
     }
-    const committed = await this.workspace.operate(path, this.t('tabs.changes.commit'), async () => {
+    const dropped = this.t('toasts.commitDropped', { name: workspace.label(path) });
+    const read = () => this.invoke<Status>('repo_status', { path });
+    const committed = await workspace.operate(path, this.t('tabs.changes.commit'), async () => {
       const failed = before.find(change => change.failure !== null);
       if (failed) throw this.t('toasts.notCommitted', { reason: failureReason(failed.failure!) });
+      let now = await read();
       if (!draft.amend) {
-        const { staged, unstaged } = splitChanges(!before.length && this.repo(path)?.status || await this.invoke<Status>('repo_status', { path }));
+        const { staged, unstaged } = splitChanges(now);
         const said = new Set(all.map(entry => entry.path));
         const paths = staged.length ? [] : namesOn(unstaged.filter(entry => said.has(entry.path)), 'unstaged');
         if (!staged.length && !paths.length) throw this.t('toasts.stagedChanged');
-        if (paths.length) await this.invoke('stage_files', { path, paths });
+        if (paths.length) {
+          await this.invoke('stage_files', { path, paths });
+          now = await read();
+        }
       }
+      // Git holds no lock until here, and staging can take long.
+      if (status && (now.branch !== status.branch || !now.branch && now.head_oid !== status.head_oid)) throw this.t('toasts.otherCheckedOut');
+      if (!await stays()) throw dropped;
       return this.invoke('commit', {
         path, message: joinMessage(draft), amend: draft.amend, signOff: draft.signOff,
         // Git has the last word: one nobody has told GitGud about yet stays too.
         ...(draft.amend && { expectedHead: draft.head ?? '' }),
       });
-    }, { done: this.t('toasts.committed'), index: true });
+    }, { done: this.t('toasts.committed'), index: true, dropped });
     if (committed) drafts.committed(path, draft);
     return committed;
   };
@@ -796,12 +805,13 @@ export class Commands {
   writeMessage = async (path: string, scope: CommitScope): Promise<void> => {
     const { drafts } = this.context;
     const request = drafts.startWriting(path);
-    const before = this.workspace.indexChanges(path);
+    const before = this.workspace.indexChanges(path), stays = this.workspace.sameProfile();
     try {
       if (before.length) {
         // About the files that a commit would take by then.
-        if (!await this.workspace.waitFor(before)) drafts.finishWriting(path, request, null);
-        else if (scope === 'all' && splitChanges(await this.invoke<Status>('repo_status', { path })).staged.length) scope = 'staged';
+        await this.workspace.waitFor(before);
+        if (scope === 'all' && splitChanges(await this.invoke<Status>('repo_status', { path })).staged.length) scope = 'staged';
+        if (!await stays()) drafts.finishWriting(path, request, null); // the other profile may have another AI
         if (drafts.get(path).writing !== request) return;
       }
       const message = await this.invoke<string>('ai_generate_commit_message', { path, scope, draft: joinMessage(drafts.get(path).draft) });

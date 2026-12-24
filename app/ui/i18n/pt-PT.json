@@ -836,6 +836,8 @@
     "amendOutdated": "Entretanto apareceu um commit mais recente, por isso nada foi emendado.",
     "notCommitted": "Nenhum commit foi feito, porque o passo anterior falhou: {reason}",
     "stagedChanged": "Nenhum commit foi feito: os ficheiros preparados acabaram de mudar.",
+    "otherCheckedOut": "Nenhum commit foi feito, porque entretanto se mudou para outra branch ou outro commit.",
+    "commitDropped": "Nenhum commit foi feito em {name}, porque se mudou de perfil. A mensagem continua lá.",
     "confirmAmend": "Emendar o último commit?\nA mensagem e o conteúdo serão substituídos.",
     "confirmDefaultBranch": "Fazer commit diretamente em {branch}?",
     "confirmDeleteBranch": "Eliminar a branch {name}?",

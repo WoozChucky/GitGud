@@ -1294,6 +1294,18 @@ describe('committing while the index changes', () => {
     expect(commits).toEqual([{ files: xy === 'A.' ? ['d.txt'] : ['b.txt', 'd.txt'], message: 'Add b' }]);
   });
 
+  it('makes none when any of the files on their way fails, not only the last', async () => {
+    await start({ 'b.txt': '??', 'c.txt': '??', 'd.txt': 'A.' });
+    await space('b.txt');
+    await space('c.txt');
+    await commit('Add all');
+    await running[0].end(HELD);
+    while (running.length) await running[0].end();
+    expect(commits).toEqual([]);
+    expect(files()).toEqual({ 'b.txt': '??', 'c.txt': 'A.', 'd.txt': 'A.' });
+    expect([summary().value, $('#toast.error').textContent]).toEqual(['Add all', 'Nothing was committed, because the step before it failed: error: open("b.txt"): Permission denied']);
+  });
+
   it('makes none when staging has failed, but nobody was told yet', async () => {
     await start({ 'b.txt': '??', 'd.txt': 'A.' });
     await space('b.txt');
@@ -1405,16 +1417,100 @@ describe('committing while the index changes', () => {
     expect(order).toEqual([['stage_files'], ['repo_resolve_conflict'], ['commit']]);
   });
 
-  it('is not made for another profile', async () => {
-    await start({ 'b.txt': '??' });
-    await space('b.txt');
-    await commit('Add b');
-    const [staging] = running;
-    await act(() => app.switchProfile('work'));
-    await staging.end();
-    while (running.length) await running[0].end();
-    expect(commits).toEqual([]);
-    expect(app.drafts.get('/src/alpha').draft.summary).toBe('Add b');
+  it('is not made on another branch', async () => {
+    const status = fake.handlers.repo_status;
+    const checkOut = (head: object) => { fake.handlers.repo_status = args => ({ ...status(args) as object, ...head }); };
+    const refused = 'Nothing was committed, because something else has been checked out meanwhile.';
+    await start({ 'b.txt': '??', 'd.txt': '??' });
+    // While it stages everything itself.
+    await commit('Add all');
+    checkOut({ branch: 'other' });
+    await running[0].end();
+    expect([commits, $('#toast.error').textContent, summary().value]).toEqual([[], refused, 'Add all']);
+    // While it waits, between two commits without a branch.
+    checkOut({ branch: null });
+    act(() => app.store.set(({ ui }) => ({ ui: ui && { ...ui, confirm: { ...ui.confirm, detached_head_commit: false } } })));
+    await act(() => app.workspace.refresh('/src/alpha'));
+    await space('d.txt', 'staged');
+    await press(summary(), 'Enter', { ctrlKey: true });
+    checkOut({ branch: null, head_oid: oid(2) });
+    await running[0].end();
+    expect([commits, $('#toast.error').textContent]).toEqual([[], refused]);
+    await press(summary(), 'Enter', { ctrlKey: true });
+    expect(commits).toHaveLength(1);
+  });
+
+  describe('when the profile is switched', () => {
+    const TOLD = 'Nothing was committed in alpha, because the profile was switched. The message is still there.';
+    const again = async () => { await open('/src/alpha'); return app.workspace.repo('/src/alpha')!; };
+
+    it('is dropped and says so at once, and holds up nobody afterwards', async () => {
+      await start({ 'b.txt': '??', 'c.txt': '??' });
+      await space('b.txt');
+      await commit('Add b');
+      await act(() => app.switchProfile('work'));
+      expect($('#toast.error').textContent).toBe(TOLD);
+      expect(app.drafts.get('/src/alpha').draft.summary).toBe('Add b');
+      // What git still does is shown there too, and is waited for.
+      expect((await again()).busy).toEqual(['Stage']);
+      await space('c.txt');
+      expect(running.map(({ args }) => args.paths)).toEqual([['b.txt']]);
+      while (running.length) await running[0].end();
+      expect(commits).toEqual([]);
+      expect([files(), app.workspace.repo('/src/alpha')!.busy]).toEqual([{ 'b.txt': 'A.', 'c.txt': 'A.' }, []]);
+      await press(summary(), 'Enter', { ctrlKey: true });
+      expect(commits).toEqual([{ files: ['b.txt', 'c.txt'], message: 'Add b' }]);
+    });
+
+    it('is not made after it has staged everything itself', async () => {
+      await start({ 'b.txt': '??' });
+      await commit('Add b');
+      await act(() => app.switchProfile('work'));
+      await running[0].end();
+      expect([commits, $('#toast.error').textContent]).toEqual([[], TOLD]);
+      expect((await again()).busy).toEqual([]);
+      expect([summary().value, $<HTMLButtonElement>('#btn-commit').disabled]).toEqual(['Add b', false]);
+    });
+
+    it('is no turn that others wait for, however soon they come', async () => {
+      await start({ 'b.txt': '??', 'c.txt': '??' });
+      await space('b.txt');
+      await commit('Add b');
+      await act(() => app.workspace.leaveProfile(async () => {}).then(() => { void app.commands.stage('/src/alpha', [entry('c.txt')]); }));
+      while (running.length) await running[0].end();
+      expect([files(), commits]).toEqual([{ 'b.txt': 'A.', 'c.txt': 'A.' }, []]);
+      expect(app.workspace.repo('/src/alpha')!.busy).toEqual([]);
+    });
+
+    it('is not described by the AI of the other one', async () => {
+      const settings = fake.handlers.get_settings({}) as object;
+      fake.handlers.get_settings = () => ({ ...settings, ai: { active: 'openai' } });
+      fake.handlers.ai_generate_commit_message = () => 'Add b';
+      await start({ 'b.txt': '??' });
+      await space('b.txt');
+      await click($('#commit-head button:last-child'));
+      await act(() => app.switchProfile('work'));
+      await running[0].end();
+      expect(fake.calls('ai_generate_commit_message')).toEqual([]);
+      expect(app.drafts.get('/src/alpha').writing).toBeNull();
+    });
+
+    it('waits to see whether that works, and is made when it does not', async () => {
+      await start({ 'b.txt': '??' });
+      const answer = deferred<void>();
+      fake.handlers.switch_profile = () => answer.promise;
+      await space('b.txt');
+      await commit('Add b');
+      let switching!: Promise<void>;
+      await act(async () => { switching = app.switchProfile('work'); });
+      await settle();
+      expect(fake.calls('switch_profile')).toHaveLength(1);
+      await running[0].end();
+      expect(commits).toEqual([]);
+      await act(async () => { answer.reject('profiles.toml is in use'); await switching; });
+      await settle();
+      expect(commits).toEqual([{ files: ['b.txt'], message: 'Add b' }]);
+    });
   });
 
   it('has the AI describe the files it would take', async () => {

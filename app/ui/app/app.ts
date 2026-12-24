@@ -388,8 +388,7 @@ export class App {
     await this.saveSession();
     this.store.set({ switching: true });
     try {
-      this.workspace.leaveProfile();
-      await this.backend.invoke('switch_profile', { id });
+      await this.workspace.leaveProfile(() => this.backend.invoke('switch_profile', { id }));
       this.generation++;
       this.loaded = false;
       await this.workspace.reset();
