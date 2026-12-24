@@ -240,6 +240,110 @@ impl RenderOnce for IconButton {
     }
 }
 
+/// A button in a bar at the top: an icon and a word, without a frame.
+#[derive(IntoElement)]
+pub struct Tool {
+    press: Press,
+    icon: IconName,
+    busy: bool,
+    badge: Option<SharedString>,
+    text: bool,
+    narrow: bool,
+}
+
+impl Tool {
+    pub fn new(id: impl Into<ElementId>, icon: IconName, label: impl Into<SharedString>) -> Self {
+        Self { press: Press::new(id, label), icon, busy: false, badge: None, text: true, narrow: false }
+    }
+
+    /// Shows only the icon.
+    pub fn icon_only(mut self, icon_only: bool) -> Self {
+        self.text = !icon_only;
+        self
+    }
+
+    /// Takes less room at the sides.
+    pub fn narrow(mut self, narrow: bool) -> Self {
+        self.narrow = narrow;
+        self
+    }
+
+    /// A number behind the word; nothing for zero.
+    pub fn badge(mut self, count: u32) -> Self {
+        self.badge = (count > 0).then(|| count.to_string().into());
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.press.disabled = disabled;
+        self
+    }
+
+    /// Turns the icon. It can also be pressed no more.
+    pub fn busy(mut self, busy: bool) -> Self {
+        self.busy = busy;
+        self.press.disabled |= busy;
+        self
+    }
+
+    pub fn pressed(mut self, pressed: bool) -> Self {
+        self.press.pressed = Some(pressed);
+        self
+    }
+
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.press.tooltip = Some(text.into());
+        self
+    }
+
+    pub fn on_click(mut self, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.press.on_click = Some(Box::new(on_click));
+        self
+    }
+}
+
+impl RenderOnce for Tool {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = tokens(cx);
+        let on = self.press.pressed == Some(true);
+        let (id, disabled, label) = (self.press.id.clone(), self.press.disabled, self.press.label.clone());
+        let colour = if on { tokens.accent } else { tokens.fg_dim };
+        let icon = if self.busy {
+            Spin::new((id, "spin"), self.icon.path(), 900).size(px(15.)).colour(colour).into_any_element()
+        } else {
+            Icon::new(self.icon).size(px(15.)).colour(colour).into_any_element()
+        };
+        let badge = self.badge.map(|count| {
+            div()
+                .px(px(5.))
+                .rounded(tokens.radius_pill)
+                .bg(tokens.accent)
+                .text_color(tokens.on_accent)
+                .text_size(tokens.text_xs)
+                .font_weight(tokens.semibold)
+                .line_height(px(15.))
+                .child(count)
+        });
+        self.press
+            .element(1., tokens.radius_sm, window, cx)
+            .h(px(30.))
+            .px(px(if self.narrow { 6. } else { 9. }))
+            .gap(px(if self.narrow { 3. } else { 6. }))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .rounded(tokens.radius_sm)
+            .text_size(tokens.text_md)
+            .text_color(tokens.fg)
+            .whitespace_nowrap()
+            .when(on, |this| this.bg(tokens.wash_active))
+            .when(!disabled, |this| this.hover(|style| style.bg(tokens.wash_white_strong)))
+            .child(icon)
+            .when(self.text, |this| this.child(label))
+            .children(badge)
+            .a11y_disabled(disabled)
+    }
+}
+
 /// A picture that turns. Where Windows is told to show less movement it still
 /// does, as on the web page: standing still would look like a program that
 /// hangs. It then takes eight steps in two seconds.

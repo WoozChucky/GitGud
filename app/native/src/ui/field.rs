@@ -180,6 +180,7 @@ pub struct TextField {
     state: Entity<InputState>,
     look: Look,
     transform: Option<Transform>,
+    has_icon: bool,
     _events: Subscription,
 }
 
@@ -205,7 +206,7 @@ impl TextField {
             }
             _ => {}
         });
-        Self { state, look: Look::new(label, cx), transform: None, _events: events }
+        Self { state, look: Look::new(label, cx), transform: None, has_icon: false, _events: events }
     }
 
     /// As a field with one line is in a dialog.
@@ -218,6 +219,12 @@ impl TextField {
     pub fn large(mut self) -> Self {
         self.look.large = true;
         self.in_dialog()
+    }
+
+    /// Whoever shows it puts an icon in front of the text.
+    pub fn room_for_icon(mut self) -> Self {
+        self.has_icon = true;
+        self
     }
 
     /// For a password: shows dots, and neither copies nor tells it to screen
@@ -398,19 +405,20 @@ impl Look {
 impl Render for TextField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let y = px(if self.look.large { 7. } else { 5. });
-        let padding = Edges { top: y, right: px(9.), bottom: y, left: px(9.) };
+        let left = px(if self.has_icon { 32. } else { 9. });
+        let padding = Edges { top: y, right: px(9.), bottom: y, left };
         let role = if self.state.read(cx).presentation().is_masked() {
             Role::PasswordInput
         } else {
             Role::TextInput
         };
         let frame = self.look.frame(&self.state, role, padding, window, cx);
-        div()
-            .key_context(FIELD)
-            .on_action(cx.listener(Self::open_menu))
-            .w_full()
-            .min_w_0()
-            .child(frame.items_center().child(div().flex_1().min_w_0().child(Input::new(&self.state))))
+        div().key_context(FIELD).on_action(cx.listener(Self::open_menu)).w_full().min_w_0().child(
+            frame
+                .when(self.has_icon, |this| this.h(px(32.)))
+                .items_center()
+                .child(div().flex_1().min_w_0().child(Input::new(&self.state))),
+        )
     }
 }
 
@@ -442,5 +450,55 @@ impl Render for TextArea {
                     })
                     .child(div().flex_1().min_w_0().h_full().child(Textarea::new(&self.state))),
             )
+    }
+}
+
+/// Text that can be selected and copied, but not changed, such as what a
+/// command has printed. Long lines are broken.
+pub struct ReadText {
+    state: Entity<TextareaState>,
+    label: SharedString,
+}
+
+impl ReadText {
+    pub fn new(label: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let state = cx.new(|cx| TextareaState::new(window, cx));
+        prepare(&state, cx);
+        state.update(cx, |state, cx| state.set_readonly(true, cx));
+        Self { state, label: label.into() }
+    }
+
+    pub fn set_text(&self, text: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>) {
+        let text: SharedString = text.into();
+        self.state.update(cx, |state, cx| state.set_value(text, window, cx));
+    }
+
+    pub fn text(&self, cx: &App) -> SharedString {
+        self.state.read(cx).value()
+    }
+}
+
+impl Focusable for ReadText {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.state.read(cx).presentation().focus_handle().clone()
+    }
+}
+
+impl Render for ReadText {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens = tokens(cx);
+        let accessibility =
+            InputAccessibility::new(Some(Role::MultilineTextInput)).with_label(Some(self.label.clone()));
+        self.state.update(cx, |state, _| {
+            state.set_accessibility(accessibility);
+            state.set_editor_paddings(Edges { top: px(10.), right: px(14.), bottom: px(10.), left: px(14.) });
+        });
+        super::mono(div(), cx)
+            .key_context(AREA)
+            .size_full()
+            .min_w_0()
+            .text_size(tokens.text_md)
+            .text_color(tokens.fg)
+            .child(Textarea::new(&self.state))
     }
 }

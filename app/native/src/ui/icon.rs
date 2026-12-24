@@ -89,16 +89,22 @@ pub struct Icon {
     name: IconName,
     size: Pixels,
     colour: Option<Hsla>,
+    filled: bool,
 }
 
 impl Icon {
     pub fn new(name: IconName) -> Self {
-        Self { name, size: px(16.), colour: None }
+        Self { name, size: px(16.), colour: None, filled: false }
     }
 
     pub fn size(mut self, size: Pixels) -> Self {
         self.size = size;
         self
+    }
+
+    /// The star of a favourite. There is no such picture of the others.
+    pub fn star(on: bool) -> Self {
+        Self { filled: on, ..Self::new(IconName::Star) }
     }
 
     /// Instead of the colour of the text around it.
@@ -110,12 +116,13 @@ impl Icon {
 
 impl RenderOnce for Icon {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let path = if self.filled { STAR.into() } else { self.name.path() };
         let paint = move |bounds, (), window: &mut Window, cx: &mut App| {
             // Asked for here, because only now it is known whether the mouse
             // is over what the icon stands in.
             let colour = self.colour.unwrap_or_else(|| window.text_style().color);
             let still = TransformationMatrix::unit();
-            if let Err(error) = window.paint_svg(bounds, self.name.path(), None, still, colour, cx) {
+            if let Err(error) = window.paint_svg(bounds, path.clone(), None, still, colour, cx) {
                 log::error!("icon {}: {error:#}", self.name.key());
             }
         };
@@ -127,26 +134,51 @@ impl RenderOnce for Icon {
 pub(super) const ARC: &str = "icons/arc.svg";
 const ARC_PICTURE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12" fill="none" stroke="black" stroke-width="2"><path d="M2.46 2.46A5 5 0 0 1 9.54 2.46"/></svg>"#;
 
+/// A star that is filled, for what is one of the favourites.
+pub(super) const STAR: &str = "icons/star-on.svg";
+
+/// GitGud's own picture, as `app/ui/features/overlays/About.tsx` has it.
+const LOGO: &str = "icons/logo.svg";
+const LOGO_PICTURE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><g fill="none" stroke="black" stroke-width="7"><path d="M64 36v56"/><path d="M64 74c18 0 29-10 31-31"/></g><g fill="black"><circle cx="64" cy="36" r="9"/><circle cx="64" cy="64" r="8"/><circle cx="64" cy="92" r="9"/><circle cx="95" cy="43" r="8"/></g></svg>"#;
+
+#[derive(IntoElement)]
+pub(crate) struct Logo;
+
+impl RenderOnce for Logo {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        gpui::svg().path(LOGO).flex_none().size(px(48.)).text_color(crate::theme::tokens(cx).accent)
+    }
+}
+
 /// The pictures in the program.
 pub struct Assets;
+
+fn framed(glyph: &str) -> Vec<u8> {
+    let picture = format!(
+        concat!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="black" "#,
+            r#"stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">{}</svg>"#
+        ),
+        glyph
+    );
+    picture.into_bytes()
+}
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
         if path == ARC {
             return Ok(Some(Cow::Borrowed(ARC_PICTURE)));
         }
+        if path == LOGO {
+            return Ok(Some(Cow::Borrowed(LOGO_PICTURE)));
+        }
+        if path == STAR {
+            let star = IconName::Star.glyph().replace("<path", r#"<path fill="black""#);
+            return Ok(Some(Cow::Owned(framed(&star))));
+        }
         let name = path.strip_prefix("icons/").and_then(|name| name.strip_suffix(".svg"));
         let icon = name.and_then(|name| IconName::ALL.iter().find(|icon| icon.key() == name));
-        Ok(icon.map(|icon| {
-            let picture = format!(
-                concat!(
-                    r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="black" "#,
-                    r#"stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">{}</svg>"#
-                ),
-                icon.glyph()
-            );
-            Cow::Owned(picture.into_bytes())
-        }))
+        Ok(icon.map(|icon| Cow::Owned(framed(icon.glyph()))))
     }
 
     fn list(&self, _: &str) -> gpui::Result<Vec<SharedString>> {
@@ -191,7 +223,9 @@ mod tests {
             let picture = Assets.load(&path).unwrap().unwrap();
             assert!(picture.ends_with(b"</svg>"), "{path}");
         }
-        assert!(Assets.load(ARC).unwrap().is_some());
+        for path in [ARC, STAR, LOGO] {
+            assert!(Assets.load(path).unwrap().unwrap().ends_with(b"</svg>"), "{path}");
+        }
         assert!(Assets.load("icons/unknown.svg").unwrap().is_none());
         assert!(Assets.load("folder").unwrap().is_none());
     }

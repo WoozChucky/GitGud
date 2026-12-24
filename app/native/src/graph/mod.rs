@@ -1,4 +1,5 @@
-//! The commits with their lanes. Task 4 fills this file.
+//! The commits with their lanes. It stays while a file covers it, so that it is
+//! where it was afterwards. Task 4 fills this folder.
 
 use gpui::{div, prelude::*, Context, Entity, Window};
 
@@ -9,7 +10,7 @@ pub struct GraphView {
 }
 
 impl GraphView {
-    pub fn new(repo: &Entity<RepoState>, _: &mut Context<Self>) -> Self {
+    pub fn new(repo: &Entity<RepoState>, _: &mut Window, _: &mut Context<Self>) -> Self {
         Self { _repo: repo.clone() }
     }
 }

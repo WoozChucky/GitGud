@@ -1,0 +1,189 @@
+//! One repository: the sidebar, the middle with the toolbar, the right pane.
+//! Every part draws itself and only when something of it changed.
+
+use gpui::{div, prelude::*, px, Context, Entity, StyleRefinement, Subscription, Window};
+use gud_ui_core::repo::Scope;
+
+use super::guard::Guard;
+use super::right_pane::RightPane;
+use super::toolbar::Toolbar;
+use crate::app::{AppModel, RepoState};
+use crate::code::CodeView;
+use crate::graph::GraphView;
+use crate::sidebar::SidebarView;
+use crate::terminal::TerminalView;
+use crate::texts::Translate as _;
+use crate::theme::tokens;
+use crate::ui::{EmptyState, IconName, PaneSize, Spinner, Splitter};
+
+/// The widths are the same in all repositories.
+#[derive(Clone)]
+pub struct Panes {
+    pub left: Entity<PaneSize>,
+    pub right: Entity<PaneSize>,
+}
+
+/// It fills its place, whose size does not depend on it.
+pub fn filling() -> StyleRefinement {
+    StyleRefinement::default().size_full()
+}
+
+pub struct RepoView {
+    repo: Entity<RepoState>,
+    panes: Panes,
+    toolbar: Entity<Toolbar>,
+    sidebar: Entity<Guard<SidebarView>>,
+    graph: Entity<Guard<GraphView>>,
+    /// While a file is open.
+    code: Option<Entity<Guard<CodeView>>>,
+    right: Entity<RightPane>,
+    /// From the first time on that it is seen: each starts a program.
+    terminal: Option<Entity<Guard<TerminalView>>>,
+    _changes: [Subscription; 4],
+}
+
+impl RepoView {
+    pub fn new(repo: &Entity<RepoState>, panes: Panes, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let model = AppModel::get(cx);
+        let changes = [
+            cx.observe_in(repo, window, Self::update),
+            cx.observe_in(&model, window, |this, _, window, cx| {
+                this.update(this.repo.clone(), window, cx);
+            }),
+            cx.observe(&panes.left, |_, _, cx| cx.notify()),
+            cx.observe(&panes.right, |_, _, cx| cx.notify()),
+        ];
+        let of = repo.clone();
+        let sidebar = Guard::new(move |window, cx| SidebarView::new(&of, window, cx), window, cx);
+        let of = repo.clone();
+        let graph = Guard::new(move |window, cx| GraphView::new(&of, window, cx), window, cx);
+        let mut this = Self {
+            repo: repo.clone(),
+            panes,
+            toolbar: cx.new(|cx| Toolbar::new(repo, cx)),
+            sidebar,
+            graph,
+            code: None,
+            right: cx.new(|cx| RightPane::new(repo, window, cx)),
+            terminal: None,
+            _changes: changes,
+        };
+        this.update(repo.clone(), window, cx);
+        this
+    }
+
+    fn update(&mut self, repo: Entity<RepoState>, window: &mut Window, cx: &mut Context<Self>) {
+        if !repo.read(cx).has_open_file() {
+            self.code = None;
+        } else if self.code.is_none() {
+            let of = repo.clone();
+            self.code = Some(Guard::new(move |window, cx| CodeView::new(&of, window, cx), window, cx));
+        }
+        let model = AppModel::get(cx).read(cx);
+        let is_in_front = model.active() == Some(&repo);
+        if self.terminal.is_none() && is_in_front && model.is_terminal_open() {
+            let of = repo;
+            self.terminal =
+                Some(Guard::new(move |window, cx| TerminalView::new(&of, window, cx), window, cx));
+        }
+        cx.notify();
+    }
+
+    /// The graph, or a file above it.
+    fn middle(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let repo = self.repo.read(cx);
+        let error = repo.error().cloned();
+        if repo.data().graph.is_none() {
+            let Some(error) = error else {
+                let tokens = tokens(cx);
+                return div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(9.))
+                    .text_color(tokens.fg_dim)
+                    .child(Spinner::new("loading"))
+                    .child(cx.t("common.loading"))
+                    .into_any_element();
+            };
+            let retry = cx.listener(|this, _, _, cx| {
+                let path = this.repo.read(cx).path().to_owned();
+                AppModel::get(cx).update(cx, |model, cx| model.refresh(&path, Scope::All, cx));
+            });
+            let failed = EmptyState::new(IconName::Cross, cx.t("empty.loadFailed")).hint(error);
+            return div()
+                .size_full()
+                .child(failed.action("refresh", cx.t("repoHeader.refresh"), retry))
+                .into_any_element();
+        }
+        let tokens = tokens(cx);
+        let error = error.map(|error| {
+            div()
+                .id("center-error")
+                .role(gpui::Role::Alert)
+                .aria_label(error.clone())
+                .flex_none()
+                .px(px(14.))
+                .py(px(7.))
+                .bg(tokens.wash_diff_del)
+                .text_color(tokens.red)
+                .child(error)
+        });
+        let shown = match &self.code {
+            Some(code) => code.clone().cached(filling()).into_any_element(),
+            None => self.graph.clone().cached(filling()).into_any_element(),
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .children(error)
+            .child(div().flex_1().min_h_0().child(shown))
+            .into_any_element()
+    }
+}
+
+impl Render for RepoView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The remembered widths give way in a small window; the middle keeps
+        // its own.
+        let pane = |size: &Entity<PaneSize>, min: f32| {
+            div()
+                .relative()
+                .flex_basis(px(size.read(cx).size()))
+                .flex_shrink_1()
+                .min_w(px(min))
+                .min_h_0()
+                .overflow_hidden()
+                .child(PaneSize::measure(size))
+        };
+        let left = pane(&self.panes.left, 180.);
+        let right = pane(&self.panes.right, 280.);
+        let is_terminal_open = AppModel::get(cx).read(cx).is_terminal_open();
+        let terminal = self.terminal.clone().filter(|_| is_terminal_open);
+        let middle = self.middle(cx);
+        div()
+            .size_full()
+            .flex()
+            .child(left.child(self.sidebar.clone().cached(filling())))
+            .child(Splitter::new("resize-left", cx.t("repoHeader.resizeLeft"), &self.panes.left))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(400.))
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        self.toolbar
+                            .clone()
+                            .cached(StyleRefinement::default().w_full().h(px(44.)).flex_none()),
+                    )
+                    .child(div().flex_1().min_h_0().child(middle))
+                    .children(terminal),
+            )
+            .child(Splitter::new("resize-right", cx.t("repoHeader.resizeRight"), &self.panes.right))
+            .child(right.child(self.right.clone().cached(filling())))
+    }
+}

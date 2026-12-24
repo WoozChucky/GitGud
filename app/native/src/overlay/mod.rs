@@ -19,11 +19,12 @@ use std::pin::Pin;
 use std::task::{Context as TaskContext, Poll};
 
 use futures::channel::oneshot;
-use gpui::{div, prelude::*, App, Entity, FocusHandle, Global, WeakEntity, Window};
+use gpui::{div, prelude::*, App, Entity, FocusHandle, Global, Subscription, WeakEntity, Window};
 
 pub use confirm::{ConfirmDialog, PromptDialog};
 pub use form::{FormDialog, FormField, FormValues};
 pub use menu::{Menu, MenuItem};
+pub(crate) use modal::{actions, title};
 pub use modal::{Modal, ModalId};
 pub use toast::Toast;
 
@@ -38,6 +39,8 @@ pub mod layer {
     pub const MENU: usize = 200;
     /// The first dialog; the next ones are as much higher each.
     pub const MODAL: usize = 1000;
+    /// Git waits for an answer: above every dialog.
+    pub const PROMPT: usize = 900_000;
     pub const TOAST: usize = 1_000_000;
     pub const SPLASH: usize = 2_000_000;
 }
@@ -47,6 +50,11 @@ pub mod layer {
 pub struct Overlay {
     menu: Option<OpenMenu>,
     modals: Vec<OpenModal>,
+    /// Questions of Git, the most important one last. The keyboard is there,
+    /// so that a password is never typed into something that is covered.
+    prompts: Vec<(usize, OpenModal, Subscription)>,
+    /// What gets the focus when the last of them is answered.
+    before_prompts: Option<FocusHandle>,
     toast: Option<toast::Shown>,
     /// Counts menus, dialogs and messages, so that what is late for one that
     /// is gone does not reach the next.
@@ -68,7 +76,15 @@ impl Overlay {
     /// Whether a menu or a dialog is open. Shortcuts of the whole program have
     /// to do nothing then.
     pub fn is_open(&self) -> bool {
-        self.menu.is_some() || !self.modals.is_empty()
+        self.menu.is_some() || !self.modals.is_empty() || !self.prompts.is_empty()
+    }
+
+    fn focus_prompt(&self, window: &mut Window, cx: &mut App) {
+        if let Some((_, top, _)) = self.prompts.last() {
+            if !top.focus.contains_focused(window, cx) {
+                top.first().focus(window, cx);
+            }
+        }
     }
 
     fn next(&mut self) -> u64 {
@@ -93,7 +109,11 @@ pub fn open_menu(menu: Menu, window: &mut Window, cx: &mut App) -> u64 {
     let Some(overlay) = current(cx) else { return 0 };
     overlay.update(cx, |overlay, cx| {
         let id = overlay.next();
-        let layer = layer::MODAL * overlay.modals.len() + layer::MENU;
+        let below = match overlay.prompts.len() {
+            0 => layer::MODAL * overlay.modals.len(),
+            prompts => layer::PROMPT + layer::MODAL * prompts,
+        };
+        let layer = below + layer::MENU;
         overlay.menu = Some(OpenMenu::new(id, layer, menu, window, cx));
         cx.notify();
         id
@@ -120,12 +140,18 @@ pub fn close_menu(window: &mut Window, cx: &mut App) {
     }
 }
 
+/// The same from inside of an update, for a button whose menu is open.
+pub fn close_menu_later(window: &mut Window, cx: &mut App) {
+    window.defer(cx, close_menu);
+}
+
 /// Has the focus while a menu or a dialog is open and none of its controls does.
 pub(crate) fn focus(cx: &App) -> Option<FocusHandle> {
     let overlay = current(cx)?;
     let overlay = overlay.read(cx);
     let menu = overlay.menu.as_ref().map(|menu| &menu.focus);
-    menu.or_else(|| overlay.modals.last().map(|modal| &modal.focus)).cloned()
+    let prompt = overlay.prompts.last().map(|(_, prompt, _)| &prompt.focus);
+    menu.or(prompt).or_else(|| overlay.modals.last().map(|modal| &modal.focus)).cloned()
 }
 
 /// The focus of the menu that is open.
@@ -142,7 +168,16 @@ pub fn open_modal(modal: Modal, window: &mut Window, cx: &mut App) -> ModalId {
     let Some(overlay) = current(cx) else { return ModalId::NONE };
     overlay.update(cx, |overlay, cx| {
         let id = ModalId(overlay.next());
-        overlay.modals.push(OpenModal::new(id, modal, window, cx));
+        let first = modal.first();
+        let before = if overlay.prompts.is_empty() {
+            let before = window.focused(cx);
+            first.focus(window, cx);
+            before
+        } else {
+            // It opens below: the keyboard comes to it once Git has its answer.
+            overlay.before_prompts.replace(first)
+        };
+        overlay.modals.push(OpenModal::new(id, modal, before, cx));
         cx.notify();
         id
     })
@@ -170,9 +205,65 @@ pub fn close_modal(id: ModalId, window: &mut Window, cx: &mut App) {
             None => Some(modal),
         }
     });
-    if let Some(focus) = modal.and_then(|modal| modal.before) {
+    let Some(modal) = modal else { return };
+    if !overlay.read(cx).prompts.is_empty() {
+        overlay.update(cx, |overlay, _| overlay.before_prompts = modal.before);
+    } else if let Some(focus) = modal.before {
         focus.focus(window, cx);
     }
+}
+
+/// Closes the dialog that is above the others.
+pub fn close_top_modal(window: &mut Window, cx: &mut App) {
+    let top = current(cx).and_then(|overlay| overlay.read(cx).modals.last().map(|modal| modal.id));
+    if let Some(top) = top {
+        close_modal(top, window, cx);
+    }
+}
+
+/// Shows a question of Git above everything but messages. The one with the
+/// highest `rank` is on top and has the keyboard, whatever opens or closes
+/// below it.
+pub(crate) fn show_prompt(rank: usize, prompt: Modal, window: &mut Window, cx: &mut App) -> ModalId {
+    close_menu(window, cx);
+    let Some(overlay) = current(cx) else { return ModalId::NONE };
+    overlay.update(cx, |overlay, cx| {
+        let id = ModalId(overlay.next());
+        let prompt = OpenModal::new(id, prompt, None, cx);
+        if overlay.prompts.is_empty() {
+            overlay.before_prompts = window.focused(cx);
+        }
+        let hold = cx.on_focus_out(&prompt.focus, window, move |overlay, event, window, cx| {
+            let Some((_, top, _)) = overlay.prompts.last().filter(|_| overlay.menu.is_none()) else { return };
+            if top.id == id && !top.focus.contains_focused(window, cx) {
+                event.blurred.upgrade().unwrap_or_else(|| top.first().clone()).focus(window, cx);
+            }
+        });
+        let at =
+            overlay.prompts.iter().position(|(other, ..)| *other > rank).unwrap_or(overlay.prompts.len());
+        overlay.prompts.insert(at, (rank, prompt, hold));
+        overlay.focus_prompt(window, cx);
+        cx.notify();
+        id
+    })
+}
+
+pub(crate) fn close_prompt(id: ModalId, window: &mut Window, cx: &mut App) {
+    close_menu(window, cx);
+    let Some(overlay) = current(cx) else { return };
+    overlay.update(cx, |overlay, cx| {
+        let before = overlay.prompts.len();
+        overlay.prompts.retain(|(_, prompt, _)| prompt.id != id);
+        if overlay.prompts.len() == before {
+            return;
+        }
+        if !overlay.prompts.is_empty() {
+            overlay.focus_prompt(window, cx);
+        } else if let Some(focus) = overlay.before_prompts.take() {
+            focus.focus(window, cx);
+        }
+        cx.notify();
+    });
 }
 
 /// Shows a message for a while, instead of the one that may be there.
@@ -207,7 +298,15 @@ impl Render for Overlay {
         div()
             .absolute()
             .inset_0()
-            .children(self.modals.iter().enumerate().map(|(at, modal)| modal.element(at, window, cx)))
+            .children(
+                self.modals
+                    .iter()
+                    .enumerate()
+                    .map(|(at, modal)| modal.element(layer::MODAL * (at + 1), window, cx).into_any_element()),
+            )
+            .children(self.prompts.iter().enumerate().map(|(at, (_, prompt, _))| {
+                prompt.element(layer::PROMPT + layer::MODAL * at, window, cx).into_any_element()
+            }))
             .children(self.menu.as_ref().map(OpenMenu::element))
             .children(self.toast.as_ref().map(|toast| toast.element(window, cx)))
     }

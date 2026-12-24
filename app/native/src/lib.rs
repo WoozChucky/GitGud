@@ -17,6 +17,7 @@ pub mod changes;
 mod clipboard;
 pub mod code;
 pub mod composer;
+pub mod dates;
 pub mod frame;
 #[cfg(debug_assertions)]
 pub mod gallery;

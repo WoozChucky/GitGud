@@ -1,0 +1,754 @@
+//! The window around the views, as a user meets it, with a real core and real
+//! repositories.
+
+mod common;
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use common::place::{commit, git, runtime, until, wait, write, Place};
+use common::Ui;
+use gitgud_native::app::{self, AppModel, RepoEvent};
+use gitgud_native::overlay::ConfirmDialog;
+use gitgud_native::shell::{self, Shell};
+use gitgud_native::terminal::TerminalView;
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::{point, px, Entity, MouseButton, Role, TestAppContext};
+use gud_app::editor::MessageInfo;
+use gud_app::Event;
+use gud_ipc::protocol::{
+    AskPassRequest, PromptKind, Response, SeqEditorRequest, DOMAIN_ASK_PASS, DOMAIN_EDITOR, DOMAIN_SEQ_EDITOR,
+};
+use gud_ipc::server::DomainHandler as _;
+use gud_store::{ProfileDraft, Session, SessionTab};
+
+/// The whole window, with these repositories open and the last one in front.
+fn start<'a>(place: &Place, open: &[&str], cx: &'a mut TestAppContext) -> (Ui<'a>, Entity<AppModel>) {
+    let model = place.model(cx);
+    let core = model.read_with(cx, |model, _| model.bridge().core().clone());
+    let tab = |path: &&str| SessionTab { path: (*path).into(), alias: None, parent: None };
+    let session =
+        Session { tabs: open.iter().map(tab).collect(), active: open.last().map(|path| (*path).to_owned()) };
+    core.set_session(session, core.list_profiles().unwrap().active).unwrap();
+    let of = model.clone();
+    let (mut ui, _) = Ui::open(cx, |window, cx| Shell::new(&of, window, cx));
+    ui.cx.update(shell::init); // after the keys of the fields, as in the program
+    ui.with(|_, cx| model.update(cx, |model, cx| model.start(cx)));
+    if !open.is_empty() {
+        is_read(&mut ui, &model);
+    }
+    (ui, model)
+}
+
+/// Waits until all of what is in front is there.
+fn is_read(ui: &mut Ui, model: &Entity<AppModel>) {
+    until(ui.cx, "it is read", |cx| {
+        model.read_with(cx, |model, cx| {
+            let repo = model.active().map(|repo| repo.read(cx));
+            repo.is_some_and(|repo| {
+                let data = repo.data();
+                repo.error().is_some() || (data.stashes.is_some() && data.remotes.is_some())
+            })
+        })
+    });
+    ui.with(|_, _| ());
+}
+
+fn active(ui: &mut Ui, model: &Entity<AppModel>) -> Option<String> {
+    model.read_with(ui.cx, |model, _| model.tabs().active().map(str::to_owned))
+}
+
+fn labels(ui: &mut Ui) -> Vec<String> {
+    ui.elements().iter().filter_map(|element| element.label().map(str::to_owned)).collect()
+}
+
+/// Does something and waits until the window has heard of the event that follows.
+fn hears<R>(ui: &mut Ui, model: &Entity<AppModel>, event: &'static str, act: impl FnOnce(&mut Ui) -> R) -> R {
+    let heard = Rc::new(Cell::new(false));
+    let of = heard.clone();
+    let _listening = ui
+        .cx
+        .update(|cx| cx.subscribe(model, move |_, now: &Event, _| of.set(of.get() || now.name() == event)));
+    let result = act(ui);
+    until(ui.cx, event, |_| heard.get());
+    ui.with(|_, _| ());
+    result
+}
+
+fn send(ui: &mut Ui, model: &Entity<AppModel>, event: Event) {
+    let events = model.read_with(ui.cx, |model, _| model.bridge().core().events().clone());
+    hears(ui, model, event.name(), |_| events.send(event));
+}
+
+/// `until` for what the window shows.
+fn shows(ui: &mut Ui, what: &str, is_there: impl Fn(&mut Ui) -> bool) {
+    let start = Instant::now();
+    while !is_there(ui) {
+        assert!(start.elapsed() < Duration::from_secs(60), "{what}");
+        wait(ui.cx, 5);
+    }
+}
+
+#[gpui_kit::test]
+fn the_start_page_finds_a_repository(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (one, two) = (place.repo("one"), place.repo("two"));
+    let (mut ui, model) = start(&place, &[], cx);
+    assert!(ui.has("Clone…") && ui.has("Open folder…"));
+    ui.with(|_, cx| {
+        model.update(cx, |model, cx| {
+            model.set_favorite(&one, true, cx);
+            model.set_favorite(&two, true, cx);
+        });
+    });
+    until(ui.cx, "both are listed", |cx| {
+        model.read_with(cx, |model, _| model.library().favorites.len() == 2)
+    });
+    assert!(ui.has("one") && ui.has("two"));
+
+    ui.click("Search repositories");
+    ui.write("TWO");
+    assert!(!ui.has("one"), "only what fits");
+    ui.press("escape");
+    assert!(ui.has("one"), "Escape clears it");
+    ui.write("o");
+    ui.press("down");
+    ui.press("enter");
+    let second = model.read_with(ui.cx, |model, _| model.library().favorites[1].clone());
+    until(ui.cx, "it is open", |cx| model.read_with(cx, |model, _| model.active().is_some()));
+    is_read(&mut ui, &model);
+    assert_eq!(active(&mut ui, &model), Some(second));
+    assert!(ui.has("Fetch") && !ui.has("Search repositories"));
+
+    // What was typed there is gone the next time.
+    ui.click("Repositories");
+    assert!(ui.has("one") && ui.has("two"));
+    assert_eq!(active(&mut ui, &model), None);
+}
+
+#[gpui_kit::test]
+fn tabs_open_and_close(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let paths = [place.repo("a"), place.repo("b"), place.repo("c")];
+    let [a, b, c] = paths.each_ref().map(String::as_str);
+    let (mut ui, model) = start(&place, &[a, b, c], cx);
+    ui.click("a");
+    assert_eq!(active(&mut ui, &model).as_deref(), Some(a));
+
+    // The middle button closes one without showing it.
+    let at = ui.find("b").bounds().center();
+    ui.with(|window, cx| window.pointer_down(at, MouseButton::Middle, cx));
+    ui.with(|window, cx| window.pointer_up(at, MouseButton::Middle, cx));
+    assert!(!ui.has("b"));
+    assert_eq!(active(&mut ui, &model).as_deref(), Some(a));
+
+    ui.press("ctrl-tab");
+    assert_eq!(active(&mut ui, &model).as_deref(), Some(c));
+    ui.tab_to("a");
+    ui.press("right");
+    assert_eq!(ui.focused(), ["c"]);
+    ui.press("delete");
+    assert!(!ui.has("c"));
+    assert_eq!(active(&mut ui, &model).as_deref(), Some(a));
+
+    let at = ui.find("a").bounds().center();
+    ui.with(|window, cx| window.pointer_down(at, MouseButton::Right, cx));
+    ui.with(|window, cx| window.pointer_up(at, MouseButton::Right, cx));
+    assert!(ui.has("Copy path") && !ui.has("Close other tabs"));
+    ui.press("up"); // to the last one
+    ui.press("enter");
+    assert_eq!(active(&mut ui, &model), None);
+    assert!(ui.has("Search repositories"), "without a tab there is the start page");
+}
+
+#[gpui_kit::test]
+fn shortcuts_work_where_nothing_else_wants_them(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (a, b) = (place.repo("a"), place.repo("b"));
+    let (mut ui, model) = start(&place, &[&a, &b], cx);
+    ui.with(|_, cx| model.update(cx, |model, cx| model.set_favorite(&a, true, cx)));
+    until(ui.cx, "it is a favourite", |cx| {
+        model.read_with(cx, |model, _| !model.library().favorites.is_empty())
+    });
+    ui.press("alt-1");
+    assert_eq!(active(&mut ui, &model), Some(a.clone()));
+    ui.press("alt-left");
+    assert_eq!(active(&mut ui, &model), Some(b.clone()));
+    // AltGr is both of them, and AltGr+2 writes @ on many keyboards.
+    ui.press("ctrl-alt-1");
+    assert_eq!(active(&mut ui, &model), Some(b.clone()));
+    ui.press("alt-right");
+    assert_eq!(active(&mut ui, &model), Some(a.clone()));
+    // Those that some keyboards have for the browser.
+    ui.press("back");
+    assert_eq!(active(&mut ui, &model), Some(b.clone()));
+    ui.press("forward");
+    assert_eq!(active(&mut ui, &model), Some(a.clone()));
+
+    // For the views of the repository in front.
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let _hearing = ui.cx.update(|cx| {
+        let repos = [&a, &b].map(|path| model.read(cx).repo(path).unwrap().clone());
+        repos.map(|repo| {
+            let heard = heard.clone();
+            cx.subscribe(&repo, move |repo, event: &RepoEvent, cx| {
+                heard.borrow_mut().push((repo.read(cx).name().to_owned(), event.clone()));
+            })
+        })
+    });
+    let heard = || heard.take();
+    ui.press("ctrl-f");
+    assert_eq!(heard(), [("a".to_owned(), RepoEvent::Find)]);
+    ui.press("ctrl-alt-f");
+    assert_eq!(heard(), [("a".to_owned(), RepoEvent::Filter)]);
+    ui.press("ctrl-shift-f");
+    assert_eq!(heard(), []);
+
+    ui.press("ctrl-`");
+    assert!(model.read_with(ui.cx, |model, _| model.is_terminal_open()));
+    ui.press("ctrl-`");
+    assert!(!model.read_with(ui.cx, |model, _| model.is_terminal_open()));
+
+    ui.press("?");
+    assert!(ui.is_open());
+    ui.press("alt-left");
+    assert_eq!(active(&mut ui, &model), Some(a.clone()), "nothing behind a dialog moves");
+    ui.press("ctrl-f");
+    ui.press("ctrl-alt-f");
+    assert_eq!(heard(), []);
+    ui.press("escape");
+    assert!(!ui.is_open());
+
+    ui.press("ctrl-o");
+    assert!(ui.is_open());
+    assert_eq!(ui.focused(), ["Search repositories"]);
+    ui.press("?");
+    ui.press("escape");
+    ui.press("escape");
+    assert!(!ui.is_open());
+
+    let at = ui.find("Fetch").bounds().center();
+    let back = MouseButton::Navigate(gpui_kit::NavigationDirection::Back);
+    ui.with(|window, cx| window.pointer_down(at, back, cx));
+    assert_eq!(active(&mut ui, &model), Some(b));
+}
+
+#[gpui_kit::test]
+fn every_kind_of_repository_has_a_screen(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (empty, detached) = (place.empty_repo("empty"), place.repo("detached"));
+    git(&detached, &["checkout", "-q", "--detach"]);
+    let gone = place.path("gone");
+    let (mut ui, model) = start(&place, &[&empty, &detached, &gone], cx);
+    assert!(ui.has("Refresh"), "it can be tried again");
+    ui.click("detached");
+    is_read(&mut ui, &model);
+    model.read_with(ui.cx, |model, cx| assert_eq!(model.active().unwrap().read(cx).error(), None));
+    assert!(!ui.has("Refresh"));
+    ui.click("empty");
+    is_read(&mut ui, &model);
+    assert!(!ui.has("Refresh"));
+
+    // Deleted while it is open.
+    ui.click("detached");
+    is_read(&mut ui, &model);
+    let error = |cx: &mut TestAppContext| {
+        model.read_with(cx, |model, cx| model.active().unwrap().read(cx).error().is_some())
+    };
+    let moved = place.path("moved");
+    // Something may still read it.
+    while std::fs::rename(&detached, &moved).is_err() {
+        wait(ui.cx, 20);
+    }
+    ui.with(|_, cx| model.update(cx, |model, cx| model.refresh_active(cx)));
+    until(ui.cx, "that is told", error);
+    std::fs::rename(&moved, &detached).unwrap();
+    ui.with(|_, cx| model.update(cx, |model, cx| model.refresh_active(cx)));
+    until(ui.cx, "and it recovers", |cx| !error(cx));
+}
+
+#[gpui_kit::test]
+fn the_toolbar_offers_what_is_possible(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (there, here) = (place.repo("there"), place.path("here"));
+    git(&there, &["clone", "-q", ".", &here]);
+    git(&here, &["config", "user.name", "Test"]);
+    git(&here, &["config", "user.email", "test@example.com"]);
+    commit(&here, "b.txt", "b\n", "Second");
+    git(&there, &["checkout", "-q", "--detach"]);
+    let lonely = place.repo("lonely");
+    let (mut ui, model) = start(&place, &[&lonely, &here], cx);
+    let is_disabled = |ui: &mut Ui, label: &str| ui.find(label).disabled() == Some(true);
+    assert!(!is_disabled(&mut ui, "Push") && is_disabled(&mut ui, "Stash"));
+    ui.click("Push");
+    until(ui.cx, "it is pushed", |cx| {
+        model.read_with(cx, |model, cx| {
+            let repo = model.active().unwrap().read(cx);
+            repo.data().status.as_ref().is_some_and(|status| status.ahead == 0) && !repo.operations().is_any()
+        })
+    });
+    assert_eq!(git(&there, &["log", "-1", "--format=%s", "main"]), "Second");
+
+    ui.click("lonely");
+    is_read(&mut ui, &model);
+    assert!(is_disabled(&mut ui, "Fetch") && is_disabled(&mut ui, "Pull") && is_disabled(&mut ui, "Push"));
+    write(&lonely, "a.txt", "changed\n");
+    ui.with(|_, cx| model.update(cx, |model, cx| model.refresh_active(cx)));
+    until(ui.cx, "the change is seen", |cx| model.read_with(cx, |model, _| model.changes(&lonely) == 1));
+    assert!(!is_disabled(&mut ui, "Stash"));
+}
+
+#[gpui_kit::test]
+fn a_stopped_rebase_has_a_way_on_and_a_way_back(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    git(&path, &["checkout", "-q", "-b", "side"]);
+    commit(&path, "a.txt", "side\n", "Side");
+    git(&path, &["checkout", "-q", "main"]);
+    commit(&path, "a.txt", "main\n", "Main");
+    git(&path, &["checkout", "-q", "side"]);
+    let run = std::process::Command::new("git").args(["rebase", "main"]).current_dir(&path).output().unwrap();
+    assert!(!run.status.success());
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let is_stopped = |cx: &mut TestAppContext| {
+        model.read_with(cx, |model, cx| {
+            let repo = model.active().unwrap().read(cx);
+            repo.data().rebase.as_ref().is_some_and(|rebase| rebase.in_progress)
+        })
+    };
+    until(ui.cx, "it is seen", is_stopped);
+    assert_eq!(ui.find("Continue").disabled(), Some(true), "one file is in conflict");
+    ui.click("Abort");
+    assert!(!ui.is_open(), "it is not asked about, as on the web");
+    until(ui.cx, "it is over", |cx| !is_stopped(cx));
+    assert_eq!(git(&path, &["log", "-1", "--format=%s"]), "Side");
+}
+
+fn message(session: &str, content: &str) -> Event {
+    Event::EditorMessage(MessageInfo {
+        session_id: session.into(),
+        file_path: String::new(),
+        command_id: None,
+        content: content.into(),
+    })
+}
+
+#[gpui_kit::test]
+fn git_is_answered_above_everything_else(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    ui.with(|window, cx| drop(overlay_confirm().ask(window, cx)));
+    assert!(ui.has("Delete it?"));
+
+    send(&mut ui, &model, message("1", "first"));
+    assert_eq!(ui.focused(), ["Commit message"]);
+    // A dialog that opens below it does not get the keyboard.
+    ui.with(|window, cx| drop(overlay_confirm().ask(window, cx)));
+    assert_eq!(ui.focused(), ["Commit message"]);
+    // Another process asks: it has to wait.
+    send(&mut ui, &model, message("2", "second"));
+    ui.press("ctrl-enter");
+    // Nobody waits for the first one any more, which is told; now the second.
+    shows(&mut ui, "the first is over", |ui| ui.has(GONE));
+    assert_eq!(ui.focused(), ["Commit message"]);
+    ui.press("escape");
+    shows(&mut ui, "the second is over", |ui| !ui.has("Commit message"));
+    assert_eq!(ui.focused(), ["Delete"], "the dialog that was opened last");
+    ui.press("escape");
+    ui.press("escape");
+    assert!(!ui.is_open());
+}
+
+fn overlay_confirm() -> ConfirmDialog {
+    ConfirmDialog::new("Delete it?").confirm_label("Delete")
+}
+
+/// Asks for a login like the program that Git starts for it. The answer is what
+/// Git gets.
+fn ask(
+    ui: &mut Ui,
+    model: &Entity<AppModel>,
+    session: &str,
+    kind: PromptKind,
+    target: Option<&str>,
+) -> tokio::task::JoinHandle<Response> {
+    let request = AskPassRequest {
+        session_id: session.into(),
+        ppid: 0,
+        kind,
+        url_or_key: target.map(str::to_owned),
+        command_id: None, // so nothing is looked up or kept on this computer
+    };
+    wait_for(ui, model, DOMAIN_ASK_PASS, serde_json::to_value(request).unwrap())
+}
+
+/// Gives Git's file to GitGud, for its steps or its message.
+fn edit(
+    ui: &mut Ui,
+    model: &Entity<AppModel>,
+    domain: &'static str,
+    session: &str,
+    file: &str,
+) -> tokio::task::JoinHandle<Response> {
+    let request = SeqEditorRequest { file_path: file.into(), session_id: session.into(), command_id: None };
+    wait_for(ui, model, domain, serde_json::to_value(request).unwrap())
+}
+
+fn wait_for(
+    ui: &mut Ui,
+    model: &Entity<AppModel>,
+    domain: &'static str,
+    request: serde_json::Value,
+) -> tokio::task::JoinHandle<Response> {
+    let core = model.read_with(ui.cx, |model, _| model.bridge().core().clone());
+    let event = match domain {
+        DOMAIN_ASK_PASS => "gud://prompt",
+        DOMAIN_EDITOR => "gud://editor-message",
+        _ => "gud://rebase-todo",
+    };
+    hears(ui, model, event, |_| runtime().spawn(async move { core.handler().handle(domain, request).await }))
+}
+
+fn answered(asked: tokio::task::JoinHandle<Response>) -> Response {
+    let answered = async { tokio::time::timeout(Duration::from_secs(60), asked).await };
+    runtime().block_on(answered).expect("an answer").unwrap()
+}
+
+fn answer(asked: tokio::task::JoinHandle<Response>) -> Option<String> {
+    answered(asked).result.and_then(|result| result.as_str().map(str::to_owned))
+}
+
+const LOGIN: Option<&str> = Some("https://example.com");
+const REMEMBER: &str = "Remember in the OS credential store";
+
+#[gpui_kit::test]
+fn a_name_and_a_password_are_asked_for_one_after_the_other(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    ui.with(|window, cx| drop(overlay_confirm().ask(window, cx)));
+    send(&mut ui, &model, message("m", "a message"));
+    let name = ask(&mut ui, &model, "1", PromptKind::Username, LOGIN);
+    assert_eq!(ui.focused(), ["Username required"], "above a message and a dialog");
+    assert!(ui.has(REMEMBER));
+    let old = ask(&mut ui, &model, "2", PromptKind::Password, LOGIN);
+    assert_eq!(ui.focused(), ["Username required"], "the second waits");
+
+    ui.write("me");
+    // The second press comes before the core has the answer of the first.
+    ui.with(|window, cx| {
+        window.press("enter", cx);
+        window.press("enter", cx);
+    });
+    assert_eq!(answer(name).as_deref(), Some("me"));
+    shows(&mut ui, "the next", |ui| ui.focused() == ["Password required"]);
+    assert!(!old.is_finished(), "nobody answered it");
+    let told = |ui: &mut Ui| ui.with(|_, cx| app::notices(cx).read(cx).items().len());
+    assert_eq!(told(&mut ui), 0, "the first was answered once");
+
+    ui.write("wrong");
+    let secret = |ui: &mut Ui| ui.with(|window, _| window.find_all_by_role(Role::PasswordInput).pop());
+    let field = secret(&mut ui).expect("dots instead of letters");
+    assert!(field.value().is_none_or(|value| !value.contains("wrong")), "{:?}", field.value());
+    // The same session starts over: what was typed must not be its answer.
+    let new = ask(&mut ui, &model, "2", PromptKind::Password, LOGIN);
+    assert_eq!(answer(old), None);
+    ui.write("right");
+    ui.press("enter");
+    assert_eq!(answer(new).as_deref(), Some("right"));
+
+    let key = ask(&mut ui, &model, "3", PromptKind::Passphrase, None);
+    assert_eq!(ui.focused(), ["Passphrase required"]);
+    assert!(secret(&mut ui).is_some());
+    assert!(!ui.has(REMEMBER), "there is nothing to find it again by");
+    ui.press("escape");
+    assert_eq!(answer(key), None);
+    shows(&mut ui, "the message below", |ui| ui.focused() == ["Commit message"]);
+    ui.press("escape");
+    shows(&mut ui, "the dialog below", |ui| ui.focused() == ["Delete"]);
+}
+
+const GONE: &str = "Git no longer waits for an answer, so its question was closed.";
+
+#[gpui_kit::test]
+fn a_question_goes_when_git_does_not_wait_any_more(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let first = ask(&mut ui, &model, "1", PromptKind::Password, LOGIN);
+    let second = ask(&mut ui, &model, "2", PromptKind::Username, LOGIN);
+    ui.write("typed");
+    let hang_up = |ui: &mut Ui, asked: tokio::task::JoinHandle<Response>| {
+        hears(ui, &model, "gud://prompt-gone", |_| asked.abort());
+    };
+    // One that is not seen goes without a word.
+    hang_up(&mut ui, second);
+    assert!(!ui.has(GONE));
+    assert_eq!(ui.focused(), ["Password required"]);
+    hang_up(&mut ui, first);
+    assert!(ui.has(GONE) && !ui.is_open());
+
+    // A message somebody was writing is kept, to be copied.
+    let gone = |ui: &mut Ui, session: &str| {
+        send(ui, &model, Event::PromptGone { session_id: session.into() });
+    };
+    send(&mut ui, &model, message("3", "as it came"));
+    gone(&mut ui, "3");
+    assert!(!ui.is_open(), "nothing is lost");
+    send(&mut ui, &model, message("4", "subject"));
+    ui.press("ctrl-a");
+    ui.write("long text");
+    gone(&mut ui, "4");
+    assert!(ui.has("Copy") && !ui.has("Apply"));
+    ui.press("escape");
+    assert!(ui.is_open(), "that would lose it");
+    ui.write("more");
+    let kept = |ui: &mut Ui| {
+        ui.elements().iter().filter_map(|element| element.value().map(str::to_owned)).collect::<Vec<_>>()
+    };
+    assert_eq!(kept(&mut ui), ["long text"], "it cannot be changed any more");
+    // The next question is above it.
+    send(&mut ui, &model, message("5", "another"));
+    assert!(ui.has("Apply"));
+    ui.write("not wanted");
+    ui.press("escape");
+    shows(&mut ui, "it is cancelled", |ui| !ui.has("Apply"));
+    assert!(ui.is_open());
+    assert_eq!(kept(&mut ui), ["long text"], "the one that was cancelled is not kept");
+    ui.tab_to("Close");
+    ui.press("enter");
+    assert!(!ui.is_open());
+
+    // Sent, but too late.
+    send(&mut ui, &model, message("6", "subject"));
+    ui.press("ctrl-a");
+    ui.write("too late");
+    ui.press("ctrl-enter");
+    shows(&mut ui, "it is kept", |ui| ui.has("Copy") && ui.has(GONE));
+    assert_eq!(kept(&mut ui), ["too late"]);
+}
+
+#[gpui_kit::test]
+fn a_message_goes_to_git_or_is_cancelled(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (path, file) = (place.repo("a"), place.path("MERGE_MSG"));
+    let (mut ui, model) = start(&place, &[&path], cx);
+    std::fs::write(&file, "Merge it\n").unwrap();
+    for (key, code, text) in [("escape", 1, "Merge it\n"), ("ctrl-enter", 0, "Mine")] {
+        let asked = edit(&mut ui, &model, DOMAIN_EDITOR, key, &file);
+        ui.press("ctrl-a");
+        ui.write("Mine");
+        ui.press(key);
+        assert_eq!(answered(asked).exit_code, Some(code));
+        // Git has its answer, so nothing is left to copy.
+        shows(&mut ui, "it closes", |ui| !ui.is_open());
+        assert_eq!(std::fs::read_to_string(&file).unwrap().trim_end(), text.trim_end());
+    }
+}
+
+#[gpui_kit::test]
+fn the_steps_of_a_rebase_can_be_put_in_another_order(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (path, file) = (place.repo("a"), place.path("git-rebase-todo"));
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let steps = "pick aaaaaaa One\npick bbbbbbb Two\npick ccccccc Three\n\n# A comment\n";
+    std::fs::write(&file, steps).unwrap();
+    let written = || std::fs::read_to_string(&file).unwrap();
+    let tops = |ui: &mut Ui| [ui.find("One").bounds().top(), ui.find("Two").bounds().top()];
+    let move_first_down = |ui: &mut Ui| {
+        let down = ui.with(|window, _| window.find_all_by_label("Move down")[0].bounds().center());
+        ui.click_at(down);
+    };
+
+    let asked = edit(&mut ui, &model, DOMAIN_SEQ_EDITOR, "1", &file);
+    assert_eq!(ui.focused(), ["Apply"]);
+    let [one, two] = tops(&mut ui);
+    assert!(one < two);
+    move_first_down(&mut ui);
+    let [one, two] = tops(&mut ui);
+    assert!(one > two);
+    ui.press("escape");
+    assert!(ui.is_open(), "that would lose the order");
+    ui.click("Cancel");
+    assert_eq!(answered(asked).exit_code, Some(1));
+    assert_eq!(written(), steps);
+    shows(&mut ui, "it closes", |ui| !ui.is_open());
+
+    let asked = edit(&mut ui, &model, DOMAIN_SEQ_EDITOR, "2", &file);
+    move_first_down(&mut ui);
+    ui.click("Three");
+    ui.click("fixup");
+    ui.click("Apply");
+    assert_eq!(answered(asked).exit_code, Some(0));
+    assert_eq!(written(), "pick bbbbbbb Two\npick aaaaaaa One\nfixup ccccccc Three\n\n# A comment\n");
+    shows(&mut ui, "it closes", |ui| !ui.is_open());
+}
+
+#[gpui_kit::test]
+fn a_clone_opens_when_it_is_done(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (from, parent) = (place.repo("from"), place.path("clones"));
+    std::fs::create_dir(&parent).unwrap();
+    let (mut ui, model) = start(&place, &[], cx);
+    ui.click("Clone…");
+    assert_eq!(ui.focused(), ["Repository URL"]);
+    ui.write(&from);
+    ui.click("Clone into");
+    ui.press("ctrl-a");
+    ui.write(&parent);
+    ui.press("enter");
+    until(ui.cx, "it is open", |cx| model.read_with(cx, |model, _| model.active().is_some()));
+    is_read(&mut ui, &model);
+    assert_eq!(active(&mut ui, &model), Some(format!(r"{parent}\from")));
+    assert!(!ui.is_open(), "the dialog has done its work");
+}
+
+/// Another profile, and waits until it is there.
+fn switch(ui: &mut Ui, model: &Entity<AppModel>, name: &str) {
+    let draft = ProfileDraft { name: name.into(), ..ProfileDraft::default() };
+    model.update(ui.cx, |model, cx| model.create_profile(draft, cx).detach());
+    until(ui.cx, "the other profile", |cx| {
+        model.read_with(cx, |model, _| {
+            !model.is_switching() && model.profile().is_some_and(|one| one.name == name)
+        })
+    });
+    ui.with(|_, _| ());
+}
+
+#[gpui_kit::test]
+fn how_a_clone_ended_is_told_in_the_next_profile_too(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (from, parent) = (place.repo("from"), place.path("clones"));
+    std::fs::create_dir(&parent).unwrap();
+    let (mut ui, model) = start(&place, &[], cx);
+    let missing = place.path("missing");
+    for (from, profile, told) in
+        [(&from, "Work", "Cloned from."), (&missing, "Home", "does not appear to be")]
+    {
+        ui.click("Clone…");
+        ui.write(from);
+        ui.click("Clone into");
+        ui.press("ctrl-a");
+        ui.write(&parent);
+        ui.press("enter");
+        ui.press("escape");
+        assert!(!ui.is_open());
+        switch(&mut ui, &model, profile);
+        shows(&mut ui, told, |ui| labels(ui).iter().any(|label| label.contains(told)));
+        assert_eq!(active(&mut ui, &model), None, "it opens only in its own profile");
+    }
+    assert!(std::path::Path::new(&parent).join("from").exists());
+}
+
+#[gpui_kit::test]
+fn the_dialog_closes_when_a_repository_shows(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let paths = [place.repo("a"), place.repo("b"), place.repo("c")];
+    let [a, b, c] = paths.each_ref().map(String::as_str);
+    let (mut ui, model) = start(&place, &[a], cx);
+    let core = model.read_with(ui.cx, |model, _| model.bridge().core().clone());
+    // From outside; from the button for a folder; and one that is open already.
+    type Ask<'a> = &'a dyn Fn(&mut Ui);
+    let asks: [(&str, Ask); 3] = [
+        (b, &|_| core.open(vec![b.to_owned()])),
+        (c, &|ui| ui.with(|_, cx| model.update(cx, |model, cx| model.open(c, cx)))),
+        (a, &|ui| ui.with(|_, cx| model.update(cx, |model, cx| model.open(a, cx)))),
+    ];
+    for (path, ask) in asks {
+        ui.press("ctrl-o");
+        assert!(ui.is_open());
+        ask(&mut ui);
+        until(ui.cx, "it shows", |cx| model.read_with(cx, |model, _| model.tabs().active() == Some(path)));
+        ui.with(|_, _| ());
+        assert!(!ui.is_open(), "{path}");
+    }
+
+    // One that cannot be opened leaves it, a submodule has nothing to do with it.
+    ui.press("ctrl-o");
+    ui.with(|_, cx| model.update(cx, |model, cx| model.open(&place.path("missing"), cx)));
+    wait(ui.cx, 500);
+    assert!(ui.is_open());
+    ui.with(|_, cx| model.update(cx, |model, cx| model.open_submodule(b, a, cx)));
+    assert!(ui.is_open());
+    // The next profile has other repositories.
+    switch(&mut ui, &model, "Work");
+    assert!(!ui.is_open());
+}
+
+#[gpui_kit::test]
+fn a_press_beside_the_dialog_only_loses_what_was_not_typed(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (mut ui, _) = start(&place, &[], cx);
+    let beside = point(px(20.), px(400.));
+    ui.press("ctrl-o");
+    ui.click("Clone");
+    ui.write("https://example.com/some/project.git");
+    ui.click_at(beside);
+    assert!(ui.is_open(), "what was typed would be gone");
+    assert_eq!(ui.find("Repository URL").value(), Some("https://example.com/some/project.git"));
+    ui.click("Find");
+    ui.click_at(beside);
+    assert!(!ui.is_open());
+
+    ui.click("Clone…");
+    ui.click_at(beside);
+    assert!(ui.is_open());
+    ui.click("Find");
+    ui.click_at(beside);
+    assert!(!ui.is_open());
+}
+
+#[gpui_kit::test]
+fn only_what_is_in_front_gets_a_terminal(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let paths = [place.repo("a"), place.repo("b"), place.repo("c")];
+    let (mut ui, model) = start(&place, &paths.each_ref().map(String::as_str), cx);
+    for name in ["b", "a"] {
+        ui.click(name);
+        is_read(&mut ui, &model);
+    }
+    let made = Rc::new(Cell::new(0));
+    let of = made.clone();
+    let _watching = ui.cx.update(|cx| cx.observe_new::<TerminalView>(move |_, _, _| of.set(of.get() + 1)));
+    ui.press("ctrl-`");
+    assert_eq!(made.get(), 1, "each starts a program");
+    ui.click("b");
+    assert_eq!(made.get(), 2, "it comes to the front while the terminal is open");
+    ui.click("a");
+    ui.press("ctrl-`");
+    ui.click("c");
+    ui.press("ctrl-`");
+    ui.press("ctrl-`");
+    assert_eq!(made.get(), 3, "and stays");
+}
+
+#[gpui_kit::test]
+fn the_bell_keeps_what_went_wrong(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let (mut ui, _) = start(&place, &[&path], cx);
+    ui.with(|_, cx| gitgud_native::app::tell_error("It did not work.", cx));
+    ui.click("Notifications");
+    assert!(ui.has("Delete all") && ui.has("Delete"));
+    ui.press("ctrl-o");
+    assert!(!ui.is_open(), "shortcuts wait until it is closed");
+    ui.click("Delete");
+    assert!(!ui.has("Delete"));
+    ui.press("escape");
+    assert_eq!(ui.focused(), ["Notifications"]);
+}
+
+#[gpui_kit::test]
+fn the_width_of_a_pane_is_remembered(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    ui.tab_to("Resize the left panel");
+    ui.press("right");
+    let core = model.read_with(ui.cx, |model, _| model.bridge().core().clone());
+    until(ui.cx, "it is saved", |_| {
+        core.ui_state_all().is_ok_and(|state| state.values.contains_key("gg.split.l"))
+    });
+}

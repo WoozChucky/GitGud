@@ -1,6 +1,11 @@
-//! Texts and their differences. Task 6 fills this file.
+//! The file that is open in the middle: `RepoState::view` says which, and it may
+//! become another one. Task 6 fills this folder.
 
 use gpui::{div, prelude::*, Context, Entity, Window};
+
+// In the dependencies already for whoever fills this folder.
+use gud_diff as _;
+use gud_highlight as _;
 
 use crate::app::RepoState;
 
@@ -9,7 +14,7 @@ pub struct CodeView {
 }
 
 impl CodeView {
-    pub fn new(repo: &Entity<RepoState>, _: &mut Context<Self>) -> Self {
+    pub fn new(repo: &Entity<RepoState>, _: &mut Window, _: &mut Context<Self>) -> Self {
         Self { _repo: repo.clone() }
     }
 }

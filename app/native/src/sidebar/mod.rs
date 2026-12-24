@@ -1,4 +1,5 @@
-//! Branches, remotes, tags and stashes. Task 8 fills this file.
+//! Branches, remotes, stashes and what else a repository has. Task 8 fills this
+//! folder.
 
 use gpui::{div, prelude::*, Context, Entity, Window};
 
@@ -9,7 +10,7 @@ pub struct SidebarView {
 }
 
 impl SidebarView {
-    pub fn new(repo: &Entity<RepoState>, _: &mut Context<Self>) -> Self {
+    pub fn new(repo: &Entity<RepoState>, _: &mut Window, _: &mut Context<Self>) -> Self {
         Self { _repo: repo.clone() }
     }
 }

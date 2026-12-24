@@ -65,6 +65,8 @@ pub struct Press {
     pub pressed: Option<bool>,
     pub tooltip: Option<SharedString>,
     pub focus: Option<FocusHandle>,
+    /// The keyboard has another way to do the same, and passes this by.
+    pub mouse_only: bool,
     pub on_click: Option<OnClick>,
     pub shown: Shown,
 }
@@ -79,6 +81,7 @@ impl Press {
             pressed: None,
             tooltip: None,
             focus: None,
+            mouse_only: false,
             on_click: None,
             shown: Shown::Real,
         }
@@ -112,7 +115,8 @@ impl Press {
                 if self.disabled {
                     return this.opacity(0.45).cursor_default();
                 }
-                let this = this.track_focus(&focus.tab_stop(true)).cursor_pointer();
+                let this = this.cursor_pointer();
+                let this = if self.mouse_only { this } else { this.track_focus(&focus.tab_stop(true)) };
                 match self.on_click {
                     Some(on_click) => this.on_click(on_click),
                     None => this,

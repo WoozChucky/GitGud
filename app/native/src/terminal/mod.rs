@@ -1,4 +1,6 @@
-//! The shells at the bottom. Task 7 fills this file.
+//! The shells of a repository, below the graph. It is made when the panel is
+//! opened for the first time and stays while the tab is open; the splitter above
+//! it (`gg.terminal.height`) is part of it. Task 7 fills this folder.
 
 use gpui::{div, prelude::*, Context, Entity, Window};
 
@@ -9,7 +11,7 @@ pub struct TerminalView {
 }
 
 impl TerminalView {
-    pub fn new(repo: &Entity<RepoState>, _: &mut Context<Self>) -> Self {
+    pub fn new(repo: &Entity<RepoState>, _: &mut Window, _: &mut Context<Self>) -> Self {
         Self { _repo: repo.clone() }
     }
 }

@@ -1,6 +1,7 @@
 //! What GitGud's screens are made of. Everything here looks as the element with
 //! the same name does in `app/ui`; numbers in the code are those of its CSS.
 
+mod anchor;
 mod button;
 mod check;
 mod empty_state;
@@ -19,12 +20,14 @@ mod type_ahead;
 use gpui::{div, prelude::*, px, relative, App, Div, FontWeight, Pixels, SharedString};
 use gpui_base::{ScrollbarMode, ScrollbarStyles, ScrollbarTheme};
 
-pub use button::{Button, ButtonKind, IconButton, Segment, Spinner, ToggleRow};
+pub use anchor::Anchor;
+pub use button::{Button, ButtonKind, IconButton, Segment, Spinner, ToggleRow, Tool};
 pub use check::Checkbox;
 pub use empty_state::EmptyState;
-pub use field::{FieldEvent, TextArea, TextField};
+pub use field::{FieldEvent, ReadText, TextArea, TextField};
 pub use file_tree::{FileTree, SortedFiles, TreeRow};
 pub use hover_card::HoverCard;
+pub(crate) use icon::Logo;
 pub use icon::{Assets, Icon, IconName};
 pub use live::Live;
 pub use order::Order;

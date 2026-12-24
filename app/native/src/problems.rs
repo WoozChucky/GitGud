@@ -12,6 +12,8 @@ pub mod exit {
     pub const USAGE: i32 = 64;
     /// The graphics device is gone and did not come back.
     pub const DEVICE_LOST: i32 = 70;
+    /// A panic left GPUI in a state in which it draws nothing any more.
+    pub const STUCK: i32 = 71;
     /// Nothing can be drawn on this computer.
     pub const CANNOT_DRAW: i32 = 73;
 }

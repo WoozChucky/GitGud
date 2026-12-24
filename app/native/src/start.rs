@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use futures::future::select;
 use gpui::{
-    prelude::*, App, Application, AsyncApp, CursorHideMode, GraphicalEnvironment, QuitMode, WindowingRequest,
+    prelude::*, App, Application, AsyncApp, CursorHideMode, Entity, GraphicalEnvironment, QuitMode,
+    WindowingRequest,
 };
 use gpui_platform_windows::WindowsPlatform;
 use gud_app::links;
@@ -20,7 +21,7 @@ use crate::frame::Frame;
 use crate::problems::{self, exit};
 use crate::shell::Shell;
 use crate::window::MainWindow;
-use crate::{texts, ui, window};
+use crate::{shell, texts, ui, window};
 
 /// How long the end of the program waits for what is still to be saved.
 const LAST_WORK: Duration = Duration::from_secs(2);
@@ -80,8 +81,9 @@ fn start(args: Vec<String>) -> Result<i32, String> {
         let model = AppModel::new(bridge.clone(), cx);
         // Windows ends the program when the user signs out, without closing
         // the window first.
-        let ending = bridge.core().clone();
-        cx.on_app_quit(move |_| {
+        let (ending, last) = (bridge.core().clone(), model.clone());
+        cx.on_app_quit(move |cx| {
+            last.update(cx, |model, _| model.save_rest());
             ending.shutdown();
             async {}
         })
@@ -90,12 +92,16 @@ fn start(args: Vec<String>) -> Result<i32, String> {
             let content = {
                 let model = model.clone();
                 move |window: &mut _, cx: &mut gpui::Context<_>| {
-                    let shell = cx.new(|cx| Shell::new(&model, cx));
-                    Frame::root(shell, window, cx)
+                    let shell = cx.new(|cx| Shell::new(&model, window, cx));
+                    let root = Frame::root(shell, window, cx);
+                    // Before the window can be seen, so that it comes with its
+                    // tabs, and after the place for messages is there.
+                    model.update(cx, |model, cx| model.start(cx));
+                    root
                 }
             };
             let window = window::open("GitGud", true, content, cx).await?;
-            close_with(window, bridge, cx);
+            close_with(window, bridge, model, cx);
             Ok(())
         })
     });
@@ -118,6 +124,7 @@ fn show(app: Application, open: impl FnOnce(&mut App) -> gpui::Task<Result<(), S
     let failed = code.clone();
     app.run(move |cx| {
         ui::init(cx);
+        shell::init(cx);
         cx.set_cursor_hide_mode(CursorHideMode::OnTyping);
         cx.spawn(async move |cx| {
             let windows = WindowingRequest::Windowed(GraphicalEnvironment::detect());
@@ -139,7 +146,7 @@ fn show(app: Application, open: impl FnOnce(&mut App) -> gpui::Task<Result<(), S
 
 /// The end: the window goes at once, and the program after what was still to
 /// be saved.
-fn close_with(window: MainWindow, bridge: Bridge, cx: &mut AsyncApp) {
+fn close_with(window: MainWindow, bridge: Bridge, model: Entity<AppModel>, cx: &mut AsyncApp) {
     let closing = Rc::new(Cell::new(false));
     let at_end = window.clone();
     cx.update(|cx| {
@@ -153,6 +160,7 @@ fn close_with(window: MainWindow, bridge: Bridge, cx: &mut AsyncApp) {
         root.on_window_should_close(cx, move |_, cx| {
             if !closing.replace(true) {
                 let (window, core) = (window.clone(), bridge.core().clone());
+                model.update(cx, |model, _| model.save_rest());
                 cx.spawn(async move |cx| {
                     window.save_place();
                     window.hide();
