@@ -266,6 +266,28 @@ fn a_filter_finds_in_all_sections(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_shortcut_of_the_filter_is_heard_once(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("shop");
+    let (mut ui, repo) = start(&place, &path, cx);
+    let heard = Rc::new(Cell::new(0));
+    let count = heard.clone();
+    let _hearing = ui.cx.update(|cx| {
+        cx.subscribe(&repo, move |_, event: &RepoEvent, _| {
+            assert_eq!(*event, RepoEvent::Filter);
+            count.set(count.get() + 1);
+        })
+    });
+    ui.press("ctrl-alt-f");
+    assert_eq!(heard.take(), 1);
+    ui.press("ctrl-alt-f");
+    assert_eq!(heard.take(), 1, "also from the filter itself");
+    ui.click("Notifications");
+    ui.press("ctrl-alt-f");
+    assert_eq!(heard.take(), 0, "the list of the bell covers it");
+}
+
+#[gpui_kit::test]
 fn a_click_shows_where_it_is(cx: &mut TestAppContext) {
     let place = Place::new(cx);
     let (path, first) = full(&place);

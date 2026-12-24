@@ -21,7 +21,7 @@ use serde_json::Value;
 
 use self::column::{column, ColumnState};
 use self::rows::{folder_key, looked_for, remote_key, Key, Look, Row, Section};
-use crate::app::{actions as act, tell, AppModel, Data, RepoEvent, RepoState};
+use crate::app::{actions as act, tell, Data, RepoEvent, RepoState};
 use crate::bridge::Epoch;
 use crate::memory;
 use crate::overlay::{self, Menu};
@@ -29,23 +29,18 @@ use crate::texts::Translate as _;
 use crate::theme::tokens;
 use crate::ui::{tooltip, FieldEvent, Icon, IconName, Press, TextField};
 
-actions!(sidebar, [Filter, LeaveFilter, ToLines]);
+actions!(sidebar, [LeaveFilter, ToLines]);
 
 const FILTER: &str = "SidebarFilter";
 
-/// Before the first window: the keys of this folder.
+/// Before the first window: the keys of this folder. The one that leads to the
+/// filter belongs to the window, see [`RepoEvent::Filter`].
 pub fn init(cx: &mut App) {
     let field = format!("{FILTER} > Input");
     cx.bind_keys([
-        KeyBinding::new("ctrl-alt-f", Filter, Some("Workspace")),
         KeyBinding::new("escape", LeaveFilter, Some(&field)),
         KeyBinding::new("down", ToLines, Some(&field)),
     ]);
-    cx.on_action(|_: &Filter, cx| {
-        if let Some(repo) = AppModel::get(cx).read(cx).active().cloned() {
-            repo.update(cx, |_, cx| cx.emit(RepoEvent::Filter));
-        }
-    });
 }
 
 /// What is known about the servers a repository belongs to.
