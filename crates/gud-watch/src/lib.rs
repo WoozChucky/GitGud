@@ -25,7 +25,8 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use notify::{Event, EventKindMask, RecursiveMode, Watcher};
+use notify::event::ModifyKind;
+use notify::{Event, EventKind, EventKindMask, RecursiveMode, Watcher};
 
 /// Default debounce quiet period: fire once the tree has been quiet this
 /// long after the last relevant event.
@@ -145,7 +146,7 @@ fn drain_until_quiet(
 /// Whether an event should trigger a refresh: core kinds (create/remove/
 /// modify — never access-only), or a rescan flag (possible missed events).
 /// Under the top-level `<root>/.git` only the files that say what is checked
-/// out, staged and where refs point count (see [`is_git_noise`]), so commits
+/// out, staged, configured and where refs point count (see [`is_git_noise`]), so commits
 /// made in a terminal show up. Reading must not touch those, or a refresh
 /// would trigger the next one: the git executor sets `GIT_OPTIONAL_LOCKS=0`,
 /// which keeps `git status` from rewriting the index. A submodule's own
@@ -161,12 +162,24 @@ fn is_relevant(root: &Path, event: &Event) -> bool {
     if event.paths.is_empty() {
         return true; // unknown scope → refresh conservatively
     }
-    event.paths.iter().any(|p| !is_git_noise(root, p))
+    // A folder in `.git` that was "modified" got or lost something, which has an
+    // event of its own. For a lock file that is all there is: `git fetch` makes
+    // and removes one beside the remote's HEAD each time, with news or without.
+    let is_content = matches!(event.kind, EventKind::Modify(kind) if !matches!(kind, ModifyKind::Name(_)));
+    let is_only_folder = |p: &Path| is_content && is_in_git(root, p) && p.is_dir();
+    event.paths.iter().any(|p| !is_git_noise(root, p) && !is_only_folder(p))
 }
 
-/// Everything in the top-level `.git` except HEAD, the index, refs and the
-/// markers of a merge, rebase or cherry-pick in progress. Lexical comparison:
-/// event paths share the root representation passed to `watch()` (notify 9).
+fn is_in_git(root: &Path, p: &Path) -> bool {
+    p.strip_prefix(root).is_ok_and(|rest| rest.starts_with(".git"))
+}
+
+/// Everything in the top-level `.git` except HEAD, the index, refs, the
+/// markers of a merge, rebase or cherry-pick in progress, the configuration
+/// with the remotes, the list of stashes (dropping an older one changes only
+/// that) and which worktrees there are, but not what goes on in them. Lexical
+/// comparison: event paths share the root representation passed to `watch()`
+/// (notify 9).
 fn is_git_noise(root: &Path, p: &Path) -> bool {
     let Ok(rest) = p.strip_prefix(root) else {
         return false; // not under the watched root → cannot be our .git
@@ -178,25 +191,30 @@ fn is_git_noise(root: &Path, p: &Path) -> bool {
     if p.extension().is_some_and(|e| e == "lock") {
         return true; // the file it replaces reports the change
     }
+    let rest: Vec<_> = parts.collect();
+    let rest: Vec<&str> = rest.iter().map(|part| &**part).collect();
     !matches!(
-        parts.next().as_deref(),
-        Some(
+        rest[..],
+        [
             "HEAD"
+                | "config"
                 | "index"
                 | "packed-refs"
                 | "refs"
                 | "MERGE_HEAD"
                 | "CHERRY_PICK_HEAD"
                 | "rebase-merge"
-                | "rebase-apply"
-        )
+                | "rebase-apply",
+            ..
+        ] | ["logs", "refs", "stash"]
+            | ["worktrees", _]
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use notify::event::{AccessKind, AccessMode, CreateKind, DataChange, ModifyKind, RemoveKind, RenameMode};
+    use notify::event::{AccessKind, AccessMode, CreateKind, DataChange, RemoveKind, RenameMode};
     use std::path::Path;
 
     fn ev(kind: notify::EventKind, paths: &[&str]) -> Event {
@@ -252,11 +270,25 @@ mod tests {
             "refs/heads/main.lock",
             "FETCH_HEAD",
             "COMMIT_EDITMSG",
+            "config.lock",
+            "logs/refs/heads/main",
+            "worktrees/other/index",
+            "worktrees/other/HEAD",
         ] {
             assert!(!is_relevant(root, &create(&format!("/repo/.git/{noise}"))), "{noise}");
         }
         assert!(!is_relevant(root, &create("/repo/.git")));
-        for state in ["HEAD", "index", "packed-refs", "refs/heads/main", "refs/stash", "rebase-merge/done"] {
+        for state in [
+            "HEAD",
+            "index",
+            "packed-refs",
+            "refs/heads/main",
+            "refs/stash",
+            "logs/refs/stash",
+            "rebase-merge/done",
+            "config",
+            "worktrees/other",
+        ] {
             assert!(is_relevant(root, &create(&format!("/repo/.git/{state}"))), "{state}");
         }
         // Mixed event with one relevant path → relevant.

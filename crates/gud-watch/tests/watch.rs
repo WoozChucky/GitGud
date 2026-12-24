@@ -63,6 +63,46 @@ fn git_bookkeeping_is_ignored_but_a_new_head_is_noticed() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// What `git fetch` does when there is nothing new. Windows says of the folder
+/// that it has changed, and GitGud read everything again once a minute.
+#[test]
+fn a_lock_that_comes_and_goes_changes_nothing_but_a_ref_does() {
+    let dir = temp_dir("refs");
+    let origin = dir.join(".git").join("refs").join("remotes").join("origin");
+    fs::create_dir_all(&origin).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let watcher = spawn(dir.clone(), Duration::from_millis(100), move || {
+        let _ = tx.send(());
+    })
+    .unwrap();
+    let is_noticed = || rx.recv_timeout(Duration::from_secs(5)).is_ok();
+
+    fs::write(origin.join("HEAD.lock"), b"").unwrap();
+    fs::remove_file(origin.join("HEAD.lock")).unwrap();
+    // Windows tells about the folder once somebody looks into it, as Git does.
+    for folder in origin.ancestors().take(4) {
+        assert!(fs::read_dir(folder).unwrap().all(|entry| entry.unwrap().metadata().is_ok()));
+    }
+    assert!(rx.recv_timeout(Duration::from_millis(600)).is_err(), "nothing has changed");
+
+    // As Git writes a ref, moves it and deletes it.
+    for commit in ["a", "b"] {
+        fs::write(origin.join("main.lock"), commit).unwrap();
+        fs::rename(origin.join("main.lock"), origin.join("main")).unwrap();
+        assert!(is_noticed(), "a fetch in a terminal brought {commit}");
+    }
+    fs::remove_file(origin.join("main")).unwrap();
+    assert!(is_noticed(), "the branch is gone");
+    fs::create_dir(origin.join("topic")).unwrap();
+    fs::write(origin.join("topic").join("deep"), "a").unwrap();
+    assert!(is_noticed(), "a branch in a folder of its own");
+    fs::remove_dir_all(origin.join("topic")).unwrap();
+    assert!(is_noticed(), "and gone with its folder");
+
+    watcher.stop();
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn stop_joins_thread_promptly() {
     let dir = temp_dir("stop");
