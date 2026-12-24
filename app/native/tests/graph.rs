@@ -166,6 +166,35 @@ fn is_partly_read(repo: &Entity<RepoState>, below: u32, cx: &mut TestAppContext)
     assert!(is_there_early, "without more to come this shows nothing");
 }
 
+#[gpui_kit::test]
+fn a_commit_that_is_still_to_come_can_be_shown(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.empty_repo("a");
+    many_commits(&path, LONG);
+    git(&path, &["reset", "-q", "--hard", "main"]);
+    let mut graph = Graph::open(&place, &path, cx);
+    let repo = graph.repo.clone();
+    const FAR: u32 = 50_000;
+    let far = git(&path, &["rev-parse", &format!("main~{FAR}")]);
+    is_partly_read(&repo, FAR, graph.ui.cx);
+    repo.update(graph.ui.cx, |repo, cx| {
+        assert!(repo.go_to_commit(&far, cx));
+        assert_eq!(repo.commit(&far).unwrap().subject, "Commit 9999", "its details can be shown");
+    });
+    // The list goes there once, as soon as it can.
+    loop {
+        let is_reading = read(&repo, graph.ui.cx).1;
+        let frame = graph.frame();
+        let is_there = frame.selected == Some(Row::Commit(FAR));
+        assert_eq!(frame.top, if is_there { middle(&frame, FAR) } else { 0. });
+        if !is_reading {
+            assert!(is_there);
+            break;
+        }
+        wait(graph.ui.cx, 5);
+    }
+}
+
 /// Where the list is when this row begins in the middle, as on the web page.
 fn middle(frame: &Frame, row: u32) -> f64 {
     f64::from(row) * ROW - frame.extent.height / 2.

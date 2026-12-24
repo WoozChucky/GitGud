@@ -188,14 +188,16 @@ impl RepoState {
         // One that was selected before may be gone by now.
         self.reading.selected.take_if(|row| selected != Some(row.oid.as_str()));
         let (Some(model), Some(oid)) = (&self.data.history, selected) else { return };
-        let row = Oid::from_hex(oid).and_then(|oid| model.row_of(&oid));
-        match row {
-            Some(row) => self.reading.selected = GraphRow::of(model, row),
-            None if all || model.complete => {
-                self.reading.selected = None;
-                self.view.select(None);
-            }
-            None => {}
+        let oid = Oid::from_hex(oid);
+        let row = |model: &Arc<GraphModel>| GraphRow::of(model, model.row_of(&oid?)?);
+        if let Some(row) = row(model) {
+            self.reading.selected = Some(row);
+        } else if all || model.complete {
+            self.reading.selected = None;
+            self.view.select(None);
+        } else if self.reading.selected.is_none() {
+            // It is still on its way, and was there before.
+            self.reading.selected = self.reading.before.as_ref().and_then(row);
         }
     }
 

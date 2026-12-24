@@ -14,6 +14,8 @@ its own section of `docs/native-parity.md` and `docs/native-differences.md`.
 
 **Data.** `repo.read(cx).data()` has what Git said (`status`, `graph`,
 `branches`, …; `None` means not read yet), `view()` what the user looks at.
+`history` has all commits, `graph` only the newest 500 and no lines: look for a
+commit with `commit` and `has_commit`, not in there.
 Views are cached: `cx.observe` everything that is read in `render` and call
 `cx.notify()`, or the picture stays old. The observer runs only when something
 changed. `RepoState` emits `RepoEvent` (Ctrl+F, Ctrl+Alt+F, scroll to a commit),
