@@ -1,0 +1,63 @@
+{"language":"azcli","names":["comment.azcli","keyword.azcli","key.identifier.azcli","string.azcli"],"files":[
+{"name":"generated","lines":[
+["# -----5i2e --6H\t \t Barq\t    ---c(\"--- #ev9",[0,0]],
+[".-^  \t Bar 3wj   ",[0,1]],
+["  Bar) F`\t \u0001",[0,1]],
+["'B@W\u0001 \t Bar # Bar ( _İxcV  -----.E4X\t\t \tfoo",[0,1,12,0]],
+["é foo= #hc ##Ba-UCWT\t  ",[0,1,7,0]],
+["   --lXk     ---   ",[0,1,2,2]],
+["##Mg\t----5 \t  --\t\t#  --KA9 ",[0,0]],
+["foo  foo Bar -----V Bar\t--- \t  | 0x1F",[0,1,12,2,20,3,24,2,31,3]],
+["---E%Sk \t$ ----)    foo#H{foo @foo -- ",[0,2,9,3,11,2,20,3,23,0]],
+["﻿ #DeEJfoo-zZ    -H  #5GSw#,Q Bar foo",[0,1,2,0]],
+["   12 ",[0,1]],
+["  π -----p4>foo---E\t",[0,1,3,2]],
+["0x1F Bar---53IB   ---Yc\t\t --cQd \t\t  ",[0,1,17,2]],
+["#<Bfoo#xH&[#?j \\foo #`#=#]fj ",[0,0]],
+["foo#aX#2ff? #s. ",[0,1,3,0]],
+["0x1F #w1E#w     -- \t  foo ",[0,1,5,0]],
+["----6LK  #z{F\" ",[0,2,9,0]],
+["T4X😀p    #ßY:90x1F foo=;1(N  #Oy;{",[0,1,10,0]],
+["#c!C }Q    (oz #6B#6!u \\12",[0,0]],
+["--:l\t ",[0,2]],
+["---<4y!4foo#T'i#.7 # #$dpEBar ",[0,2,11,0]],
+["# #`#6Z”#6|J",[0,0]],
+["Bar foo ",[0,1]],
+["#uWv 0x1F] # #7f(Q foo[ ----NK  \t Bar ",[0,0]],
+[" -----D&\t  #H<^% foo #w-r(Bar -- U6 \t#RKL\t",[0,2,11,0]],
+["----J” BarBar",[0,2,7,3]],
+["Barfoo)foofoo##uFLK1PIv_\t    .-----2'`  ",[0,1,13,0]],
+["1^4B9\t\t#70) -n2\t\twi-\t  #%T~#9 #Bar foo ",[0,1,7,0]],
+["#wO8lBar ",[0,0]],
+["    # 7   \t-----HE^K  ----38\t  -----TGR\t   -----   \t-----SS  \t----1QK   \t--RE$C ",[0,1,4,0]],
+["  #V0Bar foo ",[0,1,2,0]],
+["  ---_  \t \t---\t\t  @--1slO\t  /  ----r.    ---u #X_kD Bar",[0,1,1,2,18,3,31,2,46,0]],
+["Bar\t-----hIjc\t   #QhYg12}`#﻿D     ”_t<   ",[0,1,3,2,17,0]],
+["fP4\t \t  *",[0,1]],
+["Bar #G  foo ,",[0,1,4,0]],
+["- { #J----\\\t ----NFe    Bar< ",[0,2,2,3,4,0]],
+["Bar#d",[0,1,3,0]],
+[" --x=' \t = -    --(^8#T5;s Bar ----6ex\t   ] 12 ",[0,2,9,3,11,2,21,0]],
+["  --- -9kVc \t  ----y1  Bar -x # #gkOm\t   ",[0,1,1,2,23,3,27,2,30,0]],
+["Bar ---j #Kmq# #“$O #>r ----3Dp~   \t #91",[0,1,3,2,9,0]]
+]},
+{"name":"group","lines":[
+["# Creates a group and a machine",[0,0]],
+["az group create --name \"my-group\" --location westeurope",[0,1,15,2,23,3,34,2,45,3]],
+["az vm create \\",[0,1]],
+["  -g my-group -n vm1 --image Ubuntu2204 \\",[0,1,1,2,5,3,14,2,17,3,21,2,29,3]],
+["  --admin-username azureuser --generate-ssh-keys",[0,1,1,2,19,3,29,2]],
+["az vm list --query \"[?powerState=='VM running'].{name:name}\" -o table",[0,1,10,2,19,3,61,2,64,3]]
+]},
+{"name":"storage","lines":[
+["az storage account create -n mystore$RANDOM -g my-group --sku Standard_LRS   # cheap",[0,1,25,2,29,3,44,2,47,3,56,2,62,3,77,0]],
+["az storage container create --name data --account-name mystore --public-access off",[0,1,27,2,35,3,40,2,55,3,63,2,79,3]],
+["az storage blob upload -f './a file.txt' -c data -n 'a file.txt' --overwrite true",[0,1,22,2,26,3,41,2,44,3,49,2,52,3,65,2,77,3]]
+]},
+{"name":"variables","lines":[
+["id=$(az ad sp list --display-name app --query [0].id --output tsv)",[0,1,18,2,34,3,38,2,46,3,53,2,62,3]],
+["az role assignment create --assignee $id --role \"Contributor\" --scope /subscriptions/0000",[0,1,25,2,37,3,41,2,48,3,62,2,70,3]],
+["az webapp log tail --name app --resource-group my-group # until stopped",[0,1,18,2,26,3,30,2,47,3,56,0]],
+["az account set -s \"Pay as you go\"",[0,1,14,2,18,3]]
+]}
+]}
