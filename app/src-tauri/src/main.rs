@@ -1,9 +1,9 @@
 //! GitGud desktop app — Tauri 2 shell.
 //!
 //! Thin glue only: Tauri commands that pass their arguments on, dialogs,
-//! installing updates, the window, single instance and `gitgud://` links. All real
-//! logic lives in the UI-agnostic `gud-*` crates, first of all `gud-app` (a
-//! native-UI frontend can replace this shell without touching the core).
+//! installing updates and the window. All real logic lives in the UI-agnostic
+//! `gud-*` crates, first of all `gud-app` (a native-UI frontend can replace
+//! this shell without touching the core).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -22,18 +22,19 @@ use gud_app::repos::RepoSummary;
 use gud_app::terminals::TerminalOptions;
 use gud_app::ui_state::UiState;
 use gud_app::{
-    ai, commits, editor, external, hosting, problems, prompts, pulls, rebase, sign_in, trackers, Core,
-    CoreOptions,
+    ai, commits, editor, external, hosting, lifecycle, links, problems, prompts, pulls, rebase, sign_in,
+    trackers, Core, CoreOptions,
 };
 use gud_git::ops;
 use gud_repos::RepoInfo;
 use gud_store::{ProfileDraft, Profiles, Session, Settings, UiSettings};
 use serde_json::Value;
 use sink::TauriSink;
-use tauri::{AppHandle, Manager, State};
+use tauri::webview::PageLoadEvent;
+use tauri::{AppHandle, Manager, RunEvent, State, WindowEvent};
 
 #[tauri::command]
-fn take_pending_open(state: State<'_, Core>) -> Option<String> {
+fn take_pending_open(state: State<'_, Core>) -> Vec<String> {
     state.take_pending_open()
 }
 
@@ -1458,71 +1459,36 @@ fn terminal_close(state: State<'_, Core>, id: String) -> Result<(), String> {
     state.terminal_close(&id)
 }
 
-/// Register the `gitgud://` protocol handler for the current user. Mirrors
-/// Electron's `setAsDefaultProtocolClient`: per-user
-/// HKCU keys, no admin needed. Idempotent — rewritten on every launch so
-/// the handler survives moving/upgrading the executable. Failure is
-/// logged, never fatal (the app works fine without the protocol).
-#[cfg(windows)]
-fn register_protocol() {
-    // winreg 0.56 API: `HKCU` predef key, `create_subkey` returns
-    // (key, disposition), `set_value` takes any `ToRegValue` (`&str` ok).
-    use winreg::HKCU;
-
-    let exe = match std::env::current_exe() {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("GitGud: protocol registration skipped (no exe path): {e}");
-            return;
-        }
-    };
-    let command = format!("\"{}\" \"%1\"", exe.display());
-    let result = (|| -> std::io::Result<()> {
-        let (root, _) = HKCU.create_subkey(r"Software\Classes\gitgud")?;
-        root.set_value("", &"URL:GitGud")?;
-        // The empty `URL Protocol` value is what makes Explorer/browser
-        // treat the scheme as a URL protocol.
-        root.set_value("URL Protocol", &"")?;
-        let (open, _) = root.create_subkey(r"shell\open\command")?;
-        open.set_value("", &command)?;
-        Ok(())
-    })();
-    if let Err(e) = result {
-        eprintln!("GitGud: gitgud:// protocol registration failed: {e}");
-    }
-}
-
-#[cfg(not(windows))]
-fn register_protocol() {}
-
 fn main() {
     problems::note_panics();
+    // Before anything of the user is read: there may be a GitGud already.
+    let started_in = std::env::current_dir().unwrap_or_default();
+    let instance = match lifecycle::only_one(std::env::args_os().collect(), started_in) {
+        Ok(instance) => instance,
+        Err(code) => std::process::exit(code),
+    };
     // One runtime for Tauri and the core, before Tauri makes its own.
     let runtime = tokio::runtime::Runtime::new().expect("error while starting the runtime");
     tauri::async_runtime::set(runtime.handle().clone());
     let sink = Arc::new(TauriSink::default());
     let folder = std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from));
+    let folder = folder.unwrap_or_default();
     let core = Core::new(CoreOptions {
         events: sink.clone(),
         runtime: runtime.handle().clone(),
-        helpers: folder.unwrap_or_default(),
+        helpers: folder.clone(),
         version: env!("CARGO_PKG_VERSION"),
     });
-    let (running, starting) = (core.clone(), core.clone());
+    let (loading, crashed, starting) = (core.clone(), core.clone(), core.clone());
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(updating::Updates::start())
-        .plugin(tauri_plugin_single_instance::init(move |app, argv, _cwd| {
-            // Second instance: forward its arguments to the running app.
-            // argv[0] is the executable path — skip it.
-            running.open_for_second_start(argv.into_iter().skip(1));
-            // Bring the running window to the front: a second
-            // launch focuses the existing instance.
-            if let Some(win) = app.get_webview_window("main") {
-                let _ = win.unminimize();
-                let _ = win.set_focus();
+        // Also when the page is loaded again.
+        .on_page_load(move |_, load| {
+            if load.event() == PageLoadEvent::Started {
+                loading.interface_left();
             }
-        }))
+        })
         .manage(core.clone())
         .invoke_handler(tauri::generate_handler![
             list_profiles,
@@ -1720,19 +1686,27 @@ fn main() {
             sink.connect(app.handle());
             let window = webview::open(app.handle())?;
             window_state::restore(&window);
-            webview::watch(&window);
+            webview::watch(&window, move || crashed.interface_left());
 
-            // `gitgud://` protocol handler for the current user:
-            // idempotent, runs on every launch so the keys self-heal after
-            // moves/upgrades. Failures are logged, never fatal.
-            register_protocol();
-
-            starting.open_at_start(std::env::args().skip(1))?;
+            if !folder.as_os_str().is_empty() {
+                links::register(&folder);
+            }
             tauri::async_runtime::block_on(starting.start(starting.handler()))?;
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("error while building GitGud");
+
+    let (window, opening) = (app.handle().clone(), core.clone());
+    instance.on_start(move |targets| {
+        opening.open(targets);
+        // Whoever starts GitGud again wants to see it. At the first call there
+        // is no window yet.
+        if let Some(window) = window.get_webview_window("main") {
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        }
+    });
 
     // Cleanup on every exit path. `RunEvent::Exit` fires when the
     // event loop ends (window close / app exit); empirically the code after
@@ -1740,11 +1714,56 @@ fn main() {
     // the rest is belt-and-braces (a second time is a no-op).
     let ending = core.clone();
     app.run(move |_, event| {
-        if let tauri::RunEvent::Exit = event {
+        if is_closing(&event) {
+            instance.leave();
+        }
+        if let RunEvent::Exit = event {
             eprintln!("GitGud: event loop exiting; clearing port file");
             ending.shutdown();
         }
     });
     core.shutdown();
     runtime.shutdown_background(); // dropping it would wait for what still runs
+}
+
+/// Whether nobody will see any more what further starts ask for. Messages, such
+/// as theirs, are handled until the window and WebView2 are gone, and only then
+/// comes `ExitRequested`. So the wish to close the only window counts already;
+/// nothing in GitGud refuses it.
+fn is_closing(event: &RunEvent) -> bool {
+    matches!(
+        event,
+        RunEvent::WindowEvent { event: WindowEvent::CloseRequested { .. }, .. }
+            | RunEvent::ExitRequested { .. }
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use tauri::test::{mock_builder, mock_context, noop_assets};
+    use tauri::WebviewWindowBuilder;
+
+    use super::*;
+
+    #[test]
+    fn closing_begins_before_the_window_goes() {
+        let app = mock_builder().build(mock_context(noop_assets())).unwrap();
+        WebviewWindowBuilder::new(&app, "main", Default::default()).build().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (all, mut rounds) = (seen.clone(), 0);
+        app.run(move |app, event| match event {
+            RunEvent::Ready => app.get_webview_window("main").unwrap().close().unwrap(),
+            RunEvent::MainEventsCleared => {
+                rounds += 1; // one takes a second
+                assert!(rounds < 20 && !is_closing(&event), "it does not end");
+            }
+            _ => all.lock().unwrap().push((is_closing(&event), format!("{event:?}"))),
+        });
+        let seen = seen.lock().unwrap();
+        let (closing, events): (Vec<_>, Vec<_>) = seen.iter().cloned().unzip();
+        assert!(events[0].contains("CloseRequested") && events[1].contains("ExitRequested"), "{events:?}");
+        assert_eq!(closing[..2], [true; 2], "{events:?}");
+    }
 }

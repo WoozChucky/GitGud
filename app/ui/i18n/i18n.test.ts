@@ -18,6 +18,9 @@ const files = import.meta.glob<string>('../**/*.{ts,tsx}', { query: '?raw', impo
 const sources = Object.entries(files).filter(([file]) => !/\.test\.|test-utils/.test(file)).map(([, text]) => text).join('\n');
 const sections = new Set(Object.keys(en));
 const literals = [...sources.matchAll(/'([a-z][A-Za-z]+(?:\.[A-Za-z]+)+)'/g)].map(match => match[1]).filter(key => sections.has(key.split('.')[0]));
+/** What Windows shows before there is a page. */
+const early = import.meta.glob<string>('../../../crates/gud-app/src/lifecycle/message.rs', { query: '?raw', import: 'default', eager: true });
+literals.push(...Object.values(early).flatMap(text => [...text.matchAll(/\bt\("([^"]+)"\)/g)].map(match => match[1])));
 /** Prefixes that code completes at run time: 'tabs.changes.' + name. */
 const prefixes = [...sources.matchAll(/['`]([a-z][A-Za-z]+\.[A-Za-z.]*)(?:' \+|\$\{)/g)].map(match => match[1])
   .concat([...sources.matchAll(/'([a-z][A-Za-z]+(?:\.[A-Za-z]+)+)' \+/g)].map(match => match[1]));

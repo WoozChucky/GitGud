@@ -18,11 +18,14 @@ let host: ReturnType<typeof createHost>;
 let fake: ReturnType<typeof fakeBackend>;
 let app: App;
 
-async function boot() {
+async function show() {
   await uiState.load(fake.backend);
   app = new App(fake.backend);
   const services = { app, avatars: new Avatars(fake.backend.invoke), terminals: new TerminalSessions(fake.backend, () => app.t) };
   act(() => mount(host.host, <AppProvider services={services}><Shell/></AppProvider>));
+}
+async function boot() {
+  await show();
   await act(() => app.start());
   await settle();
 }
@@ -185,6 +188,65 @@ describe('after a restart', () => {
     await act(() => app.createProfile({ name: 'Work', color: '', git_name: '', git_email: '' }));
     expect(app.store.get().profile).toBe('work');
     expect(app.notices.store.get().items).toEqual([]);
+  });
+});
+
+describe('repositories GitGud is started with', () => {
+  it('all open, and the last one is in front, also when another start comes in between', async () => {
+    const waiting = deferred<string[]>();
+    fake.handlers.take_pending_open = () => waiting.promise;
+    await show();
+    let started!: Promise<void>;
+    await act(async () => { started = app.start(); });
+    await settle();
+    await act(async () => fake.emit('cli://open-repo', { path: '/src/gamma' }));
+    await act(async () => { waiting.resolve(['/src/alpha', '/src/beta/sub']); await started; });
+    await settle();
+    expect(tabs()).toEqual(['alpha', 'beta', 'gamma']);
+    expect(activeTab()).toBe('gamma');
+    await act(async () => fake.emit('cli://open-repo', { path: '/src/beta' }));
+    await settle();
+    expect(activeTab()).toBe('beta');
+    expect(fake.calls('take_pending_open')).toHaveLength(1);
+  });
+
+  it('keep the order they were asked for in, however long one takes to open', async () => {
+    const alpha = deferred<void>(), answer = fake.handlers.open_repo;
+    fake.handlers.take_pending_open = () => ['/src/alpha', '/src/beta'];
+    fake.handlers.open_repo = async args => { if (args.path === '/src/alpha') await alpha.promise; return answer(args); };
+    await show();
+    let started!: Promise<void>;
+    await act(async () => { started = app.start(); });
+    await settle();
+    await act(async () => fake.emit('cli://open-repo', { path: '/src/gamma' }));
+    await settle();
+    await act(async () => { alpha.resolve(); await started; });
+    await settle();
+    expect(tabs()).toEqual(['alpha', 'beta', 'gamma']);
+    expect(activeTab()).toBe('gamma');
+  });
+
+  it('leave the last one that opens in front when others cannot', async () => {
+    fake.handlers.take_pending_open = () => ['/src/alpha', '/src/beta', '/src/gone'];
+    await boot();
+    expect(tabs()).toEqual(['alpha', 'beta']);
+    expect(activeTab()).toBe('beta');
+    await act(async () => { for (const path of ['/src/gamma', '/src/gone']) fake.emit('cli://open-repo', { path }); });
+    await settle();
+    expect(tabs()).toEqual(['alpha', 'beta', 'gamma']);
+    expect(activeTab()).toBe('gamma');
+  });
+
+  it('do not wait until the ones before them have loaded', async () => {
+    const alpha = deferred<void>(), answer = fake.handlers.repo_status;
+    fake.handlers.take_pending_open = () => ['/src/alpha', '/src/beta'];
+    fake.handlers.repo_status = async args => { if (args.path === '/src/alpha') await alpha.promise; return answer(args); };
+    await boot();
+    expect(tabs()).toEqual(['alpha', 'beta']);
+    expect(activeTab()).toBe('beta');
+    await act(async () => alpha.resolve());
+    await settle();
+    expect(activeTab()).toBe('beta');
   });
 });
 

@@ -44,7 +44,7 @@
     },
     {
       "description": "Tauri draws the window and builds the installer. Its crates and its command line belong together",
-      "matchPackageNames": ["tauri", "tauri-build", "tauri-plugin-dialog", "tauri-plugin-single-instance", "@tauri-apps/cli"],
+      "matchPackageNames": ["tauri", "tauri-build", "tauri-plugin-dialog", "@tauri-apps/cli"],
       "matchUpdateTypes": ["major", "minor", "patch"],
       "groupName": "Tauri",
       "prBodyNotes": [

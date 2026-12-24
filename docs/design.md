@@ -59,6 +59,24 @@ page, Ctrl+O):
 Open tabs and the active tab are stored per profile and restored at start.
 Restoring does not reorder the recent list.
 
+## Starting
+
+- One GitGud per Windows session. A further start sends its arguments to the
+  one that runs, which comes to the front, and ends
+  (`crates/gud-app/src/lifecycle/instance.rs`). Names and message are those of
+  Tauri's plugin, which versions up to 0.1.4 use, so both understand each other.
+- With `GUD_CONFIG_DIR` set the names end with a part that stands for the
+  folder: a test copy runs beside the installed one and gets none of its links.
+- What a start, a `gitgud://` link or the `gud` command asks to open waits in
+  the core until the page takes it (`take_pending_open`); after that it comes as
+  the event `cli://open-repo`. A page that loads again is waited for too.
+- A GitGud that runs as administrator takes nothing from other programs, on
+  purpose: git would run what a repository's configuration names with an
+  administrator's rights. A second start says so. When the running one does not
+  answer within ten seconds, the second offers to close it.
+- `gitgud://` links are registered at every start. A copy built from source
+  leaves them to another GitGud that is there.
+
 ## Layout
 
 - **Top bar**: profile switcher, repository tabs (drag to reorder, count of

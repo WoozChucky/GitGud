@@ -54,14 +54,6 @@ async fn repo_root(core: &Core, path: &Path) -> Result<PathBuf, String> {
 }
 
 impl Core {
-    /// Take the repo path from a first-launch argument: a
-    /// `gitgud://repo/…` URI or a plain directory, resolved in `setup`. The
-    /// frontend pulls this once at boot; taking leaves `None` behind so it is
-    /// a one-shot.
-    pub fn take_pending_open(&self) -> Option<String> {
-        self.pending_open().lock().ok().and_then(|mut pending| pending.take())
-    }
-
     /// Recently opened repos, most recent first (repo management view, part 3).
     pub fn list_recent(&self) -> Result<Vec<String>, String> {
         let s = self.settings().lock().map_err(|e| e.to_string())?;

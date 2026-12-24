@@ -24,11 +24,12 @@ fn own_folder() -> Option<PathBuf> {
 }
 
 /// Notes when one of the processes behind the window dies. WebView2 restarts
-/// most of them by itself, but not the one that runs the page.
+/// most of them by itself, but not the one that runs the page. `page_gone` is
+/// called when that one died, whether it is started again or not.
 #[cfg(windows)]
-pub fn watch(window: &WebviewWindow) {
-    let watched = window.with_webview(|webview| {
-        if let Err(e) = processes::watch(&webview.controller()) {
+pub fn watch(window: &WebviewWindow, page_gone: impl Fn() + Send + 'static) {
+    let watched = window.with_webview(move |webview| {
+        if let Err(e) = processes::watch(&webview.controller(), page_gone) {
             eprintln!("GitGud: WebView2 is not watched: {e}");
         }
     });
@@ -38,7 +39,7 @@ pub fn watch(window: &WebviewWindow) {
 }
 
 #[cfg(not(windows))]
-pub fn watch(_: &WebviewWindow) {}
+pub fn watch(_: &WebviewWindow, _: impl Fn() + Send + 'static) {}
 
 #[cfg(windows)]
 mod processes {
@@ -52,7 +53,10 @@ mod processes {
     /// A page that keeps crashing is not started again for ever.
     const RELOADS: u32 = 3;
 
-    pub fn watch(controller: &ICoreWebView2Controller) -> windows_core::Result<()> {
+    pub fn watch(
+        controller: &ICoreWebView2Controller,
+        page_gone: impl Fn() + 'static,
+    ) -> windows_core::Result<()> {
         let reloads = Cell::new(0);
         let handler = ProcessFailedEventHandler::create(Box::new(move |webview, args| {
             let Some(args) = args else { return Ok(()) };
@@ -60,6 +64,14 @@ mod processes {
             // SAFETY: out-parameters that live as long as the calls.
             unsafe { args.ProcessFailedKind(&mut kind)? };
             problems::note(&format!("{}{}", name(kind), details(&args).unwrap_or_default()));
+            // The page goes down with the whole of WebView2, too.
+            let exited = [
+                COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+                COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+            ];
+            if exited.contains(&kind) {
+                page_gone();
+            }
             if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED && reloads.get() < RELOADS {
                 reloads.set(reloads.get() + 1);
                 if let Some(webview) = webview {

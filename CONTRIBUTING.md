@@ -24,6 +24,7 @@ To keep your own settings and layout out of it, set `GUD_CONFIG_DIR` to an empty
 folder; WebView2 then keeps its data there too.
 Tokens and passwords are kept apart as well: in the Windows Credential Manager
 their names then start with `test-` and a part that stands for the folder.
+Such a copy runs next to your own GitGud instead of handing over to it.
 
 ## Before you open a pull request
 

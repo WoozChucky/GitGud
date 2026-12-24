@@ -21,7 +21,6 @@ test-feed = ["gud-update/test-feed"]
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
-tauri-plugin-single-instance = "2"
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
@@ -34,13 +33,13 @@ gud-integrations = { path = "../../crates/gud-integrations" }
 gud-update = { path = "../../crates/gud-update" }
 
 [target.'cfg(windows)'.dependencies]
-winreg = "0.56"
-windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
 # The versions Tauri uses.
 webview2-com = "0.39"
 windows-core = "0.62"
 
 [dev-dependencies]
+# An app without windows of Windows, to see in which order Tauri reports things.
+tauri = { version = "2", features = ["test"] }
 # Reads the sources for tests/contract.rs.
 syn = { version = "3", features = ["full", "visit"] }
 

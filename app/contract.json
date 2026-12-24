@@ -1253,7 +1253,7 @@
     "take_pending_open": {
       "args": {},
       "kind": "sync",
-      "returns": "Option<String>"
+      "returns": "Vec<String>"
     },
     "terminal_close": {
       "args": {

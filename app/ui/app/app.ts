@@ -97,6 +97,8 @@ export class App {
   private savedSession = '';
   /** Tries in a row that failed. */
   private sessionFailures = 0;
+  /** Done once what starts of GitGud asked for so far is in front or could not be opened. */
+  private asked = Promise.resolve();
   private translate = translator(this.store.get().locale);
 
   constructor(readonly backend: Backend) {
@@ -160,7 +162,7 @@ export class App {
   async start(): Promise<void> {
     const { listen, invoke } = this.backend;
     void listen<{ path: string }>('gud://fs-changed', payload => { if (payload?.path) void this.workspace.refresh(payload.path); });
-    void listen<{ path: string }>('cli://open-repo', payload => { if (payload?.path) void this.openRepo(payload.path); });
+    void listen<{ path: string }>('cli://open-repo', payload => { if (payload?.path) void this.openAsked([payload.path]); });
     void invoke<AppState['about']>('about').then(about => this.store.set({ about }), () => {});
     try {
       const { active, profiles } = await invoke<ProfileList>('list_profiles');
@@ -169,9 +171,14 @@ export class App {
     await this.loadProfile();
     this.store.set({ ready: true });
     this.sync.start();
-    // Launched with a repository (command line or gitgud:// link).
-    const pending = await invoke<string | null>('take_pending_open').catch(() => null);
-    if (pending) await this.openRepo(pending);
+    // Launched with repositories (command line or gitgud:// links).
+    await this.openAsked(invoke<string[]>('take_pending_open').catch(() => []));
+  }
+
+  /** One after another: the tabs come in the order asked for, and the last one that opens stays in front. Loading them holds up nothing. */
+  private openAsked(paths: string[] | Promise<string[]>): Promise<void> {
+    const open = (path: string) => new Promise<void>(shown => void this.openRepo(path, shown).finally(shown));
+    return this.asked = this.asked.then(async () => { for (const path of await paths) await open(path); });
   }
 
   /** Loads the active profile's preferences, repositories and tabs. */
@@ -306,9 +313,12 @@ export class App {
 
   // ---- repositories ----
 
-  openRepo = async (path: string): Promise<boolean> => {
+  openRepo = async (path: string, onShown?: () => void): Promise<boolean> => {
     // Not after loading: whatever is opened meanwhile has to stay.
-    const opened = await this.workspace.open(path, null, () => this.store.set({ repoDialog: null, focusMode: false, settingsTab: null }));
+    const opened = await this.workspace.open(path, null, () => {
+      this.store.set({ repoDialog: null, focusMode: false, settingsTab: null });
+      onShown?.();
+    });
     void this.loadSaved();
     return opened;
   };

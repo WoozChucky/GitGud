@@ -44,7 +44,7 @@ export function fakeBackend() {
     ui_state_import: ({ values }) => state.remembered = { version: 1, imported: true, values: { ...values, ...state.remembered.values } },
     list_recent: () => state.recent[state.profiles.active] ?? [], list_favorites: () => state.favorites[state.profiles.active] ?? [], list_repos: () => [{ path: '/src/delta', name: 'delta' }],
     open_repo: ({ path }) => { if (path.includes('gone')) throw 'folder not found: ' + path; return { path: path.replace(/\/sub$/, ''), report: null }; },
-    close_repo: () => null, take_pending_open: () => null, recent_problems: () => 'frozen for 900 ms\n', about: () => ({ version: '0.1.0', system: 'Windows 11 24H2 (26100), Git 2.56.1' }),
+    close_repo: () => null, take_pending_open: () => [], recent_problems: () => 'frozen for 900 ms\n', about: () => ({ version: '0.1.0', system: 'Windows 11 24H2 (26100), Git 2.56.1' }),
     repo_status: () => ({ head_oid: oid(1), branch: 'main', upstream: 'origin/main', ahead: 1, behind: 0, entries: state.entries }),
     repo_graph: () => ({
       head_branch: 'main', head_oid: oid(1), edges: [{ from_oid: oid(1), to_oid: oid(2), from_lane: 0, to_lane: 0, lane: 0 }],

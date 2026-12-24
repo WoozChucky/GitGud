@@ -21,6 +21,7 @@ use crate::events::EventSink;
 use crate::prompts::PromptHub;
 use crate::rebase::RebaseHub;
 use crate::run::{Queue, RunningList};
+use crate::start::Opening;
 use crate::ui_state::Store;
 
 /// What a program has to say about itself before there is a [`Core`].
@@ -73,11 +74,8 @@ struct Inner {
     /// emitter thread for a session holds its own `Arc`, so a
     /// replaced/closed session is fully released once its emitter sees EOF.
     terms: Mutex<HashMap<String, (PathBuf, Arc<PtySession>)>>,
-    /// Repo path from a first-launch argument (`gitgud://…` URI or plain
-    /// directory), resolved in `setup` and pulled once by the frontend at
-    /// boot. Emitting an event during setup would race the
-    /// webview's listener registration; the pull pattern has no race.
-    pending_open: Mutex<Option<String>>,
+    /// Repositories others ask to open.
+    opening: Arc<Opening>,
     /// Clones in progress, by the id the interface gave them.
     clones: Mutex<HashMap<String, oneshot::Sender<()>>>,
     /// Stops the browser sign-in in progress, also by being replaced.
@@ -164,8 +162,8 @@ impl Core {
         &self.0.terms
     }
 
-    pub(crate) fn pending_open(&self) -> &Mutex<Option<String>> {
-        &self.0.pending_open
+    pub(crate) fn opening(&self) -> &Arc<Opening> {
+        &self.0.opening
     }
 
     pub(crate) fn clones(&self) -> &Mutex<HashMap<String, oneshot::Sender<()>>> {
@@ -190,6 +188,7 @@ impl Core {
         git.set_scope(scope(&profiles));
 
         Self(Arc::new(Inner {
+            opening: Arc::new(Opening::new(options.events.clone())),
             events: options.events,
             runtime: options.runtime,
             version: options.version,
@@ -207,7 +206,6 @@ impl Core {
             editor_hub: Arc::new(EditorHub::new()),
             watcher: Mutex::new(HashMap::new()),
             terms: Mutex::new(HashMap::new()),
-            pending_open: Mutex::new(None),
             queue: Queue::default(),
             running: Arc::default(),
             ui_state: OnceLock::new(),
