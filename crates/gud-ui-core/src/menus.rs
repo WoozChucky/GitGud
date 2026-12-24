@@ -2,6 +2,8 @@
 //! with those of the web interface, for the situations in
 //! `app/ui/app/menu-cases.json`.
 
+use std::collections::HashSet;
+
 use gud_git::{
     BranchInfo, GraphRow, RemoteBranchInfo, RemoteInfo, StashEntry, SubmoduleInfo, SubmoduleState, TagInfo,
     WorktreeInfo,
@@ -584,7 +586,8 @@ pub fn submodule(submodule: &SubmoduleInfo) -> Vec<Entry> {
 /// it.
 pub fn folder(facts: &Facts, branches: &[&BranchInfo]) -> Vec<Entry> {
     let names: Vec<String> = branches.iter().map(|branch| branch.name.clone()).collect();
-    let hidden = !names.iter().all(|name| facts.hidden.contains(name));
+    let known: HashSet<&String> = facts.hidden.iter().collect();
+    let hidden = !names.iter().all(|name| known.contains(name));
     let label = if hidden { t("sidebar.hideFolder") } else { t("sidebar.showFolder") };
     menu([Some(Entry::new(label, Action::SetHidden { branches: names, hidden }))])
 }

@@ -1,6 +1,8 @@
 //! One open repository: when to read it again, what runs in it, and what the
 //! user looks at.
 
+use std::collections::HashSet;
+
 use gud_git::{BranchInfo, GraphFeed, RemoteBranchInfo, RemoteInfo, StashEntry, StatusReport};
 use gud_i18n::Texts;
 use serde_json::Value;
@@ -429,13 +431,11 @@ impl View {
     pub fn set_hidden(&mut self, names: &[&str], hide: bool) -> Option<Save> {
         let mut hidden = self.hidden.clone();
         if hide {
-            for name in names {
-                if !hidden.iter().any(|other| other == name) {
-                    hidden.push(name.to_string());
-                }
-            }
+            let mut known: HashSet<&str> = self.hidden.iter().map(String::as_str).collect();
+            hidden.extend(names.iter().filter(|name| known.insert(name)).map(|name| name.to_string()));
         } else {
-            hidden.retain(|name| !names.contains(&name.as_str()));
+            let names: HashSet<&str> = names.iter().copied().collect();
+            hidden.retain(|name| !names.contains(name.as_str()));
         }
         self.change_hidden(hidden)
     }
@@ -449,8 +449,11 @@ impl View {
     /// Forgets branches that are gone, so that a new one with the same name is
     /// not hidden from the start. After a rename, call [`Self::renamed`] first.
     pub fn follow_branches(&mut self, branches: &[BranchInfo]) -> Option<Save> {
-        let is_there = |name: &&String| branches.iter().any(|branch| branch.name == **name);
-        self.change_hidden(self.hidden.iter().filter(is_there).cloned().collect())
+        if self.hidden.is_empty() {
+            return None;
+        }
+        let names: HashSet<&String> = branches.iter().map(|branch| &branch.name).collect();
+        self.change_hidden(self.hidden.iter().filter(|name| names.contains(name)).cloned().collect())
     }
 }
 

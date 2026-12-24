@@ -306,6 +306,7 @@ mod view {
         let save = view.set_hidden(&["b", "a", "b"], true).unwrap();
         assert_eq!((save.key.as_str(), save.value), ("gg.hiddenBranches./a", json!(["b", "a"])));
         assert!(view.set_hidden(&["a"], true).is_none());
+        assert_eq!(view.set_hidden(&["c", "a"], true).unwrap().value, json!(["b", "a", "c"]));
         let save = view.set_tree(true).unwrap();
         assert_eq!((save.key.as_str(), save.value), ("gg.rpView./a", json!("tree")));
         assert!(view.set_tree(true).is_none());
