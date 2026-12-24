@@ -16,6 +16,7 @@ mod list;
 mod made_up;
 mod rows;
 mod scroll;
+mod told;
 
 use std::collections::HashSet;
 use std::ops::Range;
@@ -679,7 +680,11 @@ impl GraphView {
                 .tooltip(tooltip(text))
         });
         let label = cx.t("tabLabels.commits");
-        let rows = list::Rows::new(cx.entity(), frame.clone(), self.focus.clone());
+        let told = told::Told::default();
+        let rows = list::Rows::new(cx.entity(), frame, self.focus.clone(), told.clone());
+        // Nobody listens on most computers.
+        let is_told = window.is_a11y_active();
+        let options = if is_told { self.told(window.scale_factor(), cx) } else { Vec::new() };
         let list = div()
             .id("commits")
             .test_support()
@@ -687,7 +692,7 @@ impl GraphView {
             .aria_label(label)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
-            .a11y_synthetic_children(list::options(frame, self.shown.clone()))
+            .a11y_synthetic_children(told::tell(options, told))
             .relative()
             .size_full()
             .child(rows)

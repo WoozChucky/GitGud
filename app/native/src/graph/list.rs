@@ -4,12 +4,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    accesskit, div, fill, outline, point, prelude::*, px, relative, size, A11ySubtreeBuilder, AnyElement,
-    App, AvailableSpace, BorderStyle, Bounds, ContentMask, CursorStyle, DispatchPhase, Element, ElementId,
-    Entity, FocusHandle, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId,
-    MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PathStyle,
-    Pixels, Point, RenderImage, ScrollEvent, ShapedLine, StrokeOptions, Style, TextAlign,
-    TransformationMatrix, Window,
+    div, fill, outline, point, prelude::*, px, relative, size, AnyElement, App, AvailableSpace, BorderStyle,
+    Bounds, ContentMask, CursorStyle, DispatchPhase, Element, ElementId, Entity, FocusHandle,
+    GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId, MouseButton, MouseDownEvent,
+    MouseExitEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, PathStyle, Pixels, Point, RenderImage,
+    ScrollEvent, ShapedLine, StrokeOptions, Style, TextAlign, TransformationMatrix, Window,
 };
 use gud_graph::geometry::ROW_HEIGHT;
 use gud_graph::model::RefKind;
@@ -18,7 +17,8 @@ use gud_graph::paint::{Dot, GraphPaint, Step, LINE_WIDTH};
 use super::drag::{Drag, Label};
 use super::frame::{Frame, Part, Under, CHIP_HEIGHT};
 use super::rows::{Chip, Row};
-use super::{GraphView, Shown};
+use super::told::{listen, Told};
+use super::GraphView;
 use crate::theme::{tokens, Tokens};
 use crate::ui::{is_ringed, IconName, SCROLLBAR};
 
@@ -98,11 +98,12 @@ pub struct Rows {
     view: Entity<GraphView>,
     frame: Rc<Frame>,
     focus: FocusHandle,
+    told: Told,
 }
 
 impl Rows {
-    pub fn new(view: Entity<GraphView>, frame: Rc<Frame>, focus: FocusHandle) -> Self {
-        Self { view, frame, focus }
+    pub fn new(view: Entity<GraphView>, frame: Rc<Frame>, focus: FocusHandle, told: Told) -> Self {
+        Self { view, frame, focus, told }
     }
 }
 
@@ -154,6 +155,7 @@ impl Element for Rows {
         let mask = ContentMask { bounds: self.frame.bounds };
         window.with_content_mask(Some(mask), |window| paint(&self.frame, is_ringed, window, cx));
         self.listen(hitbox, window);
+        listen(&self.told, &self.view, window);
     }
 }
 
@@ -552,30 +554,6 @@ fn paint_chip(
         }
     }
     paint_text(&chip.text, inside + point(chip.text_left(), px(0.)), bounds.size.height, window, cx);
-}
-
-// ---- for screen readers ----
-
-/// The rows, which are no elements, as the options of a list.
-pub(super) fn options(frame: Rc<Frame>, shown: Shown) -> impl FnOnce(&mut A11ySubtreeBuilder) + 'static {
-    move |builder| {
-        let total = (shown.model.len() + shown.offset()) as usize;
-        let mut rows: Vec<Row> = frame.rows.iter().map(|(row, _)| *row).collect();
-        // The selected one can be told even when it is not visible.
-        rows.extend(frame.selected.filter(|row| !rows.contains(row)));
-        for row in rows {
-            let id = builder.synthetic_node_id(shown.oid(row).map(|oid| oid.to_string()));
-            let mut node = accesskit::Node::new(accesskit::Role::ListBoxOption);
-            node.set_label(frame.name(row, &shown.model));
-            node.set_selected(frame.selected == Some(row));
-            node.set_position_in_set(shown.index(row) as usize + 1);
-            node.set_size_of_set(total);
-            builder.push_child(id, node);
-            if frame.selected == Some(row) {
-                builder.parent_node().set_active_descendant(id);
-            }
-        }
-    }
 }
 
 #[cfg(test)]

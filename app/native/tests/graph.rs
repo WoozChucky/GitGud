@@ -11,13 +11,14 @@ use std::time::Duration;
 use common::place::{commit, git, until, wait, write, Place};
 use common::Ui;
 use gitgud_native::app::{settings, AppModel, RepoEvent, RepoState};
+use gitgud_native::dates;
 use gitgud_native::graph::{avatars, Frame, GraphView, Part, Row};
 use gitgud_native::memory;
 use gitgud_native::shell::Shell;
 use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
 use gpui_kit::{
-    point, px, App, Entity, Image, ImageFormat, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
-    PlatformInput, Point, ScrollDelta, Task, TestAppContext,
+    point, px, AccessibleAction, App, Entity, Image, ImageFormat, Modifiers, MouseButton, MouseDownEvent,
+    MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, Task, TestAppContext, VisualTestContext,
 };
 use gud_ui_core::repo::Scope;
 
@@ -481,6 +482,81 @@ fn a_very_long_history_goes_on_at_its_end(cx: &mut TestAppContext) {
         graph.ui.press("end");
         graph.frame();
     }
+}
+
+/// What a screen reader gets of the rows: name, whether it is selected, and its
+/// place among all.
+fn told(graph: &mut Graph) -> Vec<(String, bool, u64, u64)> {
+    let tree = graph.ui.with(|window, _| window.debug_a11y_tree_json()).unwrap();
+    let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+    let nodes = tree["nodes"].as_object().unwrap().values().map(|node| &node["aria"]);
+    let rows = nodes.filter(|node| node["role"] == "ListBoxOption");
+    let mut rows: Vec<_> = rows
+        .map(|node| {
+            assert_eq!(node["on_action"], serde_json::json!(["Click", "ScrollIntoView"]));
+            let number = |name: &str| node[name].as_u64().unwrap();
+            let name = node["label"].as_str().unwrap().to_owned();
+            (name, node["selected"] == true, number("position_in_set"), number("size_of_set"))
+        })
+        .collect();
+    rows.sort_by_key(|row| row.2);
+    rows
+}
+
+#[gpui_kit::test]
+fn screen_readers_are_told_the_rows(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.empty_repo("a");
+    many_commits(&path, 300);
+    git(&path, &["reset", "-q", "--hard", "main"]);
+    git(&path, &["tag", "v1"]);
+    git(&path, &["branch", "a-topic"]);
+    write(&path, "new.txt", "new");
+    let mut graph = Graph::open(&place, &path, cx);
+    let window = graph.ui.with(|window, _| window.window_handle());
+    VisualTestContext::from_window(window, graph.ui.cx).simulate_accessibility_activation();
+    let date = graph.ui.cx.read(|cx| dates::when(1_700_000_299, cx));
+    let rows = told(&mut graph);
+    assert_eq!(rows.len(), graph.frame().rows.len());
+    assert_eq!(rows[0], ("Uncommitted changes (1)".into(), true, 1, 301));
+    assert_eq!(rows[1], (format!("Commit 299, HEAD: main, a-topic, v1, A, {date}"), false, 2, 301));
+
+    // The selected one is told wherever it is.
+    graph.wheel(ScrollDelta::Pixels(point(px(0.), px(-2814.))));
+    let rows = told(&mut graph);
+    assert_eq!(rows.len(), graph.frame().rows.len() + 1);
+    assert_eq!(rows[0], ("Uncommitted changes (1)".into(), true, 1, 301));
+    assert_eq!(rows[1].2, 101);
+
+    // And where the others are, in pixels of the screen.
+    let frame = graph.frame();
+    let nodes = graph.ui.cx.read(|cx| graph.view.read(cx).told(2., cx));
+    assert_eq!(nodes.last().unwrap().1.bounds(), None, "it is not visible");
+    let (top, half) = (f64::from(frame.bounds.top()) * 2., nodes[0].1.bounds().unwrap());
+    assert_eq!((half.y0, half.y1), (top, top + ROW), "half of it is above the view");
+    let second = nodes[1].1.bounds().unwrap();
+    assert_eq!((second.y0, second.y1), (half.y1, half.y1 + 2. * ROW));
+    assert_eq!((second.x0, second.x1), (0., f64::from(frame.width()) * 2.));
+
+    // What can be done with them.
+    let act = |graph: &mut Graph, oid, action| {
+        let view = graph.view.clone();
+        graph.ui.with(|window, cx| view.update(cx, |view, cx| view.act(oid, action, window, cx)));
+    };
+    let half_visible = nodes[0].0;
+    act(&mut graph, half_visible, AccessibleAction::ScrollIntoView);
+    assert_eq!(graph.frame().top, 2800.);
+    assert_eq!(graph.selected(), None);
+    act(&mut graph, half_visible, AccessibleAction::Click);
+    assert_eq!(graph.selected(), half_visible.map(|oid| oid.to_string()));
+    act(&mut graph, None, AccessibleAction::ScrollIntoView);
+    assert_eq!(graph.frame().top, 0.);
+    act(&mut graph, None, AccessibleAction::Click);
+    assert_eq!(graph.selected(), None);
+
+    git(&path, &["checkout", "-q", "--detach"]);
+    graph.refresh();
+    assert_eq!(told(&mut graph)[1].0, format!("Commit 299, HEAD, a-topic, main, v1, A, {date}"));
 }
 
 #[gpui_kit::test]

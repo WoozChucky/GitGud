@@ -8,7 +8,6 @@ use std::sync::Arc;
 use gpui::{px, Bounds, Pixels, Point, RenderImage, ShapedLine, SharedString};
 use gud_graph::geometry::{row_top, Columns, Scale, ROW_HEIGHT};
 use gud_graph::paint::GraphPaint;
-use gud_graph::GraphModel;
 
 use super::drag::Label;
 use super::rows::{Chip, Row, RowText, REFS_PAD};
@@ -131,19 +130,6 @@ impl Frame {
             }
             Part::Refs | Part::Band => None,
         }
-    }
-
-    /// All that a row says, for screen readers.
-    pub fn name(&self, row: Row, model: &GraphModel) -> String {
-        let Row::Commit(number) = row else {
-            let text = self.rows.iter().find(|(other, _)| *other == row);
-            return text.map(|(_, text)| text.subject.text.to_string()).unwrap_or_default();
-        };
-        let Some(commit) = model.commit(number) else { return String::new() };
-        let refs = model.refs(number).into_iter().flat_map(|refs| refs.shown());
-        let mut parts = vec![commit.subject.to_owned(), commit.author.name.to_string()];
-        parts.extend(refs.map(|r| r.name.to_string()));
-        parts.join(", ")
     }
 
     pub fn is_on_scrollbar(&self, at: Point<Pixels>) -> bool {
