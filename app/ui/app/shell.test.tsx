@@ -251,6 +251,32 @@ describe('repositories GitGud is started with', () => {
     expect(activeTab()).toBe('beta');
   });
 
+  it('do not wait for ever for a folder that does not answer', async () => {
+    const [saved, slow] = [deferred<void>(), deferred<void>()], answer = fake.handlers.open_repo;
+    const hanging: Record<string, Promise<void>> = { '/net/saved': saved.promise, '/net/slow': slow.promise };
+    fake.handlers.open_repo = async args => { await hanging[args.path]; return answer(args); };
+    fake.handlers.take_pending_open = () => ['/net/slow', '/src/alpha'];
+    fake.state.sessions.default = { tabs: [{ path: '/src/beta', alias: null }, { path: '/net/saved', alias: 'Share' }], active: '/net/saved' };
+    vi.useFakeTimers();
+    try {
+      const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+      await boot(() => act(async () => { void app.start(); }), () => pass(9_000));
+      expect([app.store.get().ready, tabs()]).toEqual([false, []]);
+      await pass(2_000);
+      // Its tab is not lost, also not from the settings.
+      expect([app.store.get().ready, tabs()]).toEqual([true, ['beta', 'Share']]);
+      await pass(11_000);
+      expect([tabs(), activeTab()]).toEqual([['beta', 'Share', 'alpha'], 'alpha']);
+      expect(fake.state.sessions.default.tabs).toHaveLength(3);
+      // Late, but there, and in nobody's way.
+      await act(async () => { saved.resolve(); slow.resolve(); });
+      await pass(100);
+      expect([tabs(), activeTab()]).toEqual([['beta', 'Share', 'alpha', 'slow'], 'alpha']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('open in the profile that is there when a switch is over', async () => {
     const [alpha, leaving] = [deferred<void>(), deferred<void>()], { open_repo, switch_profile } = fake.handlers;
     fake.handlers.open_repo = async args => { if (args.path === '/src/alpha') await alpha.promise; return open_repo(args); };

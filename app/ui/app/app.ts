@@ -65,12 +65,22 @@ const MINUTE = 60_000, UPDATE_WAIT = 4 * 60 * MINUTE, SETTINGS_RETRY = 5_000;
 const UPDATE_REFUSED: Record<string, string> = { 'busy: git': 'toasts.updateBusy', 'busy: sign-in': 'toasts.updateSignIn' };
 /** What the update commands answer when something went wrong: a name for it, and mostly a reason. */
 const UPDATE_ERROR = /^update: (\w+)(?:: ([^]*))?$/;
+/** How long a folder may take to open before others go on without it. One on a network that is gone takes minutes. */
+const OPENING = 10_000;
 /** Until tabs that could not be saved are tried again: at first, and at most. */
 const SESSION_RETRY = 800, SESSION_LONGEST_RETRY = MINUTE / 2;
 /** The version last told about, so that it is told once. */
 const TOLD_KEY = 'gg.update.told';
 /** More than this at once become a single notice. */
 const LISTED = 5;
+
+/** The work itself goes on when the time is up. */
+function inTime<T>(work: Promise<T>, instead: T): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => resolve(instead), OPENING);
+    work.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
 
 const EMPTY_LIBRARY: RepoLibrary = { favorites: [], recent: [], discovered: null };
 
@@ -180,9 +190,9 @@ export class App {
     await this.openAsked(invoke<string[]>('take_pending_open').catch(() => []));
   }
 
-  /** One after another: the tabs come in the order asked for, and the last one that opens stays in front. Loading them holds up nothing. */
+  /** One after another: the tabs come in the order asked for, and the last one that opens stays in front. Loading them holds up nothing, and a folder that does not answer only for a while. */
   private openAsked(paths: string[] | Promise<string[]>): Promise<void> {
-    return this.asked = this.asked.then(async () => { for (const path of await paths) await this.openShown(path); });
+    return this.asked = this.asked.then(async () => { for (const path of await paths) await inTime(this.openShown(path), undefined); });
   }
 
   /** Resolves once the repository shows, or cannot be opened. Switching the
@@ -248,7 +258,9 @@ export class App {
   private async restoreTabs(session: Session, generation: number): Promise<void> {
     const opened = await Promise.all(session.tabs.map(async tab => {
       try {
-        return { ...tab, path: (await this.backend.invoke<{ path: string }>('open_repo', { path: tab.path, remember: false })).path };
+        // One that does not answer keeps its tab.
+        const opening = this.backend.invoke<{ path: string }>('open_repo', { path: tab.path, remember: false });
+        return { ...tab, path: (await inTime(opening, tab)).path };
       } catch { return null; } // moved or deleted since
     }));
     if (generation !== this.generation) return;
