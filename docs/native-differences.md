@@ -43,4 +43,15 @@ updates, repositories of an account when cloning, and everything of the AI.
 
 ## Terminal
 
+- **Ctrl+C in the terminal** copies when something is selected and interrupts otherwise; Ctrl+V pastes. Both went to the shell. A right click opens a menu with Copy, Paste and Select all instead of the browser's.
+- **Pasting several lines** shows them and asks first when the shell would run each at once.
+- **The terminal remembers** 10,000 lines instead of 1,000.
+- **Ctrl and the key left of the 1** also closes the terminal from inside on keyboards such as the Portuguese, where it was sent to the shell.
+- **Alt+F4 and Alt+Space in the terminal** are left to Windows.
+- **What is typed while a shell starts** is kept for it.
+- **Emoji in the terminal** are two columns wide, as programs expect. They were one, and lines with them out of place.
+- **A link in the terminal** asks in GitGud's own dialog, with the whole address.
+- **The strip above the terminal** can be moved with Up and Down, faster with Shift; a double click brings back the first height. A window that became smaller limits the panel at once.
+- **What else a program sees of the terminal** is in `crates/gud-screen/tests/reference/README.md`.
+
 ## Sidebar

@@ -153,4 +153,33 @@ Rules that are there already, for the views that will use them.
 
 ## Terminal
 
+What `gud-screen` keeps and sends is compared with xterm.js by its own tests
+(`crates/gud-screen/tests/reference`).
+
+| Id | Behaviour | Checked by |
+|---|---|---|
+| `terminal.shell` | Each repository has a shell of its own, in its folder, started when the panel is first opened; it has the focus then and when the tab comes back | `terminal.rs`: `a_shell_runs_what_is_typed`, `every_repository_has_a_shell_of_its_own` |
+| `terminal.hide` | Hiding keeps the shell, the cross ends it and forgets what it printed | `terminal.rs`: `hiding_keeps_the_shell_and_closing_ends_it` |
+| `terminal.end` | A shell that ended says so; the next one begins when the panel is opened again, below what is there | `terminal.rs`: `a_shell_that_ended_says_so_and_is_followed_by_another` |
+| `terminal.fail` | A shell that cannot start says why | `terminal.rs`: `a_shell_that_cannot_start_says_why` |
+| `terminal.keys` | Every key reaches the shell as xterm.js sends it, also Tab, Ctrl+O and Ctrl+Tab | `src/terminal/tests.rs`: `every_key_reaches_the_shell`, with the keys of the whole program |
+| `terminal.toggle` | Ctrl+` opens and closes the panel, also from inside | `terminal.rs`: `hiding_keeps_the_shell_and_closing_ends_it` |
+| `terminal.text` | Text of dead keys, AltGr and input methods; what is composed stands at the cursor and is sent once | `src/terminal/tests.rs`: `text_reaches_the_shell_as_it_is`, `what_an_input_method_composes_is_sent_once`; a real input method by hand |
+| `terminal.select` | One, two and three clicks, Shift, Alt for a block; beyond the edge it scrolls | `terminal.rs`: `what_is_selected_is_copied`, `selecting_beyond_the_edge_scrolls`; the block by hand |
+| `terminal.scroll` | Wheel, scrollbar and Shift+PageUp; typing leads back to the end | `terminal.rs`: `the_wheel_and_the_scrollbar_show_what_was_before` |
+| `terminal.mouse` | A program that asks for the mouse gets it, except with Shift | `terminal.rs`: `a_program_can_use_the_mouse` |
+| `terminal.links` | A link shows itself under the mouse, and a click asks with the address before it opens | `terminal.rs`: `a_link_is_opened_only_when_wanted` |
+| `terminal.height` | The height is changed with mouse and keyboard, limited and remembered | `terminal.rs`: `the_height_is_remembered` |
+| `terminal.look` | Font, lines, colours, underlines, box characters, selection, cursor, scrollbar | by hand, next to the web interface at 125 percent |
+
+Speed, in a release build at 125 percent and 60 Hz, while other builds ran on the
+same computer. 300 x 60 characters in eight colours a line, all of them new in each
+frame, from a program that prints without end: in three runs of 12 seconds with the
+window in front a frame was drawn in 2.2 to 3.9 ms (median), 4.0 to 4.4 ms in 99 of
+100 and 7.6 ms at most, at 48 to 60 frames a second and 55 to 64 % of one core. In a
+window that is not in front GPUI draws 30. From a key to the last frame after it,
+which has the letter `cmd.exe` sent back, in four runs of 146 keys: 8 to 10 ms
+(median), 16 to 17 ms in 90 of 100, 18 to 68 ms in 99 of 100, 139 ms at most. The time
+the screen itself needs is not in these.
+
 ## Sidebar
