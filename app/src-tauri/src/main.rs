@@ -565,10 +565,6 @@ async fn remove_remote(state: State<'_, Core>, path: String, name: String) -> Re
     state.remove_remote(path, name).await
 }
 
-fn remote_out(run: gud_git::GitRun) -> RemoteOpOutput {
-    RemoteOpOutput { code: run.code, stdout: run.stdout, stderr: run.stderr }
-}
-
 #[tauri::command]
 async fn repo_diff(
     state: State<'_, Core>,
@@ -691,20 +687,13 @@ fn forget_credential(state: State<'_, Core>, kind: String, target: String) -> Re
 
 // ---- Phase 3: interactive rebase ----
 
-/// `git rebase -i <base>`; the todo editor modal appears via the
-/// `gud-seqeditor` helper. A conflict stop exits non-zero and stays in
-/// progress — inspect with `repo_rebase_status`, then resolve + continue
-/// or abort.
 #[tauri::command]
 async fn repo_rebase_start(
     state: State<'_, Core>,
     path: String,
     base: String,
 ) -> Result<RemoteOpOutput, String> {
-    let run = ops::rebase::rebase_start(&state.executor, std::path::Path::new(&path), &base)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(remote_out(run))
+    state.repo_rebase_start(path, base).await
 }
 
 #[tauri::command]
@@ -712,23 +701,17 @@ async fn repo_rebase_status(
     state: State<'_, Core>,
     path: String,
 ) -> Result<ops::rebase::RebaseStatus, String> {
-    ops::rebase::rebase_status(&state.executor, std::path::Path::new(&path)).await.map_err(|e| e.to_string())
+    state.repo_rebase_status(path).await
 }
 
 #[tauri::command]
 async fn repo_rebase_continue(state: State<'_, Core>, path: String) -> Result<RemoteOpOutput, String> {
-    let run = ops::rebase::rebase_continue(&state.executor, std::path::Path::new(&path))
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(remote_out(run))
+    state.repo_rebase_continue(path).await
 }
 
 #[tauri::command]
 async fn repo_rebase_abort(state: State<'_, Core>, path: String) -> Result<RemoteOpOutput, String> {
-    let run = ops::rebase::rebase_abort(&state.executor, std::path::Path::new(&path))
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(remote_out(run))
+    state.repo_rebase_abort(path).await
 }
 
 /// Pending rebase todo edits (UI rehydration on startup).
@@ -783,18 +766,11 @@ async fn editor_cancel(state: State<'_, Core>, session_id: String) -> Result<(),
 
 // ---- Phase 3 part 3: conflict resolver ----
 
-/// Unmerged files with stage presence + worktree content (rebase, merge
-/// and cherry-pick conflicts alike).
 #[tauri::command]
 async fn repo_conflicts(state: State<'_, Core>, path: String) -> Result<Vec<ops::ConflictFile>, String> {
-    ops::conflict_files(&state.executor, std::path::Path::new(&path)).await.map_err(|e| e.to_string())
+    state.repo_conflicts(path).await
 }
 
-/// Apply a conflict resolution to one file and stage it, clearing the
-/// unmerged state. `strategy`: ours | theirs | manual (with `content`) |
-/// delete | accept (stage the worktree content as-is — the merge tool
-/// already wrote the resolution there). A non-zero git exit (e.g. "no ours
-/// side") is surfaced as Err.
 #[tauri::command]
 async fn repo_resolve_conflict(
     state: State<'_, Core>,
@@ -803,25 +779,7 @@ async fn repo_resolve_conflict(
     strategy: String,
     content: Option<String>,
 ) -> Result<(), String> {
-    let strategy = match strategy.as_str() {
-        "ours" => ops::ResolveStrategy::Ours,
-        "theirs" => ops::ResolveStrategy::Theirs,
-        "manual" => ops::ResolveStrategy::Manual(content.ok_or("manual strategy needs content")?),
-        "delete" => ops::ResolveStrategy::Delete,
-        "accept" => ops::ResolveStrategy::Accept,
-        other => return Err(format!("unknown resolve strategy: {other}")),
-    };
-    let run = ops::resolve_conflict(&state.executor, std::path::Path::new(&path), &file, strategy)
-        .await
-        .map_err(|e| e.to_string())?;
-    if run.code != Some(0) {
-        return Err(if run.stderr.trim().is_empty() {
-            format!("git exited with {:?}", run.code)
-        } else {
-            run.stderr
-        });
-    }
-    Ok(())
+    state.repo_resolve_conflict(path, file, strategy, content).await
 }
 
 // ---- Phase 6 part 6c: external merge tool ----
@@ -969,21 +927,13 @@ async fn open_in_diff_tool(
 
 // ---- Phase 3 part 4: cherry-pick + stash ----
 
-/// `git cherry-pick <oid>...`. A conflict stop exits non-zero and stays in
-/// progress — inspect `repo_cherry_pick_status`, resolve with the conflict
-/// resolver (operation-agnostic, serves cherry-pick), then continue/abort.
-/// Merge commits need `-m N` (out of scope; git's error surfaces).
 #[tauri::command]
 async fn repo_cherry_pick(
     state: State<'_, Core>,
     path: String,
     oids: Vec<String>,
 ) -> Result<RemoteOpOutput, String> {
-    let refs: Vec<&str> = oids.iter().map(String::as_str).collect();
-    let run = ops::cherry::cherry_pick(&state.executor, std::path::Path::new(&path), &refs)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(remote_out(run))
+    state.repo_cherry_pick(path, oids).await
 }
 
 #[tauri::command]
@@ -991,39 +941,24 @@ async fn repo_cherry_pick_status(
     state: State<'_, Core>,
     path: String,
 ) -> Result<ops::cherry::CherryPickStatus, String> {
-    ops::cherry::cherry_pick_status(&state.executor, std::path::Path::new(&path))
-        .await
-        .map_err(|e| e.to_string())
+    state.repo_cherry_pick_status(path).await
 }
 
 #[tauri::command]
 async fn repo_cherry_pick_continue(state: State<'_, Core>, path: String) -> Result<RemoteOpOutput, String> {
-    let run = ops::cherry::cherry_pick_continue(&state.executor, std::path::Path::new(&path))
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(remote_out(run))
+    state.repo_cherry_pick_continue(path).await
 }
 
 #[tauri::command]
 async fn repo_cherry_pick_abort(state: State<'_, Core>, path: String) -> Result<RemoteOpOutput, String> {
-    let run = ops::cherry::cherry_pick_abort(&state.executor, std::path::Path::new(&path))
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(remote_out(run))
+    state.repo_cherry_pick_abort(path).await
 }
 
-// ---- Commit context menu: reset + revert. Reset moves
-// HEAD in one of git's three modes; revert writes a
-// reversing commit (`--no-edit`, so no editor blocks the menu action). A
-// revert conflict stop behaves like the cherry-pick stop: non-zero exit,
-// state kept, the operation-agnostic resolver serves it.
+// ---- Commit context menu: reset + revert ----
 
 #[tauri::command]
 async fn repo_reset(state: State<'_, Core>, path: String, oid: String, mode: String) -> Result<(), String> {
-    ops::history::reset_to(&state.executor, std::path::Path::new(&path), &oid, &mode)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    state.repo_reset(path, oid, mode).await
 }
 
 #[tauri::command]
@@ -1033,10 +968,7 @@ async fn repo_revert(
     oid: String,
     mainline: Option<u32>,
 ) -> Result<RemoteOpOutput, String> {
-    let run = ops::history::revert_commit(&state.executor, std::path::Path::new(&path), &oid, mainline)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(remote_out(run))
+    state.repo_revert(path, oid, mainline).await
 }
 
 #[tauri::command]
@@ -1046,30 +978,16 @@ async fn repo_merge(
     oid: String,
     ff_only: Option<bool>,
 ) -> Result<RemoteOpOutput, String> {
-    let run = ops::history::merge_commit(
-        &state.executor,
-        std::path::Path::new(&path),
-        &oid,
-        ff_only.unwrap_or(false),
-    )
-    .await
-    .map_err(|e| e.to_string())?;
-    Ok(remote_out(run))
+    state.repo_merge(path, oid, ff_only).await
 }
 
-/// Plain `git rebase <base>` (the branch-drag menu's "Rebase X onto Y");
-/// `repo_rebase_start` is the interactive twin. A conflict stop arrives as
-/// Ok with a non-zero code, like the other stops.
 #[tauri::command]
 async fn repo_rebase_onto(
     state: State<'_, Core>,
     path: String,
     base: String,
 ) -> Result<RemoteOpOutput, String> {
-    let run = ops::rebase::rebase_plain(&state.executor, std::path::Path::new(&path), &base)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(remote_out(run))
+    state.repo_rebase_onto(path, base).await
 }
 
 #[tauri::command]
@@ -1095,7 +1013,7 @@ async fn repo_stash_list(
     state: State<'_, Core>,
     path: String,
 ) -> Result<Vec<ops::stash::StashEntry>, String> {
-    ops::stash::stash_list(&state.executor, std::path::Path::new(&path)).await.map_err(|e| e.to_string())
+    state.repo_stash_list(path).await
 }
 
 #[tauri::command]
@@ -1105,11 +1023,7 @@ async fn repo_stash_push(
     message: Option<String>,
     untracked: bool,
 ) -> Result<RemoteOpOutput, String> {
-    let run =
-        ops::stash::stash_push(&state.executor, std::path::Path::new(&path), message.as_deref(), untracked)
-            .await
-            .map_err(|e| e.to_string())?;
-    Ok(remote_out(run))
+    state.repo_stash_push(path, message, untracked).await
 }
 
 #[tauri::command]
@@ -1118,10 +1032,7 @@ async fn repo_stash_apply(
     path: String,
     index: String,
 ) -> Result<RemoteOpOutput, String> {
-    let run = ops::stash::stash_apply(&state.executor, std::path::Path::new(&path), &index)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(remote_out(run))
+    state.repo_stash_apply(path, index).await
 }
 
 #[tauri::command]
@@ -1130,10 +1041,7 @@ async fn repo_stash_pop(
     path: String,
     index: String,
 ) -> Result<RemoteOpOutput, String> {
-    let run = ops::stash::stash_pop(&state.executor, std::path::Path::new(&path), &index)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(remote_out(run))
+    state.repo_stash_pop(path, index).await
 }
 
 #[tauri::command]
@@ -1142,10 +1050,7 @@ async fn repo_stash_drop(
     path: String,
     index: String,
 ) -> Result<RemoteOpOutput, String> {
-    let run = ops::stash::stash_drop(&state.executor, std::path::Path::new(&path), &index)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(remote_out(run))
+    state.repo_stash_drop(path, index).await
 }
 
 // ---- AI subsystem (Phase 3 part 5) ----
@@ -2551,15 +2456,7 @@ async fn repo_worktree_list(
     state: State<'_, Core>,
     path: String,
 ) -> Result<Vec<ops::worktree::WorktreeInfo>, String> {
-    ops::worktree::worktree_list(&state.executor, std::path::Path::new(&path))
-        .await
-        .map_err(|e| e.to_string())
-}
-
-/// Normalize a Windows path for comparison (git reports forward slashes;
-/// the frontend may send backslashes; case differs by drive letter etc.).
-fn norm_path(p: &str) -> String {
-    p.replace('\\', "/").to_lowercase()
+    state.repo_worktree_list(path).await
 }
 
 #[tauri::command]
@@ -2571,25 +2468,7 @@ async fn repo_worktree_add(
     base: Option<String>,
     detach: bool,
 ) -> Result<RemoteOpOutput, String> {
-    let dir = dir.trim().to_string();
-    if dir.is_empty() {
-        return Err("worktree needs a target directory".into());
-    }
-    // Cheap guard before git's own (clearer message than git's).
-    if norm_path(&dir) == norm_path(&path) {
-        return Err("that is the repository itself — pick a different directory".into());
-    }
-    let run = ops::worktree::worktree_add(
-        &state.executor,
-        std::path::Path::new(&path),
-        &dir,
-        branch.as_deref(),
-        base.as_deref(),
-        detach,
-    )
-    .await
-    .map_err(|e| e.to_string())?;
-    Ok(remote_out(run))
+    state.repo_worktree_add(path, dir, branch, base, detach).await
 }
 
 #[tauri::command]
@@ -2599,28 +2478,19 @@ async fn repo_worktree_remove(
     dir: String,
     force: bool,
 ) -> Result<RemoteOpOutput, String> {
-    if norm_path(dir.trim()) == norm_path(&path) {
-        return Err("cannot remove the repository's own worktree".into());
-    }
-    let run = ops::worktree::worktree_remove(&state.executor, std::path::Path::new(&path), dir.trim(), force)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(remote_out(run))
+    state.repo_worktree_remove(path, dir, force).await
 }
 
 #[tauri::command]
 async fn repo_worktree_prune(state: State<'_, Core>, path: String) -> Result<RemoteOpOutput, String> {
-    let run = ops::worktree::worktree_prune(&state.executor, std::path::Path::new(&path))
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(remote_out(run))
+    state.repo_worktree_prune(path).await
 }
 
 // ---- tags (Phase 3 part 7) ----
 
 #[tauri::command]
 async fn repo_tags(state: State<'_, Core>, path: String) -> Result<Vec<ops::tag::TagInfo>, String> {
-    ops::tag::tags(&state.executor, std::path::Path::new(&path)).await.map_err(|e| e.to_string())
+    state.repo_tags(path).await
 }
 
 #[tauri::command]
@@ -2632,21 +2502,7 @@ async fn repo_tag_create(
     message: Option<String>,
     force: bool,
 ) -> Result<RemoteOpOutput, String> {
-    let name = name.trim().to_string();
-    if name.is_empty() {
-        return Err("tag needs a name".into());
-    }
-    let run = ops::tag::create_tag(
-        &state.executor,
-        std::path::Path::new(&path),
-        &name,
-        target.as_deref(),
-        message.as_deref(),
-        force,
-    )
-    .await
-    .map_err(|e| e.to_string())?;
-    Ok(remote_out(run))
+    state.repo_tag_create(path, name, target, message, force).await
 }
 
 #[tauri::command]
@@ -2655,14 +2511,7 @@ async fn repo_tag_delete(
     path: String,
     name: String,
 ) -> Result<RemoteOpOutput, String> {
-    let name = name.trim().to_string();
-    if name.is_empty() {
-        return Err("tag needs a name".into());
-    }
-    let run = ops::tag::delete_tag(&state.executor, std::path::Path::new(&path), &name)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(remote_out(run))
+    state.repo_tag_delete(path, name).await
 }
 
 #[tauri::command]
@@ -2671,12 +2520,7 @@ async fn repo_push_tags(
     path: String,
     remote: Option<String>,
 ) -> Result<RemoteOpOutput, String> {
-    let _turn = state.remote_turn(&path).await;
-    let run =
-        ops::tag::push_tags(&state.executor, std::path::Path::new(&path), remote.as_deref().unwrap_or(""))
-            .await
-            .map_err(|e| e.to_string())?;
-    Ok(remote_out(run))
+    state.repo_push_tags(path, remote).await
 }
 
 // ---- reflog (Phase 3 part 8) ----
@@ -2687,9 +2531,7 @@ async fn repo_reflog(
     path: String,
     target: Option<String>,
 ) -> Result<Vec<ops::reflog::ReflogEntry>, String> {
-    ops::reflog::reflog(&state.executor, std::path::Path::new(&path), target.as_deref())
-        .await
-        .map_err(|e| e.to_string())
+    state.repo_reflog(path, target).await
 }
 
 // ---- submodules (Phase 3 part 9) ----
@@ -2699,7 +2541,7 @@ async fn repo_submodules(
     state: State<'_, Core>,
     path: String,
 ) -> Result<Vec<ops::submodule::SubmoduleInfo>, String> {
-    ops::submodule::submodules(&state.executor, std::path::Path::new(&path)).await.map_err(|e| e.to_string())
+    state.repo_submodules(path).await
 }
 
 #[tauri::command]
@@ -2711,17 +2553,7 @@ async fn repo_submodule_update(
     remote: bool,
     force: bool,
 ) -> Result<RemoteOpOutput, String> {
-    let run = ops::submodule::submodule_update(
-        &state.executor,
-        std::path::Path::new(&path),
-        submodule.as_deref(),
-        init,
-        remote,
-        force,
-    )
-    .await
-    .map_err(|e| e.to_string())?;
-    Ok(remote_out(run))
+    state.repo_submodule_update(path, submodule, init, remote, force).await
 }
 
 // ---------------------------------------------------------------------------

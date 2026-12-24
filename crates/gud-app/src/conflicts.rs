@@ -1,1 +1,46 @@
 //! Files in conflict and how they are resolved.
+
+use gud_git::ops;
+
+use crate::Core;
+
+impl Core {
+    /// Unmerged files with stage presence + worktree content (rebase, merge
+    /// and cherry-pick conflicts alike).
+    pub async fn repo_conflicts(&self, path: String) -> Result<Vec<ops::ConflictFile>, String> {
+        ops::conflict_files(self.executor(), std::path::Path::new(&path)).await.map_err(|e| e.to_string())
+    }
+
+    /// Apply a conflict resolution to one file and stage it, clearing the
+    /// unmerged state. `strategy`: ours | theirs | manual (with `content`) |
+    /// delete | accept (stage the worktree content as-is — the merge tool
+    /// already wrote the resolution there). A non-zero git exit (e.g. "no ours
+    /// side") is surfaced as Err.
+    pub async fn repo_resolve_conflict(
+        &self,
+        path: String,
+        file: String,
+        strategy: String,
+        content: Option<String>,
+    ) -> Result<(), String> {
+        let strategy = match strategy.as_str() {
+            "ours" => ops::ResolveStrategy::Ours,
+            "theirs" => ops::ResolveStrategy::Theirs,
+            "manual" => ops::ResolveStrategy::Manual(content.ok_or("manual strategy needs content")?),
+            "delete" => ops::ResolveStrategy::Delete,
+            "accept" => ops::ResolveStrategy::Accept,
+            other => return Err(format!("unknown resolve strategy: {other}")),
+        };
+        let run = ops::resolve_conflict(self.executor(), std::path::Path::new(&path), &file, strategy)
+            .await
+            .map_err(|e| e.to_string())?;
+        if run.code != Some(0) {
+            return Err(if run.stderr.trim().is_empty() {
+                format!("git exited with {:?}", run.code)
+            } else {
+                run.stderr
+            });
+        }
+        Ok(())
+    }
+}
