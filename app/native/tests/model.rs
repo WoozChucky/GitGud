@@ -690,10 +690,12 @@ fn more_commits_stay_when_an_older_answer_arrives(cx: &mut TestAppContext) {
     many_commits(&a, 1100);
     let repo = open(&model, &a, cx);
     let rows = |repo: &RepoState| repo.data().history.as_ref().unwrap().len();
+    until(cx, "the history is read", |cx| repo.read_with(cx, |repo, _| !repo.is_reading_history()));
     repo.read_with(cx, |repo, _| assert_eq!(rows(repo), 1100, "all of them at once"));
     git(&a, &["tag", "so-that-it-is-read-again"]);
     repo.update(cx, |repo, _| repo.read_at_most(500));
     refresh(&repo, cx);
+    until(cx, "the history is read", |cx| repo.read_with(cx, |repo, _| !repo.is_reading_history()));
     repo.read_with(cx, |repo, _| assert_eq!(rows(repo), 500));
     let wrong = Rc::new(Cell::new(false));
     let of = wrong.clone();
