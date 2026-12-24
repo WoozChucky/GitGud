@@ -22,16 +22,33 @@ pub fn copy(text: impl Into<String>, cx: &mut App, then: impl FnOnce(&mut App) +
     if put(&text, cx) {
         return cx.defer(then);
     }
+    let mut before = copies(cx);
     cx.spawn(async move |cx| {
         for _ in 0..TRIES {
             cx.background_executor().timer(AGAIN).await;
+            // What was copied somewhere else since then is newer.
+            if cx.update(|cx| copies(cx)) != before {
+                break;
+            }
             if cx.update(|cx| put(&text, cx)) {
                 return cx.update(then);
             }
+            before = cx.update(|cx| copies(cx));
         }
         cx.update(|cx| tell_error(cx.t("toasts.copyRefused"), cx));
     })
     .detach();
+}
+
+/// Another number whenever something was copied, whoever did it.
+fn copies(_cx: &App) -> u32 {
+    #[cfg(test)]
+    return _cx.try_global::<Copies>().map_or(0, |copies| copies.0);
+    // SAFETY: it only reads a number, and needs no open clipboard.
+    #[cfg(not(test))]
+    unsafe {
+        windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber()
+    }
 }
 
 /// For tests: so many tries come to nothing.
@@ -40,6 +57,13 @@ pub struct Busy(pub usize);
 
 #[cfg(test)]
 impl gpui::Global for Busy {}
+
+/// For tests, in place of the number that Windows has.
+#[cfg(test)]
+struct Copies(u32);
+
+#[cfg(test)]
+impl gpui::Global for Copies {}
 
 /// GPUI gives up without saying so, therefore this looks whether it is there.
 fn put(text: &str, cx: &mut App) -> bool {
@@ -113,6 +137,28 @@ mod tests {
         assert_eq!(copies(0), (true, false));
         assert_eq!(copies(TRIES), (true, false), "the last try counts");
         assert_eq!(copies(TRIES + 1), (false, true));
+    }
+
+    #[gpui_kit::test]
+    fn what_was_copied_elsewhere_meanwhile_stays(cx: &mut TestAppContext) {
+        let read = |cx: &mut TestAppContext| cx.read_from_clipboard().and_then(|item| item.text());
+        cx.update(|cx| {
+            crate::ui::init(cx);
+            crate::texts::init(Some("en"), cx);
+            cx.set_global(Busy(2));
+            copy("ours", cx, |_| ());
+        });
+        cx.executor().advance_clock(AGAIN);
+        cx.run_until_parked(); // the second one that comes to nothing
+        cx.update(|cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string("theirs".into()));
+            cx.set_global(Copies(1));
+        });
+        for _ in 0..TRIES {
+            cx.executor().advance_clock(AGAIN);
+            cx.run_until_parked();
+        }
+        assert_eq!(read(cx).as_deref(), Some("theirs"));
     }
 
     #[gpui_kit::test]
