@@ -20,7 +20,8 @@ programs Tauri bundles, and the app at `target/debug/gitgud.exe`.
 directly, run `npm run build:frontend` first and again after every change to
 `app/ui`, or the app shows the old interface.
 
-To keep your own settings out of it, set `GUD_CONFIG_DIR` to an empty folder.
+To keep your own settings and layout out of it, set `GUD_CONFIG_DIR` to an empty
+folder; WebView2 then keeps its data there too.
 Tokens and passwords are kept apart as well: in the Windows Credential Manager
 their names then start with `test-` and a part that stands for the folder.
 

@@ -1,9 +1,32 @@
-//! Watches the processes of WebView2, which shows the page.
+//! The window with WebView2 in it, which shows the page.
+
+use std::path::PathBuf;
+
+use gud_store::Settings;
+use tauri::{AppHandle, WebviewWindow, WebviewWindowBuilder};
+
+/// Makes the window of `tauri.conf.json`, still hidden.
+pub fn open(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+    let config = app.config().app.windows.first().ok_or(tauri::Error::WindowNotFound)?;
+    let window = WebviewWindowBuilder::from_config(app, config)?;
+    match own_folder() {
+        Some(folder) => window.data_directory(folder).build(),
+        None => window.build(),
+    }
+}
+
+/// Where WebView2 keeps the page's data when GitGud has a config folder of its
+/// own (`GUD_CONFIG_DIR`). Such a copy must not see or change what belongs to
+/// the usual one.
+fn own_folder() -> Option<PathBuf> {
+    // WebView2 would take a relative path from the program's folder.
+    std::path::absolute(Settings::own_dir()?).ok().map(|folder| folder.join("webview2"))
+}
 
 /// Notes when one of the processes behind the window dies. WebView2 restarts
 /// most of them by itself, but not the one that runs the page.
 #[cfg(windows)]
-pub fn watch(window: &tauri::WebviewWindow) {
+pub fn watch(window: &WebviewWindow) {
     let watched = window.with_webview(|webview| {
         if let Err(e) = processes::watch(&webview.controller()) {
             eprintln!("GitGud: WebView2 is not watched: {e}");
@@ -15,7 +38,7 @@ pub fn watch(window: &tauri::WebviewWindow) {
 }
 
 #[cfg(not(windows))]
-pub fn watch(_: &tauri::WebviewWindow) {}
+pub fn watch(_: &WebviewWindow) {}
 
 #[cfg(windows)]
 mod processes {

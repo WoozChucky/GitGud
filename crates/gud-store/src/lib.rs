@@ -286,7 +286,7 @@ impl Settings {
     }
 
     /// The folder in `GUD_CONFIG_DIR`, if one is set.
-    fn own_dir() -> Option<String> {
+    pub fn own_dir() -> Option<String> {
         std::env::var("GUD_CONFIG_DIR").ok().filter(|dir| !dir.trim().is_empty())
     }
 

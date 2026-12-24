@@ -1696,10 +1696,9 @@ fn main() {
         ])
         .setup(move |app| {
             sink.connect(app.handle());
-            if let Some(window) = app.get_webview_window("main") {
-                window_state::restore(&window);
-                webview::watch(&window);
-            }
+            let window = webview::open(app.handle())?;
+            window_state::restore(&window);
+            webview::watch(&window);
 
             // `gitgud://` protocol handler for the current user:
             // idempotent, runs on every launch so the keys self-heal after

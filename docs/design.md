@@ -69,6 +69,8 @@ Restoring does not reorder the recent list.
   (`window.json` in the config folder, shared by all profiles).
 - Pane widths are remembered but shrink in a small window (minimum 900 px), so
   the toolbar always fits.
+- With `GUD_CONFIG_DIR` set, WebView2 keeps its data in `webview2` in that
+  folder, so a test copy neither sees nor changes the usual layout.
 
 ## Decisions worth knowing
 
