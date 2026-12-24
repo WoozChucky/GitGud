@@ -250,6 +250,25 @@ describe('repositories GitGud is started with', () => {
     await settle();
     expect(activeTab()).toBe('beta');
   });
+
+  it('open in the profile that is there when a switch is over', async () => {
+    const [alpha, leaving] = [deferred<void>(), deferred<void>()], { open_repo, switch_profile } = fake.handlers;
+    fake.handlers.open_repo = async args => { if (args.path === '/src/alpha') await alpha.promise; return open_repo(args); };
+    fake.handlers.switch_profile = async args => { await leaving.promise; return switch_profile(args); };
+    await boot();
+    await act(async () => fake.emit('cli://open-repo', { path: '/src/alpha' }));
+    let switching!: Promise<void>;
+    await act(async () => { switching = app.switchProfile('work'); });
+    await act(async () => { for (const path of ['/src/beta', '/src/gone']) fake.emit('cli://open-repo', { path }); });
+    await act(async () => { leaving.resolve(); await switching; alpha.resolve(); });
+    await settle();
+    expect(app.store.get().profile).toBe('work');
+    expect(tabs()).toEqual(['alpha', 'beta']);
+    expect(activeTab()).toBe('beta');
+    expect(fake.state.sessions.work.tabs.map((tab: { path: string }) => tab.path)).toEqual(['/src/alpha', '/src/beta']);
+    // The first time belonged to the profile that was left.
+    expect(fake.calls('open_repo').map(call => call.path)).toEqual(['/src/alpha', '/src/alpha', '/src/beta', '/src/gone']);
+  });
 });
 
 describe('a damaged settings file', () => {

@@ -182,8 +182,28 @@ export class App {
 
   /** One after another: the tabs come in the order asked for, and the last one that opens stays in front. Loading them holds up nothing. */
   private openAsked(paths: string[] | Promise<string[]>): Promise<void> {
-    const open = (path: string) => new Promise<void>(shown => void this.openRepo(path, shown).finally(shown));
-    return this.asked = this.asked.then(async () => { for (const path of await paths) await open(path); });
+    return this.asked = this.asked.then(async () => { for (const path of await paths) await this.openShown(path); });
+  }
+
+  /** Resolves once the repository shows, or cannot be opened. Switching the
+   * profile gives up what is opening, but whoever asked for it still waits. */
+  private async openShown(path: string): Promise<void> {
+    for (;;) {
+      await this.switched();
+      const isSameProfile = this.sameProfile();
+      const opened = await new Promise<boolean>(resolve => void this.openRepo(path, () => resolve(true)).then(resolve));
+      await this.switched();
+      if (opened || isSameProfile()) return;
+    }
+  }
+
+  /** Resolves while no switch of the profile is under way. */
+  private switched(): Promise<void> {
+    return new Promise(resolve => {
+      const check = () => { if (!this.store.get().switching) { stop(); resolve(); } };
+      const stop = this.store.subscribe(check);
+      check();
+    });
   }
 
   /** Loads the profiles and the active one. Its files may be out of reach for
