@@ -215,7 +215,7 @@ function Find-Place([string]$Name) {
 (name => {
   const names = e => [e.getAttribute('aria-label'), e.title, e.placeholder, e.textContent.trim(), e.querySelector?.('.repo-tab-name')?.textContent];
   const middle = e => { const box = e.getBoundingClientRect(); return [box.x + box.width / 2, box.y + box.height / 2]; };
-  const all = [...document.querySelectorAll('button, input, [role]:not([role=tablist])')].filter(e => e.getClientRects().length && names(e).includes(name));
+  const all = [...document.querySelectorAll('button, input, textarea, [role]:not([role=tablist])')].filter(e => e.getClientRects().length && names(e).includes(name));
   const free = all.findLast(e => e.contains(document.elementFromPoint(...middle(e))));
   return free ? middle(free) : null;
 })(NAME)
@@ -287,7 +287,7 @@ function Wait-Drawn {
 function RightClick([string]$Name) { Click $Name right }
 
 function Press([string]$Key) {
-    $code = @{ Escape = 27; Enter = 13; ArrowDown = 40; ArrowUp = 38; Tab = 9 }[$Key]
+    $code = @{ Escape = 27; Enter = 13; ArrowDown = 40; ArrowUp = 38; Home = 36; Tab = 9 }[$Key]
     if ($Program -eq 'web') {
         $event = @{ key = $Key; code = $Key; windowsVirtualKeyCode = $code }
         if ($Key -eq 'Enter') { $event.text = "`r" }
