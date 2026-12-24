@@ -12,16 +12,13 @@
 //!
 //! Verified against notify 9.0.1 / notify-types 2.3.1 registry source: event
 //! types live in `notify-types` and are re-exported as
-//! `notify::{Event, EventKind, EventKindMask}`; `std::sync::mpsc::Sender`
-//! implements `EventHandler` directly; on Windows the recommended watcher
+//! `notify::{Event, EventKind, EventKindMask}`; on Windows the recommended watcher
 //! (`ReadDirectoryChangesWatcher`) spawns its own thread — no tokio
 //! runtime required. The notify watcher value must be kept alive for the
 //! watch to persist, so it is moved into the debounce thread.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -32,21 +29,24 @@ use notify::{Event, EventKind, EventKindMask, RecursiveMode, Watcher};
 /// long after the last relevant event.
 pub const DEFAULT_QUIET: Duration = Duration::from_millis(500);
 
-/// Idle poll interval of the debounce thread (also the worst-case latency
-/// for `stop()` to be noticed while no events are flowing).
-const IDLE_POLL: Duration = Duration::from_millis(100);
+/// What the debounce thread waits for. It sleeps until something comes: a
+/// program that nobody uses should not be woken to ask whether it may stop.
+enum Message {
+    Event(notify::Result<Event>),
+    Stop,
+}
 
 /// Handle to a running watcher. Dropping (or [`FsWatcher::stop`]) signals
 /// the debounce thread to exit; [`FsWatcher::stop`] additionally joins it.
 pub struct FsWatcher {
-    stop: Arc<AtomicBool>,
+    messages: mpsc::Sender<Message>,
     handle: Option<JoinHandle<()>>,
 }
 
 impl FsWatcher {
     /// Stop watching and join the debounce thread (idempotent).
     pub fn stop(mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        let _ = self.messages.send(Message::Stop); // it may have ended
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
@@ -55,11 +55,11 @@ impl FsWatcher {
 
 impl Drop for FsWatcher {
     fn drop(&mut self) {
-        // Signal exit without joining: the thread notices within IDLE_POLL
-        // (or mid-drain) and returns, dropping the notify watcher with it.
-        // Joining here would risk blocking app shutdown on a quiet-period
-        // drain; `stop()` is the deterministic path.
-        self.stop.store(true, Ordering::Relaxed);
+        // Signal exit without joining: the thread returns at once, or after
+        // the callback it is in, dropping the notify watcher with it.
+        // Joining here would risk blocking app shutdown on that callback;
+        // `stop()` is the deterministic path.
+        let _ = self.messages.send(Message::Stop);
     }
 }
 
@@ -72,18 +72,19 @@ pub fn spawn(
     quiet: Duration,
     on_change: impl Fn() + Send + 'static,
 ) -> Result<FsWatcher, notify::Error> {
-    let (tx, rx) = mpsc::channel::<notify::Result<Event>>();
-    let mut watcher = notify::recommended_watcher(tx)?;
+    let (messages, rx) = mpsc::channel();
+    let events = messages.clone();
+    let mut watcher = notify::recommended_watcher(move |event| {
+        let _ = events.send(Message::Event(event)); // nobody listens any more
+    })?;
     watcher.watch(&path, RecursiveMode::Recursive)?;
 
-    let stop = Arc::new(AtomicBool::new(false));
-    let thread_stop = Arc::clone(&stop);
     let handle = std::thread::Builder::new()
         .name("gud-watch".to_string())
-        .spawn(move || debounce_loop(watcher, rx, thread_stop, quiet, path, on_change))
+        .spawn(move || debounce_loop(watcher, rx, quiet, path, on_change))
         .map_err(|e| notify::Error::generic(&format!("spawn gud-watch thread: {e}")))?;
 
-    Ok(FsWatcher { stop, handle: Some(handle) })
+    Ok(FsWatcher { messages, handle: Some(handle) })
 }
 
 /// Consume events from `rx`, invoking `fire` once the tree has been quiet
@@ -91,54 +92,43 @@ pub fn spawn(
 /// consumed without extending it). Returns early on stop/disconnect.
 fn debounce_loop(
     _watcher: notify::RecommendedWatcher, // kept alive: dropping it ends the watch
-    rx: mpsc::Receiver<notify::Result<Event>>,
-    stop: Arc<AtomicBool>,
+    rx: mpsc::Receiver<Message>,
     quiet: Duration,
     root: PathBuf,
     on_change: impl Fn(),
 ) {
-    loop {
-        if stop.load(Ordering::Relaxed) {
+    while let Ok(Message::Event(event)) = rx.recv() {
+        // An error, such as an overflow, is ignored like an irrelevant event.
+        let is_change = event.is_ok_and(|event| is_relevant(&root, &event));
+        if is_change && !drain_until_quiet(&rx, quiet, &root, &on_change) {
             return;
-        }
-        match rx.recv_timeout(IDLE_POLL) {
-            Ok(Ok(event)) if is_relevant(&root, &event) => {
-                drain_until_quiet(&rx, &stop, quiet, &root, &on_change);
-            }
-            Ok(Ok(_)) => {}                      // irrelevant event: ignored entirely
-            Ok(Err(_e)) => {}                    // notify error (e.g. overflow): ignored
-            Err(RecvTimeoutError::Timeout) => {} // idle; stop checked next round
-            Err(RecvTimeoutError::Disconnected) => return,
         }
     }
 }
 
 /// Drain phase: hold a deadline of `now + quiet`; each relevant event
-/// pushes it out. Fires `on_change` when the deadline passes.
+/// pushes it out. Fires `on_change` when the deadline passes. False when the
+/// watcher was stopped before.
 fn drain_until_quiet(
-    rx: &mpsc::Receiver<notify::Result<Event>>,
-    stop: &Arc<AtomicBool>,
+    rx: &mpsc::Receiver<Message>,
     quiet: Duration,
     root: &Path,
     on_change: &dyn Fn(),
-) {
+) -> bool {
     let mut deadline = Instant::now() + quiet;
     loop {
-        if stop.load(Ordering::Relaxed) {
-            return;
-        }
         let now = Instant::now();
         if now >= deadline {
             on_change();
-            return;
+            return true;
         }
         match rx.recv_timeout(deadline - now) {
-            Ok(Ok(event)) if is_relevant(root, &event) => {
+            Ok(Message::Event(Ok(event))) if is_relevant(root, &event) => {
                 deadline = Instant::now() + quiet;
             }
-            Ok(_) => {}                          // irrelevant / error: consumed, deadline unchanged
+            Ok(Message::Event(_)) => {} // irrelevant / error: consumed, deadline unchanged
             Err(RecvTimeoutError::Timeout) => {} // loop re-checks the deadline
-            Err(RecvTimeoutError::Disconnected) => return,
+            Ok(Message::Stop) | Err(RecvTimeoutError::Disconnected) => return false,
         }
     }
 }
