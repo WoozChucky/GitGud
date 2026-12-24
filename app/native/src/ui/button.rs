@@ -169,6 +169,7 @@ pub struct IconButton {
     press: Press,
     icon: IconName,
     busy: bool,
+    keeps: bool,
 }
 
 impl IconButton {
@@ -176,7 +177,7 @@ impl IconButton {
         let label = label.into();
         let mut press = Press::new(id, label.clone());
         press.tooltip = Some(label);
-        Self { press, icon, busy: false }
+        Self { press, icon, busy: false, keeps: false }
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
@@ -194,6 +195,12 @@ impl IconButton {
     pub fn pressed(mut self, pressed: bool) -> Self {
         self.press.pressed = Some(pressed);
         self
+    }
+
+    /// For one that has something open: it looks the same under the mouse then.
+    pub fn opened(mut self, open: bool) -> Self {
+        self.keeps = open;
+        self.pressed(open)
     }
 
     pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
@@ -223,13 +230,16 @@ impl RenderOnce for IconButton {
         let on = self.press.pressed == Some(true);
         let lit = matches!(self.press.shown, Shown::Hovered | Shown::Pressed);
         let (id, disabled) = (self.press.id.clone(), self.press.disabled);
-        let colour = if lit { tokens.fg } else { tokens.fg_dim };
+        let colour = match (lit, on) {
+            (true, _) => tokens.fg,
+            (_, true) => tokens.accent,
+            _ => tokens.fg_dim,
+        };
         let icon = if self.busy {
             let turning = Spin::new((id, "spin"), self.icon.path(), 900);
-            turning.size(px(15.)).colour(if on { tokens.accent } else { colour }).into_any_element()
+            turning.size(px(15.)).colour(colour).into_any_element()
         } else {
-            let icon = Icon::new(self.icon).size(px(15.));
-            if on { icon.colour(tokens.accent) } else { icon }.into_any_element()
+            Icon::new(self.icon).size(px(15.)).into_any_element()
         };
         self.press
             .element(1., tokens.radius_sm)
@@ -240,7 +250,9 @@ impl RenderOnce for IconButton {
             .rounded(tokens.radius_sm)
             .text_color(colour)
             .when(lit, |this| this.bg(tokens.wash_white_strong))
-            .hover(lit_when(!disabled, |style| style.bg(tokens.wash_white_strong).text_color(tokens.fg)))
+            .hover(lit_when(!disabled && !self.keeps, |style| {
+                style.bg(tokens.wash_white_strong).text_color(tokens.fg)
+            }))
             .child(icon)
     }
 }
@@ -442,6 +454,7 @@ struct Choices {
     on_choose: Option<OnChoose>,
     tooltips: Vec<(usize, SharedString)>,
     shown: Vec<Shown>,
+    small: bool,
 }
 
 impl Choices {
@@ -454,6 +467,7 @@ impl Choices {
             on_choose: None,
             tooltips: Vec::new(),
             shown: Vec::new(),
+            small: false,
         }
     }
 
@@ -561,20 +575,32 @@ pub struct ToggleRow(Choices);
 
 choices!(ToggleRow);
 
+impl ToggleRow {
+    /// As they are in the head of a list.
+    pub fn small(mut self) -> Self {
+        self.0.small = true;
+        self
+    }
+}
+
 impl RenderOnce for ToggleRow {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = tokens(cx);
         let (id, disabled) = (self.0.id.clone(), self.0.disabled);
+        let (x, y, size) = match self.0.small {
+            true => (8., 2., tokens.text_sm),
+            false => (10., 4., tokens.text_md),
+        };
         div().id(id).flex_none().flex().gap(px(4.)).children(self.0.presses().map(|(_, on, press)| {
             let shown = press.shown;
             let label = press.label.clone();
             press
                 .element(1., tokens.radius_sm)
-                .px(px(10.))
-                .py(px(4.))
+                .px(px(x))
+                .py(px(y))
                 .border_1()
                 .rounded(tokens.radius_sm)
-                .text_size(tokens.text_md)
+                .text_size(size)
                 .whitespace_nowrap()
                 .map(|this| match shown {
                     Shown::Hovered => this.bg(tokens.btn_bg_hover).border_color(tokens.accent),

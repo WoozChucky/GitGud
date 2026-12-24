@@ -300,7 +300,10 @@ impl Finder {
             .gap(px(10.))
             .h(px(34.))
             .px(px(8.))
+            .rounded(tokens.radius_sm)
             .text_size(tokens.text_md)
+            .hover(|style| style.bg(tokens.btn_bg_hover))
+            .active(|style| style.bg(gpui::transparent_black()))
             .child(Icon::new(group.icon()).size(px(14.)).colour(tokens.fg_dim))
             .child(
                 div()

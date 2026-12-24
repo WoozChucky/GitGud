@@ -230,6 +230,7 @@ impl Bell {
             .child(
                 div().ml(px(8.)).child(
                     ToggleRow::new("filter", [cx.t("notices.all"), cx.t("notices.unread")])
+                        .small()
                         .chosen(usize::from(self.only_unread))
                         .on_choose({
                             let this = cx.weak_entity();
@@ -329,7 +330,7 @@ impl Render for Bell {
                 .child(count)
         });
         let button = IconButton::new("bell", IconName::Bell, label)
-            .pressed(self.is_open)
+            .opened(self.is_open)
             .track_focus(&self.button)
             .on_click(cx.listener(|this, _, window, cx| this.toggle(window, cx)));
         div()

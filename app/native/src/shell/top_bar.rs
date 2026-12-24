@@ -205,7 +205,7 @@ impl TopBar {
         close.mouse_only = true;
         let close = close
             .element(0., tokens.radius_sm)
-            .p(px(4.))
+            .p(px(3.))
             .rounded(tokens.radius_sm)
             .text_color(tokens.fg_dim)
             .when(!is_active, |this| this.opacity(0.).group_hover(group.clone(), |style| style.opacity(1.)))
@@ -401,7 +401,10 @@ impl Render for TopBar {
                 div()
                     .flex_none()
                     .rounded(tokens.radius_sm)
-                    .when(is_home, |this| this.bg(tokens.wash_active))
+                    // Under the mouse there is only the grey of the button.
+                    .when(is_home, |this| {
+                        this.bg(tokens.wash_active).hover(|style| style.bg(gpui::transparent_black()))
+                    })
                     .child(
                         IconButton::new("home", IconName::Home, cx.t("welcome.heading"))
                             .pressed(is_home)
