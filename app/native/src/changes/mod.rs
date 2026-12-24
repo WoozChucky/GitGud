@@ -1,9 +1,12 @@
 //! Changed files, the files of a commit, and conflicts: what is in the right
 //! pane below its head. Task 5 fills this folder.
 
-use gpui::{div, prelude::*, Context, Entity, Window};
+use gpui::{div, prelude::*, App, Context, Entity, Window};
 
 use crate::app::RepoState;
+
+/// Before the first window: the keys of this folder.
+pub fn init(_: &mut App) {}
 
 pub struct ChangesView {
     _repo: Entity<RepoState>,

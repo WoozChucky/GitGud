@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use gpui::{div, prelude::*, px, App, ClickEvent, Context, Entity, Hsla, SharedString, Subscription, Window};
 
-use super::parts::pane_head;
+use super::parts::{pane_head, pane_title};
 use super::{about, shortcuts};
 use crate::app::{actions, AppModel};
 use crate::dates;
@@ -230,14 +230,7 @@ impl Render for OutputPanel {
             .child(
                 pane_head(cx)
                     .min_h(px(32.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .when(log.failed, |this| this.text_color(tokens.red))
-                            .child(log.title),
-                    )
+                    .child(pane_title(log.title, cx).when(log.failed, |this| this.text_color(tokens.red)))
                     .child(
                         IconButton::new("close", IconName::Cross, cx.t("common.close")).on_click(
                             move |_, _, cx| close.update(cx, |model, cx| model.show_log(false, cx)),

@@ -109,6 +109,10 @@ impl Toolbar {
         };
         let name = match &status {
             Some(status) => status.branch.clone().map_or_else(|| cx.t("repoHeader.detached"), Into::into),
+            // It could not be read. What happened stands below.
+            None if self.repo.read(cx).error().is_some() => {
+                AppModel::get(cx).read(cx).label(self.repo.read(cx).path()).into()
+            }
             None => cx.t("common.loading"),
         };
         let hint = status.is_some().then(|| match upstream {

@@ -195,6 +195,11 @@ impl Finder {
         cx.notify();
     }
 
+    /// Of all rows, seen or not; a list knows only those it has drawn.
+    fn height(&self) -> gpui::Pixels {
+        self.rows.iter().map(|row| if matches!(row, Row::Head(..)) { px(31.) } else { px(34.) }).sum()
+    }
+
     /// The row the cursor is on, counting only those that can be opened.
     fn selected_at(&self) -> Option<usize> {
         let choices = self.rows.iter().enumerate().filter(|(_, row)| row.path().is_some());
@@ -298,7 +303,14 @@ impl Finder {
             .px(px(8.))
             .text_size(tokens.text_md)
             .child(Icon::new(group.icon()).size(px(14.)).colour(tokens.fg_dim))
-            .child(div().flex_none().max_w(gpui::relative(0.6)).truncate().child(name))
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(gpui::relative(0.6))
+                    .truncate()
+                    .font_weight(tokens.medium)
+                    .child(name),
+            )
             .child(div().flex_1().min_w_0().truncate().text_color(tokens.fg_dim).child(id.clone()));
         let hover = SharedString::from("repo");
         let button = |what: &'static str,
@@ -421,7 +433,7 @@ impl Focusable for Finder {
 }
 
 impl Render for Finder {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = tokens(cx);
         let search = div()
             .flex_none()
@@ -445,11 +457,17 @@ impl Render for Finder {
                     .top(px(9.))
                     .child(Icon::new(IconName::Search).size(px(14.)).colour(tokens.fg_dim)),
             );
+        let room = self.list.viewport_bounds().size.height;
+        if room == px(0.) {
+            // Only the second picture knows whether everything fits.
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
+        let is_long = room > px(0.) && self.height() > room;
         let rows = list(
             self.list.clone(),
-            cx.processor(|this, at, window, cx| {
+            cx.processor(move |this, at, window, cx| {
                 let row = this.row(at, window, cx);
-                div().w_full().pr(SCROLLBAR).child(row).into_any_element()
+                div().w_full().when(is_long, |this| this.pr(SCROLLBAR)).child(row).into_any_element()
             }),
         );
         div().size_full().flex().flex_col().gap(px(8.)).child(search).child(

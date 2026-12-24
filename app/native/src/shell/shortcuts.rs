@@ -37,10 +37,10 @@ impl Render for Shortcuts {
         let rows = shortcuts.map(|(keys, what)| {
             div()
                 .flex()
-                .items_center()
                 .gap(px(10.))
-                .child(key_cap(keys, cx))
-                .child(div().text_color(tokens(cx).fg_dim).child(what))
+                .min_h(px(19.6))
+                .child(div().flex_none().pt(px(1.)).child(key_cap(keys, cx)))
+                .child(div().flex_1().min_w_0().text_color(tokens(cx).fg_dim).child(what))
         });
         let close = Button::new("close", cx.t("common.close"))
             .kind(ButtonKind::Ghost)

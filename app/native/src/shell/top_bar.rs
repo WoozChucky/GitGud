@@ -358,7 +358,7 @@ impl TopBar {
             .text_color(tokens.fg)
             .hover(|style| style.bg(tokens.wash_white))
             .child(badge)
-            .child(div().max_w(px(140.)).truncate().child(name))
+            .child(div().max_w(px(140.)).truncate().font_weight(tokens.medium).child(name))
             .child(arrow)
             .a11y_disabled(is_switching);
         Some(self.profile.around(button))

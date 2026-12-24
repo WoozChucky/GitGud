@@ -4,7 +4,7 @@ use gpui::{
 };
 use gpui_base::A11yDisabledExt as _;
 
-use super::press::{Paint, Press, Shown};
+use super::press::{Paint, Press, Shown, DISABLED};
 use super::{Icon, IconName};
 use crate::theme::{tokens, Tokens};
 
@@ -125,10 +125,20 @@ impl Button {
 }
 
 impl RenderOnce for Button {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = tokens(cx);
         let (kind, disabled, label) = (self.kind, self.press.disabled, self.press.label.clone());
-        let now = kind.paint(&tokens, self.press.shown);
+        let mut now = kind.paint(&tokens, self.press.shown);
+        if disabled && kind == ButtonKind::Primary {
+            // The browser fades the finished button. GPUI fades each part, and
+            // the text would nearly vanish in the colour behind it.
+            self.press.is_painted_disabled = true;
+            now = Paint {
+                bg: now.bg.opacity(DISABLED),
+                border: gpui::transparent_black(), // that of the browser cannot be told apart
+                text: tokens.bg_alt.blend(now.text.opacity(DISABLED)),
+            };
+        }
         let hovered = kind.paint(&tokens, Shown::Hovered);
         let pressed = kind.paint(&tokens, Shown::Pressed);
         self.press

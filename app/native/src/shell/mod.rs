@@ -42,12 +42,18 @@ use crate::app::AppModel;
 use crate::memory;
 use crate::ui::{PaneSize, PaneSizeEvent, Side};
 
-pub use parts::pane_head;
+pub use parts::{pane_head, pane_title};
 pub use right_pane::view_toggle;
 
-/// Before the first window: the keys of this folder.
+/// Before the first window: the keys of this folder and of the views in it.
 pub fn init(cx: &mut App) {
     home::init(cx);
+    crate::graph::init(cx);
+    crate::changes::init(cx);
+    crate::composer::init(cx);
+    crate::code::init(cx);
+    crate::terminal::init(cx);
+    crate::sidebar::init(cx);
 }
 
 pub struct Shell {

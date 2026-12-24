@@ -16,7 +16,11 @@ pub fn pane_head(cx: &App) -> Div {
         .bg(tokens.bg_alt)
         .border_b_1()
         .border_color(tokens.border)
-        .font_weight(tokens.medium)
+}
+
+/// What stands in such a head and takes the room that is left.
+pub fn pane_title(text: impl Into<SharedString>, cx: &App) -> Div {
+    div().flex_1().min_w_0().truncate().font_weight(tokens(cx).medium).child(text.into())
 }
 
 /// A dialog that only shows something. `view` gets the focus of its button

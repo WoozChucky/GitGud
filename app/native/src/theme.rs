@@ -126,9 +126,8 @@ tokens! {
     /// Whatever says nothing else.
     text_lg: Pixels = "fs-lg", px(13.);
     text_xl: Pixels = "fs-xl", px(15.);
-    /// Segoe UI has no 500, and the web page shows 400 for it. DirectWrite
-    /// would take 600.
-    medium: FontWeight = "fw-medium", FontWeight::NORMAL;
+    /// Segoe UI has no 500; the browser and DirectWrite both take 600 for it.
+    medium: FontWeight = "fw-medium", FontWeight::MEDIUM;
     semibold: FontWeight = "fw-semibold", FontWeight::SEMIBOLD;
 
     radius_xs: Pixels = "radius-xs", px(3.);
@@ -328,11 +327,7 @@ mod tests {
         assert_eq!(names.len(), ours.len(), "a name is there twice");
 
         for (name, ours) in ours {
-            let theirs = match value(&css, name) {
-                // See `medium`.
-                Value::Weight(500.) => Value::Weight(400.),
-                other => other,
-            };
+            let theirs = value(&css, name);
             let same = match (&ours, &theirs) {
                 (Value::Colour(a), Value::Colour(b)) => a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01),
                 _ => ours == theirs,

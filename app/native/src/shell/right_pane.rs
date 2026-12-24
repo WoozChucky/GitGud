@@ -5,7 +5,7 @@ use gpui::{div, prelude::*, px, Context, Entity, SharedString, Subscription, Win
 use gud_ui_core::changes::split;
 
 use super::guard::Guard;
-use super::parts::pane_head;
+use super::parts::{pane_head, pane_title};
 use super::repo_view::filling;
 use crate::app::actions::{self, Stopped};
 use crate::app::RepoState;
@@ -145,12 +145,12 @@ impl RightPane {
         let repo = self.repo.read(cx);
         let n = self.total(cx);
         let title = match repo.facts().current {
+            // Nothing is known yet, or never will be.
+            _ if repo.data().status.is_none() => texts.get("tabs.changes.changesSection").to_owned(),
             Some(branch) => texts.with("tabs.changes.headerOnBranch", &[("n", &n), ("branch", &branch)]),
             None => texts.with("tabs.changes.headerNoBranch", &[("n", &n)]),
         };
-        pane_head(cx)
-            .child(div().flex_1().min_w_0().truncate().child(SharedString::from(title)))
-            .child(view_toggle("changes-view", &self.repo, cx))
+        pane_head(cx).child(pane_title(title, cx)).child(view_toggle("changes-view", &self.repo, cx))
     }
 
     fn commit_head(&self, oid: &str, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

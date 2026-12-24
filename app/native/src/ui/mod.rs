@@ -3,6 +3,7 @@
 
 mod anchor;
 mod button;
+mod caps;
 mod check;
 mod empty_state;
 mod field;
@@ -22,6 +23,7 @@ use gpui_base::{ScrollbarMode, ScrollbarStyles, ScrollbarTheme};
 
 pub use anchor::Anchor;
 pub use button::{Button, ButtonKind, IconButton, Segment, Spinner, ToggleRow, Tool};
+pub use caps::caps;
 pub use check::Checkbox;
 pub use empty_state::EmptyState;
 pub use field::{FieldEvent, ReadText, TextArea, TextField};
@@ -115,16 +117,4 @@ pub fn key_cap(text: impl Into<SharedString>, cx: &App) -> Div {
         .text_size(tokens.text_sm)
         .text_color(tokens.fg_soft)
         .child(text.into())
-}
-
-/// The caption of a section: capitals, a little apart. GPUI cannot space
-/// letters, so each is an element; captions are short and few.
-pub fn caps(text: impl Into<SharedString>, cx: &App) -> Div {
-    let tokens = tokens(cx);
-    let size = tokens.text_sm;
-    let text: SharedString = text.into().to_uppercase().into();
-    div().flex().overflow_hidden().whitespace_nowrap().text_size(size).children(text.chars().map(|letter| {
-        let letter = if letter == ' ' { '\u{a0}' } else { letter };
-        div().flex_none().mr(size * 0.06).child(SharedString::from(letter.to_string()))
-    }))
 }

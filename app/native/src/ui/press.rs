@@ -12,6 +12,9 @@ use crate::theme::tokens;
 
 pub type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
+/// How much is left of what is disabled.
+pub const DISABLED: f32 = 0.45;
+
 /// How a control looks, apart from what the mouse and the keyboard do to it.
 /// The gallery shows all of them at once.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -61,6 +64,8 @@ pub struct Press {
     pub label: SharedString,
     pub role: Role,
     pub disabled: bool,
+    /// It has colours of its own for being disabled, and is not made paler.
+    pub is_painted_disabled: bool,
     /// For a button that stays pressed.
     pub pressed: Option<bool>,
     pub tooltip: Option<SharedString>,
@@ -78,6 +83,7 @@ impl Press {
             label: label.into(),
             role: Role::Button,
             disabled: false,
+            is_painted_disabled: false,
             pressed: None,
             tooltip: None,
             focus: None,
@@ -113,7 +119,8 @@ impl Press {
             .when_some(self.tooltip, |this, text| this.tooltip(tooltip(text)))
             .map(|this| {
                 if self.disabled {
-                    return this.opacity(0.45).cursor_default();
+                    let paler = if self.is_painted_disabled { 1. } else { DISABLED };
+                    return this.opacity(paler).cursor_default();
                 }
                 let this = this.cursor_pointer();
                 let this = if self.mouse_only { this } else { this.track_focus(&focus.tab_stop(true)) };

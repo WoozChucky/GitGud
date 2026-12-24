@@ -2,9 +2,12 @@
 //! opened for the first time and stays while the tab is open; the splitter above
 //! it (`gg.terminal.height`) is part of it. Task 7 fills this folder.
 
-use gpui::{div, prelude::*, Context, Entity, Window};
+use gpui::{div, prelude::*, App, Context, Entity, Window};
 
 use crate::app::RepoState;
+
+/// Before the first window: the keys of this folder.
+pub fn init(_: &mut App) {}
 
 pub struct TerminalView {
     _repo: Entity<RepoState>,
