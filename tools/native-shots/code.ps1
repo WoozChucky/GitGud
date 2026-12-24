@@ -1,0 +1,24 @@
+# A file above the history, and the terminal below. How states are written is in
+# ../native-shots.ps1.
+[ordered]@{
+    'code-inline' = {
+        $shop = Join-Path $Out 'world/shop'
+        $lines = foreach ($number in 1..60) { "export const price$number = round($number * 1.23); // of part $number" }
+        Add-Commit $shop 'prices.ts' (($lines -join "`n") + "`n") 'Know the prices'
+        $lines[9] = 'export const price10 = roundUp(10 * 1.23);'
+        $lines[10] = 'export const price11 = roundUp(11 * 1.23);'
+        $lines = $lines[0..29] + 'export const free = 0;' + $lines[30..59]
+        [IO.File]::WriteAllText((Join-Path $shop 'prices.ts'), ($lines -join "`n") + "`n")
+        See 'prices.ts'
+        Wait 1000
+        Click 'prices.ts'
+        Wait 700
+    }
+    'code-hunk-staged' = { Click 'Stage this hunk'; Wait 1500 }
+    'code-commit'      = { Click 'Back to the graph'; Click 'Commits'; Press Home; Press ArrowDown; See 'Know the prices'; Click 'prices.ts'; Wait 1000 }
+    'code-split'       = { Click 'Inline'; Wait 700 }
+    'code-file'        = { Click 'File'; Wait 700 }
+    'code-blame'       = { Click 'Blame'; Wait 1000 }
+    'terminal'         = { Click 'Terminal'; Wait 3500 }
+    'terminal-small'   = { Resize 900 600; Wait 700 }
+}

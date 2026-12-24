@@ -14,6 +14,7 @@ use gitgud_native::code::CodeView;
 use gitgud_native::graph::{Frame, GraphView};
 use gitgud_native::shell::Shell;
 use gitgud_native::sidebar::SidebarView;
+use gitgud_native::texts;
 use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
 use gpui_kit::{
     point, px, App, Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput,
@@ -548,4 +549,42 @@ fn a_letter_in_the_message_draws_no_other_view(cx: &mut TestAppContext) {
     whole.ui.write("A message");
     whole.ui.press("backspace");
     assert_eq!(drawn.take(), [""; 0]);
+}
+
+/// In the smallest window of each language every button can be pressed.
+#[gpui_kit::test]
+fn everything_fits_in_each_language(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = two_branches(&place);
+    write(&path, "a.txt", "changed\n");
+    let mut whole = Whole::open(&place, &[&path], cx);
+    whole.ui.click("M a.txt");
+    for language in ["en", "es", "pt-PT"] {
+        for width in [1000., 900.] {
+            whole.ui.resize(width, 600.);
+            whole.ui.with(|window, cx| {
+                texts::init(Some(language), cx);
+                window.refresh();
+            });
+            let elements = whole.ui.elements();
+            let buttons = elements.iter().filter(|element| element.role() == Some(Role::Button));
+            let buttons: Vec<_> = buttons
+                .map(|button| (button.label().unwrap_or_default(), button.bounds()))
+                .filter(|(_, bounds)| bounds.size.width > px(0.) && bounds.size.height > px(0.))
+                .collect();
+            for (at, (name, bounds)) in buttons.iter().enumerate() {
+                assert!(bounds.left() >= px(0.) && bounds.right() <= px(width), "{language} {width}: {name}");
+                // One lies in another, or they have nothing in common.
+                for (other, beside) in &buttons[..at] {
+                    let shared = bounds.intersect(beside).size;
+                    let is_beside = shared.width <= px(1.) || shared.height <= px(1.);
+                    let is_inside = shared == bounds.size || shared == beside.size;
+                    assert!(
+                        is_beside || is_inside,
+                        "{language} {width}: {name} {bounds:?} on {other} {beside:?}"
+                    );
+                }
+            }
+        }
+    }
 }

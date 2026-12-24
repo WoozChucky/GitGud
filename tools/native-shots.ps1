@@ -215,7 +215,7 @@ function Find-Place([string]$Name) {
 (name => {
   const names = e => [e.getAttribute('aria-label'), e.title, e.placeholder, e.textContent.trim(), e.querySelector?.('.repo-tab-name')?.textContent];
   const middle = e => { const box = e.getBoundingClientRect(); return [box.x + box.width / 2, box.y + box.height / 2]; };
-  const all = [...document.querySelectorAll('button, input, textarea, [role]:not([role=tablist])')].filter(e => e.getClientRects().length && names(e).includes(name));
+  const all = [...document.querySelectorAll('button, input, textarea, [role]:not([role=tablist]), .change-row, .change-path')].filter(e => e.getClientRects().length && names(e).includes(name));
   const free = all.findLast(e => e.contains(document.elementFromPoint(...middle(e))));
   return free ? middle(free) : null;
 })(NAME)

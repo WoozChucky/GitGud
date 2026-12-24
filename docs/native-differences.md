@@ -15,7 +15,8 @@ differs is a mistake.
 - **When a menu is closed with Escape** the focus goes back to where it was, with its ring. The web page loses the focus then.
 - **A press on what has the ring** ends it, also there.
 - **Colours change at once** under the mouse, without a fade of 120 ms.
-- **Scrollbars** have no arrows and do not change under the mouse.
+- **Scrollbars** have no arrows, do not change under the mouse and lie above the edge of the text instead of beside it.
+- **Boxes to tick** are dark while they are empty, instead of the browser's white.
 - **At 125 and 150 percent** a control can be a pixel wider or narrower: GPUI rounds each length, the browser only where something begins.
 
 ## The window

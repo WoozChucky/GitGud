@@ -66,6 +66,11 @@ impl<'a> Ui<'a> {
         self.settle();
     }
 
+    pub fn resize(&mut self, width: f32, height: f32) {
+        VisualTestContext::from_window(self.window, self.cx).simulate_resize(size(px(width), px(height)));
+        self.settle();
+    }
+
     pub fn wait(&mut self, milliseconds: u64) {
         self.cx.executor().advance_clock(Duration::from_millis(milliseconds));
         self.settle();
