@@ -137,6 +137,8 @@ of a repository or the id of a profile where it is about one.
   user asked to keep, so deleting a profile can delete them too. A credential is
   stored when its git command ends with code 0 without git reporting that a
   sign-in with it failed, and deleted when git does report that.
+- A prompt nobody waits for any more (its time ran out, git ended, or the helper
+  hung up) is closed by `gud://prompt-gone` with a notice.
 - The file watcher counts HEAD, index, refs and operation markers in `.git`, so
   commits made in a terminal appear. That only works because every git command
   sets `GIT_OPTIONAL_LOCKS=0`; otherwise each refresh would trigger the next.

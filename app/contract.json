@@ -1450,6 +1450,9 @@
       "session_id": "String",
       "url_or_key": "Option<String>"
     },
+    "gud://prompt-gone": {
+      "session_id": "String"
+    },
     "gud://rebase-todo": {
       "command_id": "Option<String>",
       "file_path": "String",

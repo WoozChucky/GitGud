@@ -62,6 +62,7 @@ fn names_and_payloads() {
             "gud://editor-message",
             json!({ "session_id": "s", "file_path": "C:/a/.git/COMMIT_EDITMSG", "command_id": null, "content": "secret plans\n" }),
         ),
+        (Event::PromptGone { session_id: "s".into() }, "gud://prompt-gone", json!({ "session_id": "s" })),
         (clone(Some(7)), "gud://clone-progress", json!({ "id": "c", "line": "Receiving", "percent": 7 })),
         (clone(None), "gud://clone-progress", json!({ "id": "c", "line": "Receiving", "percent": null })),
         (

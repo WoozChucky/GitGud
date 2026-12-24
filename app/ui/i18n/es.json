@@ -225,7 +225,8 @@
   },
   "editorModal": {
     "hint": "Edita el mensaje y luego Aplica (Ctrl+Enter). Cancelar aborta limpiamente la operación de git.",
-    "title": "Mensaje del commit"
+    "title": "Mensaje del commit",
+    "unsent": "Git dejó de esperar antes de que se enviara este mensaje. Cópialo si aún lo necesitas."
   },
   "empty": {
     "changesHint": "Nada que preparar, confirmar ni push por ahora.",
@@ -408,6 +409,7 @@
   },
   "prompts": {
     "answer": "Responder",
+    "gone": "Git ya no espera una respuesta, así que se cerró su pregunta.",
     "credentialRequired": "Se requieren credenciales",
     "forTarget": "para {target}",
     "passphraseRequired": "Se requiere frase de paso",

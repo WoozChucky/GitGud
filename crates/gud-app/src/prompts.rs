@@ -19,7 +19,7 @@
 //! fails the git command instead of hanging it indefinitely.
 
 use std::collections::HashMap;
-use std::sync::{Arc, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use gud_git::CommandWatcher;
@@ -27,10 +27,11 @@ use gud_ipc::protocol::{AskPassRequest, PromptKind, Response, DOMAIN_ASK_PASS};
 use gud_store::{Vault, DEFAULT_PROFILE};
 use serde::Serialize;
 use serde_json::{json, Value};
-use tokio::sync::{oneshot, Mutex};
+use tokio::sync::oneshot;
 
 use crate::core::WeakCore;
 use crate::events::{Event, EventSink};
+use crate::waiting::{Question, Waiting};
 use crate::Core;
 
 /// How long to wait for a user answer before failing the git command.
@@ -120,16 +121,28 @@ struct Given {
     stored: Vec<Answer>,
 }
 
-struct Pending {
-    info: PromptInfo,
-    tx: oneshot::Sender<Outcome>,
+impl Question for PromptInfo {
+    fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    fn command_id(&self) -> Option<&str> {
+        self.command_id.as_deref()
+    }
+
+    fn event(&self) -> Event {
+        Event::Prompt(self.clone())
+    }
+}
+
+fn unknown(session_id: &str) -> String {
+    format!("no pending prompt for session {session_id}")
 }
 
 pub struct PromptHub {
-    pending: Mutex<HashMap<String, Pending>>,
+    waiting: Waiting<PromptInfo, Outcome>,
     /// By command id, from the start of the command to its end.
-    given: std::sync::Mutex<HashMap<String, Given>>,
-    timeout: Duration,
+    given: Mutex<HashMap<String, Given>>,
 }
 
 impl Default for PromptHub {
@@ -140,39 +153,18 @@ impl Default for PromptHub {
 
 impl PromptHub {
     pub fn new() -> Self {
-        Self { pending: Mutex::default(), given: Default::default(), timeout: PROMPT_TIMEOUT }
+        Self { waiting: Waiting::new(PROMPT_TIMEOUT), given: Mutex::default() }
     }
 
     /// Test seam: shorter timeout.
     #[cfg(test)]
     fn with_timeout(timeout: Duration) -> Self {
-        Self { timeout, ..Self::new() }
+        Self { waiting: Waiting::new(timeout), given: Mutex::default() }
     }
 
     /// Prompts awaiting an answer (UI rehydration on startup).
     pub async fn pending_list(&self) -> Vec<PromptInfo> {
-        self.pending.lock().await.values().map(|p| p.info.clone()).collect()
-    }
-
-    /// Register a pending prompt; returns the receiver the socket
-    /// handler awaits. A duplicate session id replaces the earlier
-    /// prompt (its waiter sees the dropped sender → cancelled).
-    async fn register(&self, info: PromptInfo) -> oneshot::Receiver<Outcome> {
-        let (tx, rx) = oneshot::channel();
-        self.pending.lock().await.insert(info.session_id.clone(), Pending { tx, info });
-        rx
-    }
-
-    /// Resolve + forget a prompt. Err when unknown (answered elsewhere
-    /// or timed out first).
-    pub async fn resolve(&self, session_id: &str, outcome: Outcome) -> Result<(), String> {
-        match self.pending.lock().await.remove(session_id) {
-            Some(p) => {
-                let _ = p.tx.send(outcome); // receiver may be gone (timeout)
-                Ok(())
-            }
-            None => Err(format!("no pending prompt for session {session_id}")),
-        }
+        self.waiting.questions()
     }
 
     fn given(&self) -> MutexGuard<'_, HashMap<String, Given>> {
@@ -192,18 +184,19 @@ impl PromptHub {
     /// User answered. With `remember`, and if the prompt has an addressable
     /// target, the answer is stored once the git command has succeeded.
     pub async fn answer(&self, session_id: &str, value: String, remember: bool) -> Result<(), String> {
-        let prompt = self.pending.lock().await.remove(session_id);
-        let prompt = prompt.ok_or_else(|| format!("no pending prompt for session {session_id}"))?;
+        let (prompt, git) = self.take(session_id)?;
         // Before git hears it: the command can end right after.
-        if let (true, Some(target), Some(command)) =
-            (remember, prompt.info.url_or_key, &prompt.info.command_id)
-        {
+        if let (true, Some(target), Some(command)) = (remember, prompt.url_or_key, &prompt.command_id) {
             if let Some(given) = self.given().get_mut(command) {
-                given.typed.push(Answer { kind: prompt.info.kind.as_str(), target, secret: value.clone() });
+                given.typed.push(Answer { kind: prompt.kind.as_str(), target, secret: value.clone() });
             }
         }
-        let _ = prompt.tx.send(Outcome::Answered(value)); // receiver may be gone (timeout)
-        Ok(())
+        git.send(Outcome::Answered(value)).map_err(|_| unknown(session_id))
+    }
+
+    /// Err when unknown (answered elsewhere or gone first).
+    fn take(&self, session_id: &str) -> Result<(PromptInfo, oneshot::Sender<Outcome>), String> {
+        self.waiting.take(session_id).ok_or_else(|| unknown(session_id))
     }
 
     /// The answer to a question nobody has to be asked. A command that asks
@@ -228,45 +221,24 @@ impl PromptHub {
 
     /// User cancelled (or the modal was dismissed).
     pub async fn cancel(&self, session_id: &str) -> Result<(), String> {
-        self.resolve(session_id, Outcome::Cancelled).await
+        self.take(session_id)?.1.send(Outcome::Cancelled).map_err(|_| unknown(session_id))
     }
 
     /// Full request path: credential-store fast path, else register +
     /// emit + await the UI (with timeout).
-    async fn request_inner(&self, emit: impl FnOnce(&PromptInfo), req: AskPassRequest) -> Outcome {
+    pub async fn request(&self, events: &dyn EventSink, req: AskPassRequest) -> Outcome {
         // Fast path: remembered credential answers the prompt silently.
         if let Some(secret) = self.known(&req) {
             return Outcome::Answered(secret);
         }
 
         let info = PromptInfo {
-            session_id: req.session_id.clone(),
+            session_id: req.session_id,
             kind: req.kind,
-            url_or_key: req.url_or_key.clone(),
-            command_id: req.command_id.clone(),
+            url_or_key: req.url_or_key,
+            command_id: req.command_id,
         };
-        let rx = self.register(info.clone()).await;
-        emit(&info);
-
-        match tokio::time::timeout(self.timeout, rx).await {
-            Ok(Ok(outcome)) => outcome,
-            // Sender dropped: the prompt was replaced by a newer one (or
-            // the hub went away). Leave the map alone — the new entry
-            // owns its session id now.
-            Ok(Err(_)) => Outcome::TimedOut,
-            // Timed out: drop the pending entry so a lingering UI modal
-            // stops being answerable. (A replaced entry would have
-            // dropped our receiver instead, so this entry is ours.)
-            Err(_) => {
-                self.pending.lock().await.remove(&info.session_id);
-                Outcome::TimedOut
-            }
-        }
-    }
-
-    /// Socket-handler entry point.
-    pub async fn request(&self, events: &dyn EventSink, req: AskPassRequest) -> Outcome {
-        self.request_inner(|info| events.send(Event::Prompt(info.clone())), req).await
+        self.waiting.ask(events, info).await.unwrap_or(Outcome::TimedOut)
     }
 }
 
@@ -315,8 +287,18 @@ impl CommandWatcher for GitWatcher {
         }
     }
 
+    fn exited(&self, command_id: &str) {
+        let Some(core) = self.0.upgrade() else { return };
+        core.hub().waiting.git_exited(command_id);
+        core.rebase_hub().waiting.git_exited(command_id);
+        core.editor_hub().waiting.git_exited(command_id);
+    }
+
     fn ended(&self, command_id: &str, code: Option<i32>, stderr: &str) {
         let Some(core) = self.0.upgrade() else { return };
+        core.hub().waiting.git_ended(command_id);
+        core.rebase_hub().waiting.git_ended(command_id);
+        core.editor_hub().waiting.git_ended(command_id);
         let given = core.hub().take_given(command_id);
         if let (Some(given), Some(vault)) = (given, vault_of(Some(command_id))) {
             core.remember_or_forget(&vault, given, code == Some(0), stderr);
@@ -411,6 +393,7 @@ fn about(kind: &str, target: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::waiting::tests::Sent;
 
     fn req(session: &str, kind: PromptKind, target: Option<&str>) -> AskPassRequest {
         AskPassRequest {
@@ -424,7 +407,7 @@ mod tests {
 
     /// No-op emit: hub logic without an interface.
     async fn request(hub: &PromptHub, req: AskPassRequest) -> Outcome {
-        hub.request_inner(|_| {}, req).await
+        hub.request(&Sent::default(), req).await
     }
 
     /// Spawn `request` on a task and wait until the hub shows a pending

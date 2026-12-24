@@ -225,6 +225,7 @@
     "passwordRequired": "Palavra-passe necessária",
     "usernameRequired": "Nome de utilizador necessário",
     "answer": "Responder",
+    "gone": "O Git já não espera por uma resposta, por isso a pergunta foi fechada.",
     "credentialRequired": "Credencial necessária",
     "remember": "Memorizar no gestor de credenciais do sistema"
   },
@@ -898,7 +899,8 @@
   },
   "editorModal": {
     "hint": "Edite a mensagem e depois aplique (Ctrl+Enter). Cancelar interrompe a operação do git em segurança.",
-    "title": "Mensagem do commit"
+    "title": "Mensagem do commit",
+    "unsent": "O Git deixou de esperar antes de esta mensagem ser enviada. Copie-a se ainda precisar dela."
   },
   "rebaseModal": {
     "hint": "Reordene as linhas ou altere as ações e depois aplique. Cancelar interrompe a edição da lista.",

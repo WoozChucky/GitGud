@@ -19,16 +19,15 @@
 //! [`EDITOR_TIMEOUT`] (same as `PROMPT_TIMEOUT`/`REBASE_TIMEOUT`) instead of
 //! living forever.
 
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gud_ipc::protocol::{Response, SeqEditorRequest, DOMAIN_EDITOR};
 use serde::Serialize;
 use serde_json::Value;
-use tokio::sync::{oneshot, Mutex};
 
 use crate::events::{Event, EventSink};
+use crate::waiting::{Question, Waiting};
 use crate::Core;
 
 /// Parity with `PROMPT_TIMEOUT`/`REBASE_TIMEOUT`: an ignored modal fails
@@ -58,14 +57,22 @@ pub enum Outcome {
     TimedOut,
 }
 
-struct Pending {
-    info: MessageInfo,
-    tx: oneshot::Sender<Outcome>,
+impl Question for MessageInfo {
+    fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    fn command_id(&self) -> Option<&str> {
+        self.command_id.as_deref()
+    }
+
+    fn event(&self) -> Event {
+        Event::EditorMessage(self.clone())
+    }
 }
 
 pub struct EditorHub {
-    pending: Mutex<HashMap<String, Pending>>,
-    timeout: Duration,
+    pub(crate) waiting: Waiting<MessageInfo, Outcome>,
 }
 
 impl Default for EditorHub {
@@ -76,40 +83,27 @@ impl Default for EditorHub {
 
 impl EditorHub {
     pub fn new() -> Self {
-        Self { pending: Mutex::new(HashMap::new()), timeout: EDITOR_TIMEOUT }
+        Self { waiting: Waiting::new(EDITOR_TIMEOUT) }
     }
 
     /// Test seam: shorter timeout.
     #[cfg(test)]
     fn with_timeout(timeout: Duration) -> Self {
-        Self { pending: Mutex::new(HashMap::new()), timeout }
+        Self { waiting: Waiting::new(timeout) }
     }
 
     /// Message edits awaiting an answer (UI rehydration on startup).
     pub async fn pending_list(&self) -> Vec<MessageInfo> {
-        self.pending.lock().await.values().map(|p| p.info.clone()).collect()
-    }
-
-    /// Register a pending message edit; returns the receiver the socket
-    /// handler awaits. A duplicate session id replaces the earlier edit
-    /// (its waiter sees the dropped sender → timed out, same semantics as
-    /// [`PromptHub`] / [`RebaseHub`]).
-    async fn register(&self, info: MessageInfo) -> oneshot::Receiver<Outcome> {
-        let (tx, rx) = oneshot::channel();
-        self.pending.lock().await.insert(info.session_id.clone(), Pending { tx, info });
-        rx
+        self.waiting.questions()
     }
 
     /// Resolve + forget a message edit. Err when unknown (answered
     /// elsewhere or timed out first).
     async fn resolve(&self, session_id: &str, outcome: Outcome) -> Result<(), String> {
-        match self.pending.lock().await.remove(session_id) {
-            Some(p) => {
-                let _ = p.tx.send(outcome); // receiver may be gone (timeout)
-                Ok(())
-            }
-            None => Err(format!("no pending message edit for session {session_id}")),
-        }
+        self.waiting
+            .take(session_id)
+            .and_then(|(_, waiting)| waiting.send(outcome).ok())
+            .ok_or_else(|| format!("no pending message edit for session {session_id}"))
     }
 
     /// User applied a message edit; the file write happens when the
@@ -126,7 +120,7 @@ impl EditorHub {
 
     /// Full request path: read the message file, register, emit, await the
     /// UI (with timeout), then write the edited file and answer.
-    async fn request_inner(&self, emit: impl FnOnce(&MessageInfo), req: SeqEditorRequest) -> Response {
+    pub async fn request(&self, events: &dyn EventSink, req: SeqEditorRequest) -> Response {
         let content = match std::fs::read_to_string(&req.file_path) {
             Ok(c) => c,
             Err(e) => return Response::err(format!("could not read message {}: {e}", req.file_path)),
@@ -137,23 +131,7 @@ impl EditorHub {
             command_id: req.command_id.clone(),
             content,
         };
-        let rx = self.register(info.clone()).await;
-        emit(&info);
-
-        let outcome = match tokio::time::timeout(self.timeout, rx).await {
-            Ok(Ok(outcome)) => outcome,
-            // Sender dropped: the edit was replaced by a newer request (or
-            // the hub went away). Leave the map alone — the new entry owns
-            // its session id now.
-            Ok(Err(_)) => Outcome::TimedOut,
-            // Timed out: drop the pending entry so a lingering UI modal
-            // stops being answerable. (A replaced entry would have dropped
-            // our receiver instead, so this entry is ours.)
-            Err(_) => {
-                self.pending.lock().await.remove(&info.session_id);
-                Outcome::TimedOut
-            }
-        };
+        let outcome = self.waiting.ask(events, info).await.unwrap_or(Outcome::TimedOut);
 
         match outcome {
             Outcome::Applied { content } => match std::fs::write(&req.file_path, content) {
@@ -165,11 +143,6 @@ impl EditorHub {
             // verified empirically in gud-editor's full-chain test).
             Outcome::Cancelled | Outcome::TimedOut => Response::exit(1),
         }
-    }
-
-    /// Socket-handler entry point.
-    pub async fn request(&self, events: &dyn EventSink, req: SeqEditorRequest) -> Response {
-        self.request_inner(|info| events.send(Event::EditorMessage(info.clone())), req).await
     }
 }
 
@@ -221,6 +194,7 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::waiting::tests::Sent;
     use tempfile::TempDir;
 
     fn msg_file(dir: &std::path::Path) -> std::path::PathBuf {
@@ -239,7 +213,7 @@ mod tests {
 
     /// No-op emit: hub logic without an interface.
     async fn request(hub: &EditorHub, req: SeqEditorRequest) -> Response {
-        hub.request_inner(|_| {}, req).await
+        hub.request(&Sent::default(), req).await
     }
 
     /// Spawn `request` on a task and wait until the hub shows a pending

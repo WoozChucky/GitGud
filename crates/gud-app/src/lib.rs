@@ -32,6 +32,7 @@ pub mod stashes;
 pub mod terminals;
 pub mod trackers;
 pub mod ui_state;
+mod waiting;
 pub mod worktrees;
 
 pub use crate::core::{Core, CoreOptions};

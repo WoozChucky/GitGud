@@ -225,6 +225,7 @@
     "passwordRequired": "Password required",
     "usernameRequired": "Username required",
     "answer": "Answer",
+    "gone": "Git no longer waits for an answer, so its question was closed.",
     "credentialRequired": "Credential required",
     "remember": "Remember in the OS credential store"
   },
@@ -898,7 +899,8 @@
   },
   "editorModal": {
     "hint": "Edit the message, then Apply (Ctrl+Enter). Cancel fails the git operation cleanly.",
-    "title": "Commit message"
+    "title": "Commit message",
+    "unsent": "Git stopped waiting before this message was sent. Copy it if you still need it."
   },
   "rebaseModal": {
     "hint": "Reorder rows or change actions, then Apply. Cancel aborts the todo edit.",

@@ -21,6 +21,9 @@ pub enum Event {
     RebaseTodo(TodoInfo),
     /// Git waits for a commit message.
     EditorMessage(MessageInfo),
+    /// Nobody waits for the answer to the last question with this session id
+    /// any more: its time ran out, git ended, or git's helper did.
+    PromptGone { session_id: String },
     /// `id` is the one the interface gave the clone.
     CloneProgress { id: String, line: String, percent: Option<u8> },
     /// The page to sign in at, and the code it asks for.
@@ -49,6 +52,7 @@ impl Event {
             Self::Prompt(_) => "gud://prompt",
             Self::RebaseTodo(_) => "gud://rebase-todo",
             Self::EditorMessage(_) => "gud://editor-message",
+            Self::PromptGone { .. } => "gud://prompt-gone",
             Self::CloneProgress { .. } => "gud://clone-progress",
             Self::SignIn { .. } => "gud://sign-in",
             Self::TerminalOutput { .. } => "gud://terminal-output",
@@ -66,6 +70,7 @@ impl Event {
             Self::Prompt(info) => serde_json::to_value(info).unwrap_or_default(),
             Self::RebaseTodo(info) => serde_json::to_value(info).unwrap_or_default(),
             Self::EditorMessage(info) => serde_json::to_value(info).unwrap_or_default(),
+            Self::PromptGone { session_id } => json!({ "session_id": session_id }),
             Self::CloneProgress { id, line, percent } => {
                 json!({ "id": id, "line": line, "percent": percent })
             }
@@ -86,18 +91,18 @@ impl Event {
 /// 1. Never send while holding a lock of the core: the interface may call
 ///    back into it.
 /// 2. Events from one source (one shell, one clone) are sent from one thread,
-///    in order. Nothing is promised between two sources, nor between an event
-///    and the answer of a command.
+///    in order; a question and its `PromptGone` too. Nothing is promised
+///    between two sources, nor between an event and the answer of a command.
 /// 3. Register before sending: what an event is about exists when it arrives,
 ///    so that a prompt can be answered at once.
 ///
 /// Rules for a sink:
 ///
 /// 1. `send` may be called from any thread, returns at once and never fails.
-/// 2. `Prompt`, `RebaseTodo`, `EditorMessage`, `OpenRepo`, `TerminalOutput` and
-///    `TerminalExit` are never dropped or merged. Of `FsChanged` with the same
-///    path, `CloneProgress` with the same id and `UpdateProgress`, the latest
-///    is enough.
+/// 2. `Prompt`, `RebaseTodo`, `EditorMessage`, `PromptGone`, `OpenRepo`,
+///    `TerminalOutput` and `TerminalExit` are never dropped or merged. Of
+///    `FsChanged` with the same path, `CloneProgress` with the same id and
+///    `UpdateProgress`, the latest is enough.
 /// 3. The prompts of one git command share their session id. A second one with
 ///    a known id is a new question, not a repetition.
 pub trait EventSink: Send + Sync + 'static {

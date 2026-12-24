@@ -1,31 +1,44 @@
 //! Whoever watches an executor hears of every command, however it ends.
 
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use gud_git::{CommandWatcher, GitExecutor};
 use tempfile::TempDir;
+use tokio::sync::Notify;
 
 #[derive(Debug, Default)]
-struct Log(Mutex<Vec<String>>, Mutex<Vec<(String, Option<i32>, String)>>);
+struct Log {
+    started: Mutex<Vec<String>>,
+    exited: Mutex<Vec<String>>,
+    ended: Mutex<Vec<(String, Option<i32>, String)>>,
+}
 
 impl CommandWatcher for Log {
     fn started(&self, command_id: &str) {
-        self.0.lock().unwrap().push(command_id.into());
+        self.started.lock().unwrap().push(command_id.into());
+    }
+
+    fn exited(&self, command_id: &str) {
+        assert!(self.ended.lock().unwrap().is_empty(), "it ended before git exited");
+        self.exited.lock().unwrap().push(command_id.into());
     }
 
     fn ended(&self, command_id: &str, code: Option<i32>, stderr: &str) {
-        self.1.lock().unwrap().push((command_id.into(), code, stderr.into()));
+        self.ended.lock().unwrap().push((command_id.into(), code, stderr.into()));
     }
 }
 
 impl Log {
     /// The only command since the last call: how it ended.
     fn take(&self) -> (Option<i32>, String) {
-        let (started, mut ended) =
-            (std::mem::take(&mut *self.0.lock().unwrap()), std::mem::take(&mut *self.1.lock().unwrap()));
+        let started = std::mem::take(&mut *self.started.lock().unwrap());
+        let mut ended = std::mem::take(&mut *self.ended.lock().unwrap());
         let ids: Vec<_> = ended.iter().map(|(id, ..)| id.clone()).collect();
         assert_eq!((started.len(), &ids), (1, &started));
         let (_, code, stderr) = ended.remove(0);
+        let exited = std::mem::take(&mut *self.exited.lock().unwrap());
+        assert!(exited == started || (exited.is_empty() && code.is_none()), "{exited:?}");
         (code, stderr)
     }
 }
@@ -55,9 +68,30 @@ async fn a_watcher_hears_how_every_command_ended() {
     exec.run_streaming(tmp.path(), &wrong, |_| {}, never()).await.unwrap();
     refused(log.take());
 
-    let stopped = exec.run_streaming(tmp.path(), &["hash-object", "--stdin"], |_| {}, async {}).await;
-    assert!(stopped.is_ok());
-    log.take(); // stopped, or done before that
+    // Something git leaves behind, with git's output still in its hands.
+    let left = ["-c", "alias.leave=!(sleep 3; echo late >&2) &", "leave"];
+    let start = Instant::now();
+    let leave = async { (exec.run(tmp.path(), &left).await.unwrap(), start.elapsed()) };
+    let exit = async {
+        while log.exited.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        start.elapsed()
+    };
+    let ((run, ended), exited) = tokio::join!(leave, exit);
+    assert_eq!((run.stderr.trim(), log.take().1.trim()), ("late", "late"));
+    assert!(
+        ended - exited > Duration::from_secs(1),
+        "git exited after {exited:?}, all ended after {ended:?}"
+    );
+
+    // Stopped while it runs. It ends by itself, should nobody stop it.
+    let running = Notify::new();
+    let long = ["-c", "alias.long=!echo running >&2; sleep 20", "long"];
+    let stopped = exec.run_streaming(tmp.path(), &long, |_| running.notify_one(), running.notified());
+    assert_eq!(stopped.await.unwrap(), None);
+    assert_eq!(log.exited.lock().unwrap().len(), 1, "nobody heard that git is gone");
+    assert_eq!(log.take().0, None);
     let missing = watched(GitExecutor::with_bin(tmp.path().join("no git")));
     missing.run(tmp.path(), &["--version"]).await.unwrap_err();
     assert_eq!(log.take(), (None, String::new()));

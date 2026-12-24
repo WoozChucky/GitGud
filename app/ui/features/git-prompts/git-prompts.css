@@ -63,7 +63,8 @@
 
 /* ---- commit-message editor modal (Phase 3 part 2) ---- */
 
-#editor-overlay {
+#editor-overlay,
+#unsent-overlay {
   position: fixed;
   inset: 0;
   background: var(--scrim);
@@ -73,7 +74,8 @@
   z-index: 40;
 }
 
-#editor-modal {
+#editor-modal,
+#unsent-modal {
   background: var(--bg-alt);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
@@ -85,13 +87,15 @@
   gap: 10px;
 }
 
-#editor-modal h3 {
+#editor-modal h3,
+#unsent-modal h3 {
   margin: 0;
   font-size: 14px;
   color: var(--accent);
 }
 
-#editor-input {
+#editor-input,
+#unsent-text {
   background: var(--bg-input);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -102,9 +106,11 @@
   resize: vertical;
 }
 
-#editor-input:focus { outline: 1px solid var(--accent); }
+#editor-input:focus,
+#unsent-text:focus { outline: 1px solid var(--accent); }
 
-#editor-actions {
+#editor-actions,
+#unsent-actions {
   display: flex;
   justify-content: flex-end;
   gap: 8px;

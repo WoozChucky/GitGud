@@ -97,6 +97,9 @@ pub struct EditorConfig {
 /// that waits for it and before the result is handed on.
 pub trait CommandWatcher: std::fmt::Debug + Send + Sync {
     fn started(&self, command_id: &str);
+    /// The git process is not there any more. A helper it started may be, and
+    /// hold its output open: [`ended`](Self::ended) waits for that one too.
+    fn exited(&self, command_id: &str);
     /// The last word about a command. `code` is `None` when git was stopped or
     /// could not be started, and when nobody waits for it any more, in which
     /// case it may still run.
@@ -169,6 +172,12 @@ struct Watched {
 }
 
 impl Watched {
+    fn exited(&self) {
+        if let Some(watcher) = &self.watcher {
+            watcher.exited(&self.command_id);
+        }
+    }
+
     fn end(mut self, code: Option<i32>, stderr: &[u8]) {
         if let Some(watcher) = self.watcher.take() {
             watcher.ended(&self.command_id, code, &String::from_utf8_lossy(stderr));
@@ -401,9 +410,16 @@ impl GitExecutor {
                 .ok_or_else(|| GitError::Io(std::io::Error::other("stdin pipe missing")))?;
             stdin.write_all(input).await.map_err(GitError::Io)?;
         } // Dropping stdin closes the pipe so git sees EOF.
-        let output = child.wait_with_output().await.map_err(GitError::Spawn)?;
-        watched.end(output.status.code(), &output.stderr);
-        Ok(output)
+        let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+        let exit = async {
+            let status = child.wait().await?;
+            watched.exited();
+            Ok(status)
+        };
+        let (status, stdout, stderr) =
+            tokio::try_join!(exit, read_to_end(stdout), read_to_end(stderr)).map_err(GitError::Spawn)?;
+        watched.end(status.code(), &stderr);
+        Ok(std::process::Output { status, stdout, stderr })
     }
 
     /// Decode a finished run into [`GitRun`]. `lossy` swaps invalid bytes
@@ -532,14 +548,19 @@ impl GitExecutor {
                 }
             }
         };
-        tokio::select! {
-            result = read => result?,
+        let exit = async {
+            let status = child.wait().await.map_err(GitError::Spawn)?;
+            watched.exited();
+            Ok(status)
+        };
+        let status = tokio::select! {
+            result = async { tokio::try_join!(exit, read) } => result?.0,
             () = cancel => {
                 stop(&mut child).await;
+                watched.exited();
                 return Ok(None);
             }
-        }
-        let status = child.wait().await.map_err(GitError::Spawn)?;
+        };
         watched.end(status.code(), &said);
         Ok(Some(status.code()))
     }
@@ -606,6 +627,15 @@ impl GitExecutor {
         let output = self.output(cwd, args, &command_id, None).await?;
         Ok((output.status.code(), output.stdout, String::from_utf8_lossy(&output.stderr).into_owned()))
     }
+}
+
+async fn read_to_end(pipe: Option<impl tokio::io::AsyncRead + Unpin>) -> std::io::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let mut all = Vec::new();
+    if let Some(mut pipe) = pipe {
+        pipe.read_to_end(&mut all).await?;
+    }
+    Ok(all)
 }
 
 /// Stops git together with the helpers it started (`git-remote-https`,
