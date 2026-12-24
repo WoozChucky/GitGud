@@ -21,7 +21,7 @@ use crate::dates;
 use crate::shell::view_toggle;
 use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
-use crate::ui::{is_by_keyboard, mono, tooltip, TreeRow, SCROLLBAR};
+use crate::ui::{is_by_keyboard, mono, room_for_bar, tooltip, TreeRow, SCROLLBAR};
 
 /// The files of a commit with what happened to each.
 #[derive(Default)]
@@ -478,6 +478,7 @@ impl CommitView {
 impl Render for CommitView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.has_bar = self.list.max_offset_for_scrollbar().y > px(0.);
+        let now = self.list.clone();
         let role = if self.in_folders { Role::Tree } else { Role::ListBox };
         div()
             .id("commit-files")
@@ -490,6 +491,7 @@ impl Render for CommitView {
             .relative()
             .size_full()
             .child(list(self.list.clone(), cx.processor(Self::item)).size_full())
+            .child(room_for_bar(self.has_bar, move || now.max_offset_for_scrollbar().y > px(0.), cx))
             .child(Scrollbar::vertical(&self.list))
     }
 }

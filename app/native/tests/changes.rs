@@ -13,6 +13,7 @@ use common::Ui;
 use gitgud_native::app::{self, flow, AppModel, RepoState};
 use gitgud_native::composer::Composer;
 use gitgud_native::shell::{self, Shell};
+use gitgud_native::ui::SCROLLBAR;
 use gitgud_native::{memory, texts};
 use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestInput, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
@@ -2265,6 +2266,12 @@ fn many_conflicts_leave_the_rest_within_reach(cx: &mut TestAppContext) {
     write(&path, "z.txt", "new\n");
     git(&path, &["add", "z.txt"]);
     let (mut ui, _) = start(&place, &[&path], cx);
+
+    // The first picture in which the pane scrolls has no room for the bar yet.
+    // Another one has to follow by itself.
+    let wide = ui.resize_and_find(1280., 1200., "abort");
+    let narrow = ui.resize_and_find(1280., 800., "abort");
+    assert_eq!(wide.right() - narrow.right(), SCROLLBAR);
 
     // Without the keyboard, which goes to the list by itself.
     for (width, height) in [(1280., 800.), (900., 600.)] {

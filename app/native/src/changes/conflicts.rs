@@ -17,7 +17,7 @@ use crate::app::{flow, RepoState};
 use crate::overlay::{self, close_modal, open_modal, Modal, ModalId};
 use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
-use crate::ui::{badge, mono, tooltip, Button, FieldEvent, TextArea, SCROLLBAR};
+use crate::ui::{badge, mono, room_for_bar, tooltip, Button, FieldEvent, TextArea, SCROLLBAR};
 
 /// More than this fill the room there is for them in any window, and only
 /// those in view are drawn.
@@ -237,6 +237,7 @@ impl Render for ConflictsView {
                 .child(Scrollbar::vertical(&self.list))
         } else {
             let bar = self.scroll.max_offset().y > px(0.);
+            let now = self.scroll.clone();
             let rows: Vec<_> = (0..self.files.len()).filter_map(|at| self.row(at, cx)).collect();
             files
                 .flex()
@@ -250,6 +251,7 @@ impl Render for ConflictsView {
                         .when(bar, |this| this.pr(SCROLLBAR))
                         .children(rows),
                 )
+                .child(room_for_bar(bar, move || now.max_offset().y > px(0.), cx))
                 .child(Scrollbar::vertical(&self.scroll))
         };
         div()

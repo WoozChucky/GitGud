@@ -10,8 +10,8 @@ use std::time::Duration;
 use gitgud_native::{frame::Frame, overlay, texts, ui};
 use gpui_kit::test::{ClickOptions, ElementSnapshot, TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
-    px, size, AnyWindowHandle, App, AppContext, Context, ElementId, Entity, Focusable, MouseButton, Pixels,
-    PlatformInput, Point, Render, TestAppContext, VisualTestContext, Window,
+    px, size, AnyWindowHandle, App, AppContext, Bounds, Context, ElementId, Entity, Focusable, MouseButton,
+    Pixels, PlatformInput, Point, Render, TestAppContext, VisualTestContext, Window,
 };
 
 pub struct Ui<'a> {
@@ -72,6 +72,13 @@ impl<'a> Ui<'a> {
     pub fn resize(&mut self, width: f32, height: f32) {
         VisualTestContext::from_window(self.window, self.cx).simulate_resize(size(px(width), px(height)));
         self.settle();
+    }
+
+    /// Where something is after that, in the pictures that the window has drawn
+    /// by itself.
+    pub fn resize_and_find(&mut self, width: f32, height: f32, id: &'static str) -> Bounds<Pixels> {
+        VisualTestContext::from_window(self.window, self.cx).simulate_resize(size(px(width), px(height)));
+        self.cx.update_window(self.window, |_, window, _| window.find(id).bounds()).unwrap()
     }
 
     pub fn wait(&mut self, milliseconds: u64) {

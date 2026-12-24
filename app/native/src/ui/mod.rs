@@ -18,7 +18,10 @@ mod select;
 mod splitter;
 mod type_ahead;
 
-use gpui::{div, prelude::*, px, relative, App, Div, FontWeight, Pixels, SharedString};
+use gpui::{
+    canvas, div, prelude::*, px, relative, App, Bounds, Context, Div, FontWeight, Pixels, SharedString,
+    Window,
+};
 use gpui_base::{ScrollbarMode, ScrollbarStyles, ScrollbarTheme};
 
 pub use anchor::Anchor;
@@ -47,6 +50,23 @@ use crate::theme::{tokens, LINE, LINE_MONO};
 
 /// What a scrollbar takes from the width of what scrolls, as in a browser.
 pub const SCROLLBAR: Pixels = px(11.);
+
+/// Belongs behind something that has left room for its scrollbar, or not, as it
+/// was in the picture before. Draws the view again when that was wrong: whether
+/// something scrolls is only known once it has its size.
+pub fn room_for_bar<V: 'static>(
+    has_room: bool,
+    scrolls: impl FnOnce() -> bool + 'static,
+    cx: &Context<V>,
+) -> impl IntoElement {
+    let view = cx.weak_entity();
+    let look = move |_: Bounds<Pixels>, _: &mut Window, cx: &mut App| {
+        if scrolls() != has_room {
+            cx.defer(move |cx| drop(view.update(cx, |_, cx| cx.notify())));
+        }
+    };
+    canvas(look, |_, _, _, _| ()).absolute()
+}
 
 /// Before the first window: the colours, also of what the kit draws by itself,
 /// and the keys of the fields.
