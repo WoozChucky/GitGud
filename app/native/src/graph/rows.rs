@@ -46,6 +46,8 @@ pub struct Chip {
     pub kind: Option<RefKind>,
     pub name: SharedString,
     pub is_current: bool,
+    /// The end of its name is not shown.
+    pub is_cut: bool,
     /// From the left end of the row.
     pub left: Pixels,
     pub width: Pixels,
@@ -73,11 +75,6 @@ impl Chip {
     fn frame(&self) -> Pixels {
         CHIP_PAD * 2. + self.check()
     }
-
-    /// Tags are not moved by dropping them somewhere, and HEAD is no branch.
-    pub fn can_be_dragged(&self) -> bool {
-        matches!(self.kind, Some(RefKind::Branch | RefKind::Remote))
-    }
 }
 
 pub struct RowText {
@@ -87,8 +84,8 @@ pub struct RowText {
     /// How many labels more there are, and where that is said.
     pub more: Option<(Pixels, ShapedLine)>,
     pub subject: ShapedLine,
-    /// The end of it is not shown.
-    pub is_cut: bool,
+    /// All of the subject, when its end is not shown.
+    pub whole: Option<SharedString>,
     /// Author and time, and where they begin.
     pub meta: Option<(Pixels, ShapedLine)>,
 }
@@ -105,6 +102,8 @@ pub struct Shape {
     /// Times are told in minutes at the least.
     pub minute: i64,
     pub absolute: bool,
+    /// Another one after the user has chosen another language.
+    pub texts: usize,
 }
 
 /// The texts of the rows that were visible in the last frame.
@@ -209,17 +208,18 @@ impl<'a> Shaper<'a> {
         let Some((row, commit)) = commit else {
             let ink = Ink { style: FontStyle::Italic, colour: self.tokens.fg_dim, ..self.subject_ink() };
             let text = texts(cx).with("tabs.commits.wip", &[("n", &shape.changes)]);
-            let (subject, is_cut) = self.fit(&text, ink, room);
-            return RowText { lane: 0, chips: Vec::new(), more: None, subject, is_cut, meta: None };
+            let (subject, _) = self.fit(&text, ink, room);
+            return RowText { lane: 0, chips: Vec::new(), more: None, subject, whole: None, meta: None };
         };
         let meta = (!shape.columns.narrow(shape.width)).then(|| self.meta(&commit, room, cx));
         let taken = meta.as_ref().map_or(px(0.), |meta| meta.width() + META_GAP);
         let is_head = model.head_row == Some(row);
         let weight = if is_head { self.tokens.semibold } else { FontWeight::NORMAL };
         let (subject, is_cut) = self.fit(commit.subject, Ink { weight, ..self.subject_ink() }, room - taken);
+        let whole = is_cut.then(|| SharedString::from(commit.subject.to_owned()));
         let (chips, more) = self.folded(row, model, px(shape.columns.refs as f32));
         let meta = meta.map(|meta| (right - meta.width(), meta));
-        RowText { lane: commit.lane, chips, more, subject, is_cut, meta }
+        RowText { lane: commit.lane, chips, more, subject, whole, meta }
     }
 
     fn meta(&self, commit: &Commit, room: Pixels, cx: &App) -> ShapedLine {
@@ -236,6 +236,7 @@ impl<'a> Shaper<'a> {
             kind,
             name: SharedString::from(name.to_owned()),
             is_current,
+            is_cut: false,
             left: px(0.),
             width: px(0.),
             text: ShapedLine::default(),
@@ -255,7 +256,7 @@ impl<'a> Shaper<'a> {
         let inside = (room - chip.frame()).max(px(0.));
         let (text, is_cut) = self.fit(&chip.name, Ink { weight, ..self.small_ink() }, inside);
         chip.width = chip.frame() + if is_cut { inside } else { text.width() };
-        chip.text = text;
+        (chip.text, chip.is_cut) = (text, is_cut);
     }
 
     /// The first label and how many more there are.

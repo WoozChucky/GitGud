@@ -6,35 +6,57 @@
 //! can be seen is worked out before it is drawn (`frame`), so that tests and the
 //! mouse see the same as the user.
 
+pub mod avatars;
+mod drag;
+mod find;
 mod frame;
 mod header;
 mod list;
+#[cfg(test)]
+mod made_up;
 mod rows;
 mod scroll;
 
+use std::collections::HashSet;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    div, point, prelude::*, px, size, AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable,
-    KeyDownEvent, Pixels, Point, Role, ScrollEvent, Subscription, Task, Window,
+    deferred, div, point, prelude::*, px, size, AnyElement, App, Bounds, Context, Entity, FocusHandle,
+    Focusable, KeyDownEvent, MouseButton, Pixels, Point, Role, ScrollEvent, SharedString, Subscription, Task,
+    Window,
 };
 use gpui_base::TestSupportExt as _;
+use gud_git::ops::graph::GraphRow;
+use gud_git::RemoteBranchInfo;
 use gud_graph::geometry::{
-    fit_columns, fit_lanes, max_pan, rows_reached, visible_rows, wanted_width, ROW_HEIGHT,
+    fit_columns, fit_lanes, max_pan, rows_reached, visible_rows, wanted_width, Scale, ROW_HEIGHT,
 };
+use gud_graph::model::RefKind;
 use gud_graph::paint::{band, View};
 use gud_graph::{GraphModel, Oid};
+use gud_store::DisplaySettings;
+use gud_ui_core::links::split_remote_ref;
+use gud_ui_core::menus::{self, Action};
 
+use self::avatars::Avatars;
+use self::drag::{Drag, Label};
+use self::find::Find;
+use self::frame::Pictures;
 pub use self::frame::{Frame, Part, Under};
 use self::header::Header;
 pub use self::rows::Row;
 use self::rows::{RowTexts, Shape, Shaper};
 use self::scroll::{wheel, Extent, Scroll};
-use crate::app::{now, settings, RepoEvent, RepoState};
-use crate::texts::Translate as _;
-use crate::ui::{EmptyState, IconName, SCROLLBAR};
+use crate::app::actions::{open_menu, perform};
+use crate::app::{now, settings, AppModel, RepoEvent, RepoState};
+use crate::texts::{texts, Translate as _};
+use crate::ui::{placed, tooltip, EmptyState, IconName, SCROLLBAR};
+
+/// So long after the last movement the list counts as standing still.
+const AT_REST: Duration = Duration::from_millis(100);
 
 /// Before the first window: the keys of this folder.
 pub fn init(_: &mut App) {}
@@ -128,15 +150,28 @@ pub struct GraphView {
     /// Where the grip of the scrollbar is held.
     grip: Option<f64>,
     /// What the button of the mouse went down on.
-    pressed: Option<Row>,
+    pressed: Option<(MouseButton, Under)>,
+    drag: Option<Drag>,
+    find: Option<Find>,
+    /// Until the list has stood still for a moment, and where it stood then.
+    rest: Option<(f64, u64, Task<()>)>,
+    /// The settings that count here.
+    display: DisplaySettings,
     /// Until the times that are shown are out of date.
     clock: Option<Task<()>>,
-    _changes: [Subscription; 2],
+    _changes: Vec<Subscription>,
 }
 
 impl GraphView {
-    pub fn new(repo: &Entity<RepoState>, _: &mut Window, cx: &mut Context<Self>) -> Self {
-        let changes = [cx.observe(repo, |this, _, cx| this.follow(cx)), cx.subscribe(repo, Self::hear)];
+    pub fn new(repo: &Entity<RepoState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut changes = vec![
+            cx.observe(repo, |this, _, cx| this.follow(cx)),
+            cx.subscribe_in(repo, window, Self::hear),
+            cx.observe(&AppModel::get(cx), |this, _, cx| this.follow_settings(cx)),
+        ];
+        if let Some(avatars) = avatars::get(cx) {
+            changes.push(cx.observe(&avatars, Self::see_pictures));
+        }
         let shown = Shown::of(repo.read(cx));
         Self {
             repo: repo.clone(),
@@ -149,13 +184,17 @@ impl GraphView {
             reached: 0,
             reveal: None,
             asked_at: None,
-            header: Header::new(cx),
+            header: Header::default(),
             texts: RowTexts::default(),
             frame: Rc::default(),
             pointer: None,
             hover: None,
             grip: None,
             pressed: None,
+            drag: None,
+            find: None,
+            rest: None,
+            display: settings(cx).display.clone(),
             clock: None,
             _changes: changes,
         }
@@ -176,8 +215,23 @@ impl GraphView {
         self.expected = if now.is_reading { self.expected.max(now.model.len()) } else { now.model.len() };
         self.keep_place(&now);
         self.selected = now.selected_row();
-        self.shown = now;
+        let before = std::mem::replace(&mut self.shown, now).model;
+        if !Arc::ptr_eq(&before, &self.shown.model) {
+            self.search_again(&before, cx);
+        }
         cx.notify();
+    }
+
+    /// Another language draws the whole window anew anyway.
+    fn follow_settings(&mut self, cx: &mut Context<Self>) {
+        let now = settings(cx);
+        let is_same = |one: &DisplaySettings, other: &DisplaySettings| {
+            (&one.author_date, one.graph_avatars) == (&other.author_date, other.graph_avatars)
+        };
+        if !is_same(&now.display, &self.display) {
+            self.display = now.display.clone();
+            cx.notify();
+        }
     }
 
     /// The commits that are visible stay where they are when others come above
@@ -196,10 +250,21 @@ impl GraphView {
         }
     }
 
-    fn hear(&mut self, _: Entity<RepoState>, event: &RepoEvent, cx: &mut Context<Self>) {
-        if let RepoEvent::Reveal(oid) = event {
-            self.reveal = Oid::from_hex(oid);
-            cx.notify();
+    fn hear(
+        &mut self,
+        repo: &Entity<RepoState>,
+        event: &RepoEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            RepoEvent::Reveal(oid) => {
+                self.reveal = Oid::from_hex(oid);
+                cx.notify();
+            }
+            // A file that covers the graph is searched itself.
+            RepoEvent::Find if !repo.read(cx).has_open_file() => self.open_find(window, cx),
+            RepoEvent::Find | RepoEvent::Filter | RepoEvent::Refreshed => {}
         }
     }
 
@@ -212,8 +277,15 @@ impl GraphView {
         }
     }
 
-    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let (key, extent) = (&event.keystroke, self.frame.extent);
+        if key.key == "menu" || (key.key == "f10" && key.modifiers.shift) {
+            if let Some(row) = self.selected {
+                self.menu_below(row, window, cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
         let total = i64::from(self.shown.model.len() + self.shown.offset());
         if key.modifiers.control || key.modifiers.alt || key.modifiers.platform || total == 0 {
             return;
@@ -274,6 +346,88 @@ impl GraphView {
         }
     }
 
+    // ---- menus ----
+
+    /// The menu of a commit, or of the changes, which have none.
+    fn commit_menu(&self, row: Row, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let Row::Commit(row) = row else { return };
+        let Some(commit) = GraphRow::of(&self.shown.model, row) else { return };
+        let entries = menus::commit(&self.repo.read(cx).facts(), &commit);
+        open_menu(&self.repo, entries, at, window, cx);
+    }
+
+    /// With the keyboard: where the subject begins, below it.
+    fn menu_below(&self, row: Row, window: &mut Window, cx: &mut Context<Self>) {
+        let (list, columns) = (self.frame.bounds, self.frame.columns());
+        let bounds = self.frame.row_bounds(row);
+        let left = bounds.left() + px((columns.refs + columns.band) as f32 + 8.);
+        let top = bounds.bottom().clamp(list.top(), list.bottom());
+        self.commit_menu(row, point(left, top), window, cx);
+    }
+
+    /// The menu of a label. When the branch or tag is not known (any more) it
+    /// is that of the commit.
+    fn label_menu(
+        &self,
+        row: Row,
+        (kind, name): (RefKind, &str),
+        at: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let repo = self.repo.read(cx);
+        let (data, facts) = (repo.data(), repo.facts());
+        let entries = match kind {
+            RefKind::Branch => {
+                let found = facts.branches.iter().find(|branch| branch.name == name);
+                found.map(|branch| menus::branch(&facts, branch))
+            }
+            RefKind::Remote => {
+                let is_it = |branch: &&RemoteBranchInfo| {
+                    name.strip_prefix(branch.remote.as_str()).and_then(|rest| rest.strip_prefix('/'))
+                        == Some(branch.name.as_str())
+                };
+                facts.remote_branches.iter().find(is_it).map(|branch| menus::remote_branch(&facts, branch))
+            }
+            RefKind::Tag => {
+                let mut tags = data.tags.iter().flat_map(|tags| tags.iter());
+                tags.find(|tag| tag.name == name).map(|tag| menus::tag(&facts, tag))
+            }
+        };
+        match entries {
+            Some(entries) => open_menu(&self.repo, entries, at, window, cx),
+            None => self.commit_menu(row, at, window, cx),
+        }
+    }
+
+    /// A double click on a label.
+    fn check_out(&self, kind: RefKind, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let action = match kind {
+            RefKind::Branch | RefKind::Tag => Action::Checkout(name.to_owned()),
+            RefKind::Remote => match split_remote_ref(name, self.repo.read(cx).facts().remotes) {
+                (Some(remote), name) => Action::CheckoutRemote { remote: remote.into(), name: name.into() },
+                (None, _) => return,
+            },
+        };
+        perform(&self.repo, action, window, cx);
+    }
+
+    /// The menu with what can be done with a label and what it is dropped on.
+    fn drop_label(&self, label: &Label, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let model = &self.shown.model;
+        let Some(Under { row: Row::Commit(row), part }) = self.frame.under(at, model.len()) else { return };
+        let chip = match part {
+            Part::Chip(chip) => self.frame.chips(Row::Commit(row)).get(chip),
+            _ => None,
+        };
+        let Some(oid) = model.oid(row) else { return };
+        let target = drag::target(model, row, chip);
+        let facts = self.repo.read(cx).facts();
+        if let Some(entries) = menus::after_drop(&facts, label.end(), target, &oid.to_string()) {
+            open_menu(&self.repo, entries, at, window, cx);
+        }
+    }
+
     // ---- one frame ----
 
     /// Works out what is visible in `bounds`, and moves on what moves.
@@ -294,7 +448,7 @@ impl GraphView {
         self.reached = self.reached.max(rows_reached(top, extent.height, has_changes));
 
         let lanes = model.lanes_for(self.reached);
-        let columns = fit_columns(width, wanted_width(lanes), self.header.saved());
+        let columns = fit_columns(width, wanted_width(lanes), self.header.saved(cx));
         let scale = fit_lanes(lanes, columns.band);
         let max_pan = max_pan(lanes, scale.pitch, columns.band);
         if let Some(lane) = revealed.and_then(|row| model.lane(row)) {
@@ -305,6 +459,9 @@ impl GraphView {
         }
         self.pan = self.pan.clamp(0., max_pan);
 
+        let commits = visible_rows(top, extent.height, has_changes, model.len());
+        let pictures = self.pictures(commits.clone(), scale, cx);
+        let has_picture = |author| pictures.iter().any(|(other, _)| *other == author);
         let view = View {
             width: columns.band,
             height: extent.height,
@@ -312,9 +469,8 @@ impl GraphView {
             pan: self.pan,
             scale,
             changes: has_changes,
-            pictures: None,
+            pictures: (!pictures.is_empty()).then_some(&has_picture),
         };
-        let commits = view.rows(model.len());
         let band = band(&model, commits.clone(), &view);
         let shape = Shape {
             revision: model.revision,
@@ -322,7 +478,8 @@ impl GraphView {
             width,
             changes: self.shown.changes,
             minute: now() / 60_000,
-            absolute: settings(cx).display.author_date == "absolute",
+            absolute: self.display.author_date == "absolute",
+            texts: Arc::as_ptr(&texts(cx)) as usize,
         };
         self.tick(&shape, cx);
         let is_visible = |row: &Row| {
@@ -347,13 +504,19 @@ impl GraphView {
             commits,
             rows,
             band,
+            pictures,
             unfolded: None,
             loading,
             selected: self.selected,
             hover: None,
+            dragged: self.drag.as_ref().filter(|drag| drag.at().is_some()).map(|drag| drag.label.clone()),
+            drop_row: None,
         };
         self.unfold(&mut frame, &shaper);
         self.hover = frame.hover;
+        let above = self.drag.as_ref().and_then(Drag::at);
+        let above = above.and_then(|at| frame.under(at, self.shown.model.len()));
+        frame.drop_row = above.map(|under| under.row).filter(|row| *row != Row::Changes);
         self.frame = Rc::new(frame);
         self.after_frame(cx);
         self.frame.clone()
@@ -414,6 +577,50 @@ impl GraphView {
         }
     }
 
+    /// The pictures of the authors of these commits, as far as they are there.
+    fn pictures(&mut self, rows: Range<u32>, scale: Scale, cx: &mut Context<Self>) -> Pictures {
+        let avatars = avatars::get(cx).filter(|_| self.display.graph_avatars && scale.avatar > 0.);
+        let Some(avatars) = avatars else { return Vec::new() };
+        let mut found = Pictures::new();
+        let mut seen = HashSet::new();
+        let mut is_one_new = false;
+        for commit in rows.filter_map(|row| self.shown.model.commit(row)) {
+            if seen.insert(commit.author_id) {
+                let known = avatars.read(cx);
+                is_one_new |= known.is_new(&commit.author.email);
+                found.extend(known.picture(&commit.author.email).map(|picture| (commit.author_id, picture)));
+            }
+        }
+        // Nobody is asked for a picture of those that only come by.
+        let place = (self.scroll.top(), self.shown.model.revision);
+        if !is_one_new {
+            self.rest = None;
+        } else if self.rest.as_ref().is_none_or(|(top, revision, _)| (*top, *revision) != place) {
+            let wait = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(AT_REST).await;
+                let _ = this.update(cx, |this, cx| {
+                    let model = this.shown.model.clone();
+                    let commits = this.frame.commits.clone().filter_map(|row| model.commit(row));
+                    let emails: Vec<_> = commits.map(|commit| commit.author.email.clone()).collect();
+                    avatars.update(cx, |avatars, cx| avatars.ask(emails.iter().map(|email| &**email), cx));
+                });
+            });
+            self.rest = Some((place.0, place.1, wait));
+        }
+        found
+    }
+
+    /// A picture has come: draws it if it is one of those that are visible.
+    fn see_pictures(&mut self, avatars: Entity<Avatars>, cx: &mut Context<Self>) {
+        let avatars = avatars.read(cx);
+        let mut dots = self.frame.band.dots.iter().filter(|dot| !dot.picture);
+        let mut commits = dots.by_ref().filter_map(|dot| self.shown.model.commit(dot.row));
+        if self.display.graph_avatars && commits.any(|commit| avatars.picture(&commit.author.email).is_some())
+        {
+            cx.notify();
+        }
+    }
+
     /// Tells the repository how far down the user is, and asks for more when
     /// the end of a very long history comes near.
     fn after_frame(&mut self, cx: &mut Context<Self>) {
@@ -443,6 +650,19 @@ impl GraphView {
         let room = size(bounds.size.width, (bounds.size.height - heading).max(px(0.)));
         let frame = self.prepare(Bounds::new(below, room), window, cx);
         let header = self.header(&frame, bounds.size.width, window, cx);
+        // The rows are no elements, so what is told about them needs one.
+        let cut = frame.cut_text().filter(|_| self.drag.is_none() && !self.scroll.is_moving());
+        let cut = cut.zip(frame.hover).map(|((bounds, text), Under { row, part })| {
+            let at = bounds.origin - below;
+            div()
+                .id(SharedString::from(format!("cut-{row:?}-{part:?}")))
+                .absolute()
+                .left(at.x)
+                .top(at.y)
+                .w(bounds.size.width)
+                .h(bounds.size.height)
+                .tooltip(tooltip(text))
+        });
         let label = cx.t("tabLabels.commits");
         let rows = list::Rows::new(cx.entity(), frame.clone(), self.focus.clone());
         let list = div()
@@ -453,8 +673,10 @@ impl GraphView {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::key))
             .a11y_synthetic_children(list::options(frame, self.shown.clone()))
+            .relative()
             .size_full()
-            .child(rows);
+            .child(rows)
+            .children(cut);
         (header.into_any_element(), list.into_any_element(), below)
     }
 }
@@ -468,17 +690,21 @@ impl Focusable for GraphView {
 impl Render for GraphView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_empty = self.shown.model.is_empty() && self.shown.changes == 0;
-        div().size_full().relative().child(list::List::new(cx.entity())).when(is_empty, |this| {
+        let empty = is_empty.then(|| {
             let nothing = EmptyState::new(IconName::Commit, cx.t("empty.graphTitle"));
-            this.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(nothing.hint(cx.t("empty.graphHint"))),
-            )
-        })
+            let nothing = nothing.hint(cx.t("empty.graphHint"));
+            div().absolute().inset_0().flex().items_center().justify_center().child(nothing)
+        });
+        let dragged = self.drag.as_ref().and_then(|drag| {
+            let at = drag.at()? + point(px(10.), px(8.));
+            Some(deferred(placed(list::dragged(&drag.label, cx), move |_, _| at)))
+        });
+        div()
+            .size_full()
+            .relative()
+            .child(list::List::new(cx.entity()))
+            .children(empty)
+            .children(self.find_box(cx))
+            .children(dragged)
     }
 }

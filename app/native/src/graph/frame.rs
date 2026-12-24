@@ -3,18 +3,23 @@
 
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
 
-use gpui::{px, Bounds, Pixels, Point, ShapedLine};
+use gpui::{px, Bounds, Pixels, Point, RenderImage, ShapedLine, SharedString};
 use gud_graph::geometry::{row_top, Columns, Scale, ROW_HEIGHT};
 use gud_graph::paint::GraphPaint;
 use gud_graph::GraphModel;
 
+use super::drag::Label;
 use super::rows::{Chip, Row, RowText, REFS_PAD};
 use super::scroll::Extent;
 use crate::ui::SCROLLBAR;
 
 /// The height of a label, in the middle of its row.
 pub const CHIP_HEIGHT: Pixels = px(20.);
+
+/// Of authors, by the number they have in the history.
+pub type Pictures = Vec<(u32, Arc<RenderImage>)>;
 
 #[derive(Default)]
 pub struct Frame {
@@ -32,11 +37,15 @@ pub struct Frame {
     pub commits: Range<u32>,
     pub rows: Vec<(Row, Rc<RowText>)>,
     pub band: GraphPaint,
+    pub pictures: Pictures,
     /// All labels of the row the mouse is on.
     pub unfolded: Option<(Row, Vec<Chip>)>,
     pub loading: Option<ShapedLine>,
     pub selected: Option<Row>,
     pub hover: Option<Under>,
+    /// The label that is dragged, and the commit it is above.
+    pub dragged: Option<Label>,
+    pub drop_row: Option<Row>,
 }
 
 /// What is under the mouse.
@@ -101,6 +110,27 @@ impl Frame {
         }
         let found = self.rows.iter().find(|(other, _)| *other == row);
         found.map_or(&[], |(_, text)| &text.chips)
+    }
+
+    /// The name of what is under the mouse, when the end of it is not shown,
+    /// and where that is.
+    pub fn cut_text(&self) -> Option<(Bounds<Pixels>, SharedString)> {
+        let Under { row, part } = self.hover?;
+        match part {
+            Part::Chip(at) => {
+                let chip = self.chips(row).get(at).filter(|chip| chip.is_cut)?;
+                Some((self.chip_bounds(row, chip), chip.name.clone()))
+            }
+            Part::Text => {
+                let (_, text) = self.rows.iter().find(|(other, _)| *other == row)?;
+                let (whole, bounds) = (text.whole.clone()?, self.row_bounds(row));
+                let columns = self.columns();
+                let left = bounds.left() + px((columns.refs + columns.band) as f32 + 8.);
+                let size = gpui::size(text.subject.width(), bounds.size.height);
+                Some((Bounds::new(gpui::point(left, bounds.top()), size), whole))
+            }
+            Part::Refs | Part::Band => None,
+        }
     }
 
     /// All that a row says, for screen readers.

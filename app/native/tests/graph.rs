@@ -2,16 +2,20 @@
 
 mod common;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use common::place::{commit, git, until, write, Place};
 use common::Ui;
-use gitgud_native::app::{AppModel, RepoState};
-use gitgud_native::graph::{Frame, GraphView, Row};
+use gitgud_native::app::{settings, AppModel, RepoEvent, RepoState};
+use gitgud_native::graph::{avatars, Frame, GraphView, Part, Row};
+use gitgud_native::memory;
 use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
-use gpui_kit::{point, px, Entity, MouseButton, Pixels, Point, ScrollDelta, TestAppContext};
+use gpui_kit::{
+    point, px, App, Entity, Image, ImageFormat, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
+    PlatformInput, Point, ScrollDelta, Task, TestAppContext,
+};
 use gud_ui_core::repo::Scope;
 
 fn open(model: &Entity<AppModel>, path: &str, cx: &mut TestAppContext) -> Entity<RepoState> {
@@ -315,4 +319,333 @@ fn nothing_is_drawn_again_for_what_is_not_shown(cx: &mut TestAppContext) {
     graph.repo.update(graph.ui.cx, |repo, cx| repo.set_tree(true, cx));
     graph.ui.wait(100);
     assert_eq!(drawn.get(), 0);
+}
+
+// ---- what can be done there ----
+
+impl Graph<'_> {
+    /// The middle of a label.
+    fn label(&mut self, name: &str) -> Point<Pixels> {
+        let frame = self.frame();
+        let mut found = frame.rows.iter().flat_map(|(row, _)| {
+            frame.chips(*row).iter().map(|chip| (chip.name.to_string(), frame.chip_bounds(*row, chip)))
+        });
+        found.find(|(other, _)| other == name).unwrap_or_else(|| panic!("no label {name}")).1.center()
+    }
+
+    fn press_at(&mut self, at: Point<Pixels>, button: MouseButton) {
+        self.ui.move_to(at);
+        self.ui.with(|window, cx| window.pointer_down(at, button, cx));
+        self.ui.with(|window, cx| window.pointer_up(at, button, cx));
+    }
+
+    fn take(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
+        self.ui.move_to(from);
+        self.ui.with(|window, cx| window.pointer_down(from, MouseButton::Left, cx));
+        for part in [0.5, 1.] {
+            let at = from + (to - from) * part;
+            self.ui.with(|window, cx| window.pointer_move(at, Some(MouseButton::Left), cx));
+        }
+    }
+
+    fn let_go(&mut self, at: Point<Pixels>) {
+        self.ui.with(|window, cx| window.pointer_up(at, MouseButton::Left, cx));
+    }
+
+    fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
+        self.take(from, to);
+        self.let_go(to);
+    }
+}
+
+/// `main` with a commit more than `topic`, and a tag at the first commit.
+fn two_branches(place: &Place) -> String {
+    let path = place.repo("a");
+    git(&path, &["tag", "v1"]);
+    git(&path, &["switch", "-q", "-c", "topic"]);
+    commit(&path, "b.txt", "b", "Of the topic");
+    git(&path, &["switch", "-q", "main"]);
+    commit(&path, "a.txt", "2", "Of main");
+    path
+}
+
+#[gpui_kit::test]
+fn rows_and_labels_have_their_menus(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = two_branches(&place);
+    let first = git(&path, &["rev-parse", "v1"]);
+    write(&path, "new.txt", "new");
+    let mut graph = Graph::open(&place, &path, cx);
+
+    let at = graph.at(Row::Commit(2));
+    graph.press_at(at, MouseButton::Right);
+    assert_eq!(graph.selected(), Some(first.clone()), "a menu belongs to what is selected");
+    assert!(graph.ui.has("Cherry pick commit"));
+    graph.ui.press("escape");
+
+    let at = graph.label("topic");
+    graph.press_at(at, MouseButton::Right);
+    assert!(graph.ui.has("Check out topic"));
+    assert_eq!(graph.selected(), Some(first), "a label is not its commit");
+    graph.ui.press("escape");
+    let at = graph.label("v1");
+    graph.press_at(at, MouseButton::Right);
+    assert!(graph.ui.has("Push tag"));
+    graph.ui.press("escape");
+
+    let at = graph.at(Row::Changes);
+    graph.press_at(at, MouseButton::Right);
+    assert!(!graph.ui.is_open());
+
+    // And without a mouse.
+    graph.click(Row::Commit(1));
+    graph.ui.press("shift-f10");
+    assert!(graph.ui.has("Cherry pick commit"));
+}
+
+#[gpui_kit::test]
+fn a_double_click_on_a_label_checks_it_out(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = two_branches(&place);
+    let mut graph = Graph::open(&place, &path, cx);
+    let at = graph.label("topic");
+    graph.ui.with(|window, cx| {
+        for count in [1, 2] {
+            let (button, modifiers) = (MouseButton::Left, Modifiers::default());
+            let (click_count, first_mouse, position) = (count, false, at);
+            let down = MouseDownEvent { button, position, modifiers, click_count, first_mouse };
+            window.dispatch_event(PlatformInput::MouseDown(down), cx);
+            let up = MouseUpEvent { button, position, modifiers, click_count };
+            window.dispatch_event(PlatformInput::MouseUp(up), cx);
+        }
+    });
+    let head = path.clone();
+    until(graph.ui.cx, "it is checked out", move |_| git(&head, &["branch", "--show-current"]) == "topic");
+}
+
+#[gpui_kit::test]
+fn a_label_is_dropped_on_another(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = two_branches(&place);
+    let mut graph = Graph::open(&place, &path, cx);
+    let (main, topic) = (graph.label("main"), graph.label("topic"));
+
+    // A little is no drag but a press.
+    graph.drag(topic, topic + point(px(2.), px(2.)));
+    assert!(!graph.ui.is_open());
+    let row = graph.frame().under(topic, 3).unwrap().row;
+    assert_eq!(graph.frame().selected, Some(row));
+
+    graph.take(topic, main);
+    let frame = graph.frame();
+    assert_eq!(frame.dragged.as_ref().unwrap().name.as_ref(), "topic");
+    assert_eq!(frame.drop_row, Some(Row::Commit(0)));
+    graph.let_go(main);
+    assert!(graph.ui.has("Merge topic into main"));
+    assert!(graph.frame().dragged.is_none());
+    assert_eq!(graph.frame().selected, Some(row), "a drop selects nothing");
+    graph.ui.press("escape");
+
+    // On a commit without a branch, only the current one can be moved.
+    let bare = graph.at(Row::Commit(2));
+    graph.drag(topic, bare);
+    assert!(!graph.ui.is_open());
+    graph.drag(main, bare);
+    assert!(graph.ui.is_open());
+    graph.ui.press("escape");
+
+    // Tags stay, Escape ends it, and so does letting go outside of the window.
+    let tag = graph.label("v1");
+    graph.drag(tag, main);
+    assert!(!graph.ui.is_open());
+    graph.take(topic, main);
+    graph.ui.press("escape");
+    assert!(graph.frame().dragged.is_none());
+    graph.let_go(main);
+    assert!(!graph.ui.is_open());
+    graph.take(topic, main);
+    graph.ui.move_to(main);
+    assert!(graph.frame().dragged.is_none());
+}
+
+#[gpui_kit::test]
+fn all_labels_unfold_under_the_mouse(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let long = "feature/a-name-that-is-far-too-long-for-the-column";
+    git(&path, &["branch", long]);
+    git(&path, &["tag", "v1"]);
+    let mut graph = Graph::open(&place, &path, cx);
+    let at = graph.label("main");
+    graph.ui.move_to(at);
+    let frame = graph.frame();
+    let chips = frame.chips(Row::Commit(0)).to_vec();
+    assert_eq!(chips.iter().map(|chip| chip.name.to_string()).collect::<Vec<_>>(), ["main", long, "v1"]);
+    assert!(chips[2].left > px(frame.columns().refs as f32), "over the graph");
+    // The way to the last one does not fold them.
+    let last = frame.chip_bounds(Row::Commit(0), &chips[2]).center();
+    graph.ui.move_to(last);
+    assert_eq!(graph.frame().hover.unwrap().part, Part::Chip(2));
+    let text = graph.at(Row::Commit(0));
+    graph.ui.move_to(text);
+    assert_eq!(graph.frame().chips(Row::Commit(0)).len(), 1);
+}
+
+#[gpui_kit::test]
+fn columns_are_made_wider_and_remembered(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let mut graph = Graph::open(&place, &path, cx);
+    let name = "Resize branch / tag column (arrow keys also work)";
+    let widths = |graph: &mut Graph| {
+        let columns = graph.frame().columns();
+        (columns.refs, columns.band)
+    };
+    let saved = |graph: &Graph| graph.ui.cx.read(|cx| memory::get("gg.graph.columns", cx));
+    assert_eq!(widths(&mut graph), (140., 96.));
+    let edge = graph.ui.find(name).bounds().center();
+    graph.take(edge, edge + point(px(40.), px(200.)));
+    assert_eq!(widths(&mut graph), (180., 96.));
+    assert_eq!(saved(&graph), None, "not before the end");
+    graph.let_go(edge + point(px(40.), px(200.)));
+    assert_eq!(saved(&graph).unwrap(), serde_json::json!({ "ref": 180., "band": 96. }));
+
+    graph.ui.tab_to(name);
+    graph.ui.press("right");
+    graph.ui.press("shift-left");
+    assert_eq!(widths(&mut graph), (156., 96.));
+    graph.ui.double_click("column-refs");
+    assert_eq!(widths(&mut graph), (140., 96.));
+    assert_eq!(saved(&graph), None);
+}
+
+#[gpui_kit::test]
+fn commits_are_found(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.empty_repo("a");
+    many_commits(&path, 2000);
+    git(&path, &["reset", "-q", "--hard", "main"]);
+    let id = |back: usize| Some(git(&path, &["rev-parse", &format!("main~{back}")]));
+    let mut graph = Graph::open(&place, &path, cx);
+    graph.repo.update(graph.ui.cx, |_, cx| cx.emit(RepoEvent::Find));
+    graph.ui.wait(0);
+    graph.ui.write("COMMIT 100");
+    // `Commit 100` and `Commit 1000` to `Commit 1009`.
+    graph.ui.wait(200);
+    let view = graph.view.clone();
+    until(graph.ui.cx, "they are found", move |cx| view.read_with(cx, |view, _| view.frame().top > 0.));
+    assert!(graph.ui.has("1/11"));
+    assert_eq!(graph.selected(), id(1999 - 1009));
+    let row = graph.frame().row_bounds(Row::Commit(1999 - 1009));
+    let middle = graph.frame().bounds.center().y;
+    assert!((row.center().y - middle).abs() < px(30.), "it is in the middle");
+
+    graph.ui.press("enter");
+    assert_eq!(graph.selected(), id(1999 - 1008));
+    graph.ui.press("shift-enter");
+    graph.ui.press("shift-enter");
+    assert!(graph.ui.has("11/11"));
+    assert_eq!(graph.selected(), id(1999 - 100));
+    graph.ui.click("Next match");
+    assert_eq!(graph.selected(), id(1999 - 1009));
+
+    // Another history: the numbers follow.
+    commit(&path, "a.txt", "1", "Commit 100 again");
+    graph.refresh();
+    graph.ui.wait(0);
+    assert!(graph.ui.has("2/12"));
+
+    graph.ui.press("escape");
+    assert!(!graph.ui.has("2/12"));
+    graph.ui.press("home");
+    assert_eq!(graph.selected(), id(0), "the keyboard is in the list again");
+}
+
+#[gpui_kit::test]
+fn a_commit_somebody_asks_for_comes_into_view(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.empty_repo("a");
+    many_commits(&path, 2000);
+    git(&path, &["reset", "-q", "--hard", "main"]);
+    let far = git(&path, &["rev-parse", "main~1500"]);
+    let mut graph = Graph::open(&place, &path, cx);
+    graph.repo.update(graph.ui.cx, |repo, cx| repo.go_to_commit(&far, cx));
+    let frame = graph.frame();
+    assert_eq!(frame.selected, Some(Row::Commit(1500)));
+    assert!(frame.commits.contains(&1500));
+    let top = frame.top;
+    let near = git(&path, &["rev-parse", "main~1502"]);
+    graph.repo.update(graph.ui.cx, |repo, cx| repo.go_to_commit(&near, cx));
+    assert_eq!(graph.frame().top, top, "it is there already");
+}
+
+// ---- pictures ----
+
+/// A PNG of one pixel.
+const PIXEL: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00,
+    0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00,
+    0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0xf8, 0xdf, 0xc0, 0xf0, 0x1f, 0x00, 0x06,
+    0x80, 0x02, 0x7f, 0xcf, 0x12, 0x09, 0xf1, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42,
+    0x60, 0x82,
+];
+
+/// From now on Ada has a picture and nobody else. Answers who was asked for.
+fn pictures(cx: &mut TestAppContext) -> Rc<RefCell<Vec<String>>> {
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let list = asked.clone();
+    cx.update(|cx| {
+        let load = move |email: String, cx: &mut App| {
+            let picture =
+                Image::from_bytes(ImageFormat::Png, PIXEL.to_vec()).to_image_data(cx.svg_renderer());
+            let picture = picture.ok().filter(|_| email == "ada@example.com");
+            list.borrow_mut().push(email);
+            Task::ready(picture)
+        };
+        avatars::start(load, cx);
+    });
+    asked
+}
+
+fn by(path: &str, author: &str, subject: &str) {
+    git(path, &["commit", "-q", "--allow-empty", "--author", author, "-m", subject]);
+}
+
+#[gpui_kit::test]
+fn authors_have_their_pictures(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    by(&path, "Ada <Ada@Example.com>", "One");
+    by(&path, "Ada <ada@example.com>", "Two");
+    by(&path, "Nobody <>", "Three");
+    let asked = pictures(cx);
+    let mut graph = Graph::open(&place, &path, cx);
+    graph.ui.wait(50);
+    assert!(asked.borrow().is_empty(), "not before the list stands still");
+    graph.ui.wait(100);
+    assert_eq!(*asked.borrow(), ["ada@example.com", "test@example.com"]);
+    let shown: Vec<_> = graph.frame().band.dots.iter().map(|dot| dot.picture).collect();
+    assert_eq!(shown, [false, true, true, false]);
+    by(&path, "Ada <ada@example.com>", "Four");
+    graph.refresh();
+    graph.ui.wait(200);
+    assert_eq!(asked.borrow().len(), 2, "once is enough, also when there is none");
+}
+
+#[gpui_kit::test]
+fn nobody_is_asked_for_pictures_that_are_not_wanted(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let asked = pictures(cx);
+    std::fs::create_dir_all(place.path("config")).unwrap();
+    std::fs::write(place.path("config/settings.toml"), "[ui.display]\ngraph_avatars = false\n").unwrap();
+    let model = place.model(cx);
+    model.update(cx, |model, cx| model.start(cx));
+    until(cx, "the settings are read", |cx| cx.read(|cx| !settings(cx).display.graph_avatars));
+    let repo = open(&model, &path, cx);
+    let of = repo.clone();
+    let (mut ui, view) = Ui::open(cx, |window, cx| GraphView::new(&of, window, cx));
+    ui.wait(300);
+    assert_eq!(view.read_with(ui.cx, |view, _| view.frame().band.dots.len()), 1);
+    assert!(asked.borrow().is_empty());
 }
