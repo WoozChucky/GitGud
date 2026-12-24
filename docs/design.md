@@ -123,6 +123,11 @@ of a repository or the id of a profile where it is about one.
   its repository, is not added to the recent list, and is left out of "Pull all".
 - The graph gives every line a lane of its own (`crates/gud-graph`), and
   `fitLanes` narrows the lanes when there are many.
+- The web interface asks for the graph in pages, as one list. The native one
+  reads the whole history from one `git log` (`ops::graph::stream`) into a
+  `GraphModel`, which grows without changing what is already shown. Lanes are
+  the same in both; a test compares them. `gud_graph::paint` turns the visible
+  rows into lines and dots, so the drawing can be tested without a window.
 - A panel that throws shows the error in place (`app/ui/shared/Guard.tsx`)
   instead of blanking the window.
 - AI answers are shown as Markdown by `app/ui/shared/Markdown.tsx`, which builds

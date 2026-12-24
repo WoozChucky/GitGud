@@ -114,6 +114,7 @@ pub fn assign_lanes(commits: &[GraphCommit], spine: usize) -> LaneLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::samples::{random_history, Rng};
 
     fn c(parents: &[u32]) -> GraphCommit {
         GraphCommit { parents: parents.to_vec() }
@@ -190,34 +191,6 @@ mod tests {
     fn empty_history() {
         let layout = assign_lanes(&[], 0);
         assert!(layout.positions.is_empty() && layout.edges.is_empty());
-    }
-
-    /// Deterministic LCG for reproducible "random" DAGs.
-    struct Rng(u64);
-    impl Rng {
-        fn next(&mut self) -> u64 {
-            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-            self.0 >> 33
-        }
-    }
-
-    fn random_history(rng: &mut Rng, n: usize) -> Vec<GraphCommit> {
-        (0..n)
-            .map(|i| {
-                let mut parents: Vec<u32> = Vec::new();
-                for _ in 0..1 + rng.next() % 3 {
-                    if i + 1 < n {
-                        // Mostly close by, as in real histories.
-                        let span = if rng.next().is_multiple_of(4) { n - i - 1 } else { (n - i - 1).min(6) };
-                        let parent = (i as u64 + 1 + rng.next() % span as u64) as u32;
-                        if !parents.contains(&parent) {
-                            parents.push(parent);
-                        }
-                    }
-                }
-                c(&parents)
-            })
-            .collect()
     }
 
     #[test]
