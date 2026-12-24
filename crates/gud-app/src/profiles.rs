@@ -57,9 +57,11 @@ impl Core {
         let mut profiles = self.profiles().lock().map_err(|e| e.to_string())?;
         profiles.change(|list| list.activate(&id)).map_err(|e| e.to_string())?;
         {
-            // Every change is saved as it is made, so nothing is lost here.
+            // Every change is saved as it is made, unless that failed.
             let mut settings = self.settings().lock().map_err(|e| e.to_string())?;
-            *settings = self.load_settings(&id);
+            self.save_unsaved(&mut settings);
+            let loaded = self.load_settings(&id);
+            self.replace_settings(&mut settings, loaded);
             // The open repositories were those of the other profile. Still
             // under the lock, so that none is of the new one yet.
             self.stop_watching(None);
@@ -71,6 +73,6 @@ impl Core {
     /// Remembers the open tabs. The profile is explicit because the interface
     /// saves with a delay and may have switched since.
     pub fn set_session(&self, session: Session, profile: String) -> Result<(), String> {
-        self.update_settings(&profile, |s| s.session = Some(session))
+        self.note_in_settings(&profile, "tabs", move |s| s.session = Some(session.clone()))
     }
 }

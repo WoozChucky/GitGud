@@ -191,12 +191,8 @@ impl Core {
         let report = ops::status::status(self.executor(), &root).await.map_err(|e| e.to_string())?;
         if remember.unwrap_or(true) {
             // A convenience only.
-            if self.update_settings(&profile, |s| s.add_recent(root.clone())).is_err() {
-                let mut settings = self.settings().lock().map_err(|e| e.to_string())?;
-                if settings.profile == profile {
-                    settings.add_recent(root.clone()); // at least until GitGud ends
-                }
-            }
+            let (about, root) = (format!("recent {}", root.display()), root.clone());
+            let _ = self.note_in_settings(&profile, about, move |s| s.add_recent(root.clone()));
         }
         opening.watch(&root);
         Ok(RepoSummary { path: root.display().to_string(), report })
@@ -285,11 +281,12 @@ impl Core {
             let path = result.map_err(|e| e.to_string())?.ok_or("clone cancelled")?;
             // Both a convenience only. The interface opens it, but not in
             // another profile.
-            let _ = core.update_settings(&profile, |s| {
-                s.clone_dir = Some(parent);
+            let shown = path.display().to_string();
+            let _ = core.note_in_settings(&profile, format!("clone {shown}"), move |s| {
+                s.clone_dir = Some(parent.clone());
                 s.add_recent(path.clone());
             });
-            Ok(path.display().to_string())
+            Ok(shown)
         })
         .await
     }

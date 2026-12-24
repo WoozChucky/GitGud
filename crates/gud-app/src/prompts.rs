@@ -247,7 +247,10 @@ impl Core {
         remember: Option<bool>,
     ) -> Result<(), String> {
         if let Some(stored) = self.hub().answer(&session_id, value, remember.unwrap_or(false)).await? {
-            let _ = self.update_settings(&stored.profile, |s| s.note_remembered(stored.kind, &stored.target));
+            let profile = stored.profile.clone();
+            let about = format!("{} for {}", stored.kind, stored.target);
+            let _ = self
+                .note_in_settings(&profile, about, move |s| s.note_remembered(stored.kind, &stored.target));
         }
         Ok(())
     }

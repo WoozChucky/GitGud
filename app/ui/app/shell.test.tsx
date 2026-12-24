@@ -18,15 +18,17 @@ let host: ReturnType<typeof createHost>;
 let fake: ReturnType<typeof fakeBackend>;
 let app: App;
 
+/** Mounts the interface, which has loaded nothing yet. */
 async function show() {
   await uiState.load(fake.backend);
   app = new App(fake.backend);
   const services = { app, avatars: new Avatars(fake.backend.invoke), terminals: new TerminalSessions(fake.backend, () => app.t) };
   act(() => mount(host.host, <AppProvider services={services}><Shell/></AppProvider>));
 }
-async function boot() {
+/** `start` is done once everything is loaded. */
+async function boot(start: () => Promise<void> = () => act(() => app.start())) {
   await show();
-  await act(() => app.start());
+  await start();
   await settle();
 }
 const open = async (path: string) => { await act(() => app.openRepo(path)); await settle(); };
@@ -530,6 +532,90 @@ describe('open tabs', () => {
   });
 });
 
+describe('the tabs', () => {
+  const saved = () => fake.calls('set_session').map(({ session }) => session.tabs.map((tab: { path: string }) => tab.path).join());
+
+  it('are saved as soon as they change, and once per change', async () => {
+    await boot();
+    await open('/src/alpha');
+    expect(saved()).toEqual(['/src/alpha']);
+    expect(fake.state.sessions.default).toEqual({ tabs: [{ path: '/src/alpha', alias: null }], active: '/src/alpha' });
+    await act(async () => app.workspace.setAlias('/src/alpha', 'Main'));
+    expect(fake.state.sessions.default.tabs[0].alias).toBe('Main');
+    await act(() => app.workspace.refresh('/src/alpha')); // nothing about the tabs
+    expect(saved()).toHaveLength(2);
+  });
+
+  it('are saved one after the other, so that the last change wins', async () => {
+    await boot();
+    const slow = deferred<void>(), save = fake.handlers.set_session;
+    fake.handlers.set_session = async args => { await slow.promise; return save(args); };
+    await open('/src/alpha');
+    await open('/src/beta');
+    await open('/src/fresh');
+    expect(saved()).toEqual(['/src/alpha']);
+    await act(async () => slow.resolve());
+    await settle();
+    expect(saved()).toEqual(['/src/alpha', '/src/alpha,/src/beta,/src/fresh']);
+    expect(fake.state.sessions.default.active).toBe('/src/fresh');
+  });
+
+  it('are sent again after a failed save, also when the change was undone', async () => {
+    await boot();
+    await open('/src/alpha');
+    const save = fake.handlers.set_session;
+    // The backend keeps them, and saves them at the end.
+    fake.handlers.set_session = args => { save(args); throw 'disk full'; };
+    await open('/src/beta');
+    fake.handlers.set_session = save;
+    await act(() => app.workspace.close('/src/beta'));
+    await settle();
+    expect(fake.state.sessions.default).toEqual({ tabs: [{ path: '/src/alpha', alias: null }], active: '/src/alpha' });
+  });
+
+  it('are not saved while those of the last time are still opening', async () => {
+    fake.state.sessions.default = { tabs: [{ path: '/src/alpha', alias: null }, { path: '/src/beta', alias: null }], active: '/src/beta' };
+    const slow = deferred<void>(), answer = fake.handlers.open_repo;
+    fake.handlers.open_repo = async args => { if (args.path === '/src/beta') await slow.promise; return answer(args); };
+    let booting!: Promise<void>;
+    await boot(() => act(async () => { booting = app.start(); }));
+    await act(() => app.openRepo('/src/fresh'));
+    await settle();
+    expect(saved()).toEqual([]);
+    await act(async () => { slow.resolve(); await booting; });
+    await settle();
+    expect(fake.state.sessions.default.tabs.map((tab: { path: string }) => tab.path).sort()).toEqual(['/src/alpha', '/src/beta', '/src/fresh']);
+  });
+
+  it('are saved again after it failed, which is told once', async () => {
+    await boot();
+    const save = fake.handlers.set_session;
+    fake.handlers.set_session = () => { throw 'disk full'; };
+    vi.useFakeTimers();
+    try {
+      await act(async () => { void app.openRepo('/src/alpha'); await vi.advanceTimersByTimeAsync(0); });
+      const told = () => app.notices.store.get().items.filter(notice => notice.kind === 'error');
+      expect(told()).toMatchObject([{ text: 'disk full' }]);
+      act(() => app.notices.clear());
+      await act(() => vi.advanceTimersByTimeAsync(20_000));
+      expect(saved().length).toBeGreaterThan(2);
+      expect(told()).toEqual([]);
+      fake.handlers.set_session = save;
+      await act(() => vi.advanceTimersByTimeAsync(20_000));
+      expect(fake.state.sessions.default.active).toBe('/src/alpha');
+      const { length } = saved();
+      await act(() => vi.advanceTimersByTimeAsync(20_000));
+      expect(saved()).toHaveLength(length);
+      // The next time it fails is news again.
+      fake.handlers.set_session = () => { throw 'disk full'; };
+      await act(async () => { app.workspace.setAlias('/src/alpha', 'Main'); await vi.advanceTimersByTimeAsync(0); });
+      expect(told()).toMatchObject([{ text: 'disk full' }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('profiles', () => {
   it('swaps repositories, and keeps the tabs of each profile', async () => {
     await boot();
@@ -577,6 +663,35 @@ describe('profiles', () => {
     expect(app.notices.store.get().items).toEqual([]); // nor its error
     await act(() => app.switchProfile('default'));
     expect(fake.state.sessions.work.tabs.map((tab: { path: string }) => tab.path)).toEqual(['/office/api']);
+  });
+
+  it('keeps the tabs of the profile it leaves, however long saving them takes', async () => {
+    await boot();
+    await open('/src/alpha');
+    const slow = deferred<void>(), save = fake.handlers.set_session;
+    fake.handlers.set_session = async args => { await slow.promise; return save(args); };
+    await open('/src/beta');
+    await act(async () => app.workspace.setAlias('/src/alpha', 'Main')); // while beta is being saved
+    let switching!: Promise<void>;
+    await act(async () => { switching = app.switchProfile('work'); });
+    await settle();
+    expect(fake.calls('switch_profile')).toEqual([]);
+    await act(async () => { slow.resolve(); await switching; });
+    await settle();
+    expect(fake.state.sessions.default.tabs).toEqual([{ path: '/src/alpha', alias: 'Main' }, { path: '/src/beta', alias: null }]);
+    expect(fake.calls('set_session').every(({ profile }) => profile === 'default')).toBe(true); // nothing to save in the new one yet
+  });
+
+  it('tells about tabs that cannot be saved in each of them', async () => {
+    await boot();
+    fake.handlers.set_session = () => { throw 'disk full'; };
+    const told = () => app.notices.store.get().items.length;
+    await open('/src/alpha');
+    expect(told()).toBe(1);
+    await act(() => app.switchProfile('work'));
+    expect(told()).toBe(0);
+    await open('/office/api');
+    expect(told()).toBe(1);
   });
 
   it('creates a profile and moves into it', async () => {

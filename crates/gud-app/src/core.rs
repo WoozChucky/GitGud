@@ -1,7 +1,7 @@
 //! The state of a running GitGud and the few rules for using it.
 //!
-//! Lock order: `profiles`, then `settings`, then one of `watchers` and
-//! `damaged`; nothing else is held together, and no lock is held across an
+//! Lock order: `profiles`, then `settings`, then one of `watchers`, `unsaved`
+//! and `damaged`; nothing else is held together, and no lock is held across an
 //! `.await`.
 
 use std::collections::HashMap;
@@ -42,6 +42,8 @@ pub struct CoreOptions {
 #[derive(Clone)]
 pub struct Core(Arc<Inner>);
 
+type Change = Box<dyn Fn(&mut Settings) + Send>;
+
 struct Inner {
     /// Tells the interface what it did not ask for.
     events: Arc<dyn EventSink>,
@@ -50,6 +52,8 @@ struct Inner {
     profiles: Mutex<Profiles>,
     /// Settings of the active profile.
     settings: Mutex<Settings>,
+    /// What could not be saved of them yet, by what it is about.
+    unsaved: Mutex<Vec<(String, Change)>>,
     /// Settings files that could not be read since the start, and how many of
     /// them the interface has asked for.
     damaged: Mutex<(Vec<DamagedFile>, usize)>,
@@ -117,6 +121,10 @@ impl Core {
     /// Settings of the active profile.
     pub(crate) fn settings(&self) -> &Mutex<Settings> {
         &self.0.settings
+    }
+
+    fn unsaved(&self) -> MutexGuard<'_, Vec<(String, Change)>> {
+        self.0.unsaved.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn damaged(&self) -> MutexGuard<'_, (Vec<DamagedFile>, usize)> {
@@ -201,6 +209,7 @@ impl Core {
             runtime: options.runtime,
             version: options.version,
             settings: Mutex::new(settings),
+            unsaved: Mutex::default(),
             damaged: Mutex::new((damaged_list.into_iter().chain(damaged).collect(), 0)),
             profiles: Mutex::new(profiles),
             clones: Mutex::new(HashMap::new()),
@@ -240,7 +249,8 @@ impl Core {
         settings
     }
 
-    /// Changes and saves the settings of `profile`, active or not.
+    /// Changes and saves the settings of `profile`, active or not. After an
+    /// error nothing has changed.
     pub fn update_settings(&self, profile: &str, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
         let profiles = self.profiles().lock().map_err(|e| e.to_string())?;
         if profiles.get(profile).is_none() {
@@ -248,9 +258,65 @@ impl Core {
         }
         let mut active = self.settings().lock().map_err(|e| e.to_string())?;
         if active.profile == profile {
-            return active.change(change).map_err(|e| e.to_string());
+            return self.change_active(&mut active, change);
         }
         self.load_settings(profile).change(change).map_err(|e| e.to_string())
+    }
+
+    /// The same for what GitGud notes by itself, such as the open tabs, and
+    /// nobody would do again. When it cannot be saved in the active profile it
+    /// counts all the same, and is saved with the next change, when another
+    /// profile takes over or at the end. Until then it takes the place of what
+    /// was to be saved about the same thing before.
+    pub(crate) fn note_in_settings(
+        &self,
+        profile: &str,
+        about: impl Into<String>,
+        change: impl Fn(&mut Settings) + Send + 'static,
+    ) -> Result<(), String> {
+        let about = about.into();
+        let profiles = self.profiles().lock().map_err(|e| e.to_string())?;
+        if profiles.get(profile).is_none() {
+            return Err("this profile no longer exists".into());
+        }
+        let mut active = self.settings().lock().map_err(|e| e.to_string())?;
+        if active.profile != profile {
+            return self.load_settings(profile).change(change).map_err(|e| e.to_string());
+        }
+        self.unsaved().retain(|(other, _)| *other != about);
+        self.change_active(&mut active, &change).inspect_err(|_| {
+            change(&mut active);
+            self.unsaved().push((about, Box::new(change)));
+        })
+    }
+
+    /// Also saves what could not be saved before.
+    fn change_active(&self, active: &mut Settings, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
+        let mut unsaved = self.unsaved();
+        let saved = active.change(|settings| {
+            unsaved.iter().for_each(|(_, earlier)| earlier(settings));
+            change(settings);
+        });
+        saved.map_err(|e| e.to_string())?;
+        unsaved.clear();
+        Ok(())
+    }
+
+    /// Tries a last time to save what could not be, before the settings of the
+    /// active profile are gone.
+    pub(crate) fn save_unsaved(&self, active: &mut Settings) {
+        if self.unsaved().is_empty() {
+            return;
+        }
+        if let Err(e) = self.change_active(active, |_| ()) {
+            eprintln!("GitGud: some settings could not be saved: {e}");
+        }
+    }
+
+    /// Others are the active ones from now on, so nothing is left to save.
+    pub(crate) fn replace_settings(&self, active: &mut Settings, others: Settings) {
+        *active = others;
+        self.unsaved().clear();
     }
 
     /// Stores a token, unless its profile was deleted while the provider

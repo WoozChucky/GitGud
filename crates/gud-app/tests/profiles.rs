@@ -10,7 +10,7 @@ use std::task::Poll;
 
 use common::{init_repo, text, Events};
 use gud_app::{Core, Event};
-use gud_store::{DamagedFile, ProfileDraft, Settings};
+use gud_store::{DamagedFile, ProfileDraft, Session, SessionTab, Settings};
 use tempfile::TempDir;
 use tokio::sync::{Mutex, MutexGuard};
 
@@ -170,4 +170,40 @@ async fn a_damaged_settings_file_is_told_about_once() {
     let list = damage("profiles.toml");
     let (core, _) = common::core();
     assert_eq!(core.take_damaged_settings()[0], list);
+}
+
+/// Something else may have the file open just then, such as a virus scanner.
+#[tokio::test]
+async fn tabs_that_could_not_be_saved_are_saved_later() {
+    let _turn = turn().await;
+    let (core, _) = common::core();
+    let home = core.list_profiles().unwrap().active;
+    let work = add_profile(&core, "Work");
+    let tabs = |path: &str| {
+        let tab = SessionTab { path: path.into(), ..SessionTab::default() };
+        Session { tabs: vec![tab], active: Some(path.into()) }
+    };
+    let saved = |profile: &str| Settings::load_profile(profile).session;
+    // A folder in the place of the file.
+    let fails = |profile: &str, file: &str, path: &str| {
+        let file = common::config().join(file);
+        let _ = std::fs::remove_file(&file);
+        std::fs::create_dir(&file).unwrap();
+        core.set_session(tabs(path), profile.into()).unwrap_err();
+        std::fs::remove_dir(&file).unwrap();
+        assert_eq!(saved(profile), None);
+    };
+
+    // At the latest when the settings of another profile take their place.
+    fails(&home, "settings.toml", "C:/home");
+    core.switch_profile(work.clone()).unwrap();
+    assert_eq!(saved(&home), Some(tabs("C:/home")));
+
+    // Or at the end, but only when there is something to save.
+    fails(&work, "profiles/work.toml", "C:/work");
+    core.shutdown();
+    assert_eq!(saved(&work), Some(tabs("C:/work")));
+    std::fs::remove_file(common::config().join("profiles/work.toml")).unwrap();
+    core.shutdown();
+    assert_eq!(saved(&work), None);
 }

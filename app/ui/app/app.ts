@@ -65,8 +65,8 @@ const MINUTE = 60_000, UPDATE_WAIT = 4 * 60 * MINUTE;
 const UPDATE_REFUSED: Record<string, string> = { 'busy: git': 'toasts.updateBusy', 'busy: sign-in': 'toasts.updateSignIn' };
 /** What the update commands answer when something went wrong: a name for it, and mostly a reason. */
 const UPDATE_ERROR = /^update: (\w+)(?:: ([^]*))?$/;
-/** From a change of the tabs to saving them, and at most between two tries. */
-const SESSION_WAIT = 400, SESSION_LONGEST_WAIT = MINUTE / 2;
+/** Until tabs that could not be saved are tried again: at first, and at most. */
+const SESSION_RETRY = 800, SESSION_LONGEST_RETRY = MINUTE / 2;
 /** The version last told about, so that it is told once. */
 const TOLD_KEY = 'gg.update.told';
 /** More than this at once become a single notice. */
@@ -92,11 +92,13 @@ export class App {
   private generation = 0;
   /** Version the backend holds ready to install. */
   private downloaded: string | null = null;
-  private sessionTimer: ReturnType<typeof setTimeout> | undefined;
-  /** Empty when nobody knows what the file has. */
+  /** The tabs as the backend has them; empty when that is not known. */
   private savedSession = '';
+  private sessionQueued = false;
+  private savingSession: Promise<void> | null = null;
   /** Tries in a row that failed. */
   private sessionFailures = 0;
+  private sessionRetry: ReturnType<typeof setTimeout> | undefined;
   /** Done once what starts of GitGud asked for so far is in front or could not be opened. */
   private asked = Promise.resolve();
   private translate = translator(this.store.get().locale);
@@ -194,7 +196,9 @@ export class App {
       this.store.set({ ai: settings.ai?.active ?? null });
       session = settings.session ?? null;
     } catch (error) { this.fail(error); }
-    this.savedSession = JSON.stringify(session);
+    this.savedSession = JSON.stringify(session ?? { tabs: [], active: null });
+    clearTimeout(this.sessionRetry);
+    this.sessionFailures = 0;
     void this.loadSaved();
     void this.loadTrackers();
     if (!session) return;
@@ -222,28 +226,42 @@ export class App {
     }
   }
 
-  private queueSession(wait = SESSION_WAIT): void {
-    if (!this.store.get().ready || this.store.get().switching) return;
-    clearTimeout(this.sessionTimer);
-    // While switching, the tabs and the profile do not belong together.
-    this.sessionTimer = setTimeout(() => { if (!this.store.get().switching) void this.saveSession(); }, wait);
+  /** Saves the tabs as soon as the code that changes them is done. Waiting any
+   * longer would lose the last change when the window closes. */
+  private queueSession(): void {
+    if (this.sessionQueued) return;
+    this.sessionQueued = true;
+    queueMicrotask(() => {
+      this.sessionQueued = false;
+      // While switching, the tabs and the profile do not belong together.
+      if (this.store.get().ready && !this.store.get().switching) void this.saveSession();
+    });
   }
 
-  private async saveSession(): Promise<void> {
-    clearTimeout(this.sessionTimer);
-    const { tabs, active } = this.workspace.store.get();
-    const session: Session = { tabs, active };
-    const text = JSON.stringify(session);
-    if (text === this.savedSession) return;
-    this.savedSession = text;
+  /** Resolves when the tabs are saved as they are by then, or could not be. */
+  private saveSession(): Promise<void> {
+    return this.savingSession ??= Promise.resolve().then(() => this.writeSession());
+  }
+
+  /** One at a time: an older answer must not replace a newer one on disk. */
+  private async writeSession(): Promise<void> {
+    clearTimeout(this.sessionRetry);
     try {
-      await this.backend.invoke('set_session', { session, profile: this.store.get().profile });
-      this.sessionFailures = 0;
+      for (;;) {
+        const { tabs, active } = this.workspace.store.get();
+        const session: Session = { tabs, active };
+        const text = JSON.stringify(session);
+        if (text === this.savedSession) return;
+        this.savedSession = ''; // also after a failure: the backend may keep them, and save them at the end
+        await this.backend.invoke('set_session', { session, profile: this.store.get().profile });
+        this.savedSession = text;
+        this.sessionFailures = 0;
+      }
     } catch (error) {
-      if (this.savedSession !== text) return; // newer ones are on their way
-      this.savedSession = '';
-      if (!this.sessionFailures++) this.fail(error); // once is enough
-      this.queueSession(Math.min(SESSION_WAIT * 2 ** this.sessionFailures, SESSION_LONGEST_WAIT));
+      if (!this.sessionFailures) this.fail(error); // once is enough
+      this.sessionRetry = setTimeout(() => this.queueSession(), Math.min(SESSION_RETRY * 2 ** this.sessionFailures++, SESSION_LONGEST_RETRY));
+    } finally {
+      this.savingSession = null; // at once, or a change right now would wait for the next one
     }
   }
 
