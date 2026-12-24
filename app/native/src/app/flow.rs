@@ -15,7 +15,9 @@
 //! starts, nothing is asked and nothing is said. The steps go on as after a no.
 
 use std::future::Future;
+use std::pin::pin;
 
+use futures::future::{select, Either};
 use gpui::{App, AsyncWindowContext, Entity, Task, Window};
 use gud_app::remotes::RemoteOpOutput;
 use gud_app::Core;
@@ -148,7 +150,7 @@ impl Flow {
             repo.update(cx, |repo, cx| (repo.path().to_owned(), repo.start(operation.clone(), cx)))
         });
         let turn = match turn {
-            None if takes_turns(&operation) => Some(self.read(RepoState::index_turn).await),
+            None if takes_turns(&operation) => self.wait_for_turn().await,
             turn => turn,
         };
         if !self.settled().await {
@@ -199,6 +201,17 @@ impl Flow {
                 (Some(failure), None) => Ended::Failed(failure),
             }
         })
+    }
+
+    /// None when another profile was chosen before it came. Git may still need
+    /// long for what it does, and nobody should have to wait for that to know.
+    async fn wait_for_turn(&mut self) -> Option<OwnedMutexGuard<()>> {
+        let left = self.with(|cx| AppModel::get(cx).update(cx, |model, _| model.left()));
+        let turn = self.read(RepoState::index_turn);
+        match select(pin!(turn), pin!(left)).await {
+            Either::Left((turn, _)) => Some(turn),
+            Either::Right(_) => None,
+        }
     }
 
     /// Asks the core within a command, whose answer tells of a failure.

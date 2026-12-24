@@ -52,6 +52,14 @@ impl AppModel {
         } // otherwise it is dropped, which is an answer too
         async { is_done.await.unwrap_or_default() }
     }
+
+    /// Waits until another profile is there, which may be never.
+    pub(super) fn left(&mut self) -> impl Future<Output = ()> + use<> {
+        let (done, is_done) = oneshot::channel();
+        self.until_left.retain(|waiting| !waiting.is_canceled());
+        self.until_left.push(done);
+        async { is_done.await.unwrap_or_default() }
+    }
 }
 
 /// Until the repository shows, or cannot be opened. Another profile gives up

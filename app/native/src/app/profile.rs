@@ -263,6 +263,7 @@ impl AppModel {
 
     fn show_profile(&mut self, profiles: Profiles, cx: &mut Context<Self>) {
         self.profile.end();
+        self.until_left.clear();
         for path in self.tabs.reset() {
             self.forget_repo(&path, cx);
         }

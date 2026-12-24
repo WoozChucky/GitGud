@@ -124,6 +124,8 @@ pub struct AppModel {
     is_switching: bool,
     /// Wakes up who waits for the end of that.
     until_switched: Vec<oneshot::Sender<()>>,
+    /// And who waits for something in this profile only.
+    until_left: Vec<oneshot::Sender<()>>,
     /// The start is over: the tabs are there, if the settings could be read.
     is_ready: bool,
     /// The settings cannot be read, which was told. They are tried again.
@@ -170,6 +172,7 @@ impl AppModel {
             profiles: Profiles::default(),
             is_switching: false,
             until_switched: Vec::new(),
+            until_left: Vec::new(),
             is_ready: false,
             is_unread: false,
             load_later: Task::ready(()),

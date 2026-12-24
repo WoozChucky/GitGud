@@ -1108,6 +1108,44 @@ fn nothing_comes_between_staging_everything_and_the_commit(cx: &mut TestAppConte
     are(&mut ui, &[], &["A d.txt"]);
 }
 
+/// Git may still need long for what it does. Nobody has to wait for that to
+/// know, nor to commit in the other profile.
+#[gpui_kit::test]
+fn a_commit_that_waits_is_dropped_at_once_with_its_profile(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    stages_slowly(&path);
+    write(&path, "b.slow", "new\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    ui.click("+ b.slow");
+    ui.press("space");
+    has_begun(&mut ui, &path);
+    ui.click(SUMMARY);
+    ui.write("Second");
+    ui.press("ctrl-enter");
+    let work = ProfileDraft { name: "Work".into(), ..ProfileDraft::default() };
+    model.update(ui.cx, |model, cx| model.create_profile(work, cx).detach());
+    until(ui.cx, "the other profile", |cx| {
+        model.read_with(cx, |model, _| !model.is_switching() && model.tabs().tabs().is_empty())
+    });
+    let text = "Nothing was committed in a, because the profile was switched. The message is still there.";
+    assert_eq!(ui.cx.update(last_error).as_deref(), Some(text));
+
+    ui.with(|_, cx| model.update(cx, |model, cx| model.open(&path, cx)));
+    is_read(&mut ui, &model);
+    let repo = front(&mut ui, &model);
+    assert_eq!(doing(&mut ui).as_deref(), Some("Stage…"));
+    ui.click(SUMMARY);
+    ui.press("ctrl-a");
+    ui.write("Of the other");
+    ui.press("ctrl-enter");
+    assert_eq!(doing(&mut ui).as_deref(), Some("Stage… Waiting: Commit"));
+    assert_eq!(count(&path), "1");
+    let_on(&path);
+    committed(&mut ui, &repo, &path, "Of the other");
+    assert_eq!(count(&path), "2");
+}
+
 /// What the status bar says that is going on.
 fn doing(ui: &mut Ui) -> Option<String> {
     let id = ElementId::from("running");
