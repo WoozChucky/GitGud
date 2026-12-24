@@ -34,7 +34,7 @@ pub use icon::{Assets, Icon, IconName};
 pub use live::Live;
 pub use order::Order;
 pub use placed::{fit, placed, Placed};
-pub(crate) use press::{focus_in_view, hush, tooltips_only_in, watch_mouse};
+pub(crate) use press::{focus_in_view, hush, place_focus, tooltips_only_in, watch_mouse};
 pub use press::{
     is_by_keyboard, is_ringed, lit_when, outline, ring, steady, tooltip, with_focus, Paint, Press, Pressed,
     Shown,

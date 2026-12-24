@@ -513,6 +513,40 @@ fn a_question_is_answered(cx: &mut TestAppContext) {
     assert_eq!((sure.get(), ui.is_open()), (Some(false), false));
 }
 
+/// As in Chromium, where a script that moves the focus shows it, unless the
+/// user has moved it with the mouse before.
+#[gpui_kit::test]
+fn a_dialog_shows_where_the_keyboard_is(cx: &mut TestAppContext) {
+    let (mut ui, _) = open(cx);
+    let shows = |ui: &mut Ui| {
+        let sure = answer(ui, |window, cx| ConfirmDialog::new("Sure?").ask(window, cx));
+        assert_eq!(ui.focused(), ["OK"]);
+        let is_ringed = |window: &mut Window, cx: &mut App| {
+            window.focused(cx).is_some_and(|focus| gitgud_native::ui::is_ringed(&focus, window, cx))
+        };
+        let before = ui.with(is_ringed);
+        let title = ui.find("Sure?").bounds().origin + point(px(30.), px(10.));
+        ui.click_at(title);
+        assert!(!ui.with(is_ringed), "after a press");
+        ui.press("escape");
+        assert_eq!(sure.get(), Some(false));
+        before
+    };
+    ui.click_at(point(px(600.), px(500.)));
+    assert!(shows(&mut ui), "after a press on nothing");
+    ui.press("tab");
+    ui.click("Second");
+    assert!(!shows(&mut ui), "after a press on a button");
+    ui.click("First");
+    ui.press("ctrl-tab");
+    assert!(!shows(&mut ui), "after a shortcut");
+    ui.press("shift");
+    assert!(shows(&mut ui), "after a key");
+    ui.press("tab");
+    ui.click_at(point(px(600.), px(500.)));
+    assert!(shows(&mut ui), "after Tab");
+}
+
 #[gpui_kit::test]
 fn a_dialog_keeps_the_focus_and_gives_it_back(cx: &mut TestAppContext) {
     let (mut ui, _) = open(cx);

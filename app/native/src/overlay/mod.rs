@@ -28,6 +28,7 @@ pub(crate) use modal::{actions, title};
 pub use modal::{Modal, ModalId};
 pub use toast::Toast;
 
+use crate::ui::place_focus;
 use menu::OpenMenu;
 use modal::OpenModal;
 
@@ -82,7 +83,7 @@ impl Overlay {
     fn focus_prompt(&self, window: &mut Window, cx: &mut App) {
         if let Some((_, top, _)) = self.prompts.last() {
             if !top.focus.contains_focused(window, cx) {
-                top.first().focus(window, cx);
+                place_focus(top.first(), window, cx);
             }
         }
     }
@@ -176,7 +177,7 @@ pub fn open_modal(modal: Modal, window: &mut Window, cx: &mut App) -> ModalId {
         let first = modal.first();
         let before = if overlay.prompts.is_empty() {
             let before = window.focused(cx);
-            first.focus(window, cx);
+            place_focus(&first, window, cx);
             before
         } else {
             // It opens below: the keyboard comes to it once Git has its answer.

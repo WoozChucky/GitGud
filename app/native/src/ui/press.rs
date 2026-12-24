@@ -52,18 +52,32 @@ pub fn outline(border: f32, gap: f32, width: f32, radius: Pixels, cx: &App) -> D
         .rounded(radius + px(out))
 }
 
-/// Whether a key was pressed after the last button of the mouse. GPUI has an
-/// answer of its own, but there the mouse only has to move.
+/// How the focus is moved, for `:focus-visible` as Chromium has it.
 #[derive(Default)]
-struct ByKeyboard(bool);
+struct Moves {
+    /// A key was pressed after the last button of the mouse. GPUI has an answer
+    /// of its own, but there the mouse only has to move.
+    by_keyboard: bool,
+    /// The user moved the focus with the mouse the last time, not with Tab.
+    with_mouse: bool,
+    /// What got the focus from a dialog that opened, and shows it although the
+    /// last thing pressed was the mouse.
+    placed: Option<FocusHandle>,
+}
 
-impl Global for ByKeyboard {}
+impl Global for Moves {}
 
 pub(super) fn init(cx: &mut App) {
-    cx.set_global(ByKeyboard::default());
+    cx.set_global(Moves::default());
     let watch = cx.intercept_keystrokes(|event, window, cx| {
         // GPUI draws everything again for the first key after the mouse.
-        cx.global_mut::<ByKeyboard>().0 = true;
+        let moves = cx.global_mut::<Moves>();
+        let with = event.keystroke.modifiers;
+        // A shortcut is not for what has the focus.
+        if !(with.control || with.alt || with.platform) {
+            moves.by_keyboard = true;
+            moves.with_mouse &= event.keystroke.key != "tab";
+        }
         // It ends dragging, whatever has the focus, and is not for that then.
         if event.keystroke.key == "escape" && cx.stop_active_drag(window) {
             cx.stop_propagation();
@@ -73,9 +87,17 @@ pub(super) fn init(cx: &mut App) {
 }
 
 /// Whether what has the focus shows it, as with `:focus-visible` in a browser:
-/// after any key, until the mouse is pressed somewhere.
+/// after any key but a shortcut, until the mouse is pressed somewhere.
 pub fn is_by_keyboard(cx: &App) -> bool {
-    cx.global::<ByKeyboard>().0
+    cx.global::<Moves>().by_keyboard
+}
+
+/// Puts the focus into what has just opened. A browser shows it there, unless
+/// the mouse has moved the focus before.
+pub(crate) fn place_focus(focus: &FocusHandle, window: &mut Window, cx: &mut App) {
+    focus.focus(window, cx);
+    let moves = cx.global_mut::<Moves>();
+    moves.placed = (!moves.with_mouse).then(|| focus.clone());
 }
 
 /// For `.hover(…)` of what sometimes looks the same under the mouse, because it
@@ -91,7 +113,8 @@ pub fn lit_when(
 
 /// Whether to draw a ring around what has this focus.
 pub fn is_ringed(focus: &FocusHandle, window: &Window, cx: &App) -> bool {
-    focus.is_focused(window) && is_by_keyboard(cx)
+    let moves = cx.global::<Moves>();
+    focus.is_focused(window) && (moves.by_keyboard || moves.placed.as_ref() == Some(focus))
 }
 
 /// The focus of an element that nobody else keeps one for. GPUI finds it again
@@ -350,9 +373,17 @@ pub(crate) fn watch_mouse() -> impl IntoElement {
     let listen = |_, (), window: &mut Window, _: &mut App| {
         window.on_mouse_event(|event: &MouseDownEvent, phase, window, cx| {
             if phase == DispatchPhase::Capture {
-                if std::mem::take(&mut cx.global_mut::<ByKeyboard>().0) {
+                let moves = cx.global_mut::<Moves>();
+                if std::mem::take(&mut moves.by_keyboard) | moves.placed.take().is_some() {
                     window.refresh(); // wherever the ring is
                 }
+                let before = window.focused(cx);
+                window.defer(cx, move |window, cx| {
+                    let now = window.focused(cx).filter(|now| now.tab_stop);
+                    if now.is_some() && now != before {
+                        cx.global_mut::<Moves>().with_mouse = true;
+                    }
+                });
                 hush(cx);
                 cx.default_global::<Hush>().held_at = Some(event.position);
             }
