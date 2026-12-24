@@ -41,6 +41,7 @@ const WORKED = { code: 0, stdout: '', stderr: '' };
 const answers: Record<string, unknown> = { commits_only_on: 2, checkout_branch: null, repo_merge: WORKED };
 const invoke = (async (command: string, { path, ...args }: Record<string, unknown> = {}) => {
   expect(path).toBe(command === 'pick_file' ? undefined : PATH);
+  if (command === 'repo_status') return { entries: [] }; // looking changes nothing
   did.push(command + named(args));
   return command in answers ? answers[command] : never;
 }) as Backend['invoke'];

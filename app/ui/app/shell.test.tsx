@@ -5,6 +5,7 @@ import { TerminalSessions } from '../features/terminal/sessions';
 import { mount, unmount } from '../mount';
 import { $, click, createHost, deferred, press, settle, texts, type } from '../test-utils';
 import { App } from './app';
+import { splitChanges } from './changes';
 import { AppProvider } from './context';
 import { fakeBackend, oid } from './fake-backend';
 import { Shell } from './Shell';
@@ -1384,9 +1385,7 @@ describe('committing while the index changes', () => {
       void commands.stage('/src/alpha', [entry('b.txt')]);
       void commands.unstage('/src/alpha', [entry('d.txt')]);
       void commands.applyHunk('/src/alpha', { path: 'c.txt', side: 'unstaged' }, 0, hunk);
-      void commands.discard('/src/alpha', [entry('c.txt')]);
     });
-    await click($('.gg-modal-card .btn-danger'));
     await commit('Add b');
     await act(async () => { void commands.stage('/src/alpha', [entry('e.txt')]); void commands.stage('/src/beta', [entry('e.txt')]); });
     await settle();
@@ -1397,7 +1396,86 @@ describe('committing while the index changes', () => {
       order.push(names());
       await running[0].end();
     }
-    expect(order).toEqual([['stage_files'], ['unstage_files'], ['stage_hunk'], ['discard_files'], ['commit'], ['stage_files']]);
+    expect(order).toEqual([['stage_files'], ['unstage_files'], ['stage_hunk'], ['commit'], ['stage_files']]);
+  });
+
+  describe('files in the folder', () => {
+    const row = (path: string) => click(labelled('Discard changes…', fileRow(path)));
+    const yes = () => click($('.gg-modal-card .btn-danger'));
+    const asked = () => !!document.querySelector('.gg-modal-card');
+    const says = () => $('#toast.error').textContent;
+    const busy = (titles: string) => `Nothing was discarded, because this is not finished yet: ${titles}.`;
+
+    it('are not discarded while a commit or a command before it is under way', async () => {
+      await start({ 'a.txt': '??', 'd.txt': 'A.' });
+      waits('commit', () => tree({ 'a.txt': '??' }));
+      await commit('Add d');
+      await row('a.txt');
+      expect([asked(), says()]).toEqual([false, busy('Commit')]);
+      await act(async () => { void app.commands.stage('/src/alpha', [entry('a.txt')]); });
+      await row('a.txt');
+      expect([asked(), says()]).toEqual([false, busy('Commit, Stage')]);
+      // Other repositories have nothing to do with it.
+      await act(async () => { void app.commands.discard('/src/beta', [entry('a.txt')]); });
+      await yes();
+      expect(running.map(({ command, path }) => [command, path])).toEqual([['commit', '/src/alpha'], ['discard_files', '/src/beta']]);
+      while (running.length) await running[0].end();
+      expect(fake.calls('discard_files').map(({ path }) => path)).toEqual(['/src/beta']);
+    });
+
+    it('are not discarded when something began before the answer', async () => {
+      await start({ 'a.txt': '??', 'b.txt': '??' });
+      await row('a.txt');
+      await act(async () => { void app.commands.stage('/src/alpha', [entry('b.txt')]); });
+      await yes();
+      expect(says()).toBe(busy('Stage'));
+      await running[0].end(HELD);
+      expect([fake.calls('discard_files'), files()]).toEqual([[], { 'a.txt': '??', 'b.txt': '??' }]);
+    });
+
+    it('are not discarded before a failure is told', async () => {
+      await start({ 'b.txt': '??' });
+      await space('b.txt');
+      const status = fake.handlers.repo_status;
+      let answer = () => {};
+      fake.handlers.repo_status = args => new Promise(resolve => { answer = () => resolve(status(args)); });
+      await running[0].end(HELD);
+      await row('b.txt');
+      expect([asked(), says()]).toEqual([false, busy('Stage')]);
+      fake.handlers.repo_status = status;
+      await act(async () => answer());
+      await settle();
+      expect(says()).toBe('error: open("b.txt"): Permission denied');
+      await row('b.txt');
+      await yes();
+      expect(names()).toEqual(['discard_files']);
+    });
+
+    it.each([['a new file was staged', '??', 'A.'], ['a deleted file was written again', '.D', '.M']])('are not discarded when %s before the answer', async (_, before, after) => {
+      await start({ 'a.txt': before, 'b.txt': '??' });
+      await act(async () => { void app.commands.discard('/src/alpha', splitChanges(app.workspace.repo('/src/alpha')!.status).all); });
+      tree({ 'a.txt': after, 'b.txt': '??' });
+      await yes();
+      expect([names(), says()]).toEqual([[], 'Nothing was discarded: a.txt has changed meanwhile.']);
+      expect(fileRow('a.txt', after === 'A.' ? 'staged' : 'unstaged')).toBeTruthy();
+    });
+
+    it('are not overwritten by the solution of a conflict either', async () => {
+      await start({ 'b.txt': '??' });
+      waits('repo_resolve_conflict', () => {});
+      await space('b.txt');
+      const resolve = async (strategy: string) => {
+        let done: boolean | undefined;
+        await act(async () => { void app.commands.resolveConflict('/src/alpha', { path: 'c.txt' } as never, strategy).then(value => { done = value; }); });
+        return done;
+      };
+      for (const strategy of ['ours', 'theirs', 'manual', 'delete']) expect(await resolve(strategy)).toBe(false);
+      expect(says()).toBe('The conflict was not resolved, because this is not finished yet: Stage.');
+      await running[0].end();
+      expect(running).toEqual([]);
+      await resolve('ours');
+      expect(names()).toEqual(['repo_resolve_conflict']);
+    });
   });
 
   it('lets conflicts and the message of a commit wait for it too', async () => {
@@ -1405,7 +1483,7 @@ describe('committing while the index changes', () => {
     waits('repo_resolve_conflict', () => {});
     waits('commit', () => {});
     await space('b.txt');
-    await act(async () => { void app.commands.resolveConflict('/src/alpha', { path: 'c.txt' } as never, 'ours'); });
+    await act(async () => { void app.commands.resolveConflict('/src/alpha', { path: 'c.txt' } as never, 'accept'); });
     await menu($(`[data-oid="${oid(1)}"]`));
     await pick('Edit commit message…');
     await click($('.gg-modal-card .btn-primary'));

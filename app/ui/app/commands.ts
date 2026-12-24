@@ -701,13 +701,33 @@ export class Commands {
     this.operate(path, this.t(file.side === 'staged' ? 'tabs.changes.unstageHunk' : 'tabs.changes.stageHunk'), file.side === 'staged' ? 'unstage_hunk' : 'stage_hunk',
       { file: file.path, hunkIndex: index, expectedHeader: hunk.header, expectedLines: hunk.lines }, { changes: 'files', index: true });
 
+  /** Whether it must not touch files in the folder now, because the index still
+   * changes. It does not wait: what is written until its turn would be lost, or
+   * a step before it could fail. */
+  private refused = (path: string, key: 'toasts.discardBusy' | 'toasts.resolveBusy'): boolean => {
+    const changes = this.workspace.indexChanges(path);
+    if (!changes.length) return false;
+    // One that is over counts until its failure was told.
+    const running = changes.filter(change => !change.isOver);
+    this.notify(this.t(key, { titles: (running.length ? running : changes).map(({ title }) => title).join(', ') }), true);
+    return true;
+  };
+
   discard = async (path: string, entries: ChangeEntry[]): Promise<void> => {
-    if (!entries.length) return;
+    if (!entries.length || this.refused(path, 'toasts.discardBusy')) return;
     const message = entries.length === 1 ? this.t('modal.discardFileHint', { file: entries[0].path }) : this.t('modal.discardAllHint', { n: entries.length });
     if (!await this.confirm({ title: this.t('modal.discard'), message, confirmLabel: this.t('modal.discardConfirm'), danger: true })) return;
-    await this.operate(path, this.t('modal.discard'), 'discard_files', {
-      tracked: namesOn(entries.filter(entry => entry.kind !== 'untracked'), 'unstaged'),
-      untracked: entries.filter(entry => entry.kind === 'untracked').map(entry => entry.path),
+    if (this.refused(path, 'toasts.discardBusy')) return;
+    await this.workspace.operate(path, this.t('modal.discard'), async () => {
+      const { all } = splitChanges(await this.invoke<Status>('repo_status', { path }));
+      const now = new Map(all.map(entry => [entry.path, entry]));
+      // One without changes by now has nothing to lose.
+      const changed = entries.find(({ path, xy, origPath }) => now.has(path) && (now.get(path)!.xy !== xy || now.get(path)!.origPath !== origPath));
+      if (changed) throw this.t('toasts.discardChanged', { file: changed.path });
+      return this.invoke('discard_files', {
+        path, tracked: namesOn(entries.filter(entry => entry.kind !== 'untracked'), 'unstaged'),
+        untracked: entries.filter(entry => entry.kind === 'untracked').map(entry => entry.path),
+      });
     }, { done: this.t('toasts.discarded'), changes: 'files', index: true });
   };
 
@@ -825,8 +845,10 @@ export class Commands {
     return oid ? this.invoke<string>('commit_message', { path, oid }).catch(() => null) : Promise.resolve(null);
   };
 
-  resolveConflict = (path: string, file: ConflictFile, strategy: string, content?: string) =>
-    this.operate(path, this.t('tabs.changes.conflicts'), 'repo_resolve_conflict', { file: file.path, strategy, content: content ?? null }, { index: true });
+  /** All but accepting the file as it is write or delete it. */
+  resolveConflict = async (path: string, file: ConflictFile, strategy: string, content?: string): Promise<boolean> =>
+    (strategy === 'accept' || !this.refused(path, 'toasts.resolveBusy'))
+      && this.operate(path, this.t('tabs.changes.conflicts'), 'repo_resolve_conflict', { file: file.path, strategy, content: content ?? null }, { index: true });
   openInMergeTool = async (path: string, file: ConflictFile): Promise<void> => {
     try {
       this.notify(this.t('tabs.changes.toolLaunched', { tool: await this.invoke<string>('open_in_merge_tool', { path, file: file.path }) }));
