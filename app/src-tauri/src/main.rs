@@ -1172,23 +1172,29 @@ fn resolve_tool_program(program: &str) -> Result<String, String> {
 /// `cmd`-builtin templates (`cmd /C copy …`) would produce, and GUI tools
 /// ignore the flag. std wraps `.cmd`/`.bat` natively — never wrap
 /// manually (a manual `cmd /C` wrap breaks spaced program
-/// paths via cmd's strip-first-and-last-quote rule).
+/// paths via cmd's strip-first-and-last-quote rule). When the tool is cmd
+/// itself, std would quote its arguments for any other program, so the plan
+/// brings the command line along.
 #[cfg(windows)]
-fn spawn_tool(program: &str, args: &[&str]) -> Result<(), String> {
+fn spawn_tool(program: &str, plan: &ops::LaunchPlan) -> std::io::Result<()> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let mut cmd = std::process::Command::new(program);
-    cmd.args(args).creation_flags(CREATE_NO_WINDOW);
-    cmd.spawn().map(|_| ()).map_err(|e| format!("failed to launch {program}: {e}"))
+    match &plan.cmd {
+        Some(own) => cmd.raw_arg(&own.line).envs(own.variables.iter().map(|(name, file)| (name, file))),
+        None => cmd.args(&plan.args),
+    };
+    cmd.creation_flags(CREATE_NO_WINDOW).spawn().map(|_| ())
 }
 
 #[cfg(not(windows))]
-fn spawn_tool(program: &str, args: &[&str]) -> Result<(), String> {
-    std::process::Command::new(program)
-        .args(args)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("failed to launch {program}: {e}"))
+fn spawn_tool(program: &str, plan: &ops::LaunchPlan) -> std::io::Result<()> {
+    std::process::Command::new(program).args(&plan.args).spawn().map(|_| ())
+}
+
+fn launch_tool(plan: &ops::LaunchPlan) -> Result<(), String> {
+    let program = resolve_tool_program(&plan.program)?;
+    spawn_tool(&program, plan).map_err(|e| format!("failed to launch {program}: {e}"))
 }
 
 /// Launch the configured merge tool for one conflicted file.
@@ -1212,9 +1218,7 @@ async fn open_in_merge_tool(
         ops::merge_tool_launch(&state.executor, std::path::Path::new(&path), override_tool.as_deref(), &file)
             .await
             .map_err(|e| e.to_string())?;
-    let program = resolve_tool_program(&plan.program)?;
-    let args: Vec<&str> = plan.args.iter().map(String::as_str).collect();
-    spawn_tool(&program, &args)?;
+    launch_tool(&plan)?;
     Ok(plan.label)
 }
 
@@ -1270,9 +1274,7 @@ async fn open_in_diff_tool(
     )
     .await
     .map_err(|e| e.to_string())?;
-    let program = resolve_tool_program(&plan.program)?;
-    let args: Vec<&str> = plan.args.iter().map(String::as_str).collect();
-    spawn_tool(&program, &args)?;
+    launch_tool(&plan)?;
     Ok(plan.label)
 }
 
@@ -3663,5 +3665,66 @@ mod graph_avatar_tests {
         );
         assert_eq!(gravatar_url("".to_string()), "");
         assert_eq!(gravatar_url("   ".to_string()), "");
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tool_tests {
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    /// Let the template write what is staged over the file, and return the
+    /// files that are there afterwards.
+    async fn restore(template: &str, name: &str) -> Result<Vec<String>, String> {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, file) = (dir.path(), dir.path().join(name));
+        let git = gud_git::GitExecutor::system();
+        git.run_ok(repo, &["init", "-q"]).await.unwrap();
+        git.run_ok(repo, &["config", "core.autocrlf", "false"]).await.unwrap();
+        git.run_ok(repo, &["config", "difftool.restore.cmd", template]).await.unwrap();
+        std::fs::write(&file, "staged").unwrap();
+        git.run_ok(repo, &["add", "."]).await.unwrap();
+        std::fs::write(&file, "changed").unwrap();
+        let mode = ops::DiffMode::WorktreeVsIndex;
+        let plan = ops::diff_tool_launch(&git, repo, Some("restore"), name, mode).await.unwrap();
+        launch_tool(&plan)?;
+        let start = Instant::now();
+        while std::fs::read(&file).unwrap() != b"staged" {
+            if start.elapsed() > Duration::from_secs(3) {
+                return Err(format!("not restored, but there is {:?}", files(repo)));
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        Ok(files(repo))
+    }
+
+    fn files(folder: &Path) -> Vec<String> {
+        let entries = std::fs::read_dir(folder).unwrap();
+        entries.map(|e| e.unwrap().file_name().into_string().unwrap()).filter(|n| n != ".git").collect()
+    }
+
+    #[tokio::test]
+    async fn a_file_name_is_never_a_command_for_cmd() {
+        let mut wrong = Vec::new();
+        for template in [
+            r#"cmd /C copy /y "$REMOTE" "$LOCAL""#,
+            r#"cmd /C copy /y $REMOTE $LOCAL"#,
+            r#"cmd.exe /d /c "copy /y $REMOTE $LOCAL""#,
+            r#"cmd /c 'copy /y "$REMOTE" "$LOCAL"'"#,
+            r#"cmd /c type $REMOTE >$LOCAL && echo done"#,
+        ] {
+            // Never try %CMDCMDLINE% here: when this fails, cmd starts itself
+            // again without end.
+            for name in ["plain.txt", "with blank.txt", "a&b.txt", "a b&c.txt", "%OS%^(1)&b.txt"] {
+                let result = restore(template, name).await;
+                if result != Ok(vec![name.to_string()]) {
+                    wrong.push(format!("{template} with {name}: {result:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 }

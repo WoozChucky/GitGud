@@ -47,6 +47,18 @@ pub struct LaunchPlan {
     pub args: Vec<String>,
     /// Human-readable tool name/program for the launch toast.
     pub label: String,
+    /// Set when `program` is cmd and gets files: start it with this instead
+    /// of `args`.
+    pub cmd: Option<CmdLine>,
+}
+
+/// What follows `cmd` on its command line, to be passed on as it is. The files
+/// are in environment variables and always between quotes, so that nothing in
+/// their names, such as `&` or `%`, means something to cmd.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CmdLine {
+    pub line: String,
+    pub variables: Vec<(String, String)>,
 }
 
 /// Which sides a diff launch compares (the 6d UI picks).
@@ -243,11 +255,93 @@ async fn resolve_template(
 
 /// Expand + tokenize in one step; unparseable templates become a
 /// `GitError::Tool` carrying the raw template.
-fn build_plan(template: &str, vars: &[(&str, &str)]) -> Result<(String, Vec<String>), GitError> {
-    let expanded = expand_placeholders(template, vars);
-    parse_cmd_template(&expanded).ok_or_else(|| {
-        GitError::Tool(format!("could not parse tool command (unbalanced quote?): {template}"))
-    })
+fn build_plan(template: &str, vars: &[(&str, &str)], label: String) -> Result<LaunchPlan, GitError> {
+    let unreadable =
+        || GitError::Tool(format!("could not parse tool command (unbalanced quote?): {template}"));
+    if let Some((program, words)) = parse_cmd_template(template).filter(|(program, _)| is_cmd(program)) {
+        let args = words.iter().map(|word| expand_placeholders(word, vars)).collect();
+        return Ok(LaunchPlan { program, args, label, cmd: cmd_line(&words, vars)? });
+    }
+    let (program, args) = parse_cmd_template(&expand_placeholders(template, vars)).ok_or_else(unreadable)?;
+    if is_cmd(&program) {
+        return Err(unreadable()); // only a quote in a file's name completed it
+    }
+    Ok(LaunchPlan { program, args, label, cmd: None })
+}
+
+fn is_cmd(program: &str) -> bool {
+    let name = program.rsplit(['\\', '/']).next().unwrap_or(program);
+    name.eq_ignore_ascii_case("cmd") || name.eq_ignore_ascii_case("cmd.exe")
+}
+
+/// The command line for the `words` after `cmd`, or None when no file is in
+/// them. `&&` or `>` in the template keep their meaning.
+fn cmd_line(words: &[String], vars: &[(&str, &str)]) -> Result<Option<CmdLine>, GitError> {
+    // One character stands for each file until it is known what is around it.
+    let marks: Vec<String> = (1..=vars.len()).map(|n| char::from(n as u8).to_string()).collect();
+    let marked: Vec<(&str, &str)> =
+        vars.iter().zip(&marks).map(|((name, _), m)| (*name, m.as_str())).collect();
+    let words: Vec<String> = words.iter().map(|word| expand_placeholders(word, &marked)).collect();
+    let used = |mark: &String| words.iter().any(|word| word.contains(mark.as_str()));
+    let files: Vec<(&str, &str)> =
+        vars.iter().zip(&marks).filter(|(_, m)| used(m)).map(|(v, _)| *v).collect();
+    if files.is_empty() {
+        return Ok(None);
+    }
+    // Windows has no such files, but Git can know them from other systems.
+    if let Some((_, file)) =
+        files.iter().find(|(_, file)| file.contains(|c: char| c == '"' || c.is_control()))
+    {
+        return Err(GitError::Tool(format!("cmd cannot be given a file with this name: {file}")));
+    }
+
+    // The command starts after `/C` or `/K`, which may follow other switches.
+    let start = words.iter().position(|word| {
+        let word = word.to_ascii_lowercase();
+        word.starts_with('/') && word.ends_with(['c', 'k', 'r'])
+    });
+    let (switches, command) = words.split_at(start.map_or(0, |switch| switch + 1));
+    let command: Vec<String> = command
+        .iter()
+        .enumerate()
+        .map(|(n, word)| {
+            let blank = word.is_empty() || word.contains([' ', '\t']);
+            // The whole command may be one word, like "copy $LOCAL $MERGED".
+            let whole = n == 0 && start.is_some() && !is_file_of_program(word);
+            if !blank || whole || word.contains('"') {
+                return word.clone();
+            }
+            // As programs expect it: a backslash must not escape the quote.
+            let backslashes = word.len() - word.trim_end_matches('\\').len();
+            format!("\"{word}{}\"", "\\".repeat(backslashes))
+        })
+        .collect();
+
+    let mut line = String::new();
+    let mut quoted = false;
+    for c in command.join(" ").chars() {
+        let Some((name, file)) = vars.get((c as usize).wrapping_sub(1)) else {
+            quoted ^= c == '"';
+            line.push(c);
+            continue;
+        };
+        // An empty variable does not exist, and would not be filled in.
+        let file = if file.is_empty() { String::new() } else { format!("%GITGUD_{name}%") };
+        line.push_str(&if quoted { file } else { format!("\"{file}\"") });
+    }
+    // cmd removes the outer pair of quotes.
+    if start.is_some() {
+        line = format!("{} \"{line}\"", switches.join(" "));
+    }
+    let variables = files.iter().map(|(name, file)| (format!("GITGUD_{name}"), file.to_string())).collect();
+    Ok(Some(CmdLine { line, variables }))
+}
+
+/// Also without its extension, like cmd looks for it.
+fn is_file_of_program(word: &str) -> bool {
+    ["", ".exe", ".cmd", ".bat", ".com"]
+        .iter()
+        .any(|extension| Path::new(&format!("{word}{extension}")).is_file())
 }
 
 // ---------------------------------------------------------------------------
@@ -368,7 +462,7 @@ pub async fn merge_tool_launch(
     let remote = path_str(&slots[2]);
     let base = path_str(&slots[0]);
     let merged = repo.join(rel_path).to_string_lossy().into_owned();
-    let (program, args) = build_plan(
+    build_plan(
         &template,
         &[
             ("LOCAL", local.as_str()),
@@ -376,8 +470,8 @@ pub async fn merge_tool_launch(
             ("BASE", base.as_str()),
             ("MERGED", merged.as_str()),
         ],
-    )?;
-    Ok(LaunchPlan { program, args, label })
+        label,
+    )
 }
 
 /// Build the diff-tool launch plan (machinery for 6d's UI).
@@ -408,8 +502,7 @@ pub async fn diff_tool_launch(
             (path_str(&l), path_str(&r))
         }
     };
-    let (program, args) = build_plan(&template, &[("LOCAL", local.as_str()), ("REMOTE", remote.as_str())])?;
-    Ok(LaunchPlan { program, args, label })
+    build_plan(&template, &[("LOCAL", local.as_str()), ("REMOTE", remote.as_str())], label)
 }
 
 #[cfg(test)]
@@ -498,6 +591,58 @@ mod tests {
         let (prog, args) = parse_cmd_template(r#""C:\tools\x.exe" "C:\a\b""#).unwrap();
         assert_eq!(prog, r"C:\tools\x.exe");
         assert_eq!(args, vec![r"C:\a\b"]);
+    }
+
+    // ---- cmd ----
+
+    #[test]
+    fn cmd_gets_files_as_variables_between_quotes() {
+        let vars = [("LOCAL", r"C:\t\ours.txt"), ("BASE", ""), ("MERGED", r"C:\r\a&b's.txt")];
+        let line = |template: &str| {
+            let plan = build_plan(template, &vars, String::new()).unwrap();
+            plan.cmd.map(|cmd| cmd.line)
+        };
+        let copy = r#"/C "copy "%GITGUD_LOCAL%" "%GITGUD_MERGED%"""#;
+        assert_eq!(line(r#"cmd /C copy "$LOCAL" "$MERGED""#).as_deref(), Some(copy));
+        assert_eq!(line("CMD.exe /C copy $LOCAL $MERGED").as_deref(), Some(copy));
+        assert_eq!(line(r#"C:\Windows\System32\cmd.exe /C "copy $LOCAL $MERGED""#).as_deref(), Some(copy));
+        assert_eq!(line(r#"cmd /C 'copy "$LOCAL" "$MERGED"'"#).as_deref(), Some(copy));
+        assert_eq!(
+            line(r#"cmd /d /c tool "--title=the $MERGED" "$BASE" "C:\my dir\" >$MERGED && echo $$"#)
+                .as_deref(),
+            Some(
+                r#"/d /c "tool "--title=the %GITGUD_MERGED%" "" "C:\my dir\\" >"%GITGUD_MERGED%" && echo $""#
+            )
+        );
+        // Without a file in it, it is started like any other program.
+        assert_eq!(line("cmd /C echo a&b"), None);
+
+        let plan = build_plan("cmd /C type $MERGED", &vars, String::new()).unwrap();
+        let variable = ("GITGUD_MERGED".to_string(), r"C:\r\a&b's.txt".to_string());
+        assert_eq!(plan.cmd.unwrap().variables, [variable]);
+        assert_eq!(plan.args, ["/C", "type", r"C:\r\a&b's.txt"]);
+    }
+
+    #[test]
+    fn cmd_does_not_get_a_name_that_ends_its_quotes() {
+        for name in ["a\"&calc&\".txt", "a\n&calc"] {
+            assert!(build_plan("cmd /C type $LOCAL", &[("LOCAL", name)], String::new()).is_err(), "{name:?}");
+            // Only cmd reads it as anything but a name.
+            assert!(build_plan("cmd /C ver", &[("LOCAL", name)], String::new()).is_ok(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn other_programs_get_their_arguments_unchanged() {
+        let vars = [("LOCAL", r"C:\t\a&b %OS%.txt")];
+        for (template, args) in [
+            (r#"tool.exe "$LOCAL""#, vec![r"C:\t\a&b %OS%.txt"]),
+            (r#"C:\cmd\tool --file="$LOCAL" /C"#, vec![r"--file=C:\t\a&b %OS%.txt", "/C"]),
+            ("tool.cmd $LOCAL", vec![r"C:\t\a&b", "%OS%.txt"]),
+        ] {
+            let plan = build_plan(template, &vars, String::new()).unwrap();
+            assert_eq!((plan.args, plan.cmd), (args.into_iter().map(String::from).collect(), None));
+        }
     }
 
     // ---- looks_like_program ----
