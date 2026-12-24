@@ -70,9 +70,9 @@ async fn annotated_tag_carries_message() {
     assert_eq!(ts.len(), 1);
     assert!(ts[0].annotated, "annotated tag");
     assert_eq!(ts[0].subject, "release notes");
-    // The oid is the TAG object, not the commit.
+    // Of the commit, not of the TAG object: that is what the graph knows.
     let commit = git(&repo, &["rev-parse", "HEAD"]).await.trim().to_string();
-    assert_ne!(ts[0].oid, commit, "oid is the tag object");
+    assert_eq!(ts[0].oid, commit);
     // And the tag object really points at the commit.
     let peeled = git(&repo, &["rev-list", "-n", "1", ts[0].oid.as_str()]).await;
     assert_eq!(peeled.trim(), commit);
