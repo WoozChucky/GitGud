@@ -1,0 +1,22 @@
+// What Windows shows about a helper program. The values come from helper-build.rs.
+1 VERSIONINFO
+FILEVERSION NUMBERS
+PRODUCTVERSION NUMBERS
+FILEOS 0x40004
+FILETYPE 0x1
+{
+  BLOCK "StringFileInfo"
+  {
+    BLOCK "040904b0"
+    {
+      VALUE "FileDescription", "GitGud helper " NAME
+      VALUE "FileVersion", VERSION
+      VALUE "ProductName", "GitGud"
+      VALUE "ProductVersion", VERSION
+    }
+  }
+  BLOCK "VarFileInfo"
+  {
+    VALUE "Translation", 0x409, 1200
+  }
+}

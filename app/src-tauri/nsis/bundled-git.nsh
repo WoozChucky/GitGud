@@ -1,5 +1,6 @@
-; bundled-git.nsh - optional bundled Git for Windows install step
-; (Phase 6 part 6n).
+; bundled-git.nsh - what GitGud adds to the installer: closing its other
+; programs before files are replaced, and the optional bundled Git for
+; Windows install step (Phase 6 part 6n).
 ;
 ; Wired through `bundle > windows > nsis > installerHooks` in
 ; tauri.conf.json (path relative to the Tauri directory - the bundler
@@ -7,6 +8,13 @@
 ; file before its own definitions, so a hook may only rely on TAURIDIR
 ; plus the includes the template loads above it (MUI2, LogicLib,
 ; FileFunc, StrFunc) - everything here is self-contained.
+;
+; PREINSTALL, and the start of PREUNINSTALL: the template closes only
+; gitgud.exe. Any other program of ours that runs keeps its file locked.
+; A silent installer then skips that file and still ends with 0, so an
+; old program would stay next to new ones. CheckIfAppIsRunning is the
+; template's own check: silent and passive installers close the program,
+; others ask first.
 ;
 ; POSTINSTALL (runs after the template copied the resources, so
 ; gud-unzip.exe is already at $INSTDIR):
@@ -25,10 +33,10 @@
 ; resolves a system git first and only falls back to the bundled copy,
 ; so a bundled-git problem must not kill the install (no Abort).
 ;
-; PREUNINSTALL: the template deletes only files it installed itself,
-; so the untracked $INSTDIR\git tree, and what a stopped update left
-; of git.new and git.old, is removed here - before its
-; `RMDir "$INSTDIR"` (no /r) - so the install dir still removes
+; PREUNINSTALL, after closing: the template deletes only files it
+; installed itself, so the untracked $INSTDIR\git tree, and what a
+; stopped update left of git.new and git.old, is removed here - before
+; its `RMDir "$INSTDIR"` (no /r) - so the install dir still removes
 ; cleanly.
 ;
 ; Prompt strings are English-only on purpose: the installer UI sits
@@ -47,6 +55,26 @@ Var BundledGitFlagValue   ; scratch: /NOBUNDLEDGIT value
 Var BundledGitSkip        ; 1 = do not install bundled git
 Var BundledGitExit        ; scratch: gud-unzip exit code
 Var BundledGitTry         ; scratch: attempts to rename git.new
+
+; A program added to the installer has to be added here. gitgud-native.exe
+; is not part of it yet, but a newer version may have left one.
+!macro GITGUD_CLOSE exe
+  ${If} ${FileExists} "$INSTDIR\${exe}"
+    !insertmacro CheckIfAppIsRunning "$INSTDIR\${exe}" "${PRODUCTNAME}"
+  ${EndIf}
+!macroend
+
+!macro GITGUD_CLOSE_ALL
+  !insertmacro GITGUD_CLOSE "gitgud-native.exe"
+  !insertmacro GITGUD_CLOSE "gud-askpass.exe"
+  !insertmacro GITGUD_CLOSE "gud-seqeditor.exe"
+  !insertmacro GITGUD_CLOSE "gud-editor.exe"
+  !insertmacro GITGUD_CLOSE "gud-unzip.exe"
+!macroend
+
+!macro NSIS_HOOK_PREINSTALL
+  !insertmacro GITGUD_CLOSE_ALL
+!macroend
 
 !macro NSIS_HOOK_POSTINSTALL
   StrCpy $BundledGitSkip 0
@@ -147,6 +175,8 @@ Var BundledGitTry         ; scratch: attempts to rename git.new
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
+  !insertmacro GITGUD_CLOSE_ALL
+
   ; The template deletes only what it installed itself; these trees
   ; are untracked. Remove them before its `RMDir "$INSTDIR"` (no /r)
   ; so the install directory still removes cleanly.

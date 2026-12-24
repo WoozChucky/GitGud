@@ -2,6 +2,7 @@
 
 mod exit;
 pub mod instance;
+pub mod interface;
 mod message;
 
 use std::ffi::OsString;

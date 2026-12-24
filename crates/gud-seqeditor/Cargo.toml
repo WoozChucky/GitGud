@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+build = "../helper-build.rs"
 
 [dependencies]
 gud-ipc = { path = "../gud-ipc" }
@@ -16,6 +17,7 @@ uuid.workspace = true
 tempfile = "3.27"
 
 [build-dependencies]
+embed-resource.workspace = true
 static_vcruntime.workspace = true
 
 [lints]

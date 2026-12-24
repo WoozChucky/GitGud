@@ -76,6 +76,18 @@ Restoring does not reorder the recent list.
   answer within ten seconds, the second offers to close it.
 - `gitgud://` links are registered at every start. A copy built from source
   leaves them to another GitGud that is there.
+- `gitgud.exe` decides which interface opens
+  (`crates/gud-app/src/lifecycle/interface.rs`), before it reads any profile, and
+  prints the reason to stderr. Anything missing, damaged or unknown means web,
+  because web can always update GitGud. This version has only web and opens it
+  whatever the decision is.
+- `interface.json` holds what the user chose (`{"interface": "web"}` or
+  `"native"`) and is only written for a choice. `--interface web|native`, or
+  `GUD_INTERFACE`, decide for one start and are not passed on.
+- Native is not tried while the page has not handed over what it remembers
+  (`imported` in `ui-state.json`), after two starts in a row that failed, or
+  after three bad endings within a day (`native-run.json`). Another version,
+  another graphics driver or a new choice ends that pause.
 
 ## Layout
 

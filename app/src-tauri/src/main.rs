@@ -7,6 +7,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod launch;
 mod sink;
 mod updating;
 mod webview;
@@ -17,13 +18,14 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use gud_app::diffs::HunkDiffView;
+use gud_app::lifecycle::{self, interface};
 use gud_app::remotes::RemoteOpOutput;
 use gud_app::repos::RepoSummary;
 use gud_app::terminals::TerminalOptions;
 use gud_app::ui_state::UiState;
 use gud_app::{
-    ai, commits, editor, external, hosting, lifecycle, links, problems, prompts, pulls, rebase, sign_in,
-    trackers, Core, CoreOptions,
+    ai, commits, editor, external, hosting, links, problems, prompts, pulls, rebase, sign_in, trackers, Core,
+    CoreOptions,
 };
 use gud_git::ops;
 use gud_repos::RepoInfo;
@@ -1461,18 +1463,20 @@ fn terminal_close(state: State<'_, Core>, id: String) -> Result<(), String> {
 
 fn main() {
     problems::note_panics();
+    let mut args = std::env::args_os().collect();
+    let forced = interface::take_forced(&mut args);
     // Before anything of the user is read: there may be a GitGud already.
-    let started_in = std::env::current_dir().unwrap_or_default();
-    let instance = match lifecycle::only_one(std::env::args_os().collect(), started_in) {
+    let instance = match lifecycle::only_one(args, std::env::current_dir().unwrap_or_default()) {
         Ok(instance) => instance,
         Err(code) => std::process::exit(code),
     };
+    let folder = std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from));
+    let folder = folder.unwrap_or_default();
+    launch::interface(forced, &folder);
     // One runtime for Tauri and the core, before Tauri makes its own.
     let runtime = tokio::runtime::Runtime::new().expect("error while starting the runtime");
     tauri::async_runtime::set(runtime.handle().clone());
     let sink = Arc::new(TauriSink::default());
-    let folder = std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from));
-    let folder = folder.unwrap_or_default();
     let core = Core::new(CoreOptions {
         events: sink.clone(),
         runtime: runtime.handle().clone(),
