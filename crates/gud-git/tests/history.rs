@@ -88,6 +88,29 @@ async fn reset_rejects_unknown_mode() {
     assert!(matches!(err, gud_git::GitError::InvalidArg(_)), "expected InvalidArg, got {err:?}");
 }
 
+const UNKNOWN: &str = "0123456789012345678901234567890123456789";
+
+#[tokio::test]
+async fn a_failed_reset_is_an_error() {
+    let (_tmp, repo, _) = three_commits().await;
+    let before = git(&repo, &["rev-parse", "HEAD"]).await;
+    let result = gud_git::reset_to(&exec(), &repo, UNKNOWN, "soft").await;
+    assert!(matches!(result, Err(gud_git::GitError::Failed { .. })), "{result:?}");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]).await, before);
+}
+
+#[tokio::test]
+async fn reading_an_unknown_commit_is_an_error() {
+    let (_tmp, repo, _) = three_commits().await;
+    let e = exec();
+    let files = gud_git::commit_file_list(&e, &repo, UNKNOWN).await;
+    assert!(matches!(files, Err(gud_git::GitError::Failed { .. })), "{files:?}");
+    let message = gud_git::commit_message(&e, &repo, UNKNOWN).await;
+    assert!(matches!(message, Err(gud_git::GitError::Failed { .. })), "{message:?}");
+    let statuses = gud_git::commit_file_statuses(&e, &repo, UNKNOWN).await;
+    assert!(matches!(statuses, Err(gud_git::GitError::Failed { .. })), "{statuses:?}");
+}
+
 // ---- editing a message ----
 
 /// The options of "Edit commit message" on the commit `head`.

@@ -173,7 +173,10 @@ pub fn patch_for_hunk(diff: &FileDiff, index: usize) -> Option<String> {
 /// merges and roots (probe-verified).
 pub async fn commit_file_list(exec: &GitExecutor, repo: &Path, oid: &str) -> Result<Vec<String>, GitError> {
     let run = exec
-        .run(repo, &["-c", "core.quotepath=false", "show", "--name-only", "--format=", "--first-parent", oid])
+        .run_ok(
+            repo,
+            &["-c", "core.quotepath=false", "show", "--name-only", "--format=", "--first-parent", oid],
+        )
         .await?;
     let mut files = Vec::new();
     for line in run.stdout.split('\n') {
@@ -271,7 +274,7 @@ fn worktree_text(repo: &Path, path: &str) -> Option<String> {
 /// graph feed ([`GraphRow`](crate::ops::graph::GraphRow)) carries only the
 /// subject. Trailing whitespace is trimmed (git appends a newline).
 pub async fn commit_message(exec: &GitExecutor, repo: &Path, oid: &str) -> Result<String, GitError> {
-    let run = exec.run(repo, &["show", "-s", "--format=%B", oid]).await?;
+    let run = exec.run_ok(repo, &["show", "-s", "--format=%B", oid]).await?;
     Ok(run.stdout.trim_end().to_string())
 }
 
@@ -297,7 +300,7 @@ pub async fn commit_file_statuses(
     oid: &str,
 ) -> Result<Vec<CommitFileStatus>, GitError> {
     let run = exec
-        .run(
+        .run_ok(
             repo,
             &[
                 "-c",
