@@ -18,13 +18,16 @@
 ;      there is one, never ask: the user decided at the first install.
 ;   4. GUI (incl. passive) - ask, default yes (MB_DEFBUTTON1).
 ; The pinned zip is staged into $PLUGINSDIR (auto-cleaned) and
-; extracted by gud-unzip.exe into $INSTDIR\git. Any failure is
-; non-fatal: the app resolves a system git first and only falls back
-; to the bundled copy, so a bundled-git problem must not kill the
-; install (no Abort).
+; extracted by gud-unzip.exe into $INSTDIR\git.new, which then takes
+; the place of $INSTDIR\git. The copy that is there stays in git.old
+; until that worked: an update that cannot unpack or replace it must
+; not leave the user without Git. Any failure is non-fatal: the app
+; resolves a system git first and only falls back to the bundled copy,
+; so a bundled-git problem must not kill the install (no Abort).
 ;
 ; PREUNINSTALL: the template deletes only files it installed itself,
-; so the untracked $INSTDIR\git tree is removed here - before its
+; so the untracked $INSTDIR\git tree, and what a stopped update left
+; of git.new and git.old, is removed here - before its
 ; `RMDir "$INSTDIR"` (no /r) - so the install dir still removes
 ; cleanly.
 ;
@@ -43,9 +46,22 @@ Var BundledGitArgs        ; scratch: raw command-line parameters
 Var BundledGitFlagValue   ; scratch: /NOBUNDLEDGIT value
 Var BundledGitSkip        ; 1 = do not install bundled git
 Var BundledGitExit        ; scratch: gud-unzip exit code
+Var BundledGitTry         ; scratch: attempts to rename git.new
 
 !macro NSIS_HOOK_POSTINSTALL
   StrCpy $BundledGitSkip 0
+
+  ; An installer that was stopped between the two renames below leaves
+  ; the only copy in git.old: put it back. That fails while a program
+  ; has a file in it open; git.old then stays for the next installer,
+  ; because RMDir /r would delete every file but the open one.
+  ${IfNot} ${FileExists} "$INSTDIR\git\*.*"
+    Rename "$INSTDIR\git.old" "$INSTDIR\git"
+  ${EndIf}
+  ${If} ${FileExists} "$INSTDIR\git\*.*"
+    RMDir /r "$INSTDIR\git.old"
+  ${EndIf}
+  RMDir /r "$INSTDIR\git.new"
 
   ; 1. /NOBUNDLEDGIT wins over everything. The hook parses
   ;    its own flag: GetOptions leaves the error flag set when the
@@ -82,10 +98,6 @@ Var BundledGitExit        ; scratch: gud-unzip exit code
   ${EndIf}
 
   BundledGitInstall:
-    ; Clean upgrade: the template never clears $INSTDIR, so stale
-    ; files from an older MinGit would otherwise linger.
-    RMDir /r "$INSTDIR\git"
-
     ; Stage the pinned zip into the plugin dir (auto-cleaned on exit).
     ; InitPluginsDir first: $PLUGINSDIR is not initialized unless a
     ; macro asks for it (the InstallOptions pattern), and an empty
@@ -95,25 +107,52 @@ Var BundledGitExit        ; scratch: gud-unzip exit code
     File "/oname=$PLUGINSDIR\mingit.zip" "${TAURIDIR}\bundled-git\${BUNDLED_GIT_ZIP_NAME}"
 
     ; Extract through the gud-unzip helper (a resource, copied by the
-    ; template before this hook runs). A non-zero exit means "bundled
-    ; git unavailable": drop any partial tree and carry on - the app
-    ; falls back to a system git. Never Abort the install over this.
-    ExecWait '"$INSTDIR\gud-unzip.exe" "$PLUGINSDIR\mingit.zip" "$INSTDIR\git"' $BundledGitExit
+    ; template before this hook runs), next to the copy in use. A
+    ; non-zero exit leaves that copy alone. Never Abort the install
+    ; over this.
+    ExecWait '"$INSTDIR\gud-unzip.exe" "$PLUGINSDIR\mingit.zip" "$INSTDIR\git.new"' $BundledGitExit
     ${If} $BundledGitExit == 0
-      DetailPrint "Bundled Git installed."
+      ; The whole folder changes places, so no file of an older MinGit
+      ; lingers. Renaming fails while a program has a file in it open.
+      ClearErrors
+      ${If} ${FileExists} "$INSTDIR\git\*.*"
+        Rename "$INSTDIR\git" "$INSTDIR\git.old"
+      ${EndIf}
+      ${If} ${Errors}
+        DetailPrint "The bundled Git is in use; keeping the copy that is there."
+      ${Else}
+        ; A virus scanner may still be reading the new files: try for
+        ; five seconds.
+        ${For} $BundledGitTry 1 20
+          Rename "$INSTDIR\git.new" "$INSTDIR\git"
+          ${If} ${FileExists} "$INSTDIR\git\*.*"
+            ${ExitFor}
+          ${EndIf}
+          Sleep 250
+        ${Next}
+        ${If} ${FileExists} "$INSTDIR\git\*.*"
+          DetailPrint "Bundled Git installed."
+          RMDir /r "$INSTDIR\git.old"
+        ${Else}
+          DetailPrint "The new bundled Git could not be put in place; keeping the copy from before, if there was one."
+          Rename "$INSTDIR\git.old" "$INSTDIR\git"
+        ${EndIf}
+      ${EndIf}
     ${Else}
-      DetailPrint "Bundled Git installation failed (exit code $BundledGitExit); the app will use a system Git."
-      RMDir /r "$INSTDIR\git"
+      DetailPrint "The bundled Git could not be unpacked (exit code $BundledGitExit); keeping the copy from before, if there was one."
     ${EndIf}
+    RMDir /r "$INSTDIR\git.new"
 
   BundledGitDone:
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
-  ; The template deletes only what it installed itself; the git tree
-  ; is untracked. Remove it before its `RMDir "$INSTDIR"` (no /r) so
-  ; the install directory still removes cleanly.
+  ; The template deletes only what it installed itself; these trees
+  ; are untracked. Remove them before its `RMDir "$INSTDIR"` (no /r)
+  ; so the install directory still removes cleanly.
   RMDir /r "$INSTDIR\git"
+  RMDir /r "$INSTDIR\git.new"
+  RMDir /r "$INSTDIR\git.old"
 !macroend
 
 !endif
