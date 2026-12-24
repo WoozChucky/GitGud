@@ -26,6 +26,16 @@ pub fn gravatar_url(email: String) -> String {
 }
 
 impl Core {
+    /// The picture that [`gravatar_url`] leads to, as it comes: PNG, JPEG, GIF
+    /// or WebP. None when the author has none.
+    pub async fn avatar(&self, email: String) -> Result<Option<Vec<u8>>, String> {
+        let url = gravatar_url(email);
+        if url.is_empty() {
+            return Ok(None);
+        }
+        gud_integrations::pictures::picture(&url).await.map_err(|e| e.to_string())
+    }
+
     pub async fn stage_files(&self, path: String, paths: Vec<String>) -> Result<(), String> {
         let _running = self.runs(RunningKind::Change, &path);
         ops::staging::stage(self.executor(), std::path::Path::new(&path), &paths)
