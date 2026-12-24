@@ -306,6 +306,12 @@ impl TextArea {
         self
     }
 
+    /// The same where it is what a dialog is about: the focus shows as in one.
+    pub fn outlined(mut self) -> Self {
+        self.look.outlined = true;
+        self
+    }
+
     pub fn rows(mut self, rows: usize) -> Self {
         self.rows = Some(rows);
         self
@@ -385,7 +391,7 @@ impl Look {
             .with_value_exposed(!field.is_masked());
         state.update(cx, |state, _| state.set_accessibility(accessibility));
         let focus = field.focus_handle().clone();
-        let lit = if self.in_panel { tokens.accent_line } else { tokens.accent };
+        let lit = if self.in_panel && !self.outlined { tokens.accent_line } else { tokens.accent };
         InputBase::new("field")
             .semantic_owner(state.entity_id())
             .focused(focused)
