@@ -1516,6 +1516,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "syn 3.0.10",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
