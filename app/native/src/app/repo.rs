@@ -98,6 +98,9 @@ pub enum RepoEvent {
     Find,
     /// Ctrl+Alt+F: to the filter of the sidebar.
     Filter,
+    /// Everything was read again, also when it is the same as before. A file
+    /// can have another text although Git says the same about it.
+    Refreshed,
 }
 
 impl gpui::EventEmitter<RepoEvent> for RepoState {}
@@ -305,6 +308,7 @@ impl RepoState {
     }
 
     fn has_read(&mut self, cx: &mut Context<Self>) {
+        cx.emit(RepoEvent::Refreshed);
         let (waiting, next) = self.refresh.done();
         for waiting in waiting {
             let _ = waiting.send(()); // perhaps nobody waits any more

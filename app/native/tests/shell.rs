@@ -193,7 +193,10 @@ fn shortcuts_work_where_nothing_else_wants_them(cx: &mut TestAppContext) {
         repos.map(|repo| {
             let heard = heard.clone();
             cx.subscribe(&repo, move |repo, event: &RepoEvent, cx| {
-                heard.borrow_mut().push((repo.read(cx).name().to_owned(), event.clone()));
+                // They may be read again at any time.
+                if *event != RepoEvent::Refreshed {
+                    heard.borrow_mut().push((repo.read(cx).name().to_owned(), event.clone()));
+                }
             })
         })
     });
