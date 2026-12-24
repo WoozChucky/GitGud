@@ -272,3 +272,68 @@ async fn diff_of_a_file_with_brackets_shows_only_that_file() {
     let amended = gud_git::DiffTarget::Amended;
     only_that_file(gud_git::diff_text(&exec, &repo, amended, file).await.unwrap(), "amended");
 }
+
+/// Settings that change what `git diff` prints.
+const DIFF_SETTINGS: [(&str, &str); 4] = [
+    ("diff.noprefix", "true"),
+    ("diff.mnemonicPrefix", "true"),
+    ("diff.external", "false"), // a program that fails
+    ("diff.context", "0"),
+];
+
+#[tokio::test]
+async fn hunks_can_be_staged_whatever_the_configuration() {
+    let exec = gud_git::GitExecutor::system();
+    let mut problems = Vec::new();
+    for (key, value) in DIFF_SETTINGS {
+        let tmp = TempDir::new().unwrap();
+        let repo = three_hunk_repo(&tmp).await;
+        git(&repo, &["config", key, value]).await;
+        let stage_first = async {
+            let text = gud_git::diff_text(&exec, &repo, gud_git::DiffTarget::Unstaged, Some("f.txt")).await?;
+            let patch = gud_git::patch_for_hunk(&gud_git::parse_file_diff(&text), 0).unwrap_or_default();
+            gud_git::stage_hunk(&exec, &repo, &patch).await
+        };
+        if let Err(error) = stage_first.await {
+            problems.push(format!("{key}: {error}"));
+            continue;
+        }
+        let staged = git(&repo, &["diff", "--cached", "--no-ext-diff"]).await;
+        assert!(staged.contains("+line5-CHANGED"), "{key}: {staged}");
+        assert!(!staged.contains("line15-CHANGED"), "{key}: {staged}");
+    }
+    assert!(problems.is_empty(), "{problems:#?}");
+}
+
+#[tokio::test]
+async fn diffs_look_the_same_whatever_the_configuration() {
+    let exec = gud_git::GitExecutor::system();
+    let tmp = TempDir::new().unwrap();
+    let repo = three_hunk_repo(&tmp).await;
+    git(&repo, &["commit", "-q", "-a", "-m", "change"]).await;
+    std::fs::write(repo.join("f.txt"), "staged\n".to_string() + &base_text()).unwrap();
+    git(&repo, &["add", "-A"]).await;
+    std::fs::write(repo.join("f.txt"), "other\n").unwrap();
+    std::fs::write(repo.join("new.txt"), "new\n").unwrap();
+
+    let all = || async {
+        use gud_git::DiffTarget::{Amended, Commit, Range, Staged, Unstaged};
+        let mut texts = Vec::new();
+        for target in [Unstaged, Staged, Amended, Commit("HEAD"), Range("HEAD^", "HEAD")] {
+            texts.push(gud_git::diff_text(&exec, &repo, target, None).await.map_err(|e| e.to_string()));
+        }
+        texts.push(
+            gud_git::ops::diff::untracked_diff_text(&exec, &repo, "new.txt").await.map_err(|e| e.to_string()),
+        );
+        texts
+    };
+    let expected = all().await;
+    for text in &expected {
+        assert!(text.as_ref().is_ok_and(|text| text.contains("@@")), "{text:?}");
+    }
+    for (key, value) in DIFF_SETTINGS {
+        git(&repo, &["config", key, value]).await;
+        assert_eq!(all().await, expected, "{key}");
+        git(&repo, &["config", "--unset", key]).await;
+    }
+}

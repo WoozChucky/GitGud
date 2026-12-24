@@ -8,6 +8,10 @@ use crate::executor::{GitError, GitExecutor};
 /// What the first commit is compared with.
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
+/// Undo what the user's configuration may change about a diff: these are
+/// parsed, and applied again to stage a hunk.
+const PLAIN: [&str; 5] = ["--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "-U3"];
+
 /// What to diff.
 pub enum DiffTarget<'a> {
     /// Worktree vs index (`git diff`).
@@ -31,19 +35,21 @@ pub async fn diff_text(
     path: Option<&str>,
 ) -> Result<String, GitError> {
     let range_spec; // outlives the match arm's borrow (E0716)
-    let mut args: Vec<&str> = match target {
+    let what: &[&str] = match target {
         DiffTarget::Amended => {
             let parent = exec.run(repo, &["rev-parse", "--verify", "--quiet", "HEAD^"]).await?;
-            vec!["diff", "--cached", "--no-color", if parent.code == Some(0) { "HEAD^" } else { EMPTY_TREE }]
+            &["diff", "--cached", if parent.code == Some(0) { "HEAD^" } else { EMPTY_TREE }]
         }
-        DiffTarget::Unstaged => vec!["diff", "--no-color"],
-        DiffTarget::Staged => vec!["diff", "--cached", "--no-color"],
-        DiffTarget::Commit(oid) => vec!["show", "--no-color", "--pretty=fuller", oid],
+        DiffTarget::Unstaged => &["diff"],
+        DiffTarget::Staged => &["diff", "--cached"],
+        DiffTarget::Commit(oid) => &["show", "--pretty=fuller", oid],
         DiffTarget::Range(base, head) => {
             range_spec = format!("{base}...{head}");
-            vec!["diff", "--no-color", &range_spec]
+            &["diff", &range_spec]
         }
     };
+    let mut args = what.to_vec();
+    args.extend(PLAIN);
     if let Some(p) = path {
         args.insert(0, "--literal-pathspecs"); // `[id].tsx` is a name, not a pattern
         args.push("--");
@@ -73,7 +79,10 @@ pub async fn untracked_diff_text(exec: &GitExecutor, repo: &Path, path: &str) ->
     }
     // `--no-index` returns 1 for a difference. Lossy output is display-only;
     // untracked files are staged whole, never by applying this preview patch.
-    let run = exec.run_lossy(repo, &["diff", "--no-index", "--no-color", "--", "/dev/null", path]).await?;
+    let mut args = vec!["diff", "--no-index"];
+    args.extend(PLAIN);
+    args.extend(["--", "/dev/null", path]);
+    let run = exec.run_lossy(repo, &args).await?;
     if run.code == Some(0) || run.code == Some(1) {
         Ok(run.stdout)
     } else {
