@@ -241,13 +241,20 @@ impl GraphView {
             return;
         }
         let model = &self.shown.model;
-        let height = self.frame.extent.height;
-        let visible = visible_rows(self.scroll.top(), height, self.shown.changes > 0, model.len());
-        let found = visible.skip(1).find_map(|row| Some((row, now.model.row_of(&model.oid(row)?)?)));
+        let found = self.in_view().find_map(|row| Some((row, now.model.row_of(&model.oid(row)?)?)));
         if let Some((before, after)) = found {
             let moved = f64::from(after + now.offset()) - f64::from(before + self.shown.offset());
             self.scroll.shift(moved * ROW_HEIGHT);
         }
+    }
+
+    /// The commits of which anything can be seen.
+    fn in_view(&self) -> Range<u32> {
+        let (top, offset) = (self.scroll.top(), f64::from(self.shown.offset()));
+        let end = ((top + self.frame.extent.height) / ROW_HEIGHT).ceil() - offset;
+        // Casting cuts off what is below 0.
+        let end = (end as u32).min(self.shown.model.len());
+        (((top / ROW_HEIGHT).floor() - offset) as u32).min(end)..end
     }
 
     fn hear(
@@ -621,8 +628,8 @@ impl GraphView {
         }
     }
 
-    /// Tells the repository how far down the user is, and asks for more when
-    /// the end of a very long history comes near.
+    /// Tells the repository what the user sees, and asks for more when the end
+    /// of a very long history comes near.
     fn after_frame(&mut self, cx: &mut Context<Self>) {
         let len = self.shown.model.len();
         let at_end = rows_reached(self.frame.top, self.frame.extent.height, self.frame.has_changes) >= len;
@@ -630,9 +637,11 @@ impl GraphView {
         let asks = at_end && !is_whole && self.asked_at != Some(len);
         // Once for each end, or after an error it would be asked for ever.
         self.asked_at = if asks { Some(len) } else { self.asked_at.filter(|_| at_end) };
-        let (repo, reach) = (self.repo.clone(), self.frame.commits.end);
+        // At the upper end it is the newest ones, whichever those are.
+        let in_view = if self.scroll.target() < 1. { 0..0 } else { self.in_view() };
+        let (repo, model) = (self.repo.clone(), &self.shown.model);
         // Nothing changes there that is drawn, so nobody has to know.
-        repo.update(cx, |repo, _| repo.set_reach(if self.scroll.target() < 1. { 0 } else { reach }));
+        repo.update(cx, |repo, _| repo.set_in_view(in_view.filter_map(|row| model.oid(row))));
         if asks {
             cx.defer(move |cx| repo.update(cx, |repo, cx| repo.load_more(cx)));
         }

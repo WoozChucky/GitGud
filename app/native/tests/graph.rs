@@ -3,10 +3,11 @@
 mod common;
 
 use std::cell::{Cell, RefCell};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use common::place::{commit, git, until, write, Place};
+use common::place::{commit, git, until, wait, write, Place};
 use common::Ui;
 use gitgud_native::app::{settings, AppModel, RepoEvent, RepoState};
 use gitgud_native::graph::{avatars, Frame, GraphView, Part, Row};
@@ -34,6 +35,12 @@ fn open(model: &Entity<AppModel>, path: &str, cx: &mut TestAppContext) -> Entity
 
 /// Reads it and waits until nothing is on its way.
 fn refresh(repo: &Entity<RepoState>, cx: &mut TestAppContext) {
+    refresh_once(repo, cx);
+    until(cx, "the history is read", |cx| repo.read_with(cx, |repo, _| !repo.is_reading_history()));
+}
+
+/// The same, but more of the history may still be on its way.
+fn refresh_once(repo: &Entity<RepoState>, cx: &mut TestAppContext) {
     let done = Rc::new(Cell::new(false));
     let read = repo.update(cx, |repo, cx| repo.refresh(Scope::All, cx));
     let is_done = done.clone();
@@ -44,13 +51,16 @@ fn refresh(repo: &Entity<RepoState>, cx: &mut TestAppContext) {
         })
         .detach();
     });
-    until(cx, "it is read again", |cx| {
-        done.get() && repo.read_with(cx, |repo, _| !repo.is_reading_history())
-    });
+    until(cx, "it is read again", |_| done.get());
 }
 
-/// A line of commits, by `git fast-import`: quicker than one Git for each.
+/// A line of commits on `main`, by `git fast-import`: quicker than one Git for
+/// each. They follow those that are there.
 fn many_commits(path: &str, count: usize) {
+    commits(path, "Commit", count);
+}
+
+fn commits(path: &str, name: &str, count: usize) {
     use std::io::Write as _;
     use std::process::{Command, Stdio};
     let mut git = Command::new("git")
@@ -59,13 +69,15 @@ fn many_commits(path: &str, count: usize) {
         .stdin(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut input = git.stdin.take().unwrap();
+    let mut input = std::io::BufWriter::new(git.stdin.take().unwrap());
+    let is_first = !Path::new(path).join(".git/refs/heads/main").exists();
     for at in 0..count {
-        let text = format!("Commit {at}");
+        let text = format!("{name} {at}");
         let time = 1_700_000_000 + at;
+        let from = if at == 0 && !is_first { "from refs/heads/main^0\n" } else { "" };
         writeln!(
             input,
-            "commit refs/heads/main\ncommitter A <a@b> {time} +0000\ndata {}\n{text}",
+            "commit refs/heads/main\ncommitter A <a@b> {time} +0000\ndata {}\n{text}\n{from}",
             text.len()
         )
         .unwrap();
@@ -116,7 +128,6 @@ fn a_commit_far_down_can_be_selected_and_stays_so(cx: &mut TestAppContext) {
     });
     // Something new, while the user looks at the old.
     git(&path, &["tag", "new"]);
-    repo.update(cx, |repo, _| repo.set_reach(2600));
     refresh(&repo, cx);
     repo.read_with(cx, |repo, _| assert_eq!(repo.view().commit(), Some(old.as_str())));
 
@@ -128,6 +139,129 @@ fn a_commit_far_down_can_be_selected_and_stays_so(cx: &mut TestAppContext) {
         assert_eq!(repo.view().commit(), None);
         assert!(repo.commit(&old).is_none());
     });
+}
+
+/// So many that reading them takes a while. A test that has to be there before
+/// the end tries it a few times, as the computer may be busy with others.
+const LONG: usize = 60_000;
+
+#[gpui_kit::test]
+fn nothing_is_given_up_before_all_is_read(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let model = place.model(cx);
+    let path = place.empty_repo("a");
+    many_commits(&path, LONG);
+    let repo = open(&model, &path, cx);
+    let old = git(&path, &["rev-parse", "main~50000"]);
+    repo.update(cx, |repo, cx| assert!(repo.go_to_commit(&old, cx)));
+    let lost = Rc::new(Cell::new(false));
+    // Neither is one that a link leads to.
+    let other = git(&path, &["rev-parse", "main~40000"]);
+    let (is_lost, of) = (lost.clone(), old.clone());
+    let _watching = cx.update(|cx| {
+        cx.observe(&repo, move |repo, cx| {
+            let repo = repo.read(cx);
+            let is_there = repo.view().commit() == Some(&of) && repo.has_commit(&other);
+            is_lost.set(is_lost.get() || !is_there);
+        })
+    });
+
+    let read = |cx: &mut TestAppContext| {
+        repo.read_with(cx, |repo, _| (repo.data().history.as_ref().unwrap().len(), repo.is_reading_history()))
+    };
+    let is_there_early = (0..5).any(|time| {
+        until(cx, "all is read", |cx| !read(cx).1);
+        git(&path, &["tag", &format!("new-{time}")]);
+        refresh_once(&repo, cx);
+        let (len, is_reading) = read(cx);
+        is_reading && len < 40_000
+    });
+    assert!(is_there_early, "without more to come this shows nothing");
+    // Such as for the focus of the window: nothing is new, but not all is there.
+    refresh_once(&repo, cx);
+    assert!(!lost.get());
+    until(cx, "all is read", |cx| !read(cx).1);
+    assert_eq!(read(cx).0 as usize, LONG);
+    assert!(!lost.get());
+    repo.read_with(cx, |repo, _| assert_eq!(repo.commit(&old).unwrap().subject, "Commit 9999"));
+}
+
+#[gpui_kit::test]
+fn a_tab_that_is_closed_reads_no_further(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let model = place.model(cx);
+    let path = place.empty_repo("a");
+    many_commits(&path, LONG);
+    let len = |repo: &Entity<RepoState>, cx: &mut TestAppContext| {
+        repo.read_with(cx, |repo, _| repo.data().history.as_ref().map_or(0, |history| history.len()))
+    };
+    let closed_early = (0..5).find_map(|_| {
+        model.update(cx, |model, cx| model.open(&path, cx));
+        until(cx, "it has a tab", |cx| model.read_with(cx, |model, _| model.repo(&path).is_some()));
+        let repo = model.read_with(cx, |model, _| model.repo(&path).unwrap().clone());
+        until(cx, "some of it is read", |cx| len(&repo, cx) > 0);
+        model.update(cx, |model, cx| model.close(&path, cx));
+        let before = len(&repo, cx);
+        ((before as usize) < LONG).then_some((repo, before))
+    });
+    let (repo, before) = closed_early.expect("without more to come this shows nothing");
+    assert!(!repo.read_with(cx, |repo, _| repo.is_reading_history()));
+    wait(cx, 1000);
+    assert_eq!(len(&repo, cx), before);
+}
+
+#[gpui_kit::test]
+fn a_history_that_cannot_be_read_says_why(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let model = place.model(cx);
+    let path = place.repo("a");
+    let first = git(&path, &["rev-parse", "HEAD"]);
+    commit(&path, "a.txt", "two\n", "Second");
+    let repo = open(&model, &path, cx);
+    let error = |cx: &mut TestAppContext| repo.read_with(cx, |repo, _| repo.error().map(|e| e.to_string()));
+    assert_eq!(error(cx), None);
+
+    // Everything but the history can still be read.
+    let file = Path::new(&path).join(".git/objects").join(&first[..2]).join(&first[2..]);
+    let moved = file.with_extension("moved");
+    std::fs::rename(&file, &moved).unwrap();
+    commit(&path, "a.txt", "three\n", "Third");
+    refresh(&repo, cx);
+    assert!(error(cx).unwrap().contains(&first), "{:?}", error(cx));
+    refresh(&repo, cx);
+    assert!(error(cx).is_some(), "it is still so");
+
+    std::fs::rename(&moved, &file).unwrap();
+    refresh(&repo, cx);
+    assert_eq!(error(cx), None);
+    repo.read_with(cx, |repo, _| assert_eq!(repo.data().history.as_ref().unwrap().len(), 3));
+}
+
+#[gpui_kit::test]
+fn a_commit_that_is_gone_is_not_there(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let model = place.model(cx);
+    let path = place.repo("a");
+    let gone = commit(&path, "a.txt", "two\n", "Second");
+    let repo = open(&model, &path, cx);
+    let has = |cx: &mut TestAppContext| {
+        repo.update(cx, |repo, cx| {
+            (repo.has_commit(&gone), repo.commit(&gone).is_some(), repo.go_to_commit(&gone, cx))
+        })
+    };
+    // It was selected before, or it is until it goes.
+    for is_selected in [false, true] {
+        assert_eq!(has(cx), (true, true, true));
+        if !is_selected {
+            repo.update(cx, |repo, cx| repo.select(None, cx));
+        }
+        git(&path, &["commit", "-q", "--amend", "-m", "Second, but better"]);
+        refresh(&repo, cx);
+        assert_eq!(has(cx), (false, false, false));
+        repo.read_with(cx, |repo, _| assert_eq!(repo.view().commit(), None));
+        git(&path, &["reset", "-q", "--hard", &gone]);
+        refresh(&repo, cx);
+    }
 }
 
 // ---- the list ----
@@ -286,6 +420,66 @@ fn what_is_read_stays_in_place_when_commits_come(cx: &mut TestAppContext) {
     assert_eq!(graph.frame().top, top + 2. * ROW);
     graph.ui.press("home");
     assert_eq!(graph.subjects()[..3], ["Uncommitted changes (1)", "New two", "New one"]);
+}
+
+/// More than what is shown first of a history.
+#[gpui_kit::test]
+fn what_is_read_stays_in_place_when_very_many_commits_come(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.empty_repo("a");
+    many_commits(&path, 400);
+    git(&path, &["reset", "-q", "--hard", "main"]);
+    let mut graph = Graph::open(&place, &path, cx);
+    graph.wheel(ScrollDelta::Pixels(point(px(0.), px(-2800.))));
+    let before = graph.subjects();
+    assert_eq!(before[0], "Commit 299");
+    let is_moved = Rc::new(Cell::new(false));
+    let (moved, there) = (is_moved.clone(), before.clone());
+    let _watching = graph.ui.cx.update(|cx| {
+        cx.observe(&graph.view, move |view, cx| {
+            let frame = view.read(cx).frame();
+            let is_there = frame.rows.first().is_some_and(|(_, text)| text.subject.text.as_ref() == there[0]);
+            moved.set(moved.get() || !is_there);
+        })
+    });
+    commits(&path, "Fetched", 1500);
+    graph.refresh();
+    assert_eq!(graph.subjects(), before);
+    assert_eq!(graph.frame().top, 2800. + 1500. * ROW);
+    // Also when they come again before the user has moved.
+    commits(&path, "Fetched later", 3000);
+    graph.refresh();
+    assert_eq!(graph.subjects(), before);
+    assert!(!is_moved.get(), "not for a moment");
+
+    // Nothing of it is left: something else has to be shown.
+    git(&path, &["checkout", "-q", "--orphan", "other"]);
+    commit(&path, "a.txt", "1", "All there is");
+    git(&path, &["branch", "-q", "-D", "main"]);
+    graph.refresh();
+    assert_eq!(graph.subjects(), ["All there is"]);
+}
+
+#[gpui_kit::test]
+fn a_very_long_history_goes_on_at_its_end(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.empty_repo("a");
+    many_commits(&path, 2500);
+    git(&path, &["reset", "-q", "--hard", "main"]);
+    let mut graph = Graph::open(&place, &path, cx);
+    graph.repo.update(graph.ui.cx, |repo, _| repo.read_at_most(1000));
+    git(&path, &["tag", "so-that-it-is-read-again"]);
+    graph.refresh();
+    for expected in [1000, 2000, 2500, 2500] {
+        let repo = graph.repo.clone();
+        let len = |repo: &RepoState| repo.data().history.as_ref().unwrap().len();
+        until(graph.ui.cx, "more is read", |cx| {
+            repo.read_with(cx, |repo, _| len(repo) == expected && !repo.is_loading_more())
+        });
+        assert_eq!(repo.read_with(graph.ui.cx, |repo, _| len(repo)), expected);
+        graph.ui.press("end");
+        graph.frame();
+    }
 }
 
 #[gpui_kit::test]
@@ -509,12 +703,7 @@ fn rows_and_labels_have_their_menus(cx: &mut TestAppContext) {
     assert!(graph.ui.has("Cherry pick commit"));
 }
 
-#[gpui_kit::test]
-fn a_double_click_on_a_label_checks_it_out(cx: &mut TestAppContext) {
-    let place = Place::new(cx);
-    let path = two_branches(&place);
-    let mut graph = Graph::open(&place, &path, cx);
-    let at = graph.label("topic");
+fn double_click(graph: &mut Graph, at: Point<Pixels>) {
     graph.ui.with(|window, cx| {
         for count in [1, 2] {
             let (button, modifiers) = (MouseButton::Left, Modifiers::default());
@@ -525,6 +714,29 @@ fn a_double_click_on_a_label_checks_it_out(cx: &mut TestAppContext) {
             window.dispatch_event(PlatformInput::MouseUp(up), cx);
         }
     });
+}
+
+#[gpui_kit::test]
+fn a_double_click_on_a_label_checks_it_out(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = two_branches(&place);
+    let mut graph = Graph::open(&place, &path, cx);
+    let started = Rc::new(Cell::new(false));
+    let is_started = started.clone();
+    let _watching = graph.ui.cx.update(|cx| {
+        cx.observe(&graph.repo, move |repo, cx| {
+            is_started.set(is_started.get() || repo.read(cx).operations().is_any());
+        })
+    });
+    // What is checked out already stays so without Git.
+    let at = graph.label("main");
+    double_click(&mut graph, at);
+    wait(graph.ui.cx, 50);
+    assert!(!started.get());
+
+    let at = graph.label("topic");
+    double_click(&mut graph, at);
+    assert!(started.get());
     let head = path.clone();
     until(graph.ui.cx, "it is checked out", move |_| git(&head, &["branch", "--show-current"]) == "topic");
 }

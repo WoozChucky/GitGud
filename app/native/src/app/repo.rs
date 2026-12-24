@@ -481,7 +481,7 @@ impl RepoState {
         let before = look(&self.view);
         change(&mut self.view);
         if look(&self.view) != before {
-            self.follow_history(!self.is_reading_history());
+            self.follow_history(self.has_whole_history());
             cx.notify();
         }
     }

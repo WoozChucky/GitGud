@@ -32,10 +32,13 @@ pub(super) struct Reading {
     /// Of the history that is shown or about to be. None when it could not be
     /// read to its end, so that it is read again.
     state: Option<HistoryState>,
+    /// How many commits were asked for then.
+    limit: u32,
     /// What was shown before, while the new one is not complete.
     before: Option<Arc<GraphModel>>,
-    /// How many commits a history must have to take the place of another.
-    reach: u32,
+    /// The commits the user sees, from the top. A history must have them to take
+    /// the place of another.
+    in_view: Vec<Oid>,
     /// The selected commit, if it is not one of the newest.
     pub(super) selected: Option<GraphRow>,
     pub(super) error: Option<SharedString>,
@@ -57,11 +60,11 @@ impl RepoState {
     ) -> oneshot::Receiver<()> {
         let (to, mut from) = watch::channel(None);
         let (path, hidden) = (self.path.clone(), self.view.hidden().to_vec());
-        let (limit, known) = (self.loaded.size() as usize, self.reading.state);
+        let (limit, known) = (self.loaded.size(), self.reading.state);
         let end = self
             .bridge
             .core()
-            .run(move |core| async move { core.read_history(path, hidden, limit, known, to).await });
+            .run(move |core| async move { core.read_history(path, hidden, limit as usize, known, to).await });
         let (shown, is_shown) = oneshot::channel();
         let mut shown = Some(shown);
         self.reading.asked = Some(cx.spawn(async move |this, cx| {
@@ -74,7 +77,9 @@ impl RepoState {
             while from.changed().await.is_ok() {
                 let Some(History { state, model }) = from.borrow_and_update().clone() else { continue };
                 if !std::mem::replace(&mut is_new, true) {
-                    let Ok(old) = this.update(cx, |this, _| this.history_starts(state)) else { return };
+                    let Ok(old) = this.update(cx, |this, _| this.history_starts(state, limit)) else {
+                        return;
+                    };
                     let first = model.clone();
                     feed = Some(cx.background_spawn(async move { kept(old, newest(&first)) }).await);
                 }
@@ -91,7 +96,7 @@ impl RepoState {
                 if let Some(model) = waiting.filter(|_| end.is_ok()) {
                     this.show_history(model, feed, cx);
                 }
-                this.history_ended(end, is_new, cx);
+                this.history_ended(end, is_new, limit, cx);
             });
         }));
         is_shown
@@ -99,9 +104,9 @@ impl RepoState {
 
     /// It is another one than the one that is shown. What still brought more of
     /// that stops.
-    fn history_starts(&mut self, state: HistoryState) -> Option<Arc<GraphFeed>> {
+    fn history_starts(&mut self, state: HistoryState, limit: u32) -> Option<Arc<GraphFeed>> {
         self.reading.running = self.reading.asked.take();
-        self.reading.state = Some(state);
+        (self.reading.state, self.reading.limit) = (Some(state), limit);
         // One that was itself on its way knows less than the one before it.
         if self.reading.before.is_none() {
             self.reading.before = self.data.history.clone();
@@ -109,9 +114,16 @@ impl RepoState {
         self.data.graph.clone()
     }
 
-    /// Whether nothing goes from under the eyes of the user.
+    /// Whether nothing goes from under the eyes of the user: it has what is seen,
+    /// or what is left of that, and goes on down to the lower end of the view.
+    /// How many commits there are does not say so, as others may come above.
     fn is_enough(&self, model: &GraphModel) -> bool {
-        model.complete || self.data.history.is_none() || model.len() >= self.reading.reach
+        let in_view = &self.reading.in_view;
+        if model.complete || self.data.history.is_none() || in_view.is_empty() {
+            return true;
+        }
+        let first = in_view.iter().enumerate().find_map(|(at, oid)| Some((at, model.row_of(oid)?)));
+        first.is_some_and(|(at, row)| model.len() as usize >= row as usize + in_view.len() - at)
     }
 
     fn show_history(&mut self, model: Arc<GraphModel>, feed: Option<Arc<GraphFeed>>, cx: &mut Context<Self>) {
@@ -119,8 +131,17 @@ impl RepoState {
         self.set_data(Data { history: Some(model), graph: feed.or(now.graph.clone()), ..now }, cx);
     }
 
-    fn history_ended(&mut self, end: Result<Streamed, String>, is_new: bool, cx: &mut Context<Self>) {
-        let was_growing = self.loaded.is_growing();
+    fn history_ended(
+        &mut self,
+        end: Result<Streamed, String>,
+        is_new: bool,
+        limit: u32,
+        cx: &mut Context<Self>,
+    ) {
+        // Whether this is the last word on what is shown, or there is another
+        // reading that still brings some of it.
+        let is_last = is_new || self.reading.running.is_none();
+        let was_growing = self.loaded.is_growing() && (is_last || limit != self.reading.limit);
         if is_new {
             self.reading.running = None;
             // Taking apart a hundred thousand commits is not for this thread.
@@ -130,6 +151,10 @@ impl RepoState {
             self.reading.asked = None;
         }
         let error = match end {
+            // Nothing is new, but not all of that is there.
+            Ok(_) if !is_last => None,
+            // Nor will it be before it is read again: it could not be read.
+            Ok(_) if self.reading.state.is_none() => self.reading.error.clone(),
             Ok(_) => {
                 let rows = self.data.history.as_ref().map_or(0, |model| model.len() as usize);
                 self.loaded.loaded(rows);
@@ -140,8 +165,8 @@ impl RepoState {
                 if is_new {
                     self.reading.state = None;
                 }
-                self.loaded.failed();
                 if was_growing {
+                    self.loaded.failed();
                     // Not from inside of this update.
                     cx.defer(move |cx| tell_error(error, cx));
                     None
@@ -159,9 +184,11 @@ impl RepoState {
     /// Selects the changes when the selected commit is not there any more, which
     /// is only known once `all` is there.
     pub(super) fn follow_history(&mut self, all: bool) {
-        let (Some(model), Some(oid)) = (&self.data.history, self.view.commit()) else { return };
-        let oid = oid.to_owned();
-        let row = Oid::from_hex(&oid).and_then(|oid| model.row_of(&oid));
+        let selected = self.view.commit();
+        // One that was selected before may be gone by now.
+        self.reading.selected.take_if(|row| selected != Some(row.oid.as_str()));
+        let (Some(model), Some(oid)) = (&self.data.history, selected) else { return };
+        let row = Oid::from_hex(oid).and_then(|oid| model.row_of(&oid));
         match row {
             Some(row) => self.reading.selected = GraphRow::of(model, row),
             None if all || model.complete => {
@@ -170,6 +197,11 @@ impl RepoState {
             }
             None => {}
         }
+    }
+
+    /// Whether the history that is shown is all there will be of it.
+    pub(super) fn has_whole_history(&self) -> bool {
+        self.reading.running.is_none() && self.reading.state.is_some()
     }
 
     /// Whether the history still grows by itself.
@@ -184,10 +216,11 @@ impl RepoState {
         id.is_some_and(|id| models.any(|model| model.row_of(&id).is_some())) || self.commit(oid).is_some()
     }
 
-    /// The graph shows this many commits, down to the lower end of the view. A
-    /// history that is read again has to have them before it is shown.
-    pub fn set_reach(&mut self, commits: u32) {
-        self.reading.reach = commits;
+    /// The graph shows these commits, from the top. A history that is read again
+    /// is not shown before it has them. None if any may be shown.
+    pub fn set_in_view(&mut self, commits: impl IntoIterator<Item = Oid>) {
+        self.reading.in_view.clear();
+        self.reading.in_view.extend(commits);
     }
 
     /// For tests: how many commits are read at once.
