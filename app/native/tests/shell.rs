@@ -508,8 +508,11 @@ fn a_question_goes_when_git_does_not_wait_any_more(cx: &mut TestAppContext) {
     ui.press("escape");
     assert!(ui.is_open(), "that would lose it");
     ui.write("more");
+    // The commit box behind it is empty.
     let kept = |ui: &mut Ui| {
-        ui.elements().iter().filter_map(|element| element.value().map(str::to_owned)).collect::<Vec<_>>()
+        let elements = ui.elements();
+        let values = elements.iter().filter_map(|element| element.value());
+        values.filter(|value| !value.is_empty()).map(str::to_owned).collect::<Vec<_>>()
     };
     assert_eq!(kept(&mut ui), ["long text"], "it cannot be changed any more");
     // The next question is above it.
