@@ -362,8 +362,9 @@ impl GitExecutor {
 
     /// Like [`run`](Self::run), but decodes output as lossy UTF-8 (U+FFFD
     /// for invalid bytes). For display-only ops where git may echo raw file
-    /// bytes — `git blame` on binary/latin-1 files (Phase 6 part 6b). Never
-    /// use for patches or machine-parsed output.
+    /// bytes — `git blame` on binary/latin-1 files (Phase 6 part 6b), commits
+    /// in an undeclared encoding. Never use for patches or file
+    /// contents that are written back.
     pub async fn run_lossy(&self, cwd: &Path, args: &[&str]) -> Result<GitRun, GitError> {
         let command_id = self.command_id();
         let mut cmd = self.build_command(cwd, args, &command_id, Stdio::null());
@@ -375,6 +376,21 @@ impl GitExecutor {
     /// closes it (EOF) before waiting. Used for patch input — `git apply`
     /// reads the patch from stdin (Phase 6 part 6a).
     pub async fn run_with_stdin(&self, cwd: &Path, args: &[&str], input: &[u8]) -> Result<GitRun, GitError> {
+        self.feed(cwd, args, input, false).await
+    }
+
+    /// [`run_with_stdin`](Self::run_with_stdin), decoding like
+    /// [`run_lossy`](Self::run_lossy).
+    pub async fn run_lossy_with_stdin(
+        &self,
+        cwd: &Path,
+        args: &[&str],
+        input: &[u8],
+    ) -> Result<GitRun, GitError> {
+        self.feed(cwd, args, input, true).await
+    }
+
+    async fn feed(&self, cwd: &Path, args: &[&str], input: &[u8], lossy: bool) -> Result<GitRun, GitError> {
         let command_id = self.command_id();
         let mut cmd = self.build_command(cwd, args, &command_id, Stdio::piped());
         let mut child = cmd.spawn().map_err(GitError::Spawn)?;
@@ -387,7 +403,7 @@ impl GitExecutor {
             stdin.write_all(input).await.map_err(GitError::Io)?;
         } // Dropping stdin closes the pipe so git sees EOF.
         let output = child.wait_with_output().await.map_err(GitError::Spawn)?;
-        self.finish(command_id, args, output, false)
+        self.finish(command_id, args, output, lossy)
     }
 
     /// Like [`run`](Self::run) but errors on non-zero exit.

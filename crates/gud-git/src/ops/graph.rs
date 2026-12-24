@@ -167,9 +167,10 @@ impl<'a> CliGraphSource<'a> {
         }
         args.push(LOG_FORMAT.to_string());
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        // Lossy: one commit in an undeclared encoding must not hide the rest.
         let run = match starts {
-            Some(starts) => self.exec.run_with_stdin(repo, &refs, starts.as_bytes()).await?,
-            None => self.exec.run(repo, &refs).await?,
+            Some(starts) => self.exec.run_lossy_with_stdin(repo, &refs, starts.as_bytes()).await?,
+            None => self.exec.run_lossy(repo, &refs).await?,
         };
         if run.code != Some(0) {
             return Err(GitError::Failed { code: run.code, stderr: run.stderr });

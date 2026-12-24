@@ -13,7 +13,7 @@ use gud_git::{
     apply_patch_file, branches, checkout, commit, commit_file_sides, commit_file_statuses, commit_message,
     create_branch, delete_branch, diff_text, fetch, fetch_quietly, graph, head_branch, head_commit_oid, pull,
     push, push_head_to, remote_branches, remotes, rename_branch, set_upstream, stage, status, unstage,
-    working_file_sides, BranchInfo, CommitOptions, DiffTarget, GitExecutor, GraphRow, StatusEntry,
+    working_file_sides, BranchInfo, CommitOptions, DiffTarget, GitError, GitExecutor, GraphRow, StatusEntry,
 };
 use tempfile::TempDir;
 
@@ -437,6 +437,55 @@ async fn a_hidden_branch_with_thousands_of_others_still_loads() {
     // All of them label the one commit, next to main.
     let main = feed.rows.iter().find(|r| r.subject == "on main").unwrap();
     assert_eq!(main.refs.len(), 3001);
+}
+
+/// Other tools and old versions of Git wrote text in the encoding of the
+/// system without saying so.
+#[tokio::test]
+async fn one_badly_encoded_commit_does_not_hide_the_graph() {
+    let (_tmp, repo) = unmerged_branches().await;
+    let tree = git_with_input(&repo, &["rev-parse", "main^{tree}"], b"").await;
+    let parent = git_with_input(&repo, &["rev-parse", "main"], b"").await;
+    let mut raw = format!(
+        "tree {tree}\nparent {parent}\nauthor A <a@test.invalid> 1700000000 +0000\n\
+         committer A <a@test.invalid> 1700000000 +0000\n\ncaf"
+    )
+    .into_bytes();
+    raw.extend(b"\xE9\n");
+    let oid =
+        git_with_input(&repo, &["hash-object", "-t", "commit", "-w", "--literally", "--stdin"], &raw).await;
+    git(&repo, &["update-ref", "refs/heads/main", &oid]).await;
+    git(&repo, &["branch", "-q", "-D", "other"]).await;
+
+    // Read with a hidden branch, then without any.
+    for hidden in [vec!["solo".to_string()], vec![]] {
+        if hidden.is_empty() {
+            git(&repo, &["branch", "-q", "-D", "solo"]).await;
+        }
+        let feed = graph(&exec(), &repo, None, &hidden).await.unwrap();
+        assert_eq!(feed.rows.len(), 2);
+        assert!(feed.rows[0].subject.contains('\u{FFFD}'), "{}", feed.rows[0].subject);
+        assert_eq!(feed.rows[1].subject, "on main");
+    }
+    // The window loads the graph together with the branches, and shows
+    // neither when one of them fails.
+    let main = main_branch(&exec(), &repo).await;
+    assert!(main.subject.contains('\u{FFFD}'), "{}", main.subject);
+}
+
+/// What Git printed before it gave up is not a history.
+#[tokio::test]
+async fn a_history_that_cannot_be_read_is_an_error() {
+    let (_tmp, repo) = unmerged_branches().await;
+    let lost = git_with_input(&repo, &["rev-parse", "main"], b"").await;
+    git(&repo, &["checkout", "-q", "other"]).await;
+    git(&repo, &["branch", "-q", "-D", "main"]).await;
+    let object = repo.join(".git/objects").join(&lost[..2]).join(&lost[2..]);
+    std::fs::rename(object, repo.join("lost")).unwrap();
+    for hidden in [vec![], vec!["solo".to_string()]] {
+        let result = graph(&exec(), &repo, None, &hidden).await;
+        assert!(matches!(result, Err(GitError::Failed { .. })), "hidden: {hidden:?}, {result:?}");
+    }
 }
 
 #[tokio::test]

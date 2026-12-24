@@ -44,7 +44,11 @@ const BRANCH_FORMAT: &str =
 
 /// Local branches with upstream tracking info.
 pub async fn branches(exec: &GitExecutor, repo: &Path) -> Result<Vec<BranchInfo>, GitError> {
-    let run = exec.run_ok(repo, &["for-each-ref", BRANCH_FORMAT, "refs/heads"]).await?;
+    // Lossy for the subject, which may be in an undeclared encoding.
+    let run = exec.run_lossy(repo, &["for-each-ref", BRANCH_FORMAT, "refs/heads"]).await?;
+    if run.code != Some(0) {
+        return Err(GitError::Failed { code: run.code, stderr: run.stderr });
+    }
     let current = super::graph::head_branch(exec, repo).await?.unwrap_or_default();
     let mut out = Vec::new();
     for rec in run.stdout.split('\x1e') {
