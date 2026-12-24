@@ -228,6 +228,11 @@ impl Operations {
         !self.running.is_empty()
     }
 
+    /// The oldest first.
+    pub fn all(&self) -> impl Iterator<Item = &Operation> {
+        self.running.iter().map(|(_, operation)| operation)
+    }
+
     /// The oldest of them, to say what is going on.
     pub fn first(&self) -> Option<&Operation> {
         self.running.first().map(|(_, operation)| operation)

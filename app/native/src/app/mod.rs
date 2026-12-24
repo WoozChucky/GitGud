@@ -134,6 +134,9 @@ pub struct AppModel {
     tabs: Tabs,
     /// One for each tab.
     open: HashMap<String, Open>,
+    /// Without a tab, but something still runs there: see
+    /// [`RepoState::reopen`].
+    at_work: HashMap<String, (Entity<RepoState>, Subscription)>,
     /// What others want opened, see [`asked`].
     asked: VecDeque<String>,
     is_opening_asked: bool,
@@ -173,6 +176,7 @@ impl AppModel {
             ai: None,
             tabs: Tabs::default(),
             open: HashMap::new(),
+            at_work: HashMap::new(),
             asked: VecDeque::new(),
             is_opening_asked: false,
             library: Library::default(),
@@ -357,7 +361,13 @@ impl AppModel {
 
     fn add_repo(&mut self, path: &str, cx: &mut Context<Self>) {
         let bridge = self.bridge.clone();
-        let repo = cx.new(|cx| RepoState::new(path, bridge, cx));
+        let repo = match self.at_work.remove(path) {
+            Some((repo, _)) => {
+                repo.update(cx, |repo, cx| repo.reopen(cx));
+                repo
+            }
+            None => cx.new(|cx| RepoState::new(path, bridge, cx)),
+        };
         let changes = cx.observe(&repo, |this, repo, cx| this.repo_changed(&repo, cx));
         let open = Open { repo, status: None, changes: 0, is_busy: false, _changes: changes };
         self.open.insert(path.to_owned(), open);
@@ -372,6 +382,13 @@ impl AppModel {
             return;
         }
         self.tabs.set_missing(&root, false);
+        if path != root && self.at_work.contains_key(&root) {
+            self.open.remove(path);
+            self.add_repo(&root, cx);
+            if let Some(open) = self.open.remove(&root) {
+                self.open.insert(path.to_owned(), open);
+            }
+        }
         let Some(open) = self.open.remove(path) else { return };
         open.repo.update(cx, |repo, cx| repo.opened(summary.path, summary.report, cx));
         self.open.insert(root.clone(), open);
@@ -423,6 +440,15 @@ impl AppModel {
     fn forget_repo(&mut self, path: &str, cx: &mut Context<Self>) {
         if let Some(open) = self.open.remove(path) {
             open.repo.update(cx, |repo, _| repo.close());
+            if open.repo.read(cx).is_at_work() {
+                let of = path.to_owned();
+                let ends = cx.observe(&open.repo, move |this, repo, cx| {
+                    if !repo.read(cx).is_at_work() {
+                        this.at_work.remove(&of);
+                    }
+                });
+                self.at_work.insert(path.to_owned(), (open.repo, ends));
+            }
             self.close_in_core(path.to_owned());
         }
     }

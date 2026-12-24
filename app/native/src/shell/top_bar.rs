@@ -95,7 +95,7 @@ impl TopBar {
                 None => tab.path.clone(),
             };
             let repo = model.repo(&tab.path).map(|repo| repo.read(cx));
-            let operation = repo.and_then(|repo| repo.operations().first());
+            let operation = repo.and_then(|repo| repo.doing());
             Shown {
                 label: label.into(),
                 twin: twin.map(|folder| folder.to_owned().into()),

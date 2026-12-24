@@ -817,6 +817,149 @@ fn nothing_is_committed_when_staging_before_it_fails(cx: &mut TestAppContext) {
     assert_eq!(committed_files(&path), "b.txt\nd.txt");
 }
 
+/// Holds back what Git does until [`let_on`]: the second part of a hook, or of
+/// what a file goes through when it is staged. Not for ever, or it would outlive
+/// a test that fails.
+const HOLD: &str =
+    "touch .git/begun; n=0; while [ ! -e .git/go ] && [ $n -lt 400 ]; do sleep 0.05; n=$((n+1)); done";
+
+fn let_on(path: &str) {
+    write(path, ".git/go", "");
+}
+
+/// Staging any file takes until [`let_on`].
+fn stages_slowly(path: &str) {
+    write(path, ".git/slow.sh", &format!("{HOLD}\ncat\n"));
+    git(path, &["config", "filter.slow.clean", "sh .git/slow.sh"]);
+    write(path, ".git/info/attributes", "*.slow filter=slow\n");
+}
+
+fn has_begun(ui: &mut Ui, path: &str) {
+    let begun = std::path::Path::new(path).join(".git/begun");
+    until(ui.cx, "it has begun", |_| begun.exists());
+}
+
+fn count(path: &str) -> String {
+    git(path, &["rev-list", "--count", "--all"])
+}
+
+/// The box is another one after a commit was looked at.
+#[gpui_kit::test]
+fn a_second_press_makes_no_second_commit(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    stages_slowly(&path);
+    write(&path, "b.slow", "new\n");
+    write(&path, "c.txt", "new\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    let first = git(&path, &["rev-parse", "HEAD"]);
+    ui.click(SUMMARY);
+    ui.write("Only b");
+    to_lists(&mut ui);
+    ui.press("space");
+    ui.click(SUMMARY);
+    ui.press("ctrl-enter");
+    has_begun(&mut ui, &path);
+    ui.with(|_, cx| repo.update(cx, |repo, cx| repo.select(Some(first), cx)));
+    ui.with(|_, cx| repo.update(cx, |repo, cx| repo.select(None, cx)));
+    assert_eq!(button(&mut ui), says("Stage all and commit (2)", false), "one is under way");
+    ui.click(SUMMARY);
+    ui.press("ctrl-enter");
+
+    // Nor when the tab was closed and is back.
+    ui.with(|_, cx| model.update(cx, |model, cx| model.close(&path, cx)));
+    ui.with(|_, cx| model.update(cx, |model, cx| model.open(&path, cx)));
+    is_read(&mut ui, &model);
+    let repo = front(&mut ui, &model);
+    assert_eq!(text(&mut ui, SUMMARY), "Only b");
+    assert_eq!(button(&mut ui), says("Stage all and commit (2)", false));
+    ui.click(SUMMARY);
+    ui.press("ctrl-enter");
+    let_on(&path);
+    committed(&mut ui, &repo, &path, "Only b");
+    are(&mut ui, &["+ c.txt"], &[]);
+    assert_eq!(count(&path), "2");
+    assert_eq!(committed_files(&path), "b.slow");
+    assert_eq!(text(&mut ui, SUMMARY), "");
+}
+
+/// Every one of them has to have worked, not only the last.
+#[gpui_kit::test]
+fn a_failure_counts_although_the_next_file_was_staged(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    write(&path, "b.txt", "new\n");
+    write(&path, "c.txt", "new\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    ui.click(SUMMARY);
+    ui.write("Both");
+    to_lists(&mut ui);
+    let turn = busy(&mut ui, &repo);
+    ui.press("space");
+    ui.press("space");
+    ui.click(SUMMARY);
+    ui.press("ctrl-enter");
+    let other = taken(&path, "b.txt");
+    drop(turn);
+    fails(&mut ui, &repo, "Nothing was committed, because the step before it failed: ");
+    drop(other);
+    are(&mut ui, &["+ b.txt"], &["A c.txt"]);
+    assert_eq!(count(&path), "1");
+    assert_eq!(text(&mut ui, SUMMARY), "Both");
+}
+
+/// What the status bar says that is going on.
+fn doing(ui: &mut Ui) -> Option<String> {
+    let id = ElementId::from("running");
+    let state = ui.elements().into_iter().find(|element| element.path().last() == Some(&id));
+    state.and_then(|state| state.label().map(str::to_owned))
+}
+
+/// A hook that does not end: whoever waits for it can see that, also in a tab
+/// that is opened again.
+#[gpui_kit::test]
+fn what_is_waited_for_can_be_seen(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    write(&path, ".git/hooks/pre-commit", &format!("#!/bin/sh\n{HOLD}\n"));
+    write(&path, "b.txt", "new\n");
+    write(&path, "c.txt", "new\n");
+    git(&path, &["add", "b.txt"]);
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    let (end, ends) = tokio::sync::oneshot::channel::<()>();
+    ui.with(|window, cx| {
+        flow::start(&repo, window, cx, async move |flow| {
+            let work = |_, _| async move { ends.await.map_err(|_| "no network".to_owned()) };
+            let ended = flow.run(Operation::Fetch, work).await;
+            flow.say(ended, None);
+        });
+    });
+    assert_eq!(doing(&mut ui).as_deref(), Some("Fetch…"));
+    ui.click(SUMMARY);
+    ui.write("Second");
+    ui.press("ctrl-enter");
+    has_begun(&mut ui, &path);
+    ui.click("+ c.txt");
+    ui.press("space");
+    assert_eq!(doing(&mut ui).as_deref(), Some("Commit…"), "that is what the file waits for");
+
+    ui.with(|_, cx| model.update(cx, |model, cx| model.close(&path, cx)));
+    ui.with(|_, cx| model.update(cx, |model, cx| model.open(&path, cx)));
+    is_read(&mut ui, &model);
+    let repo = front(&mut ui, &model);
+    assert_eq!(doing(&mut ui).as_deref(), Some("Commit…"));
+    assert_eq!(git(&path, &["status", "--short"]), "A  b.txt\n?? c.txt", "it still waits");
+    let _ = end.send(());
+    let_on(&path);
+    committed(&mut ui, &repo, &path, "Second");
+    assert_eq!(committed_files(&path), "b.txt");
+    are(&mut ui, &[], &["A c.txt"]);
+    assert_eq!(doing(&mut ui), None);
+}
+
 /// With only the new name, the old one would stay deleted in the next commit.
 #[gpui_kit::test]
 fn a_renamed_file_goes_with_both_of_its_names(cx: &mut TestAppContext) {

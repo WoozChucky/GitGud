@@ -25,6 +25,7 @@ use gud_ui_core::repo::{Failure, Operation, Operations, Refresh, Scope, View, Wi
 use gud_ui_core::tabs::repo_name;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
+use super::flow::takes_turns;
 use crate::bridge::{Bridge, Epoch, Ticket};
 use crate::memory;
 
@@ -127,6 +128,8 @@ pub struct RepoState {
     loaded: Loaded,
     reading: history::Reading,
     operations: Operations,
+    /// See [`Self::is_committing`].
+    is_committing: bool,
     /// Whose turn it is to change the index: see [`Self::index_turn`].
     index: Arc<Mutex<()>>,
     /// The last of the commands in a turn that failed, how many did, and of
@@ -151,6 +154,7 @@ impl RepoState {
             loaded: Loaded::new(history::AT_ONCE),
             reading: history::Reading::default(),
             operations: Operations::default(),
+            is_committing: false,
             index: Arc::default(),
             failure: None,
             failures: 0,
@@ -198,6 +202,31 @@ impl RepoState {
     /// The commands that run in it.
     pub fn operations(&self) -> &Operations {
         &self.operations
+    }
+
+    /// What to say that it is doing: what others wait for, if they do, or else
+    /// the oldest command.
+    pub fn doing(&self) -> Option<&Operation> {
+        let mut turns = self.operations.all().filter(|operation| takes_turns(operation));
+        let holds = turns.next();
+        holds.filter(|_| turns.next().is_some()).or(self.operations.first())
+    }
+
+    /// From the press of the button to the end of the commit, with all that it
+    /// asks and waits for in between. Not something the commit box knows by
+    /// itself: another one can come in its place meanwhile.
+    pub fn is_committing(&self) -> bool {
+        self.is_committing || self.operations.is_running(&Operation::Commit)
+    }
+
+    pub fn set_committing(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.is_committing = on;
+        cx.notify();
+    }
+
+    /// Whether something goes on in it that outlives its tab.
+    pub(super) fn is_at_work(&self) -> bool {
+        self.is_committing || self.operations.is_any()
     }
 
     /// Git locks the index while it changes it, and a second command that
@@ -253,6 +282,19 @@ impl RepoState {
         for waiting in self.refresh.stop() {
             let _ = waiting.send(());
         }
+    }
+
+    /// It is open in a tab again while something still runs in it. That goes on
+    /// and others wait for it as before; the rest begins anew.
+    pub(super) fn reopen(&mut self, cx: &mut Context<Self>) {
+        let new = Self::new(&self.path, self.bridge.clone(), cx);
+        let old = std::mem::replace(self, new);
+        self.operations = old.operations;
+        self.is_committing = old.is_committing;
+        self.index = old.index;
+        (self.failure, self.failures) = (old.failure, old.failures);
+        self.known_failures = old.known_failures;
+        cx.notify();
     }
 
     /// Answers whether it was before.

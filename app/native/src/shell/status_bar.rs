@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use gpui::{div, prelude::*, px, App, ClickEvent, Context, Entity, Hsla, SharedString, Subscription, Window};
+use gpui_base::TestSupportExt as _;
 
 use super::parts::{pane_head, pane_title};
 use super::{about, shortcuts};
@@ -128,11 +129,12 @@ impl Render for StatusBar {
         let version = model.about().map(|about| SharedString::from(format!("v{}", about.version)));
         let state = model.active().map(|repo| {
             let repo = repo.read(cx);
-            match repo.operations().first() {
+            match repo.doing() {
                 Some(operation) => {
                     let text = format!("{}…", operation.title().text(&texts(cx)));
                     div()
                         .id("running")
+                        .test_support()
                         .role(gpui::Role::Status)
                         .aria_label(text.clone())
                         .flex()
@@ -144,7 +146,13 @@ impl Render for StatusBar {
                 }
                 None => {
                     let path = SharedString::from(repo.path().to_owned());
-                    div().id("path").min_w_0().truncate().tooltip(tooltip(path.clone())).child(path)
+                    div()
+                        .id("path")
+                        .test_support()
+                        .min_w_0()
+                        .truncate()
+                        .tooltip(tooltip(path.clone()))
+                        .child(path)
                 }
             }
         });

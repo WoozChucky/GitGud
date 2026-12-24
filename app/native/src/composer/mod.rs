@@ -43,8 +43,6 @@ pub struct Composer {
     files: Files,
     /// How many lines of the description there is room for.
     rows: usize,
-    /// From the press of the button to the end of the commit.
-    committing: bool,
     _changes: Vec<Subscription>,
 }
 
@@ -98,7 +96,6 @@ impl Composer {
             status: None,
             files: Files::default(),
             rows: ROWS.0,
-            committing: false,
             _changes: changes,
         };
         this.show(window, cx);
@@ -140,8 +137,10 @@ impl Composer {
 
     /// The repository has changed.
     fn follow(&mut self, cx: &mut Context<Self>) {
-        // The commit that amending has just made is not another one.
-        if self.is_committing(cx) {
+        // The commit that amending has just made is not another one, and the
+        // button keeps what it said. A new box has said nothing yet.
+        let is_committing = self.repo.read(cx).is_committing();
+        if is_committing && self.status.is_some() {
             return;
         }
         let Some(status) = self.repo.read(cx).data().status.clone() else { return };
@@ -152,7 +151,7 @@ impl Composer {
         self.status = Some(status.clone());
         cx.notify();
         let path = self.repo.read(cx).path().to_owned();
-        if drafts(cx).read(cx).get(&path).amend {
+        if !is_committing && drafts(cx).read(cx).get(&path).amend {
             let moved = drafts(cx).update(cx, |drafts, cx| {
                 drafts.change(cx, |drafts| match drafts.follow_head(&path, &status) {
                     Some(moved) => (moved.save, moved.message_of),
@@ -163,10 +162,6 @@ impl Composer {
                 self.read_message(oid, |drafts, path, _, message| drafts.forget_message(path, message), cx);
             }
         }
-    }
-
-    fn is_committing(&self, cx: &App) -> bool {
-        self.committing || self.repo.read(cx).operations().is_running(&Operation::Commit)
     }
 
     /// Reads the message of a commit and does something with it. It belongs
@@ -209,7 +204,7 @@ impl Composer {
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let draft = self.draft(cx).clone();
-        if composer::ready(&draft, &self.files, self.is_committing(cx)).is_err() {
+        if composer::ready(&draft, &self.files, self.repo.read(cx).is_committing()).is_err() {
             return;
         }
         let Some(status) = self.status.clone() else { return };
@@ -218,18 +213,12 @@ impl Composer {
         let said = to_stage_first(&draft, &status).unwrap_or_default();
         let questions = composer::questions(&draft, Some(&status), Some(&settings(cx).confirm));
         let known = self.repo.read(cx).known_failures();
-        self.committing = true;
-        cx.notify();
-        let this = cx.weak_entity();
+        self.repo.update(cx, |repo, cx| repo.set_committing(true, cx));
         flow::start(&self.repo, window, cx, async move |flow| {
             commit(flow, draft, said, known, questions).await;
-            let _ = flow.with(|cx| {
-                this.update(cx, |this, cx| {
-                    this.committing = false;
-                    cx.notify();
-                    this.follow(cx); // the status that came with the commit
-                })
-            });
+            // The boxes follow what came with the commit.
+            let repo = flow.repo().clone();
+            flow.with(|cx| repo.update(cx, |repo, cx| repo.set_committing(false, cx)));
         });
     }
 }
@@ -344,7 +333,7 @@ impl Render for Composer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = tokens(cx);
         let draft = self.draft(cx).clone();
-        let is_committing = self.is_committing(cx);
+        let is_committing = self.repo.read(cx).is_committing();
         let ready = composer::ready(&draft, &self.files, is_committing);
         let reason = ready.err().and_then(|blocked| blocked.reason());
         let has_commit = self.status.as_ref().is_some_and(|status| head(status).is_some());
