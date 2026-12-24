@@ -710,14 +710,15 @@ export class Commands {
 
   changeMenu = (path: string, entry: ChangeEntry, side: ChangeSide): MenuItem[] => {
     const { t } = this;
-    const noDiffTool = entry.kind === 'untracked' || entry.kind === 'conflicted';
+    const conflicted = entry.kind === 'conflicted'; // only resolving it stages it
+    const noDiffTool = entry.kind === 'untracked' || conflicted;
     return [
-      { label: t('menu.stage'), hidden: side !== 'unstaged' || !isUnstaged(entry), onPick: () => void this.stage(path, [entry.path]) },
-      { label: t('menu.unstage'), hidden: side !== 'staged' || !isStaged(entry), onPick: () => void this.unstage(path, [entry.path]) },
+      { label: t('menu.stage'), hidden: conflicted || side !== 'unstaged' || !isUnstaged(entry), onPick: () => void this.stage(path, [entry.path]) },
+      { label: t('menu.unstage'), hidden: conflicted || side !== 'staged' || !isStaged(entry), onPick: () => void this.unstage(path, [entry.path]) },
       { label: t('menu.openEditor'), sep: true, onPick: () => void this.openInEditor(path, entry) },
       { label: t('menu.openDiffTool'), disabled: noDiffTool, onPick: () => void this.openInDiffTool(path, entry, side) },
       { label: t('menu.copyPath'), onPick: () => this.copy(entry.path) },
-      { label: t('menu.discardFile'), sep: true, danger: true, hidden: side !== 'unstaged' || entry.kind === 'conflicted', onPick: () => void this.discard(path, [entry]) },
+      { label: t('menu.discardFile'), sep: true, danger: true, hidden: conflicted || side !== 'unstaged', onPick: () => void this.discard(path, [entry]) },
     ];
   };
 

@@ -855,6 +855,23 @@ describe('going to a remote branch', () => {
   });
 });
 
+describe('the menu of a changed file', () => {
+  const offered = async (index: number) => {
+    await menu(document.querySelectorAll('.change-row')[index]);
+    return texts('[role="menuitem"]').filter(label => ['Stage', 'Unstage', 'Discard changes…'].includes(label));
+  };
+  it('stages and unstages, but not a file in conflict', async () => {
+    fake.state.entries = [{ Conflicted: { path: 'a.ts', xy: 'UU' } }, { Modified: { path: 'b.ts', xy: 'MM' } }];
+    await boot();
+    await open('/src/alpha');
+    expect(texts('.change-name')).toEqual(['a.ts', 'b.ts', 'a.ts', 'b.ts']);
+    expect(await offered(1)).toEqual(['Stage', 'Discard changes…']);
+    expect(await offered(3)).toEqual(['Unstage']);
+    expect(await offered(0)).toEqual([]);
+    expect(await offered(2)).toEqual([]);
+  });
+});
+
 describe('starting a pull request', () => {
   const start = async (name: string) => {
     await menu(row(name.split('/').pop()!));

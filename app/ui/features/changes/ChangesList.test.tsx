@@ -62,6 +62,18 @@ describe('working changes list', () => {
     expect(props.onDiscard).toHaveBeenCalledWith([added]);
   });
 
+  it('leaves a conflict where it is when Space is pressed on it', async () => {
+    props.unstaged = props.staged = [conflict];
+    render();
+    for (const row of rows()) {
+      await press(row, ' ');
+      await press(row, 'Enter');
+    }
+    expect(props.onStage).not.toHaveBeenCalled();
+    expect(props.onUnstage).not.toHaveBeenCalled();
+    expect(props.onSelect).toHaveBeenCalledTimes(2);
+  });
+
   it('marks the open side only of a file that is on both', () => {
     props.selected = { path: 'src/both.ts', side: 'staged' };
     render();

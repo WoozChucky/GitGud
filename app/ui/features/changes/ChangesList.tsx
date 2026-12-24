@@ -29,13 +29,15 @@ function ChangeRow({ entry, side, depth, props }: { entry: ChangeEntry; side: Ch
   const selected = props.selected?.path === entry.path && props.selected.side === side;
   const staged = side === 'staged';
   const slash = entry.path.replace(/\/$/, '').lastIndexOf('/');
+  // Only resolving a conflict stages it.
+  const movable = entry.kind !== 'conflicted';
   const move = () => staged ? props.onUnstage([entry.path]) : props.onStage([entry.path]);
   function onKey(event: KeyboardEvent<HTMLDivElement>) {
     if (event.target !== event.currentTarget) return;
     if (walkFiles(event, event.currentTarget.closest('section')!.parentElement!)) event.preventDefault();
     else if (event.type === 'keydown' && (event.key === 'Enter' || event.key === ' ')) {
       event.preventDefault();
-      if (event.key === 'Enter') props.onSelect(entry, side); else move();
+      if (event.key === 'Enter') props.onSelect(entry, side); else if (movable) move();
     }
   }
   const action = (icon: 'plus' | 'minus' | 'trash', label: string, run: () => void) =>
@@ -48,8 +50,8 @@ function ChangeRow({ entry, side, depth, props }: { entry: ChangeEntry; side: Ch
     <span className="change-path">{props.viewMode === 'path' && slash > 0 && <span className="change-folder">{entry.path.slice(0, slash + 1)}</span>}
       <span className="change-name">{entry.path.slice(slash + 1)}</span></span>
     <span className="row-actions">
-      {!staged && entry.kind !== 'conflicted' && action('trash', t('menu.discardFile'), () => props.onDiscard([entry]))}
-      {entry.kind !== 'conflicted' && action(staged ? 'minus' : 'plus', t(staged ? 'tabs.changes.unstage' : 'tabs.changes.stage'), move)}
+      {!staged && movable && action('trash', t('menu.discardFile'), () => props.onDiscard([entry]))}
+      {movable && action(staged ? 'minus' : 'plus', t(staged ? 'tabs.changes.unstage' : 'tabs.changes.stage'), move)}
     </span>
   </div>;
 }
