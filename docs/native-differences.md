@@ -45,6 +45,7 @@ updates, repositories of an account when cloning, and everything of the AI.
 - **Ctrl+F also searches** hunks and blame, and between the lines of a diff also the removed ones.
 - **Find, go to line and the bars of hidden lines** are in the language of the settings and look like GitGud.
 - **The search stays open** when another file is chosen, and looks for the same there. "Go to line" closes.
+- **With two sides there is one search**, for the side that was pressed last and the new file at first. The match that is selected stays so when the layout changes.
 - **The menu of the code** has what works in a file that is only read: copy, copy removed lines, select all, open the web address at the caret, find, go to line.
 - **F7 goes to the next change** in place, without Monaco's list of changes.
 - **The old file wraps too** when both sides stand next to each other, instead of being cut.
