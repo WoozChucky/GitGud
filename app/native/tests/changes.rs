@@ -6,12 +6,14 @@ mod common;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use common::place::{git, until, write, Place};
+use common::place::{commit, git, until, wait, write, Place};
 use common::Ui;
-use gitgud_native::app::{flow, AppModel, RepoState};
+use gitgud_native::app::{self, flow, AppModel, RepoState};
 use gitgud_native::shell::{self, Shell};
-use gpui_kit::{Entity, TestAppContext};
+use gpui_kit::test::{ElementSnapshot, TestEventExt as _};
+use gpui_kit::{ElementId, Entity, MouseButton, Role, TestAppContext};
 use gud_store::{Session, SessionTab};
+use gud_ui_core::changes::Side;
 use gud_ui_core::repo::Operation;
 
 /// The whole window, with these repositories open and the last one in front.
@@ -48,6 +50,72 @@ fn front(ui: &mut Ui, model: &Entity<AppModel>) -> Entity<RepoState> {
     model.read_with(ui.cx, |model, _| model.active().cloned().unwrap())
 }
 
+/// The lines of the list that this is in, from the top.
+fn list(ui: &mut Ui, name: &'static str) -> Vec<ElementSnapshot> {
+    let name = ElementId::from(name);
+    let is_line = |element: &ElementSnapshot| {
+        matches!(element.role(), Some(Role::ListBoxOption | Role::TreeItem)) && element.path().contains(&name)
+    };
+    let mut lines: Vec<_> = ui.elements().into_iter().filter(is_line).collect();
+    lines.sort_by_key(|line| line.bounds().top());
+    lines
+}
+
+fn names(lines: Vec<ElementSnapshot>) -> Vec<String> {
+    lines.iter().filter_map(|line| line.label().map(str::to_owned)).collect()
+}
+
+/// What is not staged, and what is.
+fn both(ui: &mut Ui) -> [Vec<String>; 2] {
+    [names(list(ui, "unstaged")), names(list(ui, "staged"))]
+}
+
+/// Waits until the lists are like this.
+fn are(ui: &mut Ui, unstaged: &[&str], staged: &[&str]) {
+    let wanted =
+        [unstaged, staged].map(|names| names.iter().map(|name| name.to_string()).collect::<Vec<_>>());
+    for _ in 0..400 {
+        if both(ui) == wanted {
+            return;
+        }
+        wait(ui.cx, 10);
+    }
+    assert_eq!(both(ui), wanted);
+}
+
+/// The changed file in the middle.
+fn shown(ui: &mut Ui, repo: &Entity<RepoState>) -> Option<(String, Side)> {
+    let file = repo.read_with(ui.cx, |repo, _| repo.view().changed_file.clone());
+    file.map(|file| (file.path, file.side))
+}
+
+fn unstaged(path: &str) -> Option<(String, Side)> {
+    Some((path.into(), Side::Unstaged))
+}
+
+/// Waits until no command runs and nothing is read any more.
+fn is_quiet(ui: &mut Ui, repo: &Entity<RepoState>) {
+    until(ui.cx, "nothing runs", |cx| repo.read_with(cx, |repo, _| !repo.operations().is_any()));
+    ui.with(|_, _| ());
+}
+
+/// Gives the keyboard to the lists.
+fn to_lists(ui: &mut Ui) {
+    for _ in 0..60 {
+        if ui.focused() == ["Changes"] {
+            return;
+        }
+        ui.press("tab");
+    }
+    panic!("Tab does not reach the lists");
+}
+
+fn right_click(ui: &mut Ui, label: &str) {
+    let at = ui.find(label).bounds().center();
+    ui.with(|window, cx| window.pointer_down(at, MouseButton::Right, cx));
+    ui.with(|window, cx| window.pointer_up(at, MouseButton::Right, cx));
+}
+
 /// Nobody has to wait for Git to stage the next file, and Git cannot do two of
 /// these at a time.
 #[gpui_kit::test]
@@ -77,4 +145,431 @@ fn commands_that_change_the_index_take_turns(cx: &mut TestAppContext) {
     let all: Vec<_> = names.iter().map(|name| (name.clone(), true)).collect();
     assert_eq!(*ended.borrow(), all);
     assert_eq!(git(&path, &["diff", "--cached", "--name-only"]).lines().count(), names.len());
+}
+
+#[gpui_kit::test]
+fn files_are_shown_and_staged_with_the_keyboard(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    commit(&path, "b.txt", "one\n", "Second");
+    write(&path, "a.txt", "two\n");
+    write(&path, "b.txt", "two\n");
+    write(&path, "c.txt", "new\n");
+    write(&path, "d.txt", "new\n");
+    git(&path, &["add", "d.txt"]);
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    are(&mut ui, &["M a.txt", "M b.txt", "+ c.txt"], &["A d.txt"]);
+
+    to_lists(&mut ui);
+    assert_eq!(shown(&mut ui, &repo), None, "only being there shows nothing");
+    ui.press("down");
+    assert_eq!(shown(&mut ui, &repo), unstaged("b.txt"));
+    ui.press("up");
+    ui.press("up");
+    assert_eq!(shown(&mut ui, &repo), unstaged("a.txt"), "it stays at the end");
+    ui.press("enter");
+    assert_eq!(shown(&mut ui, &repo), None, "the graph is back");
+    ui.press("enter");
+    assert_eq!(shown(&mut ui, &repo), unstaged("a.txt"));
+
+    // Each press is for another file, also when Git has not answered yet.
+    ui.press("space");
+    ui.press("space");
+    are(&mut ui, &["+ c.txt"], &["M a.txt", "M b.txt", "A d.txt"]);
+    assert_eq!(shown(&mut ui, &repo), Some(("a.txt".into(), Side::Staged)), "it went there too");
+    assert_eq!(ui.focused(), ["Changes"]);
+    ui.press("space");
+    are(
+        &mut ui,
+        &[],
+        &["M a.txt", "M b.txt", "+ c.txt", "A d.txt"]
+            .map(|name| name.replace("+ c", "A c"))
+            .each_ref()
+            .map(String::as_str),
+    );
+    is_quiet(&mut ui, &repo);
+    // From the last one of a list into the other.
+    ui.press("end");
+    assert_eq!(shown(&mut ui, &repo), Some(("d.txt".into(), Side::Staged)));
+    ui.press("space");
+    are(&mut ui, &["+ d.txt"], &["M a.txt", "M b.txt", "A c.txt"]);
+    ui.press("up");
+    ui.press("down");
+    assert_eq!(shown(&mut ui, &repo), Some(("c.txt".into(), Side::Staged)));
+}
+
+#[gpui_kit::test]
+fn a_key_that_is_held_shows_the_file_where_it_stops(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    for name in ["b", "c", "d", "e", "f"] {
+        write(&path, name, "new\n");
+    }
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    to_lists(&mut ui);
+    ui.with(|window, cx| window.key_down("down", false, cx));
+    assert_eq!(shown(&mut ui, &repo), unstaged("c"));
+    ui.with(|window, cx| window.key_down("down", true, cx));
+    ui.with(|window, cx| window.key_down("down", true, cx));
+    assert_eq!(shown(&mut ui, &repo), unstaged("c"));
+    ui.with(|window, cx| window.key_up("down", cx));
+    assert_eq!(shown(&mut ui, &repo), unstaged("e"));
+
+    // The keyboard goes elsewhere meanwhile.
+    ui.with(|window, cx| window.key_down("up", true, cx));
+    ui.with(|window, cx| window.focus_next(cx));
+    assert_eq!(shown(&mut ui, &repo), unstaged("d"));
+}
+
+#[gpui_kit::test]
+fn the_mouse_opens_stages_and_asks(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    write(&path, "a.txt", "two\n");
+    write(&path, "b.txt", "new\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    are(&mut ui, &["M a.txt", "+ b.txt"], &[]);
+    assert!(!ui.has("Discard changes…"), "only under the mouse");
+    ui.click("+ b.txt");
+    assert_eq!(shown(&mut ui, &repo), unstaged("b.txt"));
+    ui.click("+ b.txt");
+    assert_eq!(shown(&mut ui, &repo), None);
+
+    let at = ui.find("M a.txt").bounds().center();
+    ui.move_to(at);
+    let buttons = |ui: &mut Ui| {
+        let labels = ui.elements().into_iter().filter(|element| element.role() == Some(Role::Button));
+        let labels = labels.filter_map(|element| element.label().map(str::to_owned));
+        labels.filter(|label| ["Stage", "Unstage", "Discard changes…"].contains(&label.as_str())).count()
+    };
+    assert_eq!(buttons(&mut ui), 4, "of the line below the mouse and of the one with the keyboard");
+    ui.click("Stage all");
+    are(&mut ui, &[], &["M a.txt", "A b.txt"]);
+    assert_eq!(shown(&mut ui, &repo), None, "a button opens nothing");
+    ui.click("Unstage all");
+    are(&mut ui, &["M a.txt", "+ b.txt"], &[]);
+
+    // A no leaves everything.
+    ui.click("Discard all…");
+    assert!(ui.is_open());
+    ui.press("escape");
+    assert_eq!(git(&path, &["status", "--short"]).lines().count(), 2);
+
+    right_click(&mut ui, "M a.txt");
+    assert!(ui.has("Copy path") && ui.has("Open in external editor"));
+    assert_eq!(shown(&mut ui, &repo), None, "the menu selects nothing");
+    ui.press("up"); // to the last one
+    ui.press("enter");
+    ui.click("Discard");
+    are(&mut ui, &["+ b.txt"], &[]);
+    assert!(ui.has("Changes discarded."));
+
+    // The keyboard opens the same menu where it is.
+    ui.click("+ b.txt");
+    ui.press("shift-f10");
+    assert!(ui.has("Copy path"));
+    ui.press("escape");
+    assert_eq!(ui.focused(), ["Changes"]);
+    is_quiet(&mut ui, &repo);
+}
+
+#[gpui_kit::test]
+fn files_can_be_in_folders(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    std::fs::create_dir_all(format!("{path}/src/ui")).unwrap();
+    for name in ["src/ui/x.rs", "src/b.rs", "z.txt"] {
+        write(&path, name, "new\n");
+    }
+    git(&path, &["add", "src/b.rs"]);
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    are(&mut ui, &["+ src/ui/x.rs", "+ z.txt"], &["A src/b.rs"]);
+    ui.click("Tree");
+    are(&mut ui, &["src/", "ui/", "+ src/ui/x.rs", "+ z.txt"], &["src/", "A src/b.rs"]);
+
+    to_lists(&mut ui);
+    ui.press("right");
+    ui.press("right");
+    assert_eq!(shown(&mut ui, &repo), unstaged("src/ui/x.rs"));
+    ui.press("left");
+    ui.press("left");
+    are(&mut ui, &["src/", "ui/", "+ z.txt"], &["src/", "A src/b.rs"]);
+    ui.press("left");
+    ui.press("enter");
+    are(&mut ui, &["src/", "+ z.txt"], &["src/"]);
+    ui.press("down");
+    assert_eq!(shown(&mut ui, &repo), unstaged("z.txt"));
+    let closed = list(&mut ui, "staged").remove(0);
+    assert_eq!(closed.expanded(), Some(false));
+    ui.click_at(closed.bounds().center());
+    are(&mut ui, &["src/", "ui/", "+ z.txt"], &["src/", "A src/b.rs"]);
+    // After staging the keyboard is on a file, not on a folder.
+    to_lists(&mut ui);
+    ui.click("+ z.txt");
+    ui.press("space");
+    are(&mut ui, &["src/", "ui/"], &["src/", "A src/b.rs", "A z.txt"]);
+}
+
+/// Solving a conflict stages it, nothing else does.
+#[gpui_kit::test]
+fn conflicts_are_not_staged_by_mistake(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = conflicted(&place, "a", "base\n");
+    write(&path, "new.txt", "new\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    are(&mut ui, &["! a.txt", "+ new.txt"], &["! a.txt"]);
+    let line = list(&mut ui, "unstaged").remove(0);
+    ui.click_at(line.bounds().center());
+    ui.press("space");
+    ui.click("Stage all");
+    are(&mut ui, &["! a.txt"], &["A new.txt", "! a.txt"]);
+    is_quiet(&mut ui, &repo);
+    assert!(git(&path, &["status", "--short"]).contains("UU a.txt"));
+}
+
+// ---- the commit box ----
+
+const SUMMARY: &str = "Commit summary";
+const DESCRIPTION: &str = "Description (optional)";
+
+fn text(ui: &mut Ui, field: &str) -> String {
+    let fields = ui.elements().into_iter().filter(|element| {
+        element.label() == Some(field)
+            && matches!(element.role(), Some(Role::TextInput | Role::MultilineTextInput))
+    });
+    fields.filter_map(|field| field.value().map(str::to_owned)).next().unwrap_or_default()
+}
+
+/// The commit button: what it says, and whether it can be pressed.
+fn button(ui: &mut Ui) -> (String, bool) {
+    let id = ElementId::from("commit");
+    let button = ui.elements().into_iter().find(|element| element.path().last() == Some(&id)).unwrap();
+    (button.label().unwrap().to_owned(), button.disabled() != Some(true))
+}
+
+fn says(label: &str, enabled: bool) -> (String, bool) {
+    (label.into(), enabled)
+}
+
+fn draft(ui: &mut Ui, path: &str) -> gud_ui_core::drafts::CommitDraft {
+    ui.with(|_, cx| app::drafts(cx).read(cx).get(path).clone())
+}
+
+/// Waits until the last commit is this one, and the window knows it.
+fn committed(ui: &mut Ui, repo: &Entity<RepoState>, path: &str, message: &str) {
+    let last = ["for-each-ref", "--format=%(contents)", "refs/heads"];
+    until(ui.cx, message, |_| git(path, &last) == message);
+    is_quiet(ui, repo);
+}
+
+#[gpui_kit::test]
+fn a_commit_is_written_and_made(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    write(&path, "a.txt", "two\n");
+    write(&path, "b.txt", "new\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    assert_eq!(button(&mut ui), says("Stage all and commit (2)", false), "without a message");
+    ui.click(SUMMARY);
+    ui.write("Ação");
+    assert_eq!(button(&mut ui), says("Stage all and commit (2)", true));
+    ui.press("enter");
+    ui.press("tab");
+    assert_eq!(ui.focused(), [DESCRIPTION], "Enter does nothing, and Tab goes on");
+    ui.write("Why");
+    ui.press("enter");
+    ui.write("and how");
+    ui.press("ctrl-enter");
+    committed(&mut ui, &repo, &path, "Ação\n\nWhy\nand how");
+    assert!(ui.has("Committed."));
+    assert_eq!((text(&mut ui, SUMMARY), text(&mut ui, DESCRIPTION)), Default::default());
+    assert_eq!(button(&mut ui), says("Commit", false));
+    are(&mut ui, &[], &[]);
+    assert_eq!(git(&path, &["show", "--name-only", "--format="]), "a.txt\nb.txt");
+
+    // Only what is staged, when something is.
+    write(&path, "a.txt", "three\n");
+    write(&path, "b.txt", "three\n");
+    git(&path, &["add", "a.txt"]);
+    ui.with(|_, cx| repo.update(cx, |repo, cx| drop(repo.refresh(gud_ui_core::repo::Scope::Files, cx))));
+    are(&mut ui, &["M b.txt"], &["M a.txt"]);
+    ui.click(SUMMARY);
+    ui.write("One");
+    ui.click("Sign off");
+    assert_eq!(button(&mut ui), says("Commit 1 staged", true));
+    ui.click(SUMMARY);
+    ui.press("ctrl-enter");
+    committed(&mut ui, &repo, &path, "One\n\nSigned-off-by: Test <test@example.com>");
+    are(&mut ui, &["M b.txt"], &[]);
+    assert!(draft(&mut ui, &path).sign_off, "that stays");
+}
+
+/// Each repository has a message of its own, whatever is typed, undone, or
+/// answers late.
+#[gpui_kit::test]
+fn a_message_stays_with_its_repository(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (a, b) = (place.repo("a"), place.repo("b"));
+    let (mut ui, model) = start(&place, &[&a, &b], cx);
+    ui.click(SUMMARY);
+    ui.write("For b");
+    ui.click("a");
+    is_read(&mut ui, &model);
+    assert_eq!(text(&mut ui, SUMMARY), "");
+    ui.press("ctrl-z");
+    ui.click(SUMMARY);
+    ui.write("For a");
+    ui.press("tab");
+    ui.write("More");
+    ui.click("b");
+    assert_eq!((text(&mut ui, SUMMARY), text(&mut ui, DESCRIPTION)), ("For b".into(), String::new()));
+    // The message of the last commit arrives when the other one is in front.
+    ui.click(SUMMARY);
+    ui.press("ctrl-a");
+    ui.press("backspace");
+    ui.click("Amend last commit");
+    ui.click("a");
+    until(ui.cx, "the message is there", |cx| {
+        cx.update(|cx| app::drafts(cx).read(cx).get(&b).summary == "First")
+    });
+    assert_eq!((text(&mut ui, SUMMARY), text(&mut ui, DESCRIPTION)), ("For a".into(), "More".into()));
+    let of_a = draft(&mut ui, &a);
+    assert!(of_a.summary == "For a" && !of_a.amend);
+    ui.click("b");
+    assert_eq!(text(&mut ui, SUMMARY), "First");
+}
+
+#[gpui_kit::test]
+fn the_last_commit_is_amended(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    commit(&path, "b.txt", "one\n", "Second\n\nWith more");
+    write(&path, "a.txt", "two\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    ui.click("Amend last commit");
+    until(ui.cx, "the message is there", |cx| {
+        cx.update(|cx| !app::drafts(cx).read(cx).get(&path).summary.is_empty())
+    });
+    assert_eq!((text(&mut ui, SUMMARY), text(&mut ui, DESCRIPTION)), ("Second".into(), "With more".into()));
+    assert_eq!(button(&mut ui), says("Amend commit", true));
+    ui.click(SUMMARY);
+    ui.write("!"); // at the end or in front, which is all the same here
+    let message = draft(&mut ui, &path).message();
+    ui.press("ctrl-enter");
+    assert!(ui.is_open(), "it asks first");
+    ui.press("escape");
+    is_quiet(&mut ui, &repo);
+    assert_eq!(git(&path, &["log", "-1", "--format=%s"]), "Second");
+    assert_eq!(draft(&mut ui, &path).message(), message, "a no loses nothing");
+    ui.click(SUMMARY);
+    ui.press("ctrl-enter");
+    ui.press("enter");
+    committed(&mut ui, &repo, &path, &message);
+    assert_eq!(git(&path, &["rev-list", "--count", "HEAD"]), "2");
+    are(&mut ui, &["M a.txt"], &[]);
+    assert!(!draft(&mut ui, &path).amend);
+
+    // Somebody makes a commit in a terminal: amending was meant for another.
+    ui.click("Amend last commit");
+    until(ui.cx, "the message is there", |cx| {
+        cx.update(|cx| !app::drafts(cx).read(cx).get(&path).summary.is_empty())
+    });
+    commit(&path, "c.txt", "one\n", "Third");
+    ui.with(|_, cx| repo.update(cx, |repo, cx| drop(repo.refresh(gud_ui_core::repo::Scope::All, cx))));
+    until(ui.cx, "it is taken back", |cx| {
+        cx.update(|cx| {
+            let draft = app::drafts(cx).read(cx).get(&path);
+            !draft.amend && draft.summary.is_empty()
+        })
+    });
+}
+
+/// Asks first, so that a no leaves everything as it was, and stages only what
+/// the button has said.
+#[gpui_kit::test]
+fn a_no_stages_nothing(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    git(&path, &["checkout", "-q", "--detach"]);
+    write(&path, "b.txt", "new\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    ui.click(SUMMARY);
+    ui.write("Detached");
+    ui.click("Stage all and commit (1)");
+    assert!(ui.is_open());
+    ui.press("escape");
+    is_quiet(&mut ui, &repo);
+    assert_eq!(git(&path, &["status", "--short"]), "?? b.txt");
+    assert_eq!(git(&path, &["rev-list", "--count", "HEAD"]), "1");
+    assert_eq!(text(&mut ui, SUMMARY), "Detached");
+}
+
+#[gpui_kit::test]
+fn a_hook_that_refuses_keeps_the_message(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    write(&path, ".git/hooks/pre-commit", "#!/bin/sh\necho 'not today' >&2\nexit 1\n");
+    write(&path, "b.txt", "new\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    ui.click(SUMMARY);
+    ui.write("Refused");
+    ui.press("ctrl-enter");
+    are(&mut ui, &[], &["A b.txt"]);
+    is_quiet(&mut ui, &repo);
+    until(ui.cx, "it can be tried again", |cx| {
+        cx.update(|cx| {
+            app::notices(cx).read(cx).unread() == 0 && !app::notices(cx).read(cx).items().is_empty()
+        })
+    });
+    assert_eq!(text(&mut ui, SUMMARY), "Refused");
+    assert_eq!(button(&mut ui), says("Commit 1 staged", true));
+}
+
+/// Without a commit there is nothing to amend, and Git refuses to commit
+/// conflicts.
+#[gpui_kit::test]
+fn what_cannot_be_is_not_offered(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let empty = place.empty_repo("empty");
+    write(&empty, "a.txt", "one\n");
+    let conflict = conflicted(&place, "b", "base\n");
+    let (mut ui, model) = start(&place, &[&conflict, &empty], cx);
+    assert_eq!(ui.find("Amend last commit").disabled(), Some(true));
+    ui.click(SUMMARY);
+    ui.write("First");
+    ui.press("ctrl-enter");
+    let repo = front(&mut ui, &model);
+    committed(&mut ui, &repo, &empty, "First");
+    assert_ne!(ui.find("Amend last commit").disabled(), Some(true));
+
+    ui.click("b");
+    is_read(&mut ui, &model);
+    ui.click(SUMMARY);
+    ui.write("Merged");
+    assert!(!button(&mut ui).1);
+    ui.press("ctrl-enter");
+    wait(ui.cx, 50);
+    assert!(git(&conflict, &["status", "--short"]).contains("UU a.txt"));
+}
+
+/// A repository that stopped in a merge, with a.txt changed on both sides.
+fn conflicted(place: &Place, name: &str, text: &str) -> String {
+    let path = place.repo(name);
+    commit(&path, "a.txt", text, "Base");
+    git(&path, &["checkout", "-q", "-b", "other"]);
+    commit(&path, "a.txt", &format!("theirs\n{text}"), "Theirs");
+    git(&path, &["checkout", "-q", "main"]);
+    commit(&path, "a.txt", &format!("ours\n{text}"), "Ours");
+    let mut merge = std::process::Command::new("git");
+    assert!(!merge.args(["merge", "-q", "other"]).current_dir(&path).output().unwrap().status.success());
+    path
 }

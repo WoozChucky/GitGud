@@ -1,28 +1,24 @@
 //! Changed files, the files of a commit, and conflicts: what is in the right
-//! pane below its head. Task 5 fills this folder.
+//! pane below its head.
+//!
+//! Each list of files is one stop for Tab. Which line the keyboard is on is in
+//! the model ([`files::Hand`]), because a line that is scrolled away does not
+//! exist and could not keep the focus.
+
+mod compact;
+mod files;
+mod rows;
+mod working;
 
 use gpui::{div, prelude::*, App, Context, Entity, Window};
 
 use crate::app::RepoState;
 
+pub(crate) use compact::Compact;
+pub use working::ChangesView;
+
 /// Before the first window: the keys of this folder.
 pub fn init(_: &mut App) {}
-
-pub struct ChangesView {
-    _repo: Entity<RepoState>,
-}
-
-impl ChangesView {
-    pub fn new(repo: &Entity<RepoState>, _: &mut Window, _: &mut Context<Self>) -> Self {
-        Self { _repo: repo.clone() }
-    }
-}
-
-impl Render for ChangesView {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-    }
-}
 
 /// A commit. Another one has a view of its own, which begins at the top.
 pub struct CommitView {

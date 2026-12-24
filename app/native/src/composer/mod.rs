@@ -1,24 +1,362 @@
-//! The message of the next commit. Task 5 fills this folder.
+//! The message of the next commit.
+//!
+//! The draft in [`crate::app::drafts`] is what counts, one for each
+//! repository. The fields show it: what is typed goes there, and what comes
+//! from elsewhere, such as the message of the commit to amend, comes back. The
+//! box belongs to one repository for good, so a late answer cannot get into the
+//! draft of another one.
 
-use gpui::{div, prelude::*, App, Context, Entity, Window};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
-use crate::app::RepoState;
+use gpui::{div, prelude::*, px, App, Context, Entity, Subscription, Window};
+use gpui_base::input::InputEvent;
+use gpui_base::TestSupportExt as _;
+use gud_git::StatusReport;
+use gud_ui_core::changes::{split, to_stage, Change};
+use gud_ui_core::composer::{self, Files};
+use gud_ui_core::drafts::CommitDraft;
+use gud_ui_core::repo::{head, Operation};
+use gud_ui_core::t;
+
+use crate::app::{drafts, flow, settings, RepoState};
+use crate::changes::Compact;
+use crate::texts::{texts, Translate as _};
+use crate::theme::tokens;
+use crate::ui::{mono, tooltip, Checkbox, FieldEvent, IconName, TextArea, TextField};
 
 /// Before the first window: the keys of this folder.
 pub fn init(_: &mut App) {}
 
+/// The description grows with its text between these numbers of lines, and
+/// scrolls from there on.
+const ROWS: (usize, usize) = (3, 10);
+
 pub struct Composer {
-    _repo: Entity<RepoState>,
+    repo: Entity<RepoState>,
+    summary: Entity<TextField>,
+    description: Entity<TextArea>,
+    /// The last status this looked at, and how many files it has to commit.
+    status: Option<Arc<StatusReport>>,
+    files: Files,
+    /// How many lines of the description there is room for.
+    rows: usize,
+    /// From the press of the button to the end of the commit.
+    committing: bool,
+    _changes: Vec<Subscription>,
 }
 
 impl Composer {
-    pub fn new(repo: &Entity<RepoState>, _: &mut Window, _: &mut Context<Self>) -> Self {
-        Self { _repo: repo.clone() }
+    pub fn new(repo: &Entity<RepoState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let summary = cx.new(|cx| {
+            let name = cx.t("tabs.changes.commitPlaceholder");
+            TextField::new(name.clone(), window, cx).in_panel().placeholder(name, window, cx)
+        });
+        let description = cx.new(|cx| {
+            let name = cx.t("tabs.changes.descPlaceholder");
+            TextArea::new(name.clone(), window, cx).in_panel().placeholder(name, window, cx)
+        });
+        let (line, text) = (summary.read(cx).state().clone(), description.read(cx).state().clone());
+        let changes = vec![
+            cx.observe(repo, |this, _, cx| this.follow(cx)),
+            cx.observe_in(&drafts(cx), window, |this, _, window, cx| this.show(window, cx)),
+            cx.subscribe(&summary, |this, field, event, cx| {
+                if *event == FieldEvent::Change {
+                    let text = plain(&field.read(cx).text(cx));
+                    this.edit(|draft| draft.summary = text, cx);
+                }
+            }),
+            // Enter alone must not commit, and the field says the same for
+            // both.
+            cx.subscribe_in(&line, window, |this, state, event, window, cx| {
+                let is_wanted = matches!(event, InputEvent::PressEnter { secondary: true, .. });
+                if is_wanted && !state.read(cx).is_composing() {
+                    this.submit(window, cx);
+                }
+            }),
+            cx.subscribe_in(&description, window, |this, field, event, window, cx| match event {
+                FieldEvent::Change => {
+                    let text = plain(&field.read(cx).text(cx));
+                    this.edit(|draft| draft.description = text, cx);
+                }
+                FieldEvent::Submit => this.submit(window, cx),
+            }),
+            cx.observe(&text, |this, text, cx| {
+                let rows = text.read(cx).display_map().wrap_row_count().clamp(ROWS.0, ROWS.1);
+                if this.rows != rows {
+                    this.rows = rows;
+                    cx.notify();
+                }
+            }),
+        ];
+        let mut this = Self {
+            repo: repo.clone(),
+            summary,
+            description,
+            status: None,
+            files: Files::default(),
+            rows: ROWS.0,
+            committing: false,
+            _changes: changes,
+        };
+        this.show(window, cx);
+        this.follow(cx);
+        this
+    }
+
+    fn draft<'a>(&self, cx: &'a App) -> &'a CommitDraft {
+        drafts(cx).read(cx).get(self.repo.read(cx).path())
+    }
+
+    fn edit(&self, change: impl FnOnce(&mut CommitDraft), cx: &mut Context<Self>) {
+        let path = self.repo.read(cx).path().to_owned();
+        drafts(cx).update(cx, |drafts, cx| drafts.edit(&path, change, cx));
+    }
+
+    /// The draft goes into the fields, unless they have it already: the caret
+    /// and what can be undone stay as they are.
+    fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let CommitDraft { summary, description, .. } = self.draft(cx).clone();
+        if plain(&self.summary.read(cx).text(cx)) != summary {
+            self.summary.update(cx, |field, cx| field.set_text(summary, window, cx));
+        }
+        if plain(&self.description.read(cx).text(cx)) != plain(&description) {
+            self.description.update(cx, |field, cx| field.set_text(description, window, cx));
+        }
+        cx.notify();
+    }
+
+    /// The repository has changed.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        // The commit that amending has just made is not another one.
+        if self.is_committing(cx) {
+            return;
+        }
+        let Some(status) = self.repo.read(cx).data().status.clone() else { return };
+        if self.status.as_ref().is_some_and(|old| Arc::ptr_eq(old, &status)) {
+            return;
+        }
+        self.files = Files::from(&split(&status));
+        self.status = Some(status.clone());
+        cx.notify();
+        let path = self.repo.read(cx).path().to_owned();
+        if drafts(cx).read(cx).get(&path).amend {
+            let moved = drafts(cx).update(cx, |drafts, cx| {
+                drafts.change(cx, |drafts| match drafts.follow_head(&path, &status) {
+                    Some(moved) => (moved.save, moved.message_of),
+                    None => (None, None),
+                })
+            });
+            if let Some(oid) = moved {
+                self.read_message(oid, |drafts, path, _, message| drafts.forget_message(path, message), cx);
+            }
+        }
+    }
+
+    fn is_committing(&self, cx: &App) -> bool {
+        self.committing || self.repo.read(cx).operations().is_running(&Operation::Commit)
+    }
+
+    /// Reads the message of a commit and does something with it. It belongs
+    /// to the profile that asked, and counts also when the box is gone by then.
+    fn read_message(
+        &self,
+        oid: String,
+        then: fn(&mut gud_ui_core::drafts::Drafts, &str, &str, &str) -> Option<gud_ui_core::Save>,
+        cx: &mut Context<Self>,
+    ) {
+        let repo = self.repo.read(cx);
+        let (path, bridge) = (repo.path().to_owned(), repo.bridge().clone());
+        let ticket = crate::app::AppModel::get(cx).read(cx).ticket();
+        let (of, id) = (path.clone(), oid.clone());
+        drafts(cx).update(cx, |_, cx| {
+            bridge.call(
+                ticket,
+                |core| async move { core.commit_message(of, id).await },
+                move |store: &mut crate::app::DraftStore, message, cx| {
+                    // Without it the box stays as it is.
+                    let Ok(message) = message else { return };
+                    store.change(cx, |drafts| (then(drafts, &path, &oid, &message), ()));
+                },
+                cx,
+            );
+        });
+    }
+
+    fn amend(&mut self, on: bool, cx: &mut Context<Self>) {
+        let path = self.repo.read(cx).path().to_owned();
+        let head = self.status.as_ref().and_then(|status| head(status)).map(str::to_owned);
+        let reads = drafts(cx)
+            .update(cx, |drafts, cx| drafts.change(cx, |drafts| drafts.amend(&path, on, head.as_deref())));
+        if let Some(oid) = head.filter(|_| reads) {
+            self.read_message(oid, |drafts, path, oid, message| drafts.head_message(path, oid, message), cx);
+        }
+    }
+
+    // ---- committing ----
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let draft = self.draft(cx).clone();
+        if composer::ready(&draft, &self.files, self.is_committing(cx)).is_err() {
+            return;
+        }
+        let Some(status) = self.status.clone() else { return };
+        // What the button says is what is done, whatever changes meanwhile.
+        let first = composer::stage_first(&draft, &self.files)
+            .then(|| to_stage(status.entries.iter().filter_map(Change::of)))
+            .flatten();
+        let questions = composer::questions(&draft, Some(&status), Some(&settings(cx).confirm));
+        self.committing = true;
+        cx.notify();
+        let this = cx.weak_entity();
+        flow::start(&self.repo, window, cx, async move |flow| {
+            commit(flow, draft, first, questions).await;
+            let _ = flow.with(|cx| {
+                this.update(cx, |this, cx| {
+                    this.committing = false;
+                    cx.notify();
+                    this.follow(cx); // the status that came with the commit
+                })
+            });
+        });
+    }
+}
+
+async fn commit(
+    flow: &mut flow::Flow,
+    draft: CommitDraft,
+    first: Option<Vec<String>>,
+    questions: Vec<gud_ui_core::Question>,
+) {
+    // Before anything is staged: a no leaves everything as it was.
+    for question in questions {
+        if !flow.ask(question).await {
+            return;
+        }
+    }
+    if let Some(paths) = first {
+        let work = |core: gud_app::Core, path| async move { core.stage_files(path, paths).await };
+        let ended = flow.run(Operation::Stage, work).await;
+        if !flow.say(ended, None) {
+            return;
+        }
+    }
+    // Known also when another profile is chosen meanwhile: the draft of what
+    // was committed must not wait there for a second time.
+    let made = Arc::new(AtomicBool::new(false));
+    let (is_made, sent) = (made.clone(), draft.clone());
+    let work = |core: gud_app::Core, path| async move {
+        let CommitDraft { amend, sign_off, ref head, .. } = sent;
+        let done = core.commit(path, sent.message(), Some(amend), Some(sign_off), None, head.clone()).await;
+        is_made.store(done.is_ok(), Ordering::Release);
+        done
+    };
+    let ended = flow.run(Operation::Commit, work).await;
+    if made.load(Ordering::Acquire) {
+        let path = flow.read(|repo| repo.path().to_owned());
+        flow.with(|cx| {
+            drafts(cx).update(cx, |drafts, cx| {
+                drafts.change(cx, |drafts| (drafts.committed(&path, &draft), ()));
+            });
+        });
+    }
+    flow.say(ended, t("toasts.committed"));
+}
+
+/// Pasted text can bring line ends of Windows along.
+fn plain(text: &str) -> String {
+    if text.contains('\r') {
+        text.replace("\r\n", "\n").replace('\r', "\n")
+    } else {
+        text.to_owned()
     }
 }
 
 impl Render for Composer {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tokens = tokens(cx);
+        let draft = self.draft(cx).clone();
+        let is_committing = self.is_committing(cx);
+        let ready = composer::ready(&draft, &self.files, is_committing);
+        let reason = ready.err().and_then(|blocked| blocked.reason());
+        let has_commit = self.status.as_ref().is_some_and(|status| head(status).is_some());
+        // With its padding and its frame.
+        let height = px(17. * self.rows as f32 + 16.);
+        let (texts, length) = (texts(cx), composer::length(&draft.summary));
+
+        // The AI comes with a later step.
+        let ai = Compact::new("set-up-ai", cx.t("tabs.changes.setUpAi"), (9., 3.))
+            .ghost()
+            .size(tokens.text_md)
+            .icon(IconName::Sparkle)
+            .tooltip(cx.t("tabs.changes.setUpAiTitle"))
+            .disabled(true);
+        let caption = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(4.))
+            .mb(px(6.))
+            .text_size(tokens.text_md)
+            .text_color(tokens.fg_dim)
+            .child(div().flex_1().child(cx.t("tabs.changes.commitMessage")))
+            .child(ai);
+        let counter = mono(div(), cx)
+            .id("counter")
+            .test_support()
+            .flex_none()
+            .min_w(px(26.))
+            .text_right()
+            .text_size(tokens.text_xs)
+            .text_color(if length.is_some_and(|(_, over)| over) { tokens.amber } else { tokens.fg_faint })
+            .tooltip(tooltip(cx.t("tabs.changes.lengthHint")))
+            .children(length.map(|(length, _)| length.to_string()));
+        let sign_off = Checkbox::new("sign-off", cx.t("tabs.changes.signoff"), draft.sign_off).on_change(
+            cx.listener(|this, on: &bool, _, cx| {
+                let on = *on;
+                this.edit(|draft| draft.sign_off = on, cx);
+            }),
+        );
+        let amend = Checkbox::new("amend", cx.t("tabs.changes.amend"), draft.amend)
+            .disabled(!has_commit)
+            .on_change(cx.listener(|this, on: &bool, _, cx| this.amend(*on, cx)));
+        let button = Compact::new("commit", composer::label(&draft, &self.files).text(&texts), (8., 8.))
+            .success()
+            .size(tokens.text_lg)
+            .tooltip(reason.map_or_else(|| "Ctrl+Enter".to_owned(), |reason| reason.text(&texts)))
+            .disabled(ready.is_err())
+            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)));
         div()
+            .id("composer")
+            .role(gpui::Role::Group)
+            .aria_label(cx.t("tabs.changes.commitMessage"))
+            .px(px(14.))
+            .py(px(10.))
+            .bg(tokens.bg_alt)
+            .border_t_1()
+            .border_color(tokens.border)
+            .child(caption)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().flex_1().min_w_0().child(self.summary.clone()))
+                    .child(counter),
+            )
+            .child(div().mt(px(8.)).h(height).child(self.description.clone()))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_x(px(16.))
+                    .gap_y(px(4.))
+                    .mt(px(8.))
+                    .text_size(tokens.text_md)
+                    .text_color(tokens.fg_dim)
+                    .child(amend)
+                    .child(sign_off),
+            )
+            .child(div().mt(px(10.)).child(button))
     }
 }
