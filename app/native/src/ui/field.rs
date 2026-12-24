@@ -72,6 +72,8 @@ struct Look {
     large: bool,
     /// With a second line around it while it has the focus.
     outlined: bool,
+    /// With that line only: the frame stays as it is.
+    single: bool,
     /// With more room above and below it, and a paler frame while it has the
     /// focus.
     in_panel: bool,
@@ -86,6 +88,7 @@ impl Look {
             disabled: false,
             large: false,
             outlined: false,
+            single: false,
             in_panel: false,
             shown: Shown::Real,
             frame: cx.focus_handle(),
@@ -228,8 +231,9 @@ impl TextField {
     }
 
     /// As the field for a password that git asks for.
-    pub fn large(mut self) -> Self {
+    pub fn of_git(mut self) -> Self {
         self.look.large = true;
+        self.look.single = true;
         self.in_dialog()
     }
 
@@ -318,6 +322,12 @@ impl TextArea {
     pub fn in_panel(mut self) -> Self {
         self.look.in_panel = true;
         self
+    }
+
+    /// As the field for a message that git asks for.
+    pub fn of_git(mut self) -> Self {
+        self.look.single = true;
+        self.in_panel().outlined()
     }
 
     /// The same where it is what a dialog is about: the focus shows as in one.
@@ -422,7 +432,7 @@ impl Look {
             .pl(padding.left)
             .bg(tokens.bg_input)
             .border_1()
-            .border_color(if focused { lit } else { tokens.border })
+            .border_color(if focused && !self.single { lit } else { tokens.border })
             .rounded(tokens.radius_sm)
             .text_color(tokens.fg)
             .text_size(if self.large { tokens.text_lg } else { tokens.text_md })

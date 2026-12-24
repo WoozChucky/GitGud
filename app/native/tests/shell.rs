@@ -555,7 +555,7 @@ fn the_steps_of_a_rebase_can_be_put_in_another_order(cx: &mut TestAppContext) {
     };
 
     let asked = edit(&mut ui, &model, DOMAIN_SEQ_EDITOR, "1", &file);
-    assert_eq!(ui.focused(), ["Apply"]);
+    assert_eq!(ui.focused(), ["Move down"], "Enter must not apply what nobody has seen");
     let [one, two] = tops(&mut ui);
     assert!(one < two);
     move_first_down(&mut ui);

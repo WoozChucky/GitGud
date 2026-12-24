@@ -164,7 +164,7 @@ impl Gallery {
             field("of a dialog, focused", "feature/native-ui", |field| {
                 field.in_dialog().shown(Shown::Focused)
             }),
-            field("for git's password", "feature/native-ui", TextField::large),
+            field("for git's password", "feature/native-ui", TextField::of_git),
             field("spaces become dashes", "", |field| field.transform(|text| text.replace(' ', "-"))),
             field(
                 "long",

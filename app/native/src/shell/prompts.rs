@@ -5,8 +5,8 @@
 use std::collections::{HashSet, VecDeque};
 
 use gpui::{
-    div, prelude::*, px, uniform_list, App, Context, Entity, FocusHandle, Focusable as _, SharedString,
-    Subscription, UniformListScrollHandle, WeakEntity, Window,
+    div, list, prelude::*, px, AnyElement, App, Context, Entity, FocusHandle, Focusable as _, ListAlignment,
+    ListState, Pixels, SharedString, Subscription, WeakEntity, Window,
 };
 use gpui_base::Scrollbar;
 use gud_app::editor::MessageInfo;
@@ -312,6 +312,11 @@ fn settle(prompts: &WeakEntity<Prompts>, rank: usize, answer: Answer, window: &m
     });
 }
 
+/// What a dialog is about. A paragraph of the web page keeps this away.
+fn hint(key: &'static str, cx: &App) -> gpui::Div {
+    div().my(px(13.)).text_color(tokens(cx).fg_dim).child(cx.t(key))
+}
+
 /// With the view of a message, for what is written into it.
 fn dialog(
     prompts: WeakEntity<Prompts>,
@@ -347,7 +352,7 @@ fn dialog(
         // Without Escape: that would throw away the order made here.
         Question::Todo(info) => {
             let view = cx.new(|cx| Todo::new(prompts, info, cx));
-            let first = view.read(cx).apply.clone();
+            let first = view.read(cx).first(cx);
             Modal::new(cx.t("rebaseModal.title"), view, first).width(px(640.)).no_escape().flat()
         }
     };
@@ -377,7 +382,7 @@ impl Credential {
         let is_secret = info.kind.as_str() != USERNAME;
         let label = title.clone();
         let value = cx.new(|cx| {
-            let field = TextField::new(label, window, cx).in_dialog();
+            let field = TextField::new(label, window, cx).of_git();
             if is_secret {
                 field.masked(window, cx)
             } else {
@@ -450,7 +455,7 @@ impl Message {
     ) -> Self {
         let label = cx.t("editorModal.title");
         let content = cx.new(|cx| {
-            let area = TextArea::new(label, window, cx).in_dialog().rows(10);
+            let area = TextArea::new(label, window, cx).of_git().rows(10);
             area.set_text(info.content, window, cx);
             area
         });
@@ -485,7 +490,7 @@ impl Render for Message {
             .flex_col()
             .gap(px(10.))
             .child(title(cx.t("editorModal.title"), cx))
-            .child(div().text_color(tokens(cx).fg_dim).child(cx.t("editorModal.hint")))
+            .child(hint("editorModal.hint", cx))
             .child(mono(div(), cx).child(self.content.clone()))
             .child(actions().child(self.asker.cancel(cx)).child(apply))
     }
@@ -504,7 +509,7 @@ fn show_unsent(text: SharedString, window: &mut Window, cx: &mut App) {
     let of = label.clone();
     let view = cx.new(|cx| {
         let area = cx.new(|cx| {
-            let area = TextArea::new(of, window, cx).in_dialog().rows(10);
+            let area = TextArea::new(of, window, cx).of_git().rows(10);
             area.set_text(text, window, cx);
             area.state().clone().update(cx, |state, cx| state.set_readonly(true, cx));
             area
@@ -540,7 +545,7 @@ impl Render for Unsent {
             .flex_col()
             .gap(px(10.))
             .child(title(cx.t("editorModal.title"), cx))
-            .child(div().text_color(tokens(cx).fg_dim).child(cx.t("editorModal.unsent")))
+            .child(hint("editorModal.unsent", cx))
             .child(mono(div(), cx).child(self.text.clone()))
             .child(actions().child(copy).child(close))
     }
@@ -549,7 +554,8 @@ impl Render for Unsent {
 // ---- the steps of a rebase ----
 
 const ACTIONS: [&str; 6] = ["pick", "reword", "edit", "squash", "fixup", "drop"];
-const ROW: f32 = 36.;
+/// Between two lines.
+const APART: f32 = 4.;
 
 /// One line of Git's file.
 struct Line {
@@ -558,13 +564,27 @@ struct Line {
     index: usize,
     /// Only where the user may change it.
     action: Option<Entity<Select>>,
+    up: FocusHandle,
+    down: FocusHandle,
+}
+
+impl Line {
+    /// What only stands there is as high as its text.
+    fn height(&self) -> Pixels {
+        let height = match (&self.action, self.line.raw.is_empty()) {
+            (Some(_), _) => 40.,
+            (None, false) => 26.,
+            (None, true) => 12.,
+        };
+        px(height)
+    }
 }
 
 struct Todo {
     asker: Asker,
     lines: Vec<Line>,
-    scroll: UniformListScrollHandle,
-    apply: FocusHandle,
+    list: ListState,
+    cancel: FocusHandle,
     _chosen: Vec<Subscription>,
 }
 
@@ -579,15 +599,28 @@ impl Todo {
                 chosen.push(cx.subscribe(&select, |_, _, _: &SelectEvent, cx| cx.notify()));
                 select
             });
-            Line { line, index, action }
+            Line { line, index, action, up: cx.focus_handle(), down: cx.focus_handle() }
         });
-        let lines = lines.collect();
+        let lines: Vec<_> = lines.collect();
         Self {
             asker: Asker::new(prompts, 0, cx),
+            list: ListState::new(lines.len(), ListAlignment::Top, px(200.)),
             lines,
-            scroll: UniformListScrollHandle::new(),
-            apply: cx.focus_handle(),
+            cancel: cx.focus_handle(),
             _chosen: chosen,
+        }
+    }
+
+    /// The first control that does something. Not the one that applies all of
+    /// it, so that Enter does not do that unseen.
+    fn first(&self, cx: &App) -> FocusHandle {
+        let Some((at, line)) = self.lines.iter().enumerate().find(|(_, line)| line.action.is_some()) else {
+            return self.cancel.clone();
+        };
+        match &line.action {
+            _ if at > 0 => line.up.clone(),
+            Some(action) if at + 1 == self.lines.len() => action.focus_handle(cx),
+            _ => line.down.clone(),
         }
     }
 
@@ -599,22 +632,24 @@ impl Todo {
         self.asker.settle(Answer::Todo { order, actions }, window, cx);
     }
 
-    fn row(&self, at: usize, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    fn row(&mut self, at: usize, is_long: bool, cx: &mut Context<Self>) -> AnyElement {
         let tokens = tokens(cx);
-        let line = self.lines.get(at)?;
+        let Some(line) = self.lines.get(at) else { return gpui::Empty.into_any_element() };
         let text = match (&line.action, &line.line.commit) {
             (Some(_), Some(commit)) => format!("{commit} {}", line.line.subject),
             (Some(_), None) => line.line.subject.clone(),
             (None, _) => line.line.raw.clone(),
         };
         let (up, down) = (cx.t("settings.tools.moveUp"), cx.t("settings.tools.moveDown"));
-        let step = |id: &'static str, arrow: &'static str, label, to: Option<usize>| {
+        let step = |id: &'static str, arrow: &'static str, label, focus: &FocusHandle, to: Option<usize>| {
             let mut press = Press::new(id, label);
+            press.focus = Some(focus.clone());
             let disabled = to.is_none();
             press.disabled = disabled;
             press.on_click = Some(Box::new(cx.listener(move |this: &mut Self, _, _, cx| {
                 if let Some(to) = to {
                     this.lines.swap(at, to);
+                    this.list.remeasure_items(at.min(to)..at.max(to) + 1);
                     cx.notify();
                 }
             })));
@@ -629,14 +664,18 @@ impl Todo {
                 .child(arrow)
         };
         let below = Some(at + 1).filter(|below| *below < self.lines.len());
-        let steps = line
-            .action
-            .is_some()
-            .then(|| [step("up", "↑", up, at.checked_sub(1)), step("down", "↓", down, below)]);
-        Some(
-            div().id(line.index).h(px(ROW)).w_full().pb(px(4.)).pr(SCROLLBAR).child(
+        let steps = line.action.is_some().then(|| {
+            [step("up", "↑", up, &line.up, at.checked_sub(1)), step("down", "↓", down, &line.down, below)]
+        });
+        div()
+            .id(line.index)
+            .w_full()
+            .when(at > 0, |this| this.pt(px(APART)))
+            .when(is_long, |this| this.pr(SCROLLBAR))
+            .child(
                 div()
-                    .size_full()
+                    .h(line.height())
+                    .w_full()
                     .flex()
                     .items_center()
                     .gap(px(6.))
@@ -656,8 +695,8 @@ impl Todo {
                             .when(line.action.is_none(), |this| this.text_color(tokens.fg_dim))
                             .child(text),
                     ),
-            ),
-        )
+            )
+            .into_any_element()
     }
 }
 
@@ -665,32 +704,28 @@ impl Render for Todo {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_settling = self.asker.is_settling(cx);
         let apply = Button::new("apply", cx.t("common.apply"))
-            .track_focus(&self.apply)
             .disabled(is_settling)
             .on_click(cx.listener(|this, _, window, cx| this.apply(window, cx)));
         // The whole dialog takes four fifths of the window at most.
-        let room = (window.viewport_size().height * 0.8 - px(150.)).max(px(ROW));
-        let height = px(ROW * self.lines.len() as f32).min(room);
-        let rows = uniform_list(
-            "lines",
-            self.lines.len(),
-            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                range.filter_map(|at| this.row(at, cx)).collect::<Vec<_>>()
-            }),
-        );
+        let room = (window.viewport_size().height * 0.8 - px(155.)).max(px(44.));
+        let apart = px(APART * self.lines.len().saturating_sub(1) as f32);
+        let all = self.lines.iter().map(Line::height).sum::<Pixels>() + apart;
+        let (height, is_long) = (all.min(room), all > room);
+        let rows = list(self.list.clone(), cx.processor(move |this, at, _, cx| this.row(at, is_long, cx)));
         div()
             .flex()
             .flex_col()
             .gap(px(10.))
             .child(title(cx.t("rebaseModal.title"), cx))
-            .child(div().text_color(tokens(cx).fg_dim).child(cx.t("rebaseModal.hint")))
+            .child(hint("rebaseModal.hint", cx))
             .child(
                 div()
                     .relative()
                     .h(height)
-                    .child(rows.size_full().track_scroll(&self.scroll))
-                    .child(Scrollbar::vertical(&self.scroll)),
+                    .overflow_hidden()
+                    .child(rows.size_full())
+                    .child(Scrollbar::vertical(&self.list)),
             )
-            .child(actions().child(self.asker.cancel(cx)).child(apply))
+            .child(actions().child(self.asker.cancel(cx).track_focus(&self.cancel)).child(apply))
     }
 }
