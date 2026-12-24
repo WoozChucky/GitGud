@@ -20,6 +20,7 @@ use gud_ui_core::changes::OpenFile;
 use gud_ui_core::menus::Facts;
 use gud_ui_core::repo::{Operation, Operations, Refresh, Scope, View, Window as Loaded};
 use gud_ui_core::tabs::repo_name;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::bridge::{Bridge, Epoch, Ticket};
 use crate::memory;
@@ -120,6 +121,8 @@ pub struct RepoState {
     /// The latest question for the graph is the one that counts.
     graph_asked: Epoch,
     operations: Operations,
+    /// Whose turn it is to change the index: see [`Self::index_turn`].
+    index: Arc<Mutex<()>>,
     refresh: Refresh<oneshot::Sender<()>>,
 }
 
@@ -137,6 +140,7 @@ impl RepoState {
             loaded: Loaded::default(),
             graph_asked: Epoch::default(),
             operations: Operations::default(),
+            index: Arc::default(),
             refresh: Refresh::default(),
         }
     }
@@ -180,6 +184,14 @@ impl RepoState {
     /// The commands that run in it.
     pub fn operations(&self) -> &Operations {
         &self.operations
+    }
+
+    /// Git locks the index while it changes it, and a second command that
+    /// wants to would fail. So they take turns, in the order they ask; the turn
+    /// ends when the answer is dropped. [`super::flow::Flow::run`] does this for
+    /// the short ones, such as staging a file.
+    pub fn index_turn(&self) -> impl Future<Output = OwnedMutexGuard<()>> + use<> {
+        self.index.clone().lock_owned()
     }
 
     pub fn facts(&self) -> Facts<'_> {

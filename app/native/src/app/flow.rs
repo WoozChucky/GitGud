@@ -21,6 +21,7 @@ use gud_app::remotes::RemoteOpOutput;
 use gud_app::Core;
 use gud_ui_core::repo::{judge, Failure, Operation, Scope};
 use gud_ui_core::{Label, Question};
+use tokio::sync::OwnedMutexGuard;
 
 use super::{now, tell, tell_error, AppModel, CommandLog, RepoState};
 use crate::bridge::Ticket;
@@ -43,6 +44,23 @@ impl Output for RemoteOpOutput {
     fn parts(&self) -> (Option<i32>, &str, &str) {
         (self.code, &self.stdout, &self.stderr)
     }
+}
+
+/// The commands that are over quickly, change the index, and that the user can
+/// ask for faster than Git does them. Others wait for the network or for an
+/// answer of the user, and nobody should have to wait for those.
+pub fn takes_turns(operation: &Operation) -> bool {
+    matches!(
+        operation,
+        Operation::Stage
+            | Operation::Unstage
+            | Operation::StageHunk
+            | Operation::UnstageHunk
+            | Operation::Discard
+            | Operation::Commit
+            | Operation::EditMessage
+            | Operation::ResolveConflict
+    )
 }
 
 /// How a command ended.
@@ -108,6 +126,20 @@ impl Flow {
     where
         Fut: Future<Output = Result<T, String>> + Send + 'static,
     {
+        self.run_in(None, operation, work).await
+    }
+
+    /// The same for a command that depends on what the index was like during a
+    /// [turn](RepoState::index_turn): nothing comes in between.
+    pub async fn run_in<T: Output, Fut>(
+        &mut self,
+        turn: Option<OwnedMutexGuard<()>>,
+        operation: Operation,
+        work: impl FnOnce(Core, String) -> Fut,
+    ) -> Ended
+    where
+        Fut: Future<Output = Result<T, String>> + Send + 'static,
+    {
         if !self.profile.holds() {
             return Ended::Told;
         }
@@ -118,7 +150,16 @@ impl Flow {
                 (repo.bridge().core().clone(), repo.path().to_owned(), number)
             })
         });
+        let turn = match turn {
+            None if takes_turns(&operation) => Some(self.read(RepoState::index_turn).await),
+            turn => turn,
+        };
+        if !self.profile.holds() {
+            self.with(|cx| repo.update(cx, |repo, cx| repo.end(number, cx)));
+            return Ended::Told;
+        }
         let result = core.run(|core| work(core, path.clone())).await;
+        drop(turn);
         let scope = operation.changes();
         self.with(|cx| repo.update(cx, |repo, cx| repo.refresh(scope, cx))).await;
         self.with(|cx| {
