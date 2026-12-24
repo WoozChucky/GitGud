@@ -18,7 +18,7 @@ use gud_git::{
 };
 use gud_ui_core::changes::OpenFile;
 use gud_ui_core::menus::Facts;
-use gud_ui_core::repo::{Operation, Operations, Refresh, Scope, View, Window as Loaded};
+use gud_ui_core::repo::{Failure, Operation, Operations, Refresh, Scope, View, Window as Loaded};
 use gud_ui_core::tabs::repo_name;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
@@ -123,6 +123,11 @@ pub struct RepoState {
     operations: Operations,
     /// Whose turn it is to change the index: see [`Self::index_turn`].
     index: Arc<Mutex<()>>,
+    /// The last of the commands in a turn that failed, how many did, and of
+    /// how many the user knows.
+    failure: Option<Failure>,
+    failures: usize,
+    known_failures: usize,
     refresh: Refresh<oneshot::Sender<()>>,
 }
 
@@ -141,6 +146,9 @@ impl RepoState {
             graph_asked: Epoch::default(),
             operations: Operations::default(),
             index: Arc::default(),
+            failure: None,
+            failures: 0,
+            known_failures: 0,
             refresh: Refresh::default(),
         }
     }
@@ -192,6 +200,19 @@ impl RepoState {
     /// the short ones, such as staging a file.
     pub fn index_turn(&self) -> impl Future<Output = OwnedMutexGuard<()>> + use<> {
         self.index.clone().lock_owned()
+    }
+
+    /// How many commands in a turn have failed as far as the user knows. Who
+    /// waits for a turn keeps it from the moment the user decided, and gives
+    /// it to [`Self::failed_since`].
+    pub fn known_failures(&self) -> usize {
+        self.known_failures
+    }
+
+    /// Why a command failed that the user counted on by then. It has failed
+    /// before its turn ends.
+    pub fn failed_since(&self, known: usize) -> Option<&Failure> {
+        self.failure.as_ref().filter(|_| self.failures > known)
     }
 
     pub fn facts(&self) -> Facts<'_> {
@@ -514,6 +535,17 @@ impl RepoState {
     pub(super) fn end(&mut self, number: u64, cx: &mut Context<Self>) {
         cx.notify();
         self.operations.end(number);
+    }
+
+    /// A command failed in its turn. [`Self::knows_failure`] follows when that
+    /// is told.
+    pub(super) fn failed(&mut self, failure: Failure) {
+        self.failure = Some(failure);
+        self.failures += 1;
+    }
+
+    pub(super) fn knows_failure(&mut self) {
+        self.known_failures += 1;
     }
 }
 

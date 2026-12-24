@@ -159,11 +159,25 @@ impl Flow {
             return Ended::Told;
         }
         let result = core.run(|core| work(core, path.clone())).await;
+        // Whoever has the next turn may have counted on this.
+        let failure = turn.as_ref().and_then(|_| {
+            let result = result.as_ref().map(Output::parts).map_err(String::as_str);
+            self.with(|cx| judge(&operation, result, 0, &texts(cx)).failure)
+        });
+        let has_failed = failure.is_some();
+        if let Some(failure) = failure {
+            self.with(|cx| repo.update(cx, |repo, _| repo.failed(failure)));
+        }
         drop(turn);
         let scope = operation.changes();
         self.with(|cx| repo.update(cx, |repo, cx| repo.refresh(scope, cx))).await;
         self.with(|cx| {
-            repo.update(cx, |repo, cx| repo.end(number, cx));
+            repo.update(cx, |repo, cx| {
+                repo.end(number, cx);
+                if has_failed {
+                    repo.knows_failure();
+                }
+            });
             if !profile.holds() {
                 return Ended::Told;
             }
