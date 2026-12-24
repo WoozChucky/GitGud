@@ -67,6 +67,9 @@ async fn a_watcher_hears_how_every_command_ended() {
     let never = std::future::pending;
     exec.run_streaming(tmp.path(), &wrong, |_| {}, never()).await.unwrap();
     refused(log.take());
+    let read = || std::future::ready(|_: &[u8]| {});
+    exec.run_reading(tmp.path(), &wrong, b"", read(), never()).await.unwrap();
+    refused(log.take());
 
     // Something git leaves behind, with git's output still in its hands.
     let left = ["-c", "alias.leave=!(sleep 3; echo late >&2) &", "leave"];
@@ -90,6 +93,12 @@ async fn a_watcher_hears_how_every_command_ended() {
     let long = ["-c", "alias.long=!echo running >&2; sleep 20", "long"];
     let stopped = exec.run_streaming(tmp.path(), &long, |_| running.notify_one(), running.notified());
     assert_eq!(stopped.await.unwrap(), None);
+    assert_eq!(log.exited.lock().unwrap().len(), 1, "nobody heard that git is gone");
+    assert_eq!(log.take().0, None);
+    let long = ["-c", "alias.long=!echo running; sleep 20", "long"];
+    let on_output = std::future::ready(|_: &[u8]| running.notify_one());
+    let stopped = exec.run_reading(tmp.path(), &long, b"", on_output, running.notified());
+    assert!(stopped.await.unwrap().is_none());
     assert_eq!(log.exited.lock().unwrap().len(), 1, "nobody heard that git is gone");
     assert_eq!(log.take().0, None);
     let missing = watched(GitExecutor::with_bin(tmp.path().join("no git")));

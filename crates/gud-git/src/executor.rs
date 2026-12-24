@@ -590,6 +590,7 @@ impl GitExecutor {
         let command_id = self.command_id();
         let mut cmd = self.build_command(cwd, args, &command_id, Stdio::piped());
         cmd.kill_on_drop(true);
+        let watched = self.watched(&command_id);
         let mut child = cmd.spawn().map_err(GitError::Spawn)?;
         let missing = || GitError::Io(std::io::Error::other("pipe missing"));
         let mut stdin = child.stdin.take().ok_or_else(missing)?;
@@ -605,18 +606,24 @@ impl GitExecutor {
             let read = async { read_pieces(&mut stdout, on_output.await).await };
             let mut errors = Vec::new();
             let (_, read, _) = tokio::join!(write, read, stderr.read_to_end(&mut errors));
-            read.map(|()| String::from_utf8_lossy(&errors).into_owned()).map_err(GitError::Io)
+            read.map(|()| errors).map_err(GitError::Io)
         };
-        let stderr = tokio::select! {
+        let exit = async {
+            let status = child.wait().await.map_err(GitError::Spawn)?;
+            watched.exited();
+            Ok(status)
+        };
+        let (status, stderr) = tokio::select! {
             biased; // or another piece could be reported after `cancel`
             () = cancel => {
                 stop(&mut child).await;
+                watched.exited();
                 return Ok(None);
             }
-            result = work => result?,
+            result = async { tokio::try_join!(exit, work) } => result?,
         };
-        let status = child.wait().await.map_err(GitError::Spawn)?;
-        Ok(Some((status.code(), stderr)))
+        watched.end(status.code(), &stderr);
+        Ok(Some((status.code(), String::from_utf8_lossy(&stderr).into_owned())))
     }
 
     /// Raw-byte capture: stdout stays `Vec<u8>` (no UTF-8 decoding), stderr
