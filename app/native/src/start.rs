@@ -21,7 +21,7 @@ use crate::frame::Frame;
 use crate::problems::{self, exit};
 use crate::shell::Shell;
 use crate::window::MainWindow;
-use crate::{shell, texts, ui, window};
+use crate::{graph, shell, texts, ui, window};
 
 /// How long the end of the program waits for what is still to be saved.
 const LAST_WORK: Duration = Duration::from_secs(2);
@@ -79,6 +79,7 @@ fn start(args: Vec<String>) -> Result<i32, String> {
         let saved = bridge.core().get_settings().ok().and_then(|settings| settings.ui.locale);
         texts::init(saved.as_deref(), cx);
         let model = AppModel::new(bridge.clone(), cx);
+        graph::avatars::init(bridge.core().clone(), cx);
         // Windows ends the program when the user signs out, without closing
         // the window first.
         let (ending, last) = (bridge.core().clone(), model.clone());
