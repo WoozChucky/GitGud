@@ -22,10 +22,10 @@ use gud_app::diffs::HunkDiffView;
 use gud_app::remotes::RemoteOpOutput;
 use gud_app::repos::RepoSummary;
 use gud_app::{
-    commits, editor, problems, prompts, rebase, trackers, uri, Core, CoreOptions, Event, EventSink,
+    commits, editor, hosting, problems, prompts, pulls, rebase, sign_in, trackers, uri, Core, CoreOptions,
+    Event, EventSink,
 };
 use gud_git::ops;
-use gud_integrations::{GitHubAdapter, HostingAdapter, IssueState, MergeMethod, PrState};
 use gud_ipc::{protocol, DomainHandler, Response, SocketService};
 use gud_repos::RepoInfo;
 use gud_store::{ProfileDraft, Profiles, Session, Settings, UiSettings};
@@ -1352,355 +1352,102 @@ async fn ai_recompose_commit_message(
 }
 
 // ---- hosting integrations (Phase 5 parts 5c + 5l + 5n) ----
-//
-// Thin commands over gud-integrations: origin remote → hosting
-// resolution (cloud, or a configured self-hosted server root with its
-// derived API base) → PAT from the credential store → adapter call. Error
-// strings are `IntegrationsError` Display (already token-free +
-// user-actionable) or hand-written "do this next" hints for the empty
-// states. Part 5l: GitLab joins GitHub — every repo command dispatches on
-// the origin's provider.
-
-/// What the frontend needs to decide the PR tab's state. LOCAL ONLY (no
-/// network) so it is safe to call on every tab switch.
-#[derive(Serialize)]
-struct IntegrationsStatus {
-    /// `"github"` or `"gitlab"` when the origin resolves to that
-    /// provider's repo (cloud or configured self-hosted server), else
-    /// None.
-    provider: Option<String>,
-    repo: Option<gud_integrations::RepoRef>,
-    /// Whether a PAT is stored for the detected provider (whoami is NOT
-    /// called here).
-    has_token: bool,
-    /// Configured self-hosted server root when the origin resolved to
-    /// one; None for cloud repos.
-    server: Option<String>,
-}
-
-/// Keyring target for a provider (`integration_*` API is provider-generic).
-fn provider_key(p: gud_integrations::Provider) -> &'static str {
-    match p {
-        gud_integrations::Provider::GitHub => "github",
-        gud_integrations::Provider::GitLab => "gitlab",
-        gud_integrations::Provider::Bitbucket => "bitbucket",
-        gud_integrations::Provider::AzureDevOps => "azure-devops",
-        gud_integrations::Provider::Codeberg => "codeberg",
-    }
-}
-
-/// Display name for user-facing strings (English, per error-string policy).
-fn provider_name(p: gud_integrations::Provider) -> &'static str {
-    match p {
-        gud_integrations::Provider::GitHub => "GitHub",
-        gud_integrations::Provider::GitLab => "GitLab",
-        gud_integrations::Provider::Bitbucket => "Bitbucket",
-        gud_integrations::Provider::AzureDevOps => "Azure DevOps",
-        gud_integrations::Provider::Codeberg => "Codeberg",
-    }
-}
-
-/// origin remote → resolved hosting target (cloud provider, or a
-/// configured self-hosted server with its derived API base);
-/// None when the origin matches neither.
-async fn hosting_origin_repo(
-    state: &State<'_, Core>,
-    path: &str,
-) -> Result<Option<gud_integrations::ResolvedHosting>, String> {
-    let remotes =
-        ops::branch::remotes(&state.executor, std::path::Path::new(path)).await.map_err(|e| e.to_string())?;
-    let origin = remotes.iter().find(|r| r.name == "origin").map(|r| r.url.as_str()).unwrap_or("");
-    let s = state.settings.lock().map_err(|e| e.to_string())?;
-    Ok(gud_integrations::resolve_hosting(
-        origin,
-        s.hosting.github_base_url.as_deref(),
-        s.hosting.gitlab_base_url.as_deref(),
-    ))
-}
-
-/// Origin + stored token → live adapter for the resolved provider.
-/// Fresh per call (same pattern as the AI client); the reqwest pool lives
-/// inside each Client. `Box<dyn HostingAdapter>` keeps the repo commands
-/// provider-agnostic. Self-hosted matches use the derived API base.
-async fn hosting_adapter_for(
-    state: &State<'_, Core>,
-    path: &str,
-) -> Result<(Box<dyn HostingAdapter>, gud_integrations::RepoRef), String> {
-    let resolved = hosting_origin_repo(state, path)
-        .await?
-        .ok_or_else(|| "This repo's origin is not on GitHub, GitLab, Bitbucket, Azure DevOps, Codeberg, or a configured self-hosted server — pull requests need one (Settings → Integrations).".to_string())?;
-    let p = resolved.provider;
-    let token = state.vault()?.token(provider_key(p)).ok_or_else(|| {
-        format!(
-            "{} is not connected — open Settings → Integrations and paste a personal access token.",
-            provider_name(p)
-        )
-    })?;
-    let adapter = build_hosting_adapter(p, resolved.api_base, token)?;
-    Ok((adapter, resolved.repo))
-}
-
-/// Provider + optional self-hosted API base + token → live adapter.
-/// Shared by `hosting_adapter_for`, `hosting_connect_adapter` and the
-/// Focus fan-out so all three build identical clients.
-fn build_hosting_adapter(
-    p: gud_integrations::Provider,
-    api_base: Option<String>,
-    token: String,
-) -> Result<Box<dyn HostingAdapter>, String> {
-    let adapter: Box<dyn HostingAdapter> = match p {
-        gud_integrations::Provider::GitHub => match api_base {
-            Some(base) => Box::new(GitHubAdapter::with_base_url(base, token).map_err(|e| e.to_string())?),
-            None => Box::new(GitHubAdapter::new(token).map_err(|e| e.to_string())?),
-        },
-        gud_integrations::Provider::GitLab => match api_base {
-            Some(base) => Box::new(
-                gud_integrations::GitLabAdapter::with_base_url(base, token).map_err(|e| e.to_string())?,
-            ),
-            None => Box::new(gud_integrations::GitLabAdapter::new(token).map_err(|e| e.to_string())?),
-        },
-        // Bitbucket is cloud-only: `resolve_hosting` never
-        // sets an API base for it; the base is ignored defensively.
-        gud_integrations::Provider::Bitbucket => {
-            Box::new(gud_integrations::BitbucketAdapter::new(token).map_err(|e| e.to_string())?)
-        }
-        // Azure DevOps is cloud-only: same
-        // defensive ignore of the API base.
-        gud_integrations::Provider::AzureDevOps => {
-            Box::new(gud_integrations::AzureDevOpsAdapter::new(token).map_err(|e| e.to_string())?)
-        }
-        gud_integrations::Provider::Codeberg => {
-            Box::new(gud_integrations::CodebergAdapter::new(token).map_err(|e| e.to_string())?)
-        }
-    };
-    Ok(adapter)
-}
-
-/// `open` | `merged` | `closed` → [`PrState`]; shared by `repo_pulls`
-/// and the Focus fan-out. Unknown values fall back to open
-/// (the same default the Pulls tab has always used).
-fn pr_state_filter(s: &str) -> PrState {
-    match s {
-        "merged" => PrState::Merged,
-        "closed" => PrState::Closed,
-        _ => PrState::Open,
-    }
-}
 
 #[tauri::command]
-async fn integrations_status(state: State<'_, Core>, path: String) -> Result<IntegrationsStatus, String> {
-    let found = hosting_origin_repo(&state, &path).await?;
-    let provider = found.as_ref().map(|r| provider_key(r.provider).to_string());
-    let has_token = found
-        .as_ref()
-        .map(|r| state.vault().is_ok_and(|vault| vault.token(provider_key(r.provider)).is_some()))
-        .unwrap_or(false);
-    // The matched root is the stored one (one per provider), read back
-    // for display when the origin resolved to a self-hosted server.
-    let server = match found.as_ref().filter(|r| r.api_base.is_some()).map(|r| r.provider) {
-        Some(gud_integrations::Provider::GitHub) => {
-            let s = state.settings.lock().map_err(|e| e.to_string())?;
-            s.hosting.github_base_url.clone()
-        }
-        Some(gud_integrations::Provider::GitLab) => {
-            let s = state.settings.lock().map_err(|e| e.to_string())?;
-            s.hosting.gitlab_base_url.clone()
-        }
-        // Bitbucket is cloud-only: `resolve_hosting` never
-        // sets an API base for it, so this arm is defensive-only.
-        Some(gud_integrations::Provider::Bitbucket) => None,
-        // Azure DevOps is cloud-only: defensive-only.
-        Some(gud_integrations::Provider::AzureDevOps) => None,
-        Some(gud_integrations::Provider::Codeberg) => None,
-        None => None,
-    };
-    let repo = found.map(|r| r.repo);
-    Ok(IntegrationsStatus { provider, repo, has_token, server })
+async fn integrations_status(
+    state: State<'_, Core>,
+    path: String,
+) -> Result<hosting::IntegrationsStatus, String> {
+    state.integrations_status(path).await
 }
 
-/// PAT-validation adapter: uses the configured self-hosted
-/// server root when set (API base derived via `api_base`), the cloud
-/// default otherwise. Shared by both connect commands so validation
-/// always hits the same API the repo commands will.
-fn hosting_connect_adapter(
-    state: &State<'_, Core>,
-    p: gud_integrations::Provider,
-    token: &str,
-) -> Result<Box<dyn HostingAdapter>, String> {
-    let root = {
-        let s = state.settings.lock().map_err(|e| e.to_string())?;
-        match p {
-            gud_integrations::Provider::GitHub => s.hosting.github_base_url.clone(),
-            gud_integrations::Provider::GitLab => s.hosting.gitlab_base_url.clone(),
-            // Cloud-only provider — no server-root setting exists, so
-            // validation always hits bitbucket.org.
-            gud_integrations::Provider::Bitbucket => None,
-            // Cloud-only provider — validation
-            // always hits dev.azure.com.
-            gud_integrations::Provider::AzureDevOps => None,
-            gud_integrations::Provider::Codeberg => None,
-        }
-    };
-    let api_base = match root.as_deref() {
-        Some(root) => Some(gud_integrations::api_base(p, root).map_err(|e| e.to_string())?),
-        None => None,
-    };
-    build_hosting_adapter(p, api_base, token.to_string())
-}
-
-/// Validate a PAT against the real API BEFORE storing it (whoami), so
-/// the UI never keeps a dead token. Returns the account login. With a
-/// self-hosted server configured, validation hits that server.
 #[tauri::command]
 async fn github_connect(state: State<'_, Core>, token: String) -> Result<String, String> {
-    let token = token.trim().to_string();
-    let adapter = hosting_connect_adapter(&state, gud_integrations::Provider::GitHub, &token)?;
-    let vault = state.vault()?;
-    let user = adapter.whoami().await.map_err(|e| e.to_string())?;
-    state.store_token(&vault, "github", &token)?;
-    Ok(user.login)
+    state.github_connect(token).await
 }
 
 #[tauri::command]
 fn github_disconnect(state: State<'_, Core>) -> Result<(), String> {
-    state.vault()?.delete_token("github").map_err(|e| e.to_string())
+    state.github_disconnect()
 }
 
-/// Local-only: whether a GitHub token is stored (Settings → Integrations
-/// status line; no repo path needed, no network).
 #[tauri::command]
 fn github_token_status(state: State<'_, Core>) -> bool {
-    state.vault().is_ok_and(|vault| vault.token("github").is_some())
+    state.github_token_status()
 }
 
-/// GitLab mirror of `github_connect`: same validate-then-store
-/// contract, `whoami()` is GitLab's `GET /user`; self-hosted servers validate
-/// against the configured root.
 #[tauri::command]
 async fn gitlab_connect(state: State<'_, Core>, token: String) -> Result<String, String> {
-    let token = token.trim().to_string();
-    let adapter = hosting_connect_adapter(&state, gud_integrations::Provider::GitLab, &token)?;
-    let vault = state.vault()?;
-    let user = adapter.whoami().await.map_err(|e| e.to_string())?;
-    state.store_token(&vault, "gitlab", &token)?;
-    Ok(user.login)
+    state.gitlab_connect(token).await
 }
 
 #[tauri::command]
 fn gitlab_disconnect(state: State<'_, Core>) -> Result<(), String> {
-    state.vault()?.delete_token("gitlab").map_err(|e| e.to_string())
+    state.gitlab_disconnect()
 }
 
-/// Local-only: whether a GitLab token is stored.
 #[tauri::command]
 fn gitlab_token_status(state: State<'_, Core>) -> bool {
-    state.vault().is_ok_and(|vault| vault.token("gitlab").is_some())
+    state.gitlab_token_status()
 }
 
-/// Bitbucket mirror of `github_connect`: same
-/// validate-then-store contract; the token is an API token.
 #[tauri::command]
 async fn bitbucket_connect(state: State<'_, Core>, token: String) -> Result<String, String> {
-    let token = token.trim().to_string();
-    let adapter = hosting_connect_adapter(&state, gud_integrations::Provider::Bitbucket, &token)?;
-    let vault = state.vault()?;
-    let user = adapter.whoami().await.map_err(|e| e.to_string())?;
-    state.store_token(&vault, "bitbucket", &token)?;
-    Ok(user.login)
+    state.bitbucket_connect(token).await
 }
 
 #[tauri::command]
 fn bitbucket_disconnect(state: State<'_, Core>) -> Result<(), String> {
-    state.vault()?.delete_token("bitbucket").map_err(|e| e.to_string())
+    state.bitbucket_disconnect()
 }
 
-/// Local-only: whether a Bitbucket token is stored.
 #[tauri::command]
 fn bitbucket_token_status(state: State<'_, Core>) -> bool {
-    state.vault().is_ok_and(|vault| vault.token("bitbucket").is_some())
+    state.bitbucket_token_status()
 }
 
-/// Azure DevOps mirror of `github_connect`: same
-/// validate-then-store contract; the token is a personal access token
-/// (HTTP Basic with the EMPTY username, inside the adapter), checked in the
-/// organization it was made for.
 #[tauri::command]
 async fn azure_connect(
     state: State<'_, Core>,
     organization: String,
     token: String,
 ) -> Result<String, String> {
-    let token = token.trim().to_string();
-    let adapter = gud_integrations::AzureDevOpsAdapter::new(&token)
-        .and_then(|adapter| adapter.for_organization(&organization))
-        .map_err(|e| e.to_string())?;
-    let vault = state.vault()?;
-    let user = adapter.whoami().await.map_err(|e| e.to_string())?;
-    state.store_token(&vault, "azure-devops", &token)?;
-    remember_azure_organization(&state, &vault, &adapter)?;
-    Ok(user.login)
+    state.azure_connect(organization, token).await
 }
 
-fn remember_azure_organization(
-    state: &Core,
-    vault: &gud_store::Vault,
-    adapter: &gud_integrations::AzureDevOpsAdapter,
-) -> Result<(), String> {
-    let organization = adapter.organization().map(String::from);
-    state.update_settings(vault.profile(), |s| s.hosting.azure_organization = organization)
-}
-
-/// The organization the stored token belongs to. Unknown when it was
-/// connected before GitGud 0.1.3.
 #[tauri::command]
 fn azure_organization(state: State<'_, Core>) -> Result<Option<String>, String> {
-    Ok(state.settings.lock().map_err(|e| e.to_string())?.hosting.azure_organization.clone())
+    state.azure_organization()
 }
 
-/// Names the organization of a token that is stored already.
 #[tauri::command]
 async fn azure_set_organization(state: State<'_, Core>, organization: String) -> Result<(), String> {
-    let vault = state.vault()?;
-    let token = vault.token("azure-devops").ok_or("Azure DevOps is not connected")?;
-    let adapter = gud_integrations::AzureDevOpsAdapter::new(&token)
-        .and_then(|adapter| adapter.for_organization(&organization))
-        .map_err(|e| e.to_string())?;
-    adapter.whoami().await.map_err(|e| e.to_string())?;
-    remember_azure_organization(&state, &vault, &adapter)
+    state.azure_set_organization(organization).await
 }
 
 #[tauri::command]
 fn azure_disconnect(state: State<'_, Core>) -> Result<(), String> {
-    state.vault()?.delete_token("azure-devops").map_err(|e| e.to_string())
+    state.azure_disconnect()
 }
 
-/// Local-only: whether an Azure DevOps PAT is stored.
 #[tauri::command]
 fn azure_token_status(state: State<'_, Core>) -> bool {
-    state.vault().is_ok_and(|vault| vault.token("azure-devops").is_some())
+    state.azure_token_status()
 }
 
-/// Codeberg mirror of `github_connect`; the token is an access token from
-/// the account's application settings.
 #[tauri::command]
 async fn codeberg_connect(state: State<'_, Core>, token: String) -> Result<String, String> {
-    let token = token.trim().to_string();
-    let adapter = hosting_connect_adapter(&state, gud_integrations::Provider::Codeberg, &token)?;
-    let vault = state.vault()?;
-    let user = adapter.whoami().await.map_err(|e| e.to_string())?;
-    state.store_token(&vault, "codeberg", &token)?;
-    Ok(user.login)
+    state.codeberg_connect(token).await
 }
 
 #[tauri::command]
 fn codeberg_disconnect(state: State<'_, Core>) -> Result<(), String> {
-    state.vault()?.delete_token("codeberg").map_err(|e| e.to_string())
+    state.codeberg_disconnect()
 }
 
-/// Local-only: whether a Codeberg token is stored.
 #[tauri::command]
 fn codeberg_token_status(state: State<'_, Core>) -> bool {
-    state.vault().is_ok_and(|vault| vault.token("codeberg").is_some())
+    state.codeberg_token_status()
 }
 
 // ---- Jira issue tracking (Phase 6 part 6j) ----
@@ -1851,189 +1598,55 @@ async fn trello_add_comment(
 }
 
 // ---- OAuth browser sign-in ----
-//
-// Client IDs are public config → settings.json (`Settings.oauth`);
-// access tokens go to the OS credential store like PATs. The flow
-// itself lives in `gud_integrations::oauth` — this is glue only:
-// client-ID check → approval in the browser → token → whoami validation →
-// keyring.
-
-/// OAuth client IDs for the Integrations panel.
-#[derive(Serialize)]
-struct OAuthClientIds {
-    github: Option<String>,
-    gitlab: Option<String>,
-}
 
 #[tauri::command]
-fn oauth_client_ids(state: State<'_, Core>) -> OAuthClientIds {
-    let s = state.settings.lock().expect("settings mutex poisoned");
-    OAuthClientIds { github: s.oauth.github_client_id.clone(), gitlab: s.oauth.gitlab_client_id.clone() }
+fn oauth_client_ids(state: State<'_, Core>) -> sign_in::OAuthClientIds {
+    state.oauth_client_ids()
 }
 
-/// Store (or clear, with an empty string) a provider's OAuth client ID.
 #[tauri::command]
 fn oauth_set_client_id(state: State<'_, Core>, provider: String, id: String) -> Result<(), String> {
-    let id = id.trim().to_string();
-    let cleaned = if id.is_empty() { None } else { Some(id) };
-    let mut s = state.settings.lock().map_err(|e| e.to_string())?;
-    match provider.as_str() {
-        "github" => s.oauth.github_client_id = cleaned,
-        "gitlab" => s.oauth.gitlab_client_id = cleaned,
-        other => return Err(format!("unknown provider: {other} (expected github or gitlab)")),
-    }
-    s.save().map_err(|e| e.to_string())
+    state.oauth_set_client_id(provider, id)
 }
 
-/// Full browser sign-in: returns the account login, or nothing when it was
-/// cancelled. What the user has to do meanwhile arrives as a `gud://sign-in`
-/// event: the page to open and, for GitHub, the code to type there.
 #[tauri::command]
 async fn oauth_login(state: State<'_, Core>, provider: String) -> Result<Option<String>, String> {
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    *state.sign_in.lock().map_err(|e| e.to_string())? = Some(stop);
-    tokio::select! {
-        result = sign_in(&state, &provider) => result.map(Some),
-        _ = stopped => Ok(None),
-    }
+    state.oauth_login(provider).await
 }
 
 #[tauri::command]
 fn oauth_cancel(state: State<'_, Core>) -> Result<(), String> {
-    state.sign_in.lock().map_err(|e| e.to_string())?.take();
-    Ok(())
-}
-
-async fn sign_in(state: &Core, provider: &str) -> Result<String, String> {
-    use gud_integrations::{oauth, Provider};
-    let (p, client_id) = {
-        let s = state.settings.lock().map_err(|e| e.to_string())?;
-        match provider {
-            "github" => (Provider::GitHub, s.oauth.github_client_id.clone()),
-            "gitlab" => (Provider::GitLab, s.oauth.gitlab_client_id.clone()),
-            other => return Err(format!("unknown provider: {other} (expected github or gitlab)")),
-        }
-    };
-    let client_id = client_id
-        .filter(|id| !id.trim().is_empty())
-        .ok_or_else(|| format!("no OAuth client ID configured for {}", provider_name(p)))?;
-    // The browser round trip takes minutes; the token belongs to the profile
-    // that asked for it.
-    let vault = state.vault()?;
-    let tell = |url: &str, code: Option<&str>| {
-        let code = code.map(Into::into);
-        state.events.send(Event::SignIn { provider: provider.into(), url: url.into(), code });
-    };
-    let (token, adapter): (_, Box<dyn HostingAdapter>) = if provider == "github" {
-        let device = oauth::request_device_code(&client_id).await.map_err(|e| e.to_string())?;
-        // The page asks for the code, so the user opens it after seeing it.
-        tell(&device.verification_uri, Some(&device.user_code));
-        let token =
-            oauth::wait_for_device(&client_id, &device).await.map_err(|e| e.to_string())?.access_token;
-        let adapter = GitHubAdapter::new(&token).map_err(|e| e.to_string())?;
-        (token, Box::new(adapter))
-    } else {
-        let pkce = oauth::Pkce::generate();
-        let url = oauth::authorize_url(p, &client_id, &pkce).map_err(|e| e.to_string())?;
-        tell(&url, None);
-        open_in_browser(url)?;
-        let code =
-            oauth::wait_for_redirect(oauth::OAUTH_CALLBACK_PORT, &pkce.state, Duration::from_secs(600))
-                .await
-                .map_err(|e| e.to_string())?;
-        let token = oauth::exchange_token(p, &client_id, &code, &pkce.verifier)
-            .await
-            .map_err(|e| e.to_string())?
-            .access_token;
-        let adapter = gud_integrations::GitLabAdapter::new(&token).map_err(|e| e.to_string())?;
-        (token, Box::new(adapter))
-    };
-    // Validate, then store, like the pasted tokens.
-    let account = adapter.whoami().await.map_err(|e| e.to_string())?;
-    state.store_token(&vault, provider_key(p), &token)?;
-    Ok(account.login)
+    state.oauth_cancel()
 }
 
 // ---- Self-hosted servers (Phase 5 part 5n) ----
-//
-// Server root URLs are public config → settings (`Settings.hosting`);
-// origins on those hosts resolve to the provider with a derived API
-// base (`gud_integrations::resolve_hosting`). Tokens stay in the OS
-// credential store. OAuth sign-in targets the cloud providers only
-// (custom-server OAuth is out of scope).
-
-/// Configured self-hosted server roots for the Integrations panel.
-#[derive(Serialize)]
-struct HostingServers {
-    github: Option<String>,
-    gitlab: Option<String>,
-}
 
 #[tauri::command]
-fn hosting_servers(state: State<'_, Core>) -> HostingServers {
-    let s = state.settings.lock().expect("settings mutex poisoned");
-    HostingServers { github: s.hosting.github_base_url.clone(), gitlab: s.hosting.gitlab_base_url.clone() }
+fn hosting_servers(state: State<'_, Core>) -> sign_in::HostingServers {
+    state.hosting_servers()
 }
 
-/// Store (or clear, with an empty string) a provider's self-hosted
-/// server root URL. Normalized via `gud_integrations::normalize_server_root`
-/// (scheme required, trailing `/` stripped); the URL is config, not a
-/// credential, so tokens are untouched.
 #[tauri::command]
 fn hosting_set_server(state: State<'_, Core>, provider: String, url: String) -> Result<(), String> {
-    let normalized = gud_integrations::normalize_server_root(&url).map_err(|e| e.to_string())?;
-    let mut s = state.settings.lock().map_err(|e| e.to_string())?;
-    match provider.as_str() {
-        "github" => s.hosting.github_base_url = normalized,
-        "gitlab" => s.hosting.gitlab_base_url = normalized,
-        other => return Err(format!("unknown provider: {other} (expected github or gitlab)")),
-    }
-    s.save().map_err(|e| e.to_string())
+    state.hosting_set_server(provider, url)
 }
 
-/// Repositories of a connected account, to pick one to clone. Self-hosted
-/// servers are used when configured.
 #[tauri::command]
 async fn list_account_repos(
     state: State<'_, Core>,
     provider: String,
 ) -> Result<Vec<gud_integrations::AccountRepo>, String> {
-    let p = match provider.as_str() {
-        "github" => gud_integrations::Provider::GitHub,
-        "gitlab" => gud_integrations::Provider::GitLab,
-        "bitbucket" => gud_integrations::Provider::Bitbucket,
-        "azure" => gud_integrations::Provider::AzureDevOps,
-        "codeberg" => gud_integrations::Provider::Codeberg,
-        other => return Err(format!("unknown provider: {other}")),
-    };
-    let token = state
-        .vault()?
-        .token(provider_key(p))
-        .ok_or_else(|| format!("{} is not connected", provider_name(p)))?;
-    let adapter: Box<dyn HostingAdapter> = if p == gud_integrations::Provider::AzureDevOps {
-        let organization = azure_organization(state.clone())?.unwrap_or_default();
-        let adapter = gud_integrations::AzureDevOpsAdapter::new(&token)
-            .and_then(|adapter| adapter.for_organization(&organization));
-        Box::new(adapter.map_err(|e| e.to_string())?)
-    } else {
-        hosting_connect_adapter(&state, p, &token)?
-    };
-    adapter.list_account_repos(300).await.map_err(|e| format!("{}: {e}", provider_name(p)))
+    state.list_account_repos(provider).await
 }
 
 #[tauri::command]
 async fn repo_pulls(
     state: State<'_, Core>,
     path: String,
-    // `open` | `merged` | `closed`
     state_filter: String,
     limit: Option<u32>,
 ) -> Result<Vec<gud_integrations::PullRequest>, String> {
-    let (adapter, repo) = hosting_adapter_for(&state, &path).await?;
-    adapter
-        .list_prs(&repo, pr_state_filter(&state_filter), limit.unwrap_or(50) as usize)
-        .await
-        .map_err(|e| e.to_string())
+    state.repo_pulls(path, state_filter, limit).await
 }
 
 #[tauri::command]
@@ -2041,16 +1654,44 @@ async fn repo_pr_merge(
     state: State<'_, Core>,
     path: String,
     number: u64,
-    // `merge` | `squash` | `rebase`
     method: String,
 ) -> Result<(), String> {
-    let (adapter, repo) = hosting_adapter_for(&state, &path).await?;
-    let m = match method.as_str() {
-        "squash" => MergeMethod::Squash,
-        "rebase" => MergeMethod::Rebase,
-        _ => MergeMethod::Merge,
-    };
-    adapter.merge_pr(&repo, number, m).await.map_err(|e| e.to_string())
+    state.repo_pr_merge(path, number, method).await
+}
+
+#[tauri::command]
+async fn pull_targets(
+    state: State<'_, Core>,
+    path: String,
+    remote: String,
+) -> Result<Option<pulls::PullTargets>, String> {
+    state.pull_targets(path, remote).await
+}
+
+#[tauri::command]
+async fn pull_commits(
+    state: State<'_, Core>,
+    path: String,
+    base: String,
+    head: String,
+) -> Result<pulls::PullCommits, String> {
+    state.pull_commits(path, base, head).await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)] // the fields of the dialog
+async fn create_pull(
+    state: State<'_, Core>,
+    path: String,
+    remote: String,
+    repo: gud_integrations::RepoRef,
+    head: String,
+    base: String,
+    title: String,
+    body: String,
+    draft: bool,
+) -> Result<gud_integrations::PullRequest, String> {
+    state.create_pull(path, remote, repo, head, base, title, body, draft).await
 }
 
 #[tauri::command]
@@ -2059,8 +1700,7 @@ async fn repo_pr_comments(
     path: String,
     number: u64,
 ) -> Result<Vec<gud_integrations::Comment>, String> {
-    let (adapter, repo) = hosting_adapter_for(&state, &path).await?;
-    adapter.list_comments(&repo, number).await.map_err(|e| e.to_string())
+    state.repo_pr_comments(path, number).await
 }
 
 #[tauri::command]
@@ -2070,11 +1710,7 @@ async fn repo_pr_comment(
     number: u64,
     body: String,
 ) -> Result<gud_integrations::Comment, String> {
-    if body.trim().is_empty() {
-        return Err("comment is empty".into());
-    }
-    let (adapter, repo) = hosting_adapter_for(&state, &path).await?;
-    adapter.add_comment(&repo, number, &body).await.map_err(|e| e.to_string())
+    state.repo_pr_comment(path, number, body).await
 }
 
 #[tauri::command]
@@ -2083,8 +1719,7 @@ async fn repo_pr_reviews(
     path: String,
     number: u64,
 ) -> Result<Vec<gud_integrations::Review>, String> {
-    let (adapter, repo) = hosting_adapter_for(&state, &path).await?;
-    adapter.list_reviews(&repo, number).await.map_err(|e| e.to_string())
+    state.repo_pr_reviews(path, number).await
 }
 
 #[tauri::command]
@@ -2092,186 +1727,41 @@ async fn repo_pr_review(
     state: State<'_, Core>,
     path: String,
     number: u64,
-    // `approve` | `request_changes` | `comment`
     review_state: String,
     body: String,
 ) -> Result<gud_integrations::Review, String> {
-    let st = match review_state.as_str() {
-        "approve" => gud_integrations::ReviewState::Approved,
-        "request_changes" => gud_integrations::ReviewState::ChangesRequested,
-        _ => gud_integrations::ReviewState::Commented,
-    };
-    // GitHub rejects a changes-request with no body (422); catch it here
-    // with the same shape as the empty-comment guard above.
-    if st == gud_integrations::ReviewState::ChangesRequested && body.trim().is_empty() {
-        return Err("a request for changes needs a body".into());
-    }
-    let (adapter, repo) = hosting_adapter_for(&state, &path).await?;
-    adapter.submit_review(&repo, number, st, &body).await.map_err(|e| e.to_string())
+    state.repo_pr_review(path, number, review_state, body).await
 }
 
-/// Stack membership for a PR: parent + children derived from
-/// branch topology. Read-only, no guards.
 #[tauri::command]
 async fn repo_pr_stack(
     state: State<'_, Core>,
     path: String,
     number: u64,
 ) -> Result<gud_integrations::PrStack, String> {
-    let (adapter, repo) = hosting_adapter_for(&state, &path).await?;
-    adapter.pr_stack(&repo, number).await.map_err(|e| e.to_string())
+    state.repo_pr_stack(path, number).await
 }
 
 // ---- Focus View (part 6g) ----
-//
-// One feed of pull requests across every open repo tab. GitGud has no
-// account of its own to scope it by, so the open tabs are the scope.
-// Per-repo failures become notes, never fatal.
 
-/// Per-repo page size for the Focus scan (the Pulls tab uses 50;
-/// Focus is a scan, not a deep list).
-const FOCUS_PER_REPO: u32 = 25;
-
-/// Cap on the merged feed (newest first).
-const FOCUS_MAX_TOTAL: usize = 200;
-
-/// One PR in the cross-repo feed, tagged with the repo tab it came from.
-#[derive(Serialize)]
-struct FocusPr {
-    repo_path: String,
-    repo_name: String,
-    pr: gud_integrations::PullRequest,
-}
-
-/// Merged Focus feed: items newest-first + per-repo skip notes.
-#[derive(Serialize)]
-struct FocusFeed {
-    items: Vec<FocusPr>,
-    notes: Vec<String>,
-}
-
-/// One repo's slice of the feed, or the note explaining why it was
-/// skipped (bad origin, not connected, API failure).
-struct FocusPart {
-    repo_path: String,
-    repo_name: String,
-    prs: Vec<gud_integrations::PullRequest>,
-}
-
-/// Display name for a repo path (last component; fallback: the full
-/// path). Same semantics as the frontend's repoName().
-fn focus_repo_name(path: &str) -> String {
-    std::path::Path::new(path)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.to_string())
-}
-
-/// Pure merge of the per-repo fan-out results: items sorted
-/// by updated_at descending (RFC3339 — both providers emit UTC `Z`, so
-/// lexicographic ≈ chronological), tie-break repo_path asc then number
-/// desc (deterministic); truncated to FOCUS_MAX_TOTAL; notes sorted
-/// (JoinSet completion order is nondeterministic).
-fn merge_focus(parts: Vec<Result<FocusPart, String>>) -> FocusFeed {
-    let mut items: Vec<FocusPr> = Vec::new();
-    let mut notes: Vec<String> = Vec::new();
-    for part in parts {
-        match part {
-            Ok(p) => {
-                let FocusPart { repo_path, repo_name, prs } = p;
-                items.extend(prs.into_iter().map(|pr| FocusPr {
-                    repo_path: repo_path.clone(),
-                    repo_name: repo_name.clone(),
-                    pr,
-                }));
-            }
-            Err(note) => notes.push(note),
-        }
-    }
-    items.sort_by(|a, b| {
-        b.pr.updated_at
-            .cmp(&a.pr.updated_at)
-            .then_with(|| a.repo_path.cmp(&b.repo_path))
-            .then_with(|| b.pr.number.cmp(&a.pr.number))
-    });
-    items.truncate(FOCUS_MAX_TOTAL);
-    notes.sort();
-    FocusFeed { items, notes }
-}
-
-/// Focus feed across the given repo paths. Parallel fan-out
-/// via JoinSet — `#[async_trait]` makes the adapter futures Send, and
-/// the tasks own everything they touch (State borrows can't be
-/// spawned). Per-repo failures become notes. Read-only.
 #[tauri::command]
 async fn focus_prs(
     state: State<'_, Core>,
     paths: Vec<String>,
-    // `open` | `merged` | `closed`
     state_filter: String,
     limit: Option<u32>,
-) -> Result<FocusFeed, String> {
-    let st = pr_state_filter(&state_filter);
-    let per_repo = limit.unwrap_or(FOCUS_PER_REPO);
-    // Snapshot what the tasks need — State borrows, tasks must own.
-    let (gh_base, gl_base, vault, executor) = {
-        let s = state.settings.lock().map_err(|e| e.to_string())?;
-        (
-            s.hosting.github_base_url.clone(),
-            s.hosting.gitlab_base_url.clone(),
-            s.vault(),
-            state.executor.clone(),
-        )
-    };
-    let mut set = tokio::task::JoinSet::new();
-    for path in paths {
-        let (executor, vault) = (executor.clone(), vault.clone());
-        let (gh_base, gl_base) = (gh_base.clone(), gl_base.clone());
-        set.spawn(async move {
-            let name = focus_repo_name(&path);
-            let remotes = ops::branch::remotes(&executor, std::path::Path::new(&path))
-                .await
-                .map_err(|e| format!("{name}: {e}"))?;
-            let origin = remotes.iter().find(|r| r.name == "origin").map(|r| r.url.as_str()).unwrap_or("");
-            let resolved = gud_integrations::resolve_hosting(origin, gh_base.as_deref(), gl_base.as_deref())
-                .ok_or_else(|| {
-                    format!("{name}: origin is not on a supported host or a configured self-hosted server")
-                })?;
-            let token = vault.token(provider_key(resolved.provider)).ok_or_else(|| {
-                format!(
-                    "{name}: {} is not connected — Settings → Integrations",
-                    provider_name(resolved.provider)
-                )
-            })?;
-            let adapter = build_hosting_adapter(resolved.provider, resolved.api_base, token)?;
-            let prs = adapter
-                .list_prs(&resolved.repo, st, per_repo as usize)
-                .await
-                .map_err(|e| format!("{name}: {e}"))?;
-            Ok(FocusPart { repo_path: path, repo_name: name, prs })
-        });
-    }
-    let mut parts = Vec::new();
-    while let Some(joined) = set.join_next().await {
-        match joined {
-            Ok(part) => parts.push(part),
-            Err(e) => parts.push(Err(format!("focus task failed: {e}"))),
-        }
-    }
-    Ok(merge_focus(parts))
+) -> Result<pulls::FocusFeed, String> {
+    state.focus_prs(paths, state_filter, limit).await
 }
 
 #[tauri::command]
 async fn repo_issues(
     state: State<'_, Core>,
     path: String,
-    // `open` | `closed`
     state_filter: String,
     limit: Option<u32>,
 ) -> Result<Vec<gud_integrations::Issue>, String> {
-    let (adapter, repo) = hosting_adapter_for(&state, &path).await?;
-    let st = if state_filter == "closed" { IssueState::Closed } else { IssueState::Open };
-    adapter.list_issues(&repo, st, limit.unwrap_or(50) as usize).await.map_err(|e| e.to_string())
+    state.repo_issues(path, state_filter, limit).await
 }
 
 #[tauri::command]
@@ -2280,8 +1770,7 @@ async fn repo_issue_comments(
     path: String,
     number: u64,
 ) -> Result<Vec<gud_integrations::Comment>, String> {
-    let (adapter, repo) = hosting_adapter_for(&state, &path).await?;
-    adapter.list_issue_comments(&repo, number).await.map_err(|e| e.to_string())
+    state.repo_issue_comments(path, number).await
 }
 
 #[tauri::command]
@@ -2291,8 +1780,7 @@ async fn repo_issue_comment(
     number: u64,
     body: String,
 ) -> Result<gud_integrations::Comment, String> {
-    let (adapter, repo) = hosting_adapter_for(&state, &path).await?;
-    adapter.add_issue_comment(&repo, number, &body).await.map_err(|e| e.to_string())
+    state.repo_issue_comment(path, number, body).await
 }
 
 // ---- worktrees (Phase 3 part 6) ----
@@ -2738,9 +2226,9 @@ fn main() {
             hosting_set_server,
             repo_pulls,
             repo_pr_merge,
-            pull_commands::pull_targets,
-            pull_commands::pull_commits,
-            pull_commands::create_pull,
+            pull_targets,
+            pull_commits,
+            create_pull,
             pull_commands::ai_generate_pull_request,
             repo_pr_comments,
             repo_pr_comment,
@@ -2843,75 +2331,6 @@ fn main() {
         }
     });
     gud_ipc::portfile::clear();
-}
-
-// Focus View pure helpers. The fan-out itself needs git
-// + credentials, so it is covered by the CDP smoke, not hermetically.
-#[cfg(test)]
-mod focus_tests {
-    use super::*;
-
-    fn part(path: &str, prs: Vec<(u64, &str)>) -> Result<FocusPart, String> {
-        Ok(FocusPart {
-            repo_path: path.into(),
-            repo_name: focus_repo_name(path),
-            prs: prs
-                .into_iter()
-                .map(|(number, updated)| gud_integrations::PullRequest {
-                    number,
-                    title: format!("PR #{number}"),
-                    state: PrState::Open,
-                    author: gud_integrations::UserRef { login: "u".into(), avatar_url: None },
-                    source_branch: "a".into(),
-                    target_branch: "b".into(),
-                    draft: false,
-                    created_at: String::new(),
-                    updated_at: updated.into(),
-                    url: String::new(),
-                    labels: vec![],
-                    body: String::new(),
-                })
-                .collect(),
-        })
-    }
-
-    #[test]
-    fn focus_repo_name_variants() {
-        assert_eq!(focus_repo_name("C:\\dev\\gitshot"), "gitshot");
-        assert_eq!(focus_repo_name("C:\\dev\\gitshot\\"), "gitshot");
-        assert_eq!(focus_repo_name("/home/u/repos/api"), "api");
-        // Fallback: no file name (empty path) → the input itself.
-        assert_eq!(focus_repo_name(""), "");
-    }
-
-    #[test]
-    fn merge_focus_sorts_ties_and_collects_notes() {
-        let parts = vec![
-            part("/r/b", vec![(2, "2026-01-02T00:00:00Z"), (1, "2026-01-01T00:00:00Z")]),
-            Err("b: nope".to_string()),
-            part("/r/a", vec![(3, "2026-01-03T00:00:00Z"), (4, "2026-01-03T00:00:00Z")]),
-            Err("a: also nope".to_string()),
-        ];
-        let feed = merge_focus(parts);
-        // Newest first; the equal-timestamp pair tie-breaks repo_path
-        // asc then number desc (#4 before #3); oldest last.
-        let order: Vec<u64> = feed.items.iter().map(|i| i.pr.number).collect();
-        assert_eq!(order, vec![4, 3, 2, 1]);
-        // Notes sorted (JoinSet order is nondeterministic).
-        assert_eq!(feed.notes, vec!["a: also nope", "b: nope"]);
-    }
-
-    #[test]
-    fn merge_focus_truncates_to_cap() {
-        let total = FOCUS_MAX_TOTAL as u64 + 5;
-        let prs: Vec<(u64, &str)> = (0..total).map(|i| (i, "2026-01-01T00:00:00Z")).collect();
-        let feed = merge_focus(vec![part("/r/x", prs)]);
-        assert_eq!(feed.items.len(), FOCUS_MAX_TOTAL);
-        // Equal timestamps + one repo → number desc; the cap keeps the
-        // highest numbers (total-1 down to total-FOCUS_MAX_TOTAL).
-        assert_eq!(feed.items[0].pr.number, total - 1);
-        assert_eq!(feed.items[FOCUS_MAX_TOTAL - 1].pr.number, total - FOCUS_MAX_TOTAL as u64);
-    }
 }
 
 #[cfg(all(test, windows))]

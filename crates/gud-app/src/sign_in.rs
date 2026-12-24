@@ -1,1 +1,151 @@
 //! Signing in through the browser, and self-hosted servers.
+
+use std::time::Duration;
+
+use gud_integrations::{GitHubAdapter, HostingAdapter};
+use serde::Serialize;
+
+use crate::hosting::{provider_key, provider_name};
+use crate::{Core, Event};
+
+// ---- OAuth browser sign-in ----
+//
+// Client IDs are public config → settings.json (`Settings.oauth`);
+// access tokens go to the OS credential store like PATs. The flow
+// itself lives in `gud_integrations::oauth` — this is glue only:
+// client-ID check → approval in the browser → token → whoami validation →
+// keyring.
+
+/// OAuth client IDs for the Integrations panel.
+#[derive(Serialize)]
+pub struct OAuthClientIds {
+    pub github: Option<String>,
+    pub gitlab: Option<String>,
+}
+
+impl Core {
+    pub fn oauth_client_ids(&self) -> OAuthClientIds {
+        let s = self.settings().lock().expect("settings mutex poisoned");
+        OAuthClientIds { github: s.oauth.github_client_id.clone(), gitlab: s.oauth.gitlab_client_id.clone() }
+    }
+
+    /// Store (or clear, with an empty string) a provider's OAuth client ID.
+    pub fn oauth_set_client_id(&self, provider: String, id: String) -> Result<(), String> {
+        let id = id.trim().to_string();
+        let cleaned = if id.is_empty() { None } else { Some(id) };
+        let mut s = self.settings().lock().map_err(|e| e.to_string())?;
+        match provider.as_str() {
+            "github" => s.oauth.github_client_id = cleaned,
+            "gitlab" => s.oauth.gitlab_client_id = cleaned,
+            other => return Err(format!("unknown provider: {other} (expected github or gitlab)")),
+        }
+        s.save().map_err(|e| e.to_string())
+    }
+
+    /// Full browser sign-in: returns the account login, or nothing when it was
+    /// cancelled. What the user has to do meanwhile arrives as a `gud://sign-in`
+    /// event: the page to open and, for GitHub, the code to type there.
+    pub async fn oauth_login(&self, provider: String) -> Result<Option<String>, String> {
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        *self.sign_in_stop().lock().map_err(|e| e.to_string())? = Some(stop);
+        tokio::select! {
+            result = self.sign_in(&provider) => result.map(Some),
+            _ = stopped => Ok(None),
+        }
+    }
+
+    pub fn oauth_cancel(&self) -> Result<(), String> {
+        self.sign_in_stop().lock().map_err(|e| e.to_string())?.take();
+        Ok(())
+    }
+
+    async fn sign_in(&self, provider: &str) -> Result<String, String> {
+        use gud_integrations::{oauth, Provider};
+        let (p, client_id) = {
+            let s = self.settings().lock().map_err(|e| e.to_string())?;
+            match provider {
+                "github" => (Provider::GitHub, s.oauth.github_client_id.clone()),
+                "gitlab" => (Provider::GitLab, s.oauth.gitlab_client_id.clone()),
+                other => return Err(format!("unknown provider: {other} (expected github or gitlab)")),
+            }
+        };
+        let client_id = client_id
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| format!("no OAuth client ID configured for {}", provider_name(p)))?;
+        // The browser round trip takes minutes; the token belongs to the profile
+        // that asked for it.
+        let vault = self.vault()?;
+        let tell = |url: &str, code: Option<&str>| {
+            let code = code.map(Into::into);
+            self.events().send(Event::SignIn { provider: provider.into(), url: url.into(), code });
+        };
+        let (token, adapter): (_, Box<dyn HostingAdapter>) = if provider == "github" {
+            let device = oauth::request_device_code(&client_id).await.map_err(|e| e.to_string())?;
+            // The page asks for the code, so the user opens it after seeing it.
+            tell(&device.verification_uri, Some(&device.user_code));
+            let token =
+                oauth::wait_for_device(&client_id, &device).await.map_err(|e| e.to_string())?.access_token;
+            let adapter = GitHubAdapter::new(&token).map_err(|e| e.to_string())?;
+            (token, Box::new(adapter))
+        } else {
+            let pkce = oauth::Pkce::generate();
+            let url = oauth::authorize_url(p, &client_id, &pkce).map_err(|e| e.to_string())?;
+            tell(&url, None);
+            gud_terminal::open_url(&url).map_err(|e| format!("cannot open the browser: {e}"))?;
+            let code =
+                oauth::wait_for_redirect(oauth::OAUTH_CALLBACK_PORT, &pkce.state, Duration::from_secs(600))
+                    .await
+                    .map_err(|e| e.to_string())?;
+            let token = oauth::exchange_token(p, &client_id, &code, &pkce.verifier)
+                .await
+                .map_err(|e| e.to_string())?
+                .access_token;
+            let adapter = gud_integrations::GitLabAdapter::new(&token).map_err(|e| e.to_string())?;
+            (token, Box::new(adapter))
+        };
+        // Validate, then store, like the pasted tokens.
+        let account = adapter.whoami().await.map_err(|e| e.to_string())?;
+        self.store_token(&vault, provider_key(p), &token)?;
+        Ok(account.login)
+    }
+}
+
+// ---- Self-hosted servers (Phase 5 part 5n) ----
+//
+// Server root URLs are public config → settings (`Settings.hosting`);
+// origins on those hosts resolve to the provider with a derived API
+// base (`gud_integrations::resolve_hosting`). Tokens stay in the OS
+// credential store. OAuth sign-in targets the cloud providers only
+// (custom-server OAuth is out of scope).
+
+/// Configured self-hosted server roots for the Integrations panel.
+#[derive(Serialize)]
+pub struct HostingServers {
+    pub github: Option<String>,
+    pub gitlab: Option<String>,
+}
+
+impl Core {
+    pub fn hosting_servers(&self) -> HostingServers {
+        let s = self.settings().lock().expect("settings mutex poisoned");
+        HostingServers {
+            github: s.hosting.github_base_url.clone(),
+            gitlab: s.hosting.gitlab_base_url.clone(),
+        }
+    }
+
+    /// Store (or clear, with an empty string) a provider's self-hosted
+    /// server root URL. Normalized via `gud_integrations::normalize_server_root`
+    /// (scheme required, trailing `/` stripped); the URL is config, not a
+    /// credential, so tokens are untouched.
+    pub fn hosting_set_server(&self, provider: String, url: String) -> Result<(), String> {
+        let normalized = gud_integrations::normalize_server_root(&url).map_err(|e| e.to_string())?;
+        let mut s = self.settings().lock().map_err(|e| e.to_string())?;
+        match provider.as_str() {
+            "github" => s.hosting.github_base_url = normalized,
+            "gitlab" => s.hosting.gitlab_base_url = normalized,
+            other => return Err(format!("unknown provider: {other} (expected github or gitlab)")),
+        }
+        s.save().map_err(|e| e.to_string())
+    }
+}
