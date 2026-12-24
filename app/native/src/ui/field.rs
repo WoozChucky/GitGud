@@ -72,6 +72,9 @@ struct Look {
     large: bool,
     /// With a second line around it while it has the focus.
     outlined: bool,
+    /// With more room above and below it, and a paler frame while it has the
+    /// focus.
+    in_panel: bool,
     shown: Shown,
     frame: FocusHandle,
 }
@@ -83,6 +86,7 @@ impl Look {
             disabled: false,
             large: false,
             outlined: false,
+            in_panel: false,
             shown: Shown::Real,
             frame: cx.focus_handle(),
         }
@@ -221,6 +225,13 @@ impl TextField {
         self.in_dialog()
     }
 
+    /// As the first line of a commit message.
+    pub fn in_panel(mut self) -> Self {
+        self.look.large = true;
+        self.look.in_panel = true;
+        self
+    }
+
     /// Whoever shows it puts an icon in front of the text.
     pub fn room_for_icon(mut self) -> Self {
         self.has_icon = true;
@@ -286,6 +297,12 @@ impl TextArea {
     pub fn in_dialog(mut self) -> Self {
         self.look.large = true;
         self.look.outlined = true;
+        self
+    }
+
+    /// As the rest of a commit message.
+    pub fn in_panel(mut self) -> Self {
+        self.look.in_panel = true;
         self
     }
 
@@ -368,6 +385,7 @@ impl Look {
             .with_value_exposed(!field.is_masked());
         state.update(cx, |state, _| state.set_accessibility(accessibility));
         let focus = field.focus_handle().clone();
+        let lit = if self.in_panel { tokens.accent_line } else { tokens.accent };
         InputBase::new("field")
             .semantic_owner(state.entity_id())
             .focused(focused)
@@ -384,7 +402,7 @@ impl Look {
             .pl(padding.left)
             .bg(tokens.bg_input)
             .border_1()
-            .border_color(if focused { tokens.accent } else { tokens.border })
+            .border_color(if focused { lit } else { tokens.border })
             .rounded(tokens.radius_sm)
             .text_color(tokens.fg)
             .text_size(if self.large { tokens.text_lg } else { tokens.text_md })
@@ -428,7 +446,7 @@ const AREA_LINE: f32 = 1.45;
 impl Render for TextArea {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = tokens(cx);
-        let y = px(if self.look.large { 7. } else { 5. });
+        let y = px(if self.look.large || self.look.in_panel { 7. } else { 5. });
         let padding = Edges { top: y, right: px(9.), bottom: y, left: px(9.) };
         // Inside of what scrolls, so that lines go up to the frame.
         self.state.update(cx, |state, _| state.set_editor_paddings(padding));
