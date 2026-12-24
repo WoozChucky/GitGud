@@ -388,7 +388,8 @@ impl FormView {
                 }
                 self.close(window, cx);
             }
-            Err(error) => self.error = Some(error.into()),
+            // Git ends its lines, and an empty one says nothing.
+            Err(error) => self.error = Some(error.trim_end().to_owned().into()),
         }
         cx.notify();
     }
