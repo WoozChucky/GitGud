@@ -1766,6 +1766,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gud-i18n"
+version = "0.1.4"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "gud-integrations"
 version = "0.1.4"
 dependencies = [
