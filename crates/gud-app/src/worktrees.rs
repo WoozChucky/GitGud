@@ -115,15 +115,19 @@ impl Core {
         path: String,
         remote: Option<String>,
     ) -> Result<RemoteOpOutput, String> {
-        let _turn = self.remote_turn(&path).await;
-        let run = ops::tag::push_tags(
-            self.executor(),
-            std::path::Path::new(&path),
-            remote.as_deref().unwrap_or(""),
-        )
+        let core = self.clone();
+        self.to_the_end(async move {
+            let _turn = core.remote_turn(&path).await;
+            let run = ops::tag::push_tags(
+                core.executor(),
+                std::path::Path::new(&path),
+                remote.as_deref().unwrap_or(""),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            Ok(remote_out(run))
+        })
         .await
-        .map_err(|e| e.to_string())?;
-        Ok(remote_out(run))
     }
 
     pub async fn repo_reflog(

@@ -50,32 +50,47 @@ impl Core {
     }
 
     pub async fn fetch_remote(&self, path: String, remote: Option<String>) -> Result<RemoteOpOutput, String> {
-        let _turn = self.remote_turn(&path).await;
-        let run =
-            ops::branch::fetch(self.executor(), std::path::Path::new(&path), remote.as_deref().unwrap_or(""))
-                .await
-                .map_err(|e| e.to_string())?;
-        Ok(remote_out(run))
+        let core = self.clone();
+        self.to_the_end(async move {
+            let _turn = core.remote_turn(&path).await;
+            let run = ops::branch::fetch(
+                core.executor(),
+                std::path::Path::new(&path),
+                remote.as_deref().unwrap_or(""),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            Ok(remote_out(run))
+        })
+        .await
     }
 
     /// Fetches all remotes without ever asking for a password. Returns false when
     /// another command is talking to them already.
     pub async fn fetch_in_background(&self, path: String) -> Result<bool, String> {
-        let Ok(_turn) = self.remote_turns(&path).try_lock_owned() else {
-            return Ok(false);
-        };
-        ops::branch::fetch_quietly(self.executor(), std::path::Path::new(&path), BACKGROUND_FETCH_LIMIT)
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok(true)
+        let core = self.clone();
+        self.to_the_end(async move {
+            let Ok(_turn) = core.remote_turns(&path).try_lock_owned() else {
+                return Ok(false);
+            };
+            ops::branch::fetch_quietly(core.executor(), std::path::Path::new(&path), BACKGROUND_FETCH_LIMIT)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(true)
+        })
+        .await
     }
 
     pub async fn pull_repo(&self, path: String) -> Result<RemoteOpOutput, String> {
-        let _turn = self.remote_turn(&path).await;
-        let run = ops::branch::pull(self.executor(), std::path::Path::new(&path))
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok(remote_out(run))
+        let core = self.clone();
+        self.to_the_end(async move {
+            let _turn = core.remote_turn(&path).await;
+            let run = ops::branch::pull(core.executor(), std::path::Path::new(&path))
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(remote_out(run))
+        })
+        .await
     }
 
     pub async fn push_repo(
@@ -85,17 +100,21 @@ impl Core {
         branch: Option<String>,
         set_upstream: Option<bool>,
     ) -> Result<RemoteOpOutput, String> {
-        let _turn = self.remote_turn(&path).await;
-        let run = ops::branch::push(
-            self.executor(),
-            std::path::Path::new(&path),
-            remote.as_deref().unwrap_or(""),
-            branch.as_deref().unwrap_or(""),
-            set_upstream.unwrap_or(false),
-        )
+        let core = self.clone();
+        self.to_the_end(async move {
+            let _turn = core.remote_turn(&path).await;
+            let run = ops::branch::push(
+                core.executor(),
+                std::path::Path::new(&path),
+                remote.as_deref().unwrap_or(""),
+                branch.as_deref().unwrap_or(""),
+                set_upstream.unwrap_or(false),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            Ok(remote_out(run))
+        })
         .await
-        .map_err(|e| e.to_string())?;
-        Ok(remote_out(run))
     }
 
     /// `git push <remote> HEAD:refs/heads/<branch>` — push the checked-out
@@ -107,10 +126,15 @@ impl Core {
         remote: String,
         branch: String,
     ) -> Result<RemoteOpOutput, String> {
-        let _turn = self.remote_turn(&path).await;
-        let run = ops::branch::push_head_to(self.executor(), std::path::Path::new(&path), &remote, &branch)
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok(remote_out(run))
+        let core = self.clone();
+        self.to_the_end(async move {
+            let _turn = core.remote_turn(&path).await;
+            let run =
+                ops::branch::push_head_to(core.executor(), std::path::Path::new(&path), &remote, &branch)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            Ok(remote_out(run))
+        })
+        .await
     }
 }

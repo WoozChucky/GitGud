@@ -207,21 +207,25 @@ impl Core {
         let profile = self.vault()?.profile().to_string();
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         self.clones().lock().map_err(|e| e.to_string())?.insert(id.clone(), stop);
-        let progress = |p: ops::CloneProgress| {
-            self.events().send(Event::CloneProgress { id: id.clone(), line: p.line, percent: p.percent });
-        };
-        let cancel = async {
-            if stopped.await.is_err() {
-                std::future::pending::<()>().await; // nobody can cancel any more
+        let core = self.clone();
+        self.to_the_end(async move {
+            let progress = |p: ops::CloneProgress| {
+                core.events().send(Event::CloneProgress { id: id.clone(), line: p.line, percent: p.percent });
+            };
+            let cancel = async {
+                if stopped.await.is_err() {
+                    std::future::pending::<()>().await; // nobody can cancel any more
+                }
+            };
+            let result = ops::clone::clone(core.executor(), &url, &parent, &name, progress, cancel).await;
+            if let Ok(mut clones) = core.clones().lock() {
+                clones.remove(&id);
             }
-        };
-        let result = ops::clone::clone(self.executor(), &url, &parent, &name, progress, cancel).await;
-        if let Ok(mut clones) = self.clones().lock() {
-            clones.remove(&id);
-        }
-        let path = result.map_err(|e| e.to_string())?.ok_or("clone cancelled")?;
-        let _ = self.update_settings(&profile, |s| s.clone_dir = Some(parent)); // a convenience only
-        Ok(path.display().to_string())
+            let path = result.map_err(|e| e.to_string())?.ok_or("clone cancelled")?;
+            let _ = core.update_settings(&profile, |s| s.clone_dir = Some(parent)); // a convenience only
+            Ok(path.display().to_string())
+        })
+        .await
     }
 
     pub fn cancel_clone(&self, id: String) -> Result<(), String> {

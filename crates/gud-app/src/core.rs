@@ -4,6 +4,7 @@
 //! and no lock is held across an `.await`.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -262,6 +263,22 @@ impl Core {
     /// Waits for the repository's turn; dropping the guard ends it.
     pub async fn remote_turn(&self, path: &str) -> tokio::sync::OwnedMutexGuard<()> {
         self.remote_turns(path).lock_owned().await
+    }
+
+    /// Runs work to its end, also when the caller stops waiting for it. Git
+    /// does not stop with its caller, so without this a repository's turn
+    /// would be over while Git still talks to the remote.
+    pub(crate) async fn to_the_end<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = Result<T, String>> + Send + 'static,
+    ) -> Result<T, String> {
+        match self.runtime().spawn(work).await {
+            Ok(result) => result,
+            Err(e) => match e.try_into_panic() {
+                Ok(panic) => std::panic::resume_unwind(panic),
+                Err(e) => Err(e.to_string()), // the runtime is shutting down
+            },
+        }
     }
 }
 

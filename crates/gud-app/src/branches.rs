@@ -69,11 +69,15 @@ impl Core {
         remote: String,
         name: String,
     ) -> Result<RemoteOpOutput, String> {
-        let _turn = self.remote_turn(&path).await;
-        ops::branch::delete_remote_branch(self.executor(), std::path::Path::new(&path), &remote, &name)
-            .await
-            .map(remote_out)
-            .map_err(|e| e.to_string())
+        let core = self.clone();
+        self.to_the_end(async move {
+            let _turn = core.remote_turn(&path).await;
+            ops::branch::delete_remote_branch(core.executor(), std::path::Path::new(&path), &remote, &name)
+                .await
+                .map(remote_out)
+                .map_err(|e| e.to_string())
+        })
+        .await
     }
 
     pub async fn checkout_branch(&self, path: String, target: String) -> Result<(), String> {
