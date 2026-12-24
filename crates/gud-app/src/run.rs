@@ -1,0 +1,89 @@
+//! Running commands for an interface that is not on tokio.
+
+use std::future::Future;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::pin::Pin;
+use std::sync::{mpsc, OnceLock};
+use std::task::{Context, Poll};
+use std::thread;
+
+use tokio::sync::oneshot;
+
+use crate::Core;
+
+/// The answer of a command that runs. It can be waited for on any executor,
+/// and dropping it stops nothing: Git would go on without anybody knowing.
+pub struct CoreTask<T>(oneshot::Receiver<Result<T, String>>);
+
+impl<T> Future for CoreTask<T> {
+    type Output = Result<T, String>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        Pin::new(&mut self.0).poll(cx).map(|answer| {
+            // The problem log says more.
+            answer.unwrap_or_else(|_| {
+                Err("GitGud ran into a problem: a command ended without an answer".into())
+            })
+        })
+    }
+}
+
+type Job = Box<dyn FnOnce() + Send>;
+
+/// A thread that does one thing after the other. It starts with the first of
+/// them and ends with the core.
+#[derive(Default)]
+pub(crate) struct Queue(OnceLock<mpsc::Sender<Job>>);
+
+impl Queue {
+    fn push(&self, job: Job) {
+        let queue = self.0.get_or_init(|| {
+            let (sender, jobs) = mpsc::channel::<Job>();
+            thread::spawn(move || {
+                for job in jobs {
+                    // The next ones still have to run. Whoever waits for this
+                    // one hears about it, because its sender is dropped.
+                    let _ = catch_unwind(AssertUnwindSafe(job));
+                }
+            });
+            sender
+        });
+        let _ = queue.send(job); // the thread is there as long as `self`
+    }
+}
+
+impl Core {
+    /// Runs an `async` command, from any thread. It starts when all ordered
+    /// work given before has ended, so a setting saved with
+    /// [`run_ordered`](Self::run_ordered) counts for it.
+    pub fn run<T, F, Fut>(&self, work: F) -> CoreTask<T>
+    where
+        F: FnOnce(Core) -> Fut,
+        Fut: Future<Output = Result<T, String>> + Send + 'static,
+        T: Send + 'static,
+    {
+        let (sender, answer) = oneshot::channel();
+        let (work, runtime) = (work(self.clone()), self.runtime().clone());
+        self.queue().push(Box::new(move || {
+            runtime.spawn(async move {
+                let _ = sender.send(work.await); // perhaps nobody waits
+            });
+        }));
+        CoreTask(answer)
+    }
+
+    /// Runs a command that is not `async`, from any thread and off the
+    /// caller's: one at a time, in the order of the calls. It must not wait for
+    /// a [`run`](Self::run), which could be behind it.
+    pub fn run_ordered<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Core) -> Result<T, String> + Send + 'static,
+    ) -> CoreTask<T> {
+        let (sender, answer) = oneshot::channel();
+        let core = self.clone();
+        self.queue().push(Box::new(move || {
+            let _ = sender.send(work(&core));
+        }));
+        CoreTask(answer)
+    }
+}

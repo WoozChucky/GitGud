@@ -20,6 +20,7 @@ use crate::editor::EditorHub;
 use crate::events::EventSink;
 use crate::prompts::PromptHub;
 use crate::rebase::RebaseHub;
+use crate::run::Queue;
 
 /// What a program has to say about itself before there is a [`Core`].
 pub struct CoreOptions {
@@ -79,6 +80,8 @@ pub struct Inner {
     /// One command at a time talks to a repository's remotes: two would
     /// fight over the same refs, and the one the user asked for could fail.
     pub remote_turns: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
+    /// For what has to happen one after the other.
+    queue: Queue,
 }
 
 /// Lets the commands that are still in the Tauri shell reach the state, as
@@ -120,6 +123,10 @@ impl Core {
 
     pub(crate) fn executor(&self) -> &GitExecutor {
         &self.0.executor
+    }
+
+    pub(crate) fn queue(&self) -> &Queue {
+        &self.0.queue
     }
 
     pub(crate) fn ipc(&self) -> &Mutex<Option<SocketService>> {
@@ -218,6 +225,7 @@ impl Core {
             watcher: Mutex::new(HashMap::new()),
             terms: Mutex::new(HashMap::new()),
             pending_open: Mutex::new(None),
+            queue: Queue::default(),
         }))
     }
 

@@ -36,13 +36,13 @@ pub fn config() -> PathBuf {
 /// Starts from the settings that are in `config` by now. Has no helpers, so
 /// Git cannot ask for anything. Needs a tokio runtime.
 pub fn core() -> (Core, Arc<Events>) {
+    core_on(tokio::runtime::Handle::current(), PathBuf::new())
+}
+
+/// The same, on a runtime of its own and with a folder for helpers.
+pub fn core_on(runtime: tokio::runtime::Handle, helpers: PathBuf) -> (Core, Arc<Events>) {
     config();
     let events = Arc::new(Events::default());
-    let core = Core::new(CoreOptions {
-        events: events.clone(),
-        runtime: tokio::runtime::Handle::current(),
-        helpers: PathBuf::new(),
-        version: "1.2.3",
-    });
+    let core = Core::new(CoreOptions { events: events.clone(), runtime, helpers, version: "1.2.3" });
     (core, events)
 }

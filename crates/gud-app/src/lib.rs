@@ -20,6 +20,7 @@ pub mod pulls;
 pub mod rebase;
 pub mod remotes;
 pub mod repos;
+pub mod run;
 pub mod settings;
 pub mod sign_in;
 pub mod stashes;
@@ -29,3 +30,4 @@ pub mod worktrees;
 
 pub use crate::core::{Core, CoreOptions};
 pub use events::{Event, EventSink};
+pub use run::CoreTask;
