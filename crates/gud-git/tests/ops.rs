@@ -40,6 +40,23 @@ async fn git_at(dir: &Path, args: &[&str], date: Option<&str>) {
     assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
 }
 
+/// Raw git that reads `input`; returns what it prints.
+async fn git_with_input(dir: &Path, args: &[&str], input: &[u8]) -> String {
+    use tokio::io::AsyncWriteExt;
+    let mut child = tokio::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn git");
+    child.stdin.take().unwrap().write_all(input).await.unwrap();
+    let out = child.wait_with_output().await.unwrap();
+    assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
 /// Fixture history (fixed dates keep ordering deterministic):
 ///
 /// ```text
@@ -360,6 +377,77 @@ async fn graph_excludes_hidden_branch() {
         c1.refs.iter().any(|r| r.name == "v1.0" && r.kind == "tag"),
         "tag decoration survives the re-walk"
     );
+}
+
+/// `main` with one commit, and the unmerged branches `other` and `solo` with
+/// one more each.
+async fn unmerged_branches() -> (TempDir, PathBuf) {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().to_path_buf();
+    git(&repo, &["init", "-q", "-b", "main"]).await;
+    git(&repo, &["config", "user.name", "Test Author"]).await;
+    git(&repo, &["config", "user.email", "author@test.invalid"]).await;
+    git(&repo, &["config", "commit.gpgsign", "false"]).await;
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "on main"]).await;
+    for branch in ["other", "solo"] {
+        git(&repo, &["checkout", "-q", "-b", branch, "main"]).await;
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", &format!("on {branch}")]).await;
+    }
+    git(&repo, &["checkout", "-q", "main"]).await;
+    (tmp, repo)
+}
+
+fn subjects(feed: &gud_git::GraphFeed) -> Vec<&str> {
+    feed.rows.iter().map(|r| r.subject.as_str()).collect()
+}
+
+#[tokio::test]
+async fn hiding_a_branch_keeps_the_others() {
+    let (_tmp, repo) = unmerged_branches().await;
+    let feed = graph(&exec(), &repo, None, &["solo".to_string()]).await.unwrap();
+    let subjects = subjects(&feed);
+    assert!(subjects.contains(&"on other") && !subjects.contains(&"on solo"), "{subjects:?}");
+    assert!(subjects.contains(&"on main"), "{subjects:?}");
+}
+
+/// Git calls such a branch `heads/<name>`, and so does the sidebar.
+#[tokio::test]
+async fn branches_named_like_a_tag_are_shown_and_hidden() {
+    let (_tmp, repo) = unmerged_branches().await;
+    for name in ["other", "solo"] {
+        git(&repo, &["tag", name, "main"]).await;
+    }
+    let listed = branches(&exec(), &repo).await.unwrap();
+    let solo = listed.iter().find(|b| b.name.ends_with("solo")).unwrap().name.clone();
+    let feed = graph(&exec(), &repo, None, &[solo]).await.unwrap();
+    let subjects = subjects(&feed);
+    assert!(subjects.contains(&"on other") && !subjects.contains(&"on solo"), "{subjects:?}");
+}
+
+/// Together their names are longer than a Windows command line may be.
+#[tokio::test]
+async fn a_hidden_branch_with_thousands_of_others_still_loads() {
+    let (_tmp, repo) = unmerged_branches().await;
+    let refs: String =
+        (0..3000).map(|n| format!("create refs/heads/feature/number-{n:04} refs/heads/main\n")).collect();
+    git_with_input(&repo, &["update-ref", "--stdin"], refs.as_bytes()).await;
+    let feed = graph(&exec(), &repo, None, &["solo".to_string()]).await.unwrap();
+    let subjects = subjects(&feed);
+    assert!(subjects.contains(&"on other") && !subjects.contains(&"on solo"), "{subjects:?}");
+    // All of them label the one commit, next to main.
+    let main = feed.rows.iter().find(|r| r.subject == "on main").unwrap();
+    assert_eq!(main.refs.len(), 3001);
+}
+
+#[tokio::test]
+async fn the_graph_of_a_repository_without_commits_is_empty() {
+    let tmp = TempDir::new().unwrap();
+    git(tmp.path(), &["init", "-q", "-b", "main"]).await;
+    for hidden in [vec![], vec!["main".to_string()], vec!["solo".to_string()]] {
+        let feed = graph(&exec(), tmp.path(), None, &hidden).await.unwrap();
+        assert!(feed.rows.is_empty() && feed.edges.is_empty(), "hidden: {hidden:?}");
+        assert!(feed.head_oid.is_none());
+    }
 }
 
 #[tokio::test]

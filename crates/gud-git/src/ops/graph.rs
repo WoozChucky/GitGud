@@ -134,9 +134,9 @@ impl<'a> CliGraphSource<'a> {
 
     /// `git log --topo-order` over every branch and tag → walked commit entries (newest first).
     /// With a non-empty `exclude`, those are replaced by the visible local
-    /// branches (`--branches=<name>` each) + `--remotes` + the head oid as a
-    /// positional: hidden-branch tips leave the walk, everything else
-    /// (remote refs, tags reachable from visible refs, HEAD) stays.
+    /// branches + `--remotes` + the head oid: hidden-branch tips leave the
+    /// walk, everything else (remote refs, tags reachable from visible refs,
+    /// HEAD) stays.
     async fn entries(
         &self,
         repo: &Path,
@@ -145,21 +145,19 @@ impl<'a> CliGraphSource<'a> {
         head_oid: Option<&str>,
     ) -> Result<Vec<LogEntry>, GitError> {
         let mut args: Vec<String> = vec!["log".to_string(), "--topo-order".to_string()];
+        let mut starts = None;
         if exclude.is_empty() {
             // Not `--all`: it also walks stashes and the backup refs of other
             // tools, which show up as commits nothing in the window explains.
             args.extend(["HEAD", "--branches", "--remotes", "--tags"].map(String::from));
         } else {
-            for b in self.branch_names(repo).await? {
-                if exclude.iter().any(|e| e == &b) {
-                    continue;
-                }
-                args.push(format!("--branches={b}"));
-            }
-            args.push("--remotes".to_string());
-            if let Some(oid) = head_oid {
-                args.push(oid.to_string());
-            }
+            // Through stdin: thousands of names do not fit a command line.
+            // Full names, because `--branches=main` means `main/*`. One that
+            // was deleted a moment ago is skipped instead of failing the log.
+            args.extend(["--remotes", "--ignore-missing", "--stdin"].map(String::from));
+            let mut lines = self.visible_branches(repo, exclude).await?;
+            lines.extend(head_oid.map(String::from));
+            starts = Some(lines.join("\n") + "\n");
         }
         let limit_arg;
         if let Some(n) = limit {
@@ -169,15 +167,29 @@ impl<'a> CliGraphSource<'a> {
         }
         args.push(LOG_FORMAT.to_string());
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let run = self.exec.run_ok(repo, &refs).await?;
+        let run = match starts {
+            Some(starts) => self.exec.run_with_stdin(repo, &refs, starts.as_bytes()).await?,
+            None => self.exec.run(repo, &refs).await?,
+        };
+        if run.code != Some(0) {
+            return Err(GitError::Failed { code: run.code, stderr: run.stderr });
+        }
         Ok(parse_log(&run.stdout))
     }
 
-    /// Local branch short names (`refs/heads` only), for the exclusion walk.
-    async fn branch_names(&self, repo: &Path) -> Result<Vec<String>, GitError> {
-        let run =
-            self.exec.run_ok(repo, &["for-each-ref", "--format=%(refname:short)", "refs/heads"]).await?;
-        Ok(run.stdout.split('\n').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect())
+    /// Full names (`refs/heads/main`) of the local branches not in `exclude`,
+    /// which holds the short names Git gives them: `heads/v1` when there is a
+    /// tag `v1` as well.
+    async fn visible_branches(&self, repo: &Path, exclude: &[String]) -> Result<Vec<String>, GitError> {
+        let format = "--format=%(refname:short) %(refname)";
+        let run = self.exec.run_ok(repo, &["for-each-ref", format, "refs/heads"]).await?;
+        Ok(run
+            .stdout
+            .lines()
+            .filter_map(|line| line.split_once(' '))
+            .filter(|(short, _)| !exclude.iter().any(|hidden| hidden == short))
+            .map(|(_, full)| full.to_string())
+            .collect())
     }
 }
 
