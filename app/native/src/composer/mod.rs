@@ -6,6 +6,7 @@
 //! box belongs to one repository for good, so a late answer cannot get into the
 //! draft of another one.
 
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -16,11 +17,12 @@ use gud_git::StatusReport;
 use gud_ui_core::changes::{split, to_stage, Change};
 use gud_ui_core::composer::{self, Files};
 use gud_ui_core::drafts::CommitDraft;
-use gud_ui_core::repo::{head, Operation};
+use gud_ui_core::repo::{head, Operation, Scope};
 use gud_ui_core::t;
+use tokio::sync::OwnedMutexGuard;
 
 use crate::app::{drafts, flow, settings, RepoState};
-use crate::changes::Compact;
+use crate::changes::{says, Compact};
 use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
 use crate::ui::{mono, tooltip, Checkbox, FieldEvent, IconName, TextArea, TextField};
@@ -206,16 +208,15 @@ impl Composer {
             return;
         }
         let Some(status) = self.status.clone() else { return };
-        // What the button says is what is done, whatever changes meanwhile.
-        let first = composer::stage_first(&draft, &self.files)
-            .then(|| to_stage(status.entries.iter().filter_map(Change::of)))
-            .flatten();
+        // No other file is staged than those the button speaks of, whatever
+        // changes meanwhile.
+        let said = to_stage_first(&draft, &status).unwrap_or_default();
         let questions = composer::questions(&draft, Some(&status), Some(&settings(cx).confirm));
         self.committing = true;
         cx.notify();
         let this = cx.weak_entity();
         flow::start(&self.repo, window, cx, async move |flow| {
-            commit(flow, draft, first, questions).await;
+            commit(flow, draft, said, questions).await;
             let _ = flow.with(|cx| {
                 this.update(cx, |this, cx| {
                     this.committing = false;
@@ -227,10 +228,54 @@ impl Composer {
     }
 }
 
+/// All that is not staged, when nothing is.
+fn to_stage_first(draft: &CommitDraft, status: &StatusReport) -> Option<Vec<String>> {
+    let wanted = composer::stage_first(draft, &Files::from(&split(status)));
+    wanted.then(|| to_stage(status.entries.iter().filter_map(Change::of))).flatten()
+}
+
+/// What to do for a commit.
+struct Plan {
+    /// Held when the plan depends on it.
+    turn: Option<OwnedMutexGuard<()>>,
+    /// What to stage before.
+    first: Option<Vec<String>>,
+}
+
+/// The button was pressed when the lists were as it said, but a file may be on
+/// its way from one to the other: Space does not wait for Git. So this waits
+/// for what runs, and takes what is staged then. `said` is all it may stage by
+/// itself. None when there is nothing left to commit, or no way to know.
+async fn plan(flow: &mut flow::Flow, draft: &CommitDraft, said: Vec<String>) -> Option<Plan> {
+    let (is_busy, status) = flow.read(|repo| (repo.operations().is_any(), repo.data().status.clone()));
+    let (turn, status) = if is_busy {
+        let turn = flow.read(RepoState::index_turn).await;
+        // Not from the repository, which reads it only as long as its tab is open.
+        let read = |core: gud_app::Core, path| async move { core.repo_status(path).await };
+        (Some(turn), Arc::new(flow.get(read).await?))
+    } else {
+        (None, status?)
+    };
+    let first = to_stage_first(draft, &status).map(|mut paths| {
+        let said: HashSet<String> = said.into_iter().collect();
+        paths.retain(|path| said.contains(path));
+        paths
+    });
+    let is_ready = composer::ready(draft, &Files::from(&split(&status)), false).is_ok();
+    if !is_ready || first.as_ref().is_some_and(Vec::is_empty) {
+        // The lists and the button show it when it is said.
+        flow.refresh(Scope::Files).await;
+        let nothing = flow.with(|cx| says(cx).nothing_committed());
+        flow.tell(nothing);
+        return None;
+    }
+    Some(Plan { turn, first })
+}
+
 async fn commit(
     flow: &mut flow::Flow,
     draft: CommitDraft,
-    first: Option<Vec<String>>,
+    said: Vec<String>,
     questions: Vec<gud_ui_core::Question>,
 ) {
     // Before anything is staged: a no leaves everything as it was.
@@ -239,9 +284,10 @@ async fn commit(
             return;
         }
     }
+    let Some(Plan { mut turn, first }) = plan(flow, &draft, said).await else { return };
     if let Some(paths) = first {
         let work = |core: gud_app::Core, path| async move { core.stage_files(path, paths).await };
-        let ended = flow.run(Operation::Stage, work).await;
+        let ended = flow.run_in(turn.take(), Operation::Stage, work).await;
         if !flow.say(ended, None) {
             return;
         }
@@ -256,7 +302,7 @@ async fn commit(
         is_made.store(done.is_ok(), Ordering::Release);
         done
     };
-    let ended = flow.run(Operation::Commit, work).await;
+    let ended = flow.run_in(turn, Operation::Commit, work).await;
     if made.load(Ordering::Acquire) {
         let path = flow.read(|repo| repo.path().to_owned());
         flow.with(|cx| {

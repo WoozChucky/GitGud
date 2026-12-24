@@ -162,10 +162,16 @@ Tests are in `changes.rs`.
 | `changes.tree` | Folders before files, closed and opened with both; closed ones stay closed in both lists | `files_can_be_in_folders`; `src/changes/files.rs`: `closing_a_folder_leaves_its_line` |
 | `changes.follow` | After every change the keyboard stays at its file, or goes to the neighbour of one that is gone | `src/changes/files.rs`: `what_is_gone_makes_room_for_its_neighbour` |
 | `changes.many` | With 50,000 files only the lines in view are made | `fifty_thousand_files_are_walked_through`; `measure_fifty_thousand_files` tells the time |
+| `changes.newest` | Many files are put into folders in the background; what is ready late does not replace a newer list | `an_old_list_does_not_replace_a_newer_one` |
+| `changes.share` | How the lists share their room is remembered, for every repository | `the_share_of_the_lists_is_remembered` |
 | `changes.turns` | Commands that change the index run one after the other, in the order they were given | `commands_that_change_the_index_take_turns` |
 | `changes.conflicted` | "Stage all" leaves files in conflict out, and they have no button to stage | `conflicts_are_not_staged_by_mistake` |
 | `composer.look` | The box empty, with text, with too long a first line and while amending | by eye, next to the web interface |
 | `composer.commit` | What is staged is committed, or everything when nothing is, as the button says; Ctrl+Enter in both fields | `a_commit_is_written_and_made` |
+| `composer.settle` | A commit waits for files that are still being staged or unstaged. It never stages a file that the button did not count, and says so when nothing is left to commit | `a_commit_waits_for_what_is_being_staged`, `a_question_does_not_make_old_lists_count`, `a_no_stages_nothing` |
+| `composer.compose` | Ctrl+Enter does nothing while half a character is typed | `nothing_is_committed_while_something_is_composed` |
+| `composer.grow` | The description grows with its text up to 10 lines, and shrinks again | `the_description_grows_with_its_text` |
+| `composer.head` | In a narrow pane the label breaks and the button stays at the right | `the_button_of_the_commit_box_keeps_its_place` |
 | `composer.signoff` | "Sign off" adds the line and stays ticked | `a_commit_is_written_and_made` |
 | `composer.draft` | Each repository keeps its message, whatever is typed, undone or answers late | `a_message_stays_with_its_repository` |
 | `composer.amend` | Amending brings the message of the last commit into an empty box; when another commit came meanwhile it is off again, and the message is gone unless it was changed | `the_last_commit_is_amended`; `core/drafts.rs` |
@@ -173,10 +179,15 @@ Tests are in `changes.rs`.
 | `composer.refused` | When a hook refuses, the message stays | `a_hook_that_refuses_keeps_the_message` |
 | `composer.outlives` | A commit is finished while its tab closes or the profile changes, and its message is gone then | `a_commit_is_made_while_its_tab_closes_or_the_profile_changes` |
 | `commit.look` | Message, author, parents and files of a commit | by eye, next to the web interface |
-| `commit.files` | The files of a commit as paths or in folders, with the mouse and the keyboard; a parent leads to its commit | `a_commit_shows_its_message_and_files` |
+| `commit.files` | The files of a commit as paths or in folders, with the mouse and the keyboard; a parent leads to its commit | `a_commit_shows_its_message_and_files`, `the_files_of_a_large_commit_change_at_once` |
+| `commit.parents` | A merge has all of its parents | `a_merge_leads_to_both_of_its_parents` |
+| `commit.copy` | The message can be selected and copied | `the_message_of_a_commit_can_be_copied` |
 | `conflicts.look` | The panel and the editor | by eye, next to the web interface |
-| `conflicts.side` | Ours, theirs, resolved and deleted, each only where it is possible | `a_side_is_chosen_for_a_conflict`, `a_conflict_is_solved_in_each_way` |
+| `conflicts.side` | Ours, theirs, resolved and deleted, each only where it is possible | `only_a_side_that_is_there_can_be_chosen`, `a_side_is_chosen_for_a_conflict`, `a_conflict_is_solved_in_each_way` |
+| `conflicts.rebase` | The hint says which side is which, and that a rebase swaps them; theirs is then the own commit | `a_rebase_says_that_theirs_is_the_own_commit` |
+| `conflicts.busy` | A row waits while its conflict is being solved | `a_conflict_waits_while_it_is_being_solved` |
 | `conflicts.edit` | A conflict is merged in an editor; Ctrl+Enter saves, and the text stays when that fails | `a_conflict_is_merged_by_hand`, `what_cannot_be_saved_stays_in_the_editor` |
+| `conflicts.replace` | Saving asks before it replaces a file that was changed or solved elsewhere; a no keeps the text and the file | `the_editor_asks_before_it_replaces_the_work_of_others` |
 | `conflicts.form` | Line ends and the byte order mark of the file stay | `src/changes/conflicts.rs`: `a_file_keeps_its_line_ends_and_its_mark` |
 
 ## Code

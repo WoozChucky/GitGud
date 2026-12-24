@@ -44,7 +44,7 @@ updates, repositories of an account when cloning, and everything of the AI.
 - **Commit is disabled while there are conflicts**, its tooltip says why, and it does not count files in conflict as staged.
 - **"Amend last commit"** is disabled when there is no commit.
 - **A row of a conflict** is disabled while its command runs.
-- **The editor for a conflict** keeps the line ends and the byte order mark of the file, stays open when saving fails, and Escape closes it only while nothing was changed.
+- **The editor for a conflict** keeps the line ends and the byte order mark of the file, stays open when saving fails, and Escape closes it only while nothing was changed. Saving asks first when the file was changed or solved elsewhere meanwhile.
 - **The first line of a commit message** keeps showing its end when the focus leaves it, instead of its beginning.
 
 ## Code

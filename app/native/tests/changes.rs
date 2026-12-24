@@ -636,6 +636,78 @@ fn a_no_stages_nothing(cx: &mut TestAppContext) {
     are(&mut ui, &["+ later.txt"], &[]);
 }
 
+/// Space goes on at once, and so can the user: what it stages counts, although
+/// the lists do not show it yet.
+#[gpui_kit::test]
+fn a_commit_waits_for_what_is_being_staged(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    for name in ["b.txt", "c.txt", "d.txt"] {
+        write(&path, name, "new\n");
+    }
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    ui.click(SUMMARY);
+    ui.write("Only b");
+    to_lists(&mut ui);
+    let turn = busy(&mut ui, &repo);
+    ui.press("space");
+    ui.click(SUMMARY);
+    ui.press("ctrl-enter");
+    assert_eq!(button(&mut ui), says("Stage all and commit (3)", false), "it is on its way");
+    drop(turn);
+    committed(&mut ui, &repo, &path, "Only b");
+    assert_eq!(committed_files(&path), "b.txt");
+    are(&mut ui, &["+ c.txt", "+ d.txt"], &[]);
+    assert_eq!(text(&mut ui, SUMMARY), "");
+
+    // The other way round nothing is left, and everything is not what the
+    // button has said.
+    git(&path, &["add", "c.txt"]);
+    refresh(&mut ui, &repo);
+    are(&mut ui, &["+ d.txt"], &["A c.txt"]);
+    ui.write("Only c");
+    ui.click("A c.txt");
+    let turn = busy(&mut ui, &repo);
+    ui.press("space");
+    ui.click(SUMMARY);
+    assert_eq!(button(&mut ui), says("Commit 1 staged", true));
+    ui.press("ctrl-enter");
+    drop(turn);
+    sees(&mut ui, "Nothing was committed: the staged files have just changed.");
+    assert_eq!(button(&mut ui), says("Stage all and commit (2)", true));
+    assert_eq!(text(&mut ui, SUMMARY), "Only c");
+    assert_eq!(git(&path, &["rev-list", "--count", "HEAD"]), "2");
+    assert_eq!(git(&path, &["status", "--short"]), "?? c.txt\n?? d.txt");
+}
+
+/// The same when it is staged by the time a question is answered.
+#[gpui_kit::test]
+fn a_question_does_not_make_old_lists_count(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    git(&path, &["checkout", "-q", "--detach"]);
+    write(&path, "b.txt", "new\n");
+    write(&path, "c.txt", "new\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    ui.click(SUMMARY);
+    ui.write("Only b");
+    to_lists(&mut ui);
+    let turn = busy(&mut ui, &repo);
+    ui.press("space");
+    ui.click(SUMMARY);
+    ui.press("ctrl-enter");
+    assert!(ui.is_open());
+    drop(turn);
+    are(&mut ui, &["+ c.txt"], &["A b.txt"]);
+    is_quiet(&mut ui, &repo);
+    ui.press("enter");
+    until(ui.cx, "it is committed", |_| git(&path, &["log", "-1", "--format=%s"]) == "Only b");
+    is_quiet(&mut ui, &repo);
+    assert_eq!(committed_files(&path), "b.txt");
+}
+
 /// The commit box alone in a window, to type into it as Windows does.
 struct Alone {
     composer: Entity<Composer>,

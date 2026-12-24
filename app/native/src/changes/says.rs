@@ -7,6 +7,8 @@ use gud_ui_core::{Label, Question};
 use crate::texts::locale;
 
 pub(crate) struct Says {
+    /// The files of the commit are not those that the button has counted.
+    nothing_committed: &'static str,
     changed: &'static str,
     changed_hint: &'static str,
     resolved: &'static str,
@@ -15,6 +17,7 @@ pub(crate) struct Says {
 }
 
 const ENGLISH: Says = Says {
+    nothing_committed: "Nothing was committed: the staged files have just changed.",
     changed: "File has changed",
     changed_hint: "{path} has changed since you opened it here.\nReplace it with your text?",
     resolved: "Conflict already resolved",
@@ -23,6 +26,7 @@ const ENGLISH: Says = Says {
 };
 
 const SPANISH: Says = Says {
+    nothing_committed: "No se ha creado ningún commit: los archivos preparados acaban de cambiar.",
     changed: "El archivo ha cambiado",
     changed_hint: "{path} ha cambiado desde que lo abriste aquí.\n¿Reemplazarlo por tu texto?",
     resolved: "Conflicto ya resuelto",
@@ -32,6 +36,7 @@ const SPANISH: Says = Says {
 };
 
 const PORTUGUESE: Says = Says {
+    nothing_committed: "Nenhum commit foi feito: os ficheiros preparados acabaram de mudar.",
     changed: "O ficheiro mudou",
     changed_hint: "{path} mudou desde que o abriu aqui.\nSubstituí-lo pelo seu texto?",
     resolved: "Conflito já resolvido",
@@ -41,6 +46,10 @@ const PORTUGUESE: Says = Says {
 };
 
 impl Says {
+    pub(crate) fn nothing_committed(&self) -> Label {
+        Label::Plain(self.nothing_committed.into())
+    }
+
     /// Before the text of the editor replaces what somebody else has written:
     /// into a file that is still in conflict, or as its solution.
     pub(super) fn replace(&self, path: &str, is_resolved: bool) -> Question {
