@@ -65,10 +65,14 @@
   #toolbar .tool { padding: 0 6px; gap: 3px; }
 }
 
-#right-pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
-#rp-changes { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-#changes-list { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
-/* Each half scrolls by itself and keeps its heading and a file in view. */
+/* Conflicts can take so much of a small window that the rest has to scroll. */
+#right-pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow-x: hidden; overflow-y: auto; }
+/* No box of its own, so that the commit box can stay in view above all of the pane. */
+#rp-changes { display: contents; }
+/* Each half scrolls by itself and keeps its heading and a file in view: twice
+   58 pixels, and 5 for the line between them. The headings may not get above
+   the commit box, so their order counts only in here. */
+#changes-list { isolation: isolate; flex: 1 0 121px; display: flex; flex-direction: column; overflow: hidden; }
 #changes-list > section { flex: 1 1 0; min-height: 58px; overflow-y: auto; }
 #changes-list > .splitter + section .rp-section-head { border-top: none; }
 .pane-head { flex: none; display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 12px; background: var(--bg-alt); border-bottom: 1px solid var(--border); }

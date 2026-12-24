@@ -1,7 +1,10 @@
 //! The frame of the right pane: what stopped on the way, the head, and below
 //! it the changes in the folder or the commit that is selected.
 
-use gpui::{div, prelude::*, px, Context, Entity, SharedString, Subscription, Window};
+use gpui::{
+    div, prelude::*, px, AnyElement, Context, Entity, ScrollHandle, SharedString, Subscription, Window,
+};
+use gpui_base::{Scrollbar, TestSupportExt as _};
 use gud_ui_core::changes::split;
 
 use super::guard::Guard;
@@ -9,12 +12,12 @@ use super::parts::{pane_head, pane_title};
 use super::repo_view::filling;
 use crate::app::actions::{self, Stopped};
 use crate::app::RepoState;
-use crate::changes::{ChangesView, CommitView, ConflictsView};
+use crate::changes::{ChangesView, CommitView, ConflictsView, LEAST_BOTH};
 use crate::composer::Composer;
 use crate::overlay;
 use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
-use crate::ui::{Anchor, Button, ButtonKind, IconButton, IconName, Press, Segment};
+use crate::ui::{Anchor, Button, ButtonKind, IconButton, IconName, Press, Segment, SCROLLBAR};
 
 pub struct RightPane {
     repo: Entity<RepoState>,
@@ -22,6 +25,8 @@ pub struct RightPane {
     composer: Entity<Guard<Composer>>,
     commit: Option<(String, Entity<Guard<CommitView>>)>,
     conflicts: Option<Entity<Guard<ConflictsView>>>,
+    /// Everything but the commit box, which is always in view.
+    column: ScrollHandle,
     more: Anchor,
     is_more_open: bool,
     _changes: Subscription,
@@ -29,8 +34,10 @@ pub struct RightPane {
 
 impl RightPane {
     pub fn new(repo: &Entity<RepoState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let of = repo.clone();
-        let changes = Guard::new(move |window, cx| ChangesView::new(&of, window, cx), window, cx);
+        let column = ScrollHandle::new();
+        let (of, around) = (repo.clone(), column.clone());
+        let changes =
+            Guard::new(move |window, cx| ChangesView::new(&of, around.clone(), window, cx), window, cx);
         let of = repo.clone();
         let composer = Guard::new(move |window, cx| Composer::new(&of, window, cx), window, cx);
         let mut this = Self {
@@ -39,6 +46,7 @@ impl RightPane {
             composer,
             commit: None,
             conflicts: None,
+            column,
             more: Anchor::default(),
             is_more_open: false,
             _changes: cx.observe_in(repo, window, |this, _, window, cx| this.update(window, cx)),
@@ -248,31 +256,46 @@ pub fn view_toggle(id: &'static str, repo: &Entity<RepoState>, cx: &gpui::App) -
 
 impl Render for RightPane {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content = match self.commit.clone() {
-            Some((oid, view)) => div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .child(self.commit_head(&oid, cx))
-                .children(self.dirty(cx))
-                .child(div().flex_1().min_h_0().child(view.cached(filling()))),
-            None => div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .child(self.changes_head(cx))
-                .child(div().flex_1().min_h_0().child(self.changes.clone().cached(filling())))
-                .child(div().flex_none().child(self.composer.clone())),
+        let below = |head: AnyElement, dirty: Option<AnyElement>, view: AnyElement| {
+            // It takes what is left, but not less than its lists need.
+            let view = div().flex_grow(1.).flex_shrink(0.).flex_basis(LEAST_BOTH).child(view);
+            let all = div().flex_grow(1.).flex_shrink(0.).flex().flex_col();
+            all.child(head).children(dirty).child(view)
         };
+        let (content, composer) = match self.commit.clone() {
+            Some((oid, view)) => {
+                let head = self.commit_head(&oid, cx).into_any_element();
+                let dirty = self.dirty(cx).map(IntoElement::into_any_element);
+                (below(head, dirty, view.cached(filling()).into_any_element()), None)
+            }
+            None => {
+                let head = self.changes_head(cx).into_any_element();
+                let view = self.changes.clone().cached(filling()).into_any_element();
+                (
+                    below(head, None, view),
+                    Some(div().id("commit-box").test_support().flex_none().child(self.composer.clone())),
+                )
+            }
+        };
+        let scrolls = self.column.max_offset().y > px(0.);
+        let column = div()
+            .id("right-pane")
+            .test_support()
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .track_scroll(&self.column)
+            .when(scrolls, |this| this.pr(SCROLLBAR))
+            .children(self.banner(cx))
+            .children(self.conflicts.clone().map(|view| div().flex_none().child(view)))
+            .child(content);
         div()
             .size_full()
             .flex()
             .flex_col()
             .overflow_hidden()
-            .children(self.banner(cx))
-            .children(self.conflicts.clone().map(|view| div().flex_none().child(view)))
-            .child(content)
+            .child(div().relative().flex_1().min_h_0().child(column).child(Scrollbar::vertical(&self.column)))
+            .children(composer)
     }
 }

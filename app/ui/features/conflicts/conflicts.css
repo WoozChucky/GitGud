@@ -4,7 +4,7 @@
 #conflict-edit-input { background: var(--bg-input); border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--fg); padding: 7px 9px; font-family: var(--font-mono); font-size: 12px; resize: vertical; }
 #conflict-edit-input:focus { outline: 1px solid var(--accent); }
 #conflict-edit-actions { display: flex; justify-content: flex-end; gap: 8px; }
-#conflicts-panel { margin: 8px 8px 0; padding: 10px 12px; background: var(--bg-alt); border: 1px solid var(--red); border-radius: var(--radius-md); }
+#conflicts-panel { flex: none; margin: 8px 8px 0; padding: 10px 12px; background: var(--bg-alt); border: 1px solid var(--red); border-radius: var(--radius-md); }
 #conflicts-head h3 { margin: 0 0 4px; font-size: 13px; color: var(--red); }
 #conflicts-head .hint { margin: 0 0 6px; }
 /* Many conflicts scroll here instead of pushing the changes away. */

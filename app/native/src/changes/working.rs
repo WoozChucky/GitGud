@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use gpui::{
     div, point, prelude::*, px, relative, AnyElement, Context, Entity, FocusHandle, Global, KeyDownEvent,
-    KeyUpEvent, MouseButton, MouseDownEvent, Pixels, Point, Role, ScrollStrategy, SharedString, Subscription,
-    UniformListScrollHandle, Window,
+    KeyUpEvent, MouseButton, MouseDownEvent, Pixels, Point, Role, ScrollHandle, ScrollStrategy, SharedString,
+    Subscription, UniformListScrollHandle, Window,
 };
 use gpui_base::{Scrollbar, TestSupportExt as _};
 use gud_git::StatusReport;
@@ -45,6 +45,8 @@ fn side(list: usize) -> Side {
 
 /// Room for the heading and one file.
 const LEAST: Pixels = px(58.);
+/// Of both lists, with the line between them.
+pub const LEAST_BOTH: Pixels = px(2. * 58. + 5.);
 
 /// The files of one side.
 struct OneSide {
@@ -154,11 +156,19 @@ pub struct ChangesView {
     share: Entity<PaneSize>,
     unstaged: UniformListScrollHandle,
     staged: UniformListScrollHandle,
+    /// The pane around the lists, which scrolls when conflicts leave no room.
+    /// They are the last thing in it.
+    around: ScrollHandle,
     _changes: [Subscription; 4],
 }
 
 impl ChangesView {
-    pub fn new(repo: &Entity<RepoState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        repo: &Entity<RepoState>,
+        around: ScrollHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (focus, share) = (cx.focus_handle(), share(cx));
         let changes = [
             cx.observe(repo, |this, _, cx| this.read(cx)),
@@ -180,6 +190,7 @@ impl ChangesView {
             share,
             unstaged: UniformListScrollHandle::new(),
             staged: UniformListScrollHandle::new(),
+            around,
             _changes: changes,
         };
         this.read(cx);
@@ -249,13 +260,16 @@ impl ChangesView {
             });
             self.hand.at = open.or_else(|| listing.files.step(None, super::files::Step::First, 1));
         }
-        self.reveal();
+        if is_by_keyboard(cx) {
+            self.reveal();
+        }
         cx.notify();
     }
 
     fn reveal(&self) {
         if let Some(at) = &self.hand.at {
             self.scroll(at.list).scroll_to_item(at.line, ScrollStrategy::Nearest);
+            self.around.scroll_to_bottom();
         }
     }
 

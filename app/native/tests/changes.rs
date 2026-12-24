@@ -17,7 +17,7 @@ use gitgud_native::{memory, texts};
 use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestInput, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     point, prelude::*, px, App, Bounds, Context, ElementId, ElementInputHandler, Entity, FocusHandle,
-    Focusable, MouseButton, Render, Role, TestAppContext, Window,
+    Focusable, MouseButton, Render, Role, ScrollDelta, TestAppContext, Window,
 };
 use gud_git::{StatusEntry, StatusReport};
 use gud_store::{ProfileDraft, Session, SessionTab};
@@ -2240,6 +2240,62 @@ fn only_a_side_that_is_there_can_be_chosen(cx: &mut TestAppContext) {
     ui.click("Ours");
     is_solved(&mut ui, &repo);
     assert_eq!(file(&by_theirs), changed);
+}
+
+/// They are above everything else, and must not push it out of the window: both
+/// lists show a file at least, and the button to commit is always there.
+#[gpui_kit::test]
+fn many_conflicts_leave_the_rest_within_reach(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let files = ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"];
+    let change = |text: &str| {
+        files.iter().for_each(|file| write(&path, file, text));
+        git(&path, &["add", "."]);
+        git(&path, &["commit", "-q", "-m", text]);
+    };
+    change("base\n");
+    git(&path, &["checkout", "-q", "-b", "other"]);
+    change("theirs\n");
+    git(&path, &["checkout", "-q", "main"]);
+    change("ours\n");
+    stops(&path, &["rebase", "-q", "other"]);
+    write(&path, "z.txt", "new\n");
+    git(&path, &["add", "z.txt"]);
+    let (mut ui, _) = start(&place, &[&path], cx);
+
+    // Without the keyboard, which goes to the list by itself.
+    for (width, height) in [(1280., 800.), (900., 600.)] {
+        ui.resize(width, height);
+        let below = |ui: &mut Ui| ui.with(|window, _| window.find("commit-box").bounds().top());
+        let all = ui.elements();
+        let is_commit = |one: &&ElementSnapshot| {
+            one.role() == Some(Role::Button) && one.label().is_some_and(|label| label.starts_with("Commit"))
+        };
+        let button = all.iter().rfind(is_commit).unwrap();
+        assert!(button.bounds().bottom() <= px(height), "{button:?} in {height}");
+        ui.with(|window, cx| window.scroll("right-pane", ScrollDelta::Pixels(point(px(0.), px(-2000.))), cx));
+        for name in ["unstaged", "staged"] {
+            let top = below(&mut ui);
+            let lines = list(&mut ui, name);
+            let is_seen = |line: &&ElementSnapshot| line.visible() && line.bounds().bottom() <= top;
+            assert!(lines.iter().any(|line| is_seen(&line)), "{name} at {width} by {height}: {lines:?}");
+        }
+        ui.with(|window, cx| window.scroll("right-pane", ScrollDelta::Pixels(point(px(0.), px(2000.))), cx));
+        let is_shown = |one: ElementSnapshot| one.label() == Some("Continue") && one.visible();
+        assert!(ui.elements().into_iter().any(is_shown), "and back to what stopped");
+    }
+
+    // The keyboard brings the line it is on into sight.
+    ui.click("Commit summary");
+    while ui.focused() != ["Changes"] {
+        ui.press("shift-tab");
+    }
+    ui.press("end");
+    let top = ui.with(|window, _| window.find("commit-box").bounds().top());
+    let last = list(&mut ui, "staged").pop().unwrap();
+    assert_eq!(last.selected(), Some(true), "{last:?}");
+    assert!(last.visible() && last.bounds().bottom() <= top, "{last:?} above {top}");
 }
 
 /// Git swaps the sides in a rebase, and only the hint says so.

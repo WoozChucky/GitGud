@@ -19,7 +19,7 @@ pub use commit::CommitView;
 pub(crate) use compact::Compact;
 pub use conflicts::ConflictsView;
 pub(crate) use says::says;
-pub use working::ChangesView;
+pub use working::{ChangesView, LEAST_BOTH};
 
 /// Before the first window: the keys of this folder.
 pub fn init(_: &mut App) {}

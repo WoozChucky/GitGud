@@ -4,12 +4,6 @@
   overflow: hidden;
 }
 
-#changes-list {
-  flex: 1;
-  min-width: 0;
-  overflow-y: auto;
-}
-
 #changes-diff { flex: 1; min-height: 0; margin: 0; overflow: auto; font-size: var(--fs-md); user-select: text; }
 
 .hunk { margin-bottom: 10px; }
@@ -51,14 +45,6 @@
 .dl-del { background: var(--wash-diff-del); }
 .dl-add .dl-sign { color: var(--green); }
 .dl-del .dl-sign { color: var(--red); }
-
-#rp-changes {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
 
 #rp-changes-head {
   flex: none;
