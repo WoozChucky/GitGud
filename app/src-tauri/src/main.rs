@@ -6,7 +6,6 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod pull_commands;
 mod sink;
 mod updating;
 mod webview;
@@ -22,8 +21,8 @@ use gud_app::diffs::HunkDiffView;
 use gud_app::remotes::RemoteOpOutput;
 use gud_app::repos::RepoSummary;
 use gud_app::{
-    commits, editor, hosting, problems, prompts, pulls, rebase, sign_in, trackers, uri, Core, CoreOptions,
-    Event, EventSink,
+    ai, commits, editor, hosting, problems, prompts, pulls, rebase, sign_in, trackers, uri, Core,
+    CoreOptions, Event, EventSink,
 };
 use gud_git::ops;
 use gud_ipc::{protocol, DomainHandler, Response, SocketService};
@@ -1077,56 +1076,10 @@ async fn repo_stash_drop(
 }
 
 // ---- AI subsystem (Phase 3 part 5) ----
-//
-// BYOK: config in settings.toml (gud-store), API keys in the OS credential
-// store, prompts + HTTP in gud-ai. No account login, no telemetry.
-
-#[derive(Serialize)]
-struct AiProviderView {
-    name: String,
-    base_url: String,
-    models: Vec<String>,
-    default_model: Option<String>,
-    /// The key itself is NEVER returned — only whether one is stored.
-    has_key: bool,
-}
-
-#[derive(Serialize)]
-struct AiConfigView {
-    providers: Vec<AiProviderView>,
-    active: Option<String>,
-    user_instructions: String,
-    commit_message_model: Option<String>,
-    explain_model: Option<String>,
-    prompt_version: u32,
-}
-
-fn ai_config_view(settings: &Settings) -> AiConfigView {
-    AiConfigView {
-        providers: settings
-            .ai
-            .providers
-            .iter()
-            .map(|p| AiProviderView {
-                has_key: settings.vault().ai_key(&p.name).is_some(),
-                name: p.name.clone(),
-                base_url: p.base_url.clone(),
-                models: p.models.clone(),
-                default_model: p.default_model.clone(),
-            })
-            .collect(),
-        active: settings.ai.active.clone(),
-        user_instructions: settings.ai.user_instructions.clone(),
-        commit_message_model: settings.ai.commit_message_model.clone(),
-        explain_model: settings.ai.explain_model.clone(),
-        prompt_version: gud_ai::PROMPT_VERSION,
-    }
-}
 
 #[tauri::command]
-fn ai_get_config(state: State<'_, Core>) -> Result<AiConfigView, String> {
-    let s = state.settings.lock().map_err(|e| e.to_string())?;
-    Ok(ai_config_view(&s))
+fn ai_get_config(state: State<'_, Core>) -> Result<ai::AiConfigView, String> {
+    state.ai_get_config()
 }
 
 #[tauri::command]
@@ -1136,50 +1089,24 @@ fn ai_save_provider(
     base_url: String,
     models: Vec<String>,
     default_model: Option<String>,
-    // `None` = leave the stored key untouched; `Some("")` = delete the key.
     api_key: Option<String>,
-) -> Result<AiConfigView, String> {
-    let name = name.trim().to_string();
-    let base_url = base_url.trim().to_string();
-    if name.is_empty() || !(base_url.starts_with("http://") || base_url.starts_with("https://")) {
-        return Err("provider needs a name and an http(s) base URL".into());
-    }
-    match api_key {
-        Some(k) if k.is_empty() => {
-            let _ = state.vault()?.delete_ai_key(&name); // best effort
-        }
-        Some(k) => state.vault()?.set_ai_key(&name, &k).map_err(|e| e.to_string())?,
-        None => {}
-    }
-    let mut s = state.settings.lock().map_err(|e| e.to_string())?;
-    s.ai.upsert_provider(gud_store::ai::ProviderConfig { name, base_url, models, default_model });
-    s.save().map_err(|e| e.to_string())?;
-    Ok(ai_config_view(&s))
+) -> Result<ai::AiConfigView, String> {
+    state.ai_save_provider(name, base_url, models, default_model, api_key)
 }
 
 #[tauri::command]
-fn ai_delete_provider(state: State<'_, Core>, name: String) -> Result<AiConfigView, String> {
-    let _ = state.vault()?.delete_ai_key(&name); // best effort
-    let mut s = state.settings.lock().map_err(|e| e.to_string())?;
-    s.ai.remove_provider(&name);
-    s.save().map_err(|e| e.to_string())?;
-    Ok(ai_config_view(&s))
+fn ai_delete_provider(state: State<'_, Core>, name: String) -> Result<ai::AiConfigView, String> {
+    state.ai_delete_provider(name)
 }
 
 #[tauri::command]
-fn ai_set_active(state: State<'_, Core>, name: Option<String>) -> Result<AiConfigView, String> {
-    let mut s = state.settings.lock().map_err(|e| e.to_string())?;
-    s.ai.active = name;
-    s.save().map_err(|e| e.to_string())?;
-    Ok(ai_config_view(&s))
+fn ai_set_active(state: State<'_, Core>, name: Option<String>) -> Result<ai::AiConfigView, String> {
+    state.ai_set_active(name)
 }
 
 #[tauri::command]
-fn ai_set_instructions(state: State<'_, Core>, instructions: String) -> Result<AiConfigView, String> {
-    let mut s = state.settings.lock().map_err(|e| e.to_string())?;
-    s.ai.user_instructions = instructions;
-    s.save().map_err(|e| e.to_string())?;
-    Ok(ai_config_view(&s))
+fn ai_set_instructions(state: State<'_, Core>, instructions: String) -> Result<ai::AiConfigView, String> {
+    state.ai_set_instructions(instructions)
 }
 
 #[tauri::command]
@@ -1187,48 +1114,10 @@ fn ai_set_task_model(
     state: State<'_, Core>,
     task: String,
     model: Option<String>,
-) -> Result<AiConfigView, String> {
-    let mut s = state.settings.lock().map_err(|e| e.to_string())?;
-    match task.as_str() {
-        "commit" => s.ai.commit_message_model = model,
-        "explain" => s.ai.explain_model = model,
-        other => return Err(format!("unknown AI task: {other}")),
-    }
-    s.save().map_err(|e| e.to_string())?;
-    Ok(ai_config_view(&s))
+) -> Result<ai::AiConfigView, String> {
+    state.ai_set_task_model(task, model)
 }
 
-/// Everything `gud_ai::complete` needs, snapshotted OUT of the settings
-/// lock (a std Mutex guard must not be held across an await).
-struct ResolvedAi {
-    base_url: String,
-    api_key: Option<String>,
-    model: String,
-    user_instructions: String,
-}
-
-/// Active provider + per-task model override → provider default → first
-/// configured model.
-fn resolve_ai(settings: &Settings, task_model: Option<String>) -> Result<ResolvedAi, String> {
-    let name =
-        settings.ai.active.as_deref().ok_or("no active AI provider — configure one under AI settings")?;
-    let provider =
-        settings.ai.provider(name).ok_or_else(|| format!("active AI provider '{name}' is not configured"))?;
-    let model = task_model
-        .or_else(|| provider.default_model.clone())
-        .or_else(|| provider.models.first().cloned())
-        .ok_or_else(|| format!("provider '{name}' has no model configured"))?;
-    Ok(ResolvedAi {
-        base_url: provider.base_url.clone(),
-        api_key: settings.vault().ai_key(name),
-        model,
-        user_instructions: settings.ai.user_instructions.clone(),
-    })
-}
-
-/// Write a commit message for what the Commit button would commit. `scope` is
-/// `staged`, `all` (nothing staged yet, so every change) or `amend`; `draft`
-/// is what the user typed so far.
 #[tauri::command]
 async fn ai_generate_commit_message(
     state: State<'_, Core>,
@@ -1236,119 +1125,21 @@ async fn ai_generate_commit_message(
     scope: String,
     draft: String,
 ) -> Result<String, String> {
-    let repo = std::path::Path::new(&path);
-    let ai = {
-        let s = state.settings.lock().map_err(|e| e.to_string())?;
-        resolve_ai(&s, s.ai.commit_message_model.clone())?
-    };
-    let target = match scope.as_str() {
-        "staged" => gud_git::DiffTarget::Staged,
-        "all" => gud_git::DiffTarget::Unstaged,
-        "amend" => gud_git::DiffTarget::Amended,
-        other => return Err(format!("bad commit scope: {other}")),
-    };
-    let (diff, status, recent) = tokio::join!(
-        gud_git::diff_text(&state.executor, repo, target, None),
-        ops::status::status(&state.executor, repo),
-        ops::log::log(&state.executor, repo, Some(12)),
-    );
-    let diff = diff.map_err(|e| e.to_string())?;
-    let status = status.map_err(|e| e.to_string())?;
-    let new_files: Vec<String> = status
-        .entries
-        .into_iter()
-        .filter_map(|entry| match entry {
-            ops::status::StatusEntry::Untracked { path } if scope == "all" => Some(path),
-            _ => None,
-        })
-        .collect();
-    if diff.trim().is_empty() && new_files.is_empty() {
-        return Err("there are no changes to describe".into());
-    }
-    // No history yet is fine: the examples are optional.
-    let recent: Vec<String> = recent
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|commit| commit.parents.len() < 2)
-        .map(|commit| commit.subject)
-        .collect();
-    let context = gud_ai::CommitContext {
-        branch: status.branch.as_deref().unwrap_or("HEAD"),
-        diff: &diff,
-        new_files: &new_files,
-        recent: &recent,
-        draft: &draft,
-    };
-    let messages = gud_ai::commit_message_prompt(&context, &ai.user_instructions);
-    gud_ai::complete(&ai.base_url, ai.api_key.as_deref(), &ai.model, &messages)
-        .await
-        .map(|reply| gud_ai::clean_commit_message(&reply))
-        .map_err(|e| e.to_string())
+    state.ai_generate_commit_message(path, scope, draft).await
 }
 
 #[tauri::command]
-async fn ai_explain_changes(
-    state: State<'_, Core>,
-    path: String,
-    // `staged` | `unstaged` | `commit:<oid>` (same targets as repo_diff)
-    target: String,
-) -> Result<String, String> {
-    let repo = std::path::Path::new(&path);
-    let ai = {
-        let s = state.settings.lock().map_err(|e| e.to_string())?;
-        resolve_ai(&s, s.ai.explain_model.clone())?
-    };
-    let dt = if let Some(oid) = target.strip_prefix("commit:") {
-        gud_git::DiffTarget::Commit(oid)
-    } else if let Some(range) = target.strip_prefix("range:") {
-        // `range:{base}..{head}` — a branch's changes against its base: the
-        // merge-base form, what a PR's Files-changed shows.
-        let (base, head) = range.split_once("..").ok_or_else(|| format!("bad range target: {target}"))?;
-        gud_git::DiffTarget::Range(base, head)
-    } else if target == "staged" {
-        gud_git::DiffTarget::Staged
-    } else if target == "unstaged" {
-        gud_git::DiffTarget::Unstaged
-    } else {
-        return Err(format!("bad diff target: {target}"));
-    };
-    let diff = gud_git::diff_text(&state.executor, repo, dt, None).await.map_err(|e| e.to_string())?;
-    if diff.trim().is_empty() {
-        return Err("no changes to explain".into());
-    }
-    let messages = gud_ai::explain_changes_prompt(&target, &diff, &ai.user_instructions);
-    gud_ai::complete(&ai.base_url, ai.api_key.as_deref(), &ai.model, &messages)
-        .await
-        .map_err(|e| e.to_string())
+async fn ai_explain_changes(state: State<'_, Core>, path: String, target: String) -> Result<String, String> {
+    state.ai_explain_changes(path, target).await
 }
 
-/// Rewrite a commit's message with the AI (sidebar branch menu's
-/// "Recompose commit with AI (Preview)"): the commit's current
-/// message plus its diff go in, an improved message comes out; the
-/// frontend offers it as an amend candidate.
 #[tauri::command]
 async fn ai_recompose_commit_message(
     state: State<'_, Core>,
     path: String,
     oid: String,
 ) -> Result<String, String> {
-    let repo = std::path::Path::new(&path);
-    let ai = {
-        let s = state.settings.lock().map_err(|e| e.to_string())?;
-        resolve_ai(&s, s.ai.commit_message_model.clone())?
-    };
-    let message = gud_git::commit_message(&state.executor, repo, &oid).await.map_err(|e| e.to_string())?;
-    let diff = gud_git::diff_text(&state.executor, repo, gud_git::DiffTarget::Commit(&oid), None)
-        .await
-        .map_err(|e| e.to_string())?;
-    if diff.trim().is_empty() {
-        return Err("nothing to recompose — the commit carries no diff".into());
-    }
-    let messages = gud_ai::recompose_prompt(&message, &diff, &ai.user_instructions);
-    gud_ai::complete(&ai.base_url, ai.api_key.as_deref(), &ai.model, &messages)
-        .await
-        .map(|reply| gud_ai::clean_commit_message(&reply))
-        .map_err(|e| e.to_string())
+    state.ai_recompose_commit_message(path, oid).await
 }
 
 // ---- hosting integrations (Phase 5 parts 5c + 5l + 5n) ----
@@ -1692,6 +1483,19 @@ async fn create_pull(
     draft: bool,
 ) -> Result<gud_integrations::PullRequest, String> {
     state.create_pull(path, remote, repo, head, base, title, body, draft).await
+}
+
+#[tauri::command]
+async fn ai_generate_pull_request(
+    state: State<'_, Core>,
+    path: String,
+    base: String,
+    head: String,
+    branch: String,
+    into: String,
+    draft: String,
+) -> Result<String, String> {
+    state.ai_generate_pull_request(path, base, head, branch, into, draft).await
 }
 
 #[tauri::command]
@@ -2229,7 +2033,7 @@ fn main() {
             pull_targets,
             pull_commits,
             create_pull,
-            pull_commands::ai_generate_pull_request,
+            ai_generate_pull_request,
             repo_pr_comments,
             repo_pr_comment,
             repo_pr_reviews,

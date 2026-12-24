@@ -13,6 +13,7 @@ md-5.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
+gud-ai = { path = "../gud-ai" }
 gud-git = { path = "../gud-git" }
 gud-integrations = { path = "../gud-integrations" }
 gud-ipc = { path = "../gud-ipc" }

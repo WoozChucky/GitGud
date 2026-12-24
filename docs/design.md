@@ -105,9 +105,9 @@ Restoring does not reorder the recent list.
 - Working changes keep their own hunk view, for staging by hunk; Monaco only
   colours it (`features/diff/highlight.ts`).
 - Pull requests are created in GitGud (`features/pull-requests/CreatePull.tsx`,
-  `pull_commands.rs`). Hosts that are not connected get their website instead. A
-  branch that follows another one, such as `origin/main`, is published under its
-  own name first.
+  `crates/gud-app/src/pulls.rs`). Hosts that are not connected get their website
+  instead. A branch that follows another one, such as `origin/main`, is published
+  under its own name first.
 - Going to a remote branch checks out the local one and fast-forwards it.
 - Open sections and folders of the left panel are remembered per repository.
 - Issues belong to the host of `origin`. Azure DevOps has work items per project;

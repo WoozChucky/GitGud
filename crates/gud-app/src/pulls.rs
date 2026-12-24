@@ -8,6 +8,7 @@ use gud_integrations::{
 };
 use serde::Serialize;
 
+use crate::ai::resolve_ai;
 use crate::hosting::{build_hosting_adapter, provider_key, provider_name};
 use crate::Core;
 
@@ -286,6 +287,49 @@ impl Core {
         let repo = if same_repo(&repo, &source.repo) { source.repo.clone() } else { repo };
         let pull = NewPullRequest { head_repo: source.repo, head, base, title, body, draft };
         adapter.create_pr(&repo, &pull).await.map_err(|e| e.to_string())
+    }
+
+    /// Writes title and description from the commits and changes between two
+    /// revisions. `into` is the target branch as the user knows it.
+    pub async fn ai_generate_pull_request(
+        &self,
+        path: String,
+        base: String,
+        head: String,
+        branch: String,
+        into: String,
+        draft: String,
+    ) -> Result<String, String> {
+        let repo = Path::new(&path);
+        let ai = {
+            let settings = self.settings().lock().map_err(|e| e.to_string())?;
+            resolve_ai(&settings, settings.ai.commit_message_model.clone())?
+        };
+        let (commits, diff) = tokio::join!(
+            gud_git::ops::log::commits_between(self.executor(), repo, &base, &head, MAX_COMMITS),
+            gud_git::diff_text(self.executor(), repo, gud_git::DiffTarget::Range(&base, &head), None),
+        );
+        let commits: Vec<String> = commits
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|commit| format!("{}\n\n{}", commit.subject, commit.body))
+            .collect();
+        let diff = diff.map_err(|e| e.to_string())?;
+        if diff.trim().is_empty() {
+            return Err("there are no changes to describe".into());
+        }
+        let context = gud_ai::PullRequestContext {
+            branch: &branch,
+            base: &into,
+            commits: &commits,
+            diff: &diff,
+            draft: &draft,
+        };
+        let messages = gud_ai::pull_request_prompt(&context, &ai.user_instructions);
+        gud_ai::complete(&ai.base_url, ai.api_key.as_deref(), &ai.model, &messages)
+            .await
+            .map(|reply| gud_ai::clean_pull_request(&reply))
+            .map_err(|e| e.to_string())
     }
 }
 

@@ -1503,7 +1503,6 @@ dependencies = [
 name = "gitgud-app"
 version = "0.1.4"
 dependencies = [
- "gud-ai",
  "gud-app",
  "gud-git",
  "gud-integrations",
@@ -1655,6 +1654,7 @@ name = "gud-app"
 version = "0.1.4"
 dependencies = [
  "base64 0.23.1",
+ "gud-ai",
  "gud-git",
  "gud-integrations",
  "gud-ipc",
