@@ -68,6 +68,21 @@ describe('opening a repository', () => {
   });
 });
 
+describe('a repository closed while git works in it', () => {
+  it('loads when it is opened again', async () => {
+    await boot();
+    await open('/src/alpha');
+    const fetched = deferred<void>();
+    fake.handlers.fetch_remote = () => fetched.promise;
+    await act(async () => { void app.commands.fetch('/src/alpha'); });
+    await act(() => app.workspace.close('/src/alpha'));
+    await act(async () => fetched.resolve());
+    await settle();
+    await open('/src/alpha');
+    expect(app.workspace.repo('/src/alpha')!.status?.branch).toBe('main');
+  });
+});
+
 describe('after a restart', () => {
   /** With nothing in localStorage, where drafts must not be anyway. */
   const restart = async () => {

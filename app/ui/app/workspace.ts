@@ -244,6 +244,7 @@ export class Workspace {
   /** One refresh per repository at a time. Requests that arrive meanwhile
    * share a single follow-up pass, and resolve once that one is done. */
   refresh(path: string, scope: Scope = 'all'): Promise<void> {
+    if (!this.repo(path)) return Promise.resolve(); // closed meanwhile
     const running = this.refreshing.get(path);
     if (running) {
       if (running.again !== 'all') running.again = scope;
