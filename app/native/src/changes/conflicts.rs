@@ -11,7 +11,6 @@ use gpui_base::{Scrollbar, TestSupportExt as _};
 use gud_git::ops::conflicts::ConflictFile;
 use gud_ui_core::repo::Operation;
 use gud_ui_core::t;
-use tokio::sync::OwnedMutexGuard;
 
 use super::{says, Compact};
 use crate::app::{flow, RepoState};
@@ -82,9 +81,14 @@ impl ConflictsView {
         let this = cx.weak_entity();
         flow::start(&self.repo, window, cx, async move |flow| {
             if strategy == "accept" {
-                resolve(flow, None, &path, strategy, None).await;
-            } else if let Some(turn) = may_replace(flow, &path, &[seen], strategy).await {
-                resolve(flow, Some(turn), &path, strategy, None).await;
+                let file = path.clone();
+                let work = |core: gud_app::Core, path| async move {
+                    core.repo_resolve_conflict(path, file, strategy.to_owned(), None).await
+                };
+                let ended = flow.run(Operation::ResolveConflict, work).await;
+                flow.say(ended, None);
+            } else {
+                replace(flow, &path, &[seen], strategy, None).await;
             }
             let _ = flow.with(|cx| {
                 this.update(cx, |this, cx| {
@@ -211,22 +215,6 @@ fn kind(xy: &str, cx: &App) -> SharedString {
         "UA" => cx.t("tabs.changes.conflictKinds.UA"),
         other => other.to_owned().into(),
     }
-}
-
-/// Whether it worked. If not, that was told.
-async fn resolve(
-    flow: &mut flow::Flow,
-    turn: Option<OwnedMutexGuard<()>>,
-    file: &str,
-    strategy: &'static str,
-    content: Option<String>,
-) -> bool {
-    let file = file.to_owned();
-    let work = |core: gud_app::Core, path| async move {
-        core.repo_resolve_conflict(path, file, strategy.to_owned(), content).await
-    };
-    let ended = flow.run_in(turn, Operation::ResolveConflict, work).await;
-    flow.say(ended, None)
 }
 
 impl Render for ConflictsView {
@@ -380,34 +368,52 @@ fn plain(text: &str) -> String {
     text.replace("\r\n", "\n")
 }
 
-/// Whether the text of an editor, one of the sides or nothing can take the
-/// place of the file, which another program may have changed or solved since.
+/// Puts the text of an editor, one of the sides or nothing in the place of the
+/// file, and asks before when another program has changed or solved it since.
 /// It does not wait for its turn: what was written until then would be lost.
-/// The answer is the turn in which it was looked at.
-async fn may_replace(
+/// The answer is whether it worked, or None when it was not to be done. The
+/// reason was told.
+async fn replace(
     flow: &mut flow::Flow,
     path: &str,
     known: &[Option<String>],
-    strategy: &str,
-) -> Option<OwnedMutexGuard<()>> {
+    strategy: &'static str,
+    content: Option<String>,
+) -> Option<bool> {
     let mut agreed = None;
     loop {
         let turn = flow.turn_now("toasts.resolveBusy")?;
-        let read = |core: gud_app::Core, repo| async move { core.repo_conflicts(repo).await };
-        let mut conflicts = flow.get(read).await?.into_iter();
-        // None once it is solved, and in it None when it is no text or gone.
-        let now = conflicts.find(|file| file.path == path).map(|file| file.worktree);
-        let is_known = match &now {
-            // An editor had a text, and there is none now.
-            Some(None) if strategy == "manual" => false,
-            Some(text) => known.contains(text),
-            // Git has no sides any more, and says so.
-            None => matches!(strategy, "ours" | "theirs"),
+        let mut other = None;
+        let steps = async |flow: &mut flow::Flow| {
+            let read = |core: gud_app::Core, repo| async move { core.repo_conflicts(repo).await };
+            let mut conflicts = match flow.ask_core(read).await {
+                Ok(conflicts) => conflicts.into_iter(),
+                Err(error) => return Some(Err(error)),
+            };
+            // None once it is solved, and in it None when it is no text or gone.
+            let now = conflicts.find(|file| file.path == path).map(|file| file.worktree);
+            let is_known = match &now {
+                // An editor had a text, and there is none now.
+                Some(None) if strategy == "manual" => false,
+                Some(text) => known.contains(text),
+                // Git has no sides any more, and says so.
+                None => matches!(strategy, "ours" | "theirs"),
+            };
+            if !is_known && agreed.as_ref() != Some(&now) {
+                other = Some(now);
+                return None; // the others do not wait for the answer
+            }
+            if !flow.settled().await {
+                return None;
+            }
+            let (file, content) = (path.to_owned(), content.clone());
+            let solve = |core: gud_app::Core, repo| async move {
+                core.repo_resolve_conflict(repo, file, strategy.to_owned(), content).await
+            };
+            Some(flow.ask_core(solve).await)
         };
-        if is_known || agreed.as_ref() == Some(&now) {
-            return Some(turn);
-        }
-        drop(turn); // the others do not wait for the answer
+        let ended = flow.run_steps(Some(turn), Operation::ResolveConflict, steps).await;
+        let Some(now) = other else { return Some(flow.say(ended, None)) };
         let question = flow.with(|cx| says(cx).replace(path, now.is_none(), strategy == "manual"));
         if !flow.ask(question).await {
             return None;
@@ -433,18 +439,16 @@ impl Editor {
         let (this, path, known) = (cx.weak_entity(), self.path.clone(), self.known.clone());
         let handle = window.window_handle();
         flow::start(&self.repo, window, cx, async move |flow| {
-            let turn = may_replace(flow, &path, &known, "manual").await;
-            let may = turn.is_some();
-            let saved = may && resolve(flow, turn, &path, "manual", Some(content.clone())).await;
+            let saved = replace(flow, &path, &known, "manual", Some(content.clone())).await;
             flow.with(|cx| {
                 let _ = handle.update(cx, |_, window, cx| {
                     let _ = this.update(cx, |this, cx| {
                         this.saving = false;
-                        if may {
+                        if saved.is_some() {
                             this.known.push(Some(content));
                         }
                         cx.notify();
-                        if saved {
+                        if saved == Some(true) {
                             this.close(window, cx);
                         }
                     });

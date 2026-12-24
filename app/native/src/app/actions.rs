@@ -9,7 +9,7 @@ use gud_git::StatusReport;
 use gud_ui_core::changes::{Change, Discard};
 use gud_ui_core::links::pull_request_url;
 use gud_ui_core::menus::{delete_remote_branch, Action, Entry, ResetMode, Start};
-use gud_ui_core::repo::{after_pull, find_stash, AfterPull, Operation, Push, RemoteCheckout, Review, Scope};
+use gud_ui_core::repo::{after_pull, find_stash, AfterPull, Operation, Push, RemoteCheckout, Review};
 use gud_ui_core::{t, Label};
 
 use super::flow::{self, Ended, Flow};
@@ -227,20 +227,26 @@ async fn discard(flow: &mut Flow, files: Discard) {
         }
     }
     let Some(turn) = flow.turn_now("toasts.discardBusy") else { return };
-    let status = flow.get(|core, path| async move { core.repo_status(path).await }).await;
-    let Some(status) = status else { return };
-    // One without changes by now has nothing to lose.
     let known = known.unwrap_or_default();
-    let now = seen(&status, &files);
-    if let Some((file, _)) = now.iter().find(|(name, change)| known.get(*name) != Some(*change)) {
-        drop(turn);
-        flow.refresh(Scope::Files).await;
-        let text = flow.with(|cx| texts(cx).with("toasts.discardChanged", &[("file", file)]));
-        return flow.fail(&text);
-    }
-    let (tracked, untracked) = files.into_paths();
-    let work = |core: gud_app::Core, path| async move { core.discard_files(path, tracked, untracked).await };
-    let ended = flow.run_in(Some(turn), Operation::Discard, work).await;
+    let steps = async |flow: &mut Flow| {
+        let status = match flow.ask_core(|core, path| async move { core.repo_status(path).await }).await {
+            Ok(status) => status,
+            Err(error) => return Some(Err(error)),
+        };
+        // One without changes by now has nothing to lose.
+        let now = seen(&status, &files);
+        if let Some((file, _)) = now.iter().find(|(name, change)| known.get(*name) != Some(*change)) {
+            return Some(Err(flow.with(|cx| texts(cx).with("toasts.discardChanged", &[("file", file)]))));
+        }
+        if !flow.settled().await {
+            return None;
+        }
+        let (tracked, untracked) = files.into_paths();
+        let work =
+            |core: gud_app::Core, path| async move { core.discard_files(path, tracked, untracked).await };
+        Some(flow.ask_core(work).await)
+    };
+    let ended = flow.run_steps(Some(turn), Operation::Discard, steps).await;
     flow.say(ended, t("toasts.discarded"));
 }
 

@@ -248,8 +248,7 @@ impl RepoState {
         if !runs.is_empty() {
             return Err(runs);
         }
-        // Only who is about to solve a conflict or to discard something has a
-        // turn before its command runs, for the moment in which it looks.
+        // Whoever has a turn is in the list above, so this one is free.
         self.index.clone().try_lock_owned().map_err(|_| vec![Operation::ResolveConflict])
     }
 

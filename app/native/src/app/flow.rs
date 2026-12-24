@@ -129,19 +129,6 @@ impl Flow {
         self.run_steps(None, operation, async |flow| Some(flow.ask_core(work).await)).await
     }
 
-    /// The same in a turn that was taken before.
-    pub async fn run_in<T: Output, Fut>(
-        &mut self,
-        turn: Option<OwnedMutexGuard<()>>,
-        operation: Operation,
-        work: impl FnOnce(Core, String) -> Fut,
-    ) -> Ended
-    where
-        Fut: Future<Output = Result<T, String>> + Send + 'static,
-    {
-        self.run_steps(turn, operation, async |flow| Some(flow.ask_core(work).await)).await
-    }
-
     /// The same for a command of several steps, all in one
     /// [turn](RepoState::index_turn), so that nothing comes in between: a new
     /// one, or the one in which the user was not kept waiting. What the steps

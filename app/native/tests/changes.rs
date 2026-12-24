@@ -21,7 +21,8 @@ use gpui_kit::{
 };
 use gud_git::{StatusEntry, StatusReport};
 use gud_store::{ProfileDraft, Session, SessionTab};
-use gud_ui_core::changes::Side;
+use gud_ui_core::changes::{Discard, Side};
+use gud_ui_core::menus::Action;
 use gud_ui_core::notices::Facts;
 use gud_ui_core::repo::Operation;
 use gud_ui_core::Save;
@@ -1317,6 +1318,47 @@ fn nothing_is_discarded_while_a_commit_runs(cx: &mut TestAppContext) {
     let_on(&path);
     committed(&mut ui, &repo, &path, "Second");
     assert_eq!(read(&path, "a.txt"), "written meanwhile\n");
+}
+
+fn discard(ui: &mut Ui, repo: &Entity<RepoState>, file: &str) {
+    let files = Discard { tracked: vec![file.into()], ..Discard::default() };
+    ui.with(|window, cx| app::actions::perform(repo, Action::Discard(files), window, cx));
+}
+
+/// Git may need long to look at the files again before they are discarded.
+#[gpui_kit::test]
+fn a_discard_is_seen_from_its_beginning(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    commit(&path, "b.slow", "one\n", "Second");
+    stages_slowly(&path);
+    let_on(&path);
+    // As long as before, so that Git has to read it to know.
+    write(&path, "b.slow", "two\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    are(&mut ui, &["M b.slow"], &[]);
+    ui.click("Discard all…");
+    for file in [".git/go", ".git/begun"] {
+        std::fs::remove_file(std::path::Path::new(&path).join(file)).unwrap();
+    }
+    ui.press("enter");
+    has_begun(&mut ui, &path);
+    assert_eq!(doing(&mut ui).as_deref(), Some("Discard changes…"));
+    discard(&mut ui, &repo, "b.slow");
+    assert!(!ui.is_open());
+    let text = "Nothing was discarded, because this is not finished yet: Discard changes.";
+    assert_eq!(ui.cx.update(last_error).as_deref(), Some(text));
+
+    // The tab that is closed now would be another one without what runs.
+    let weak = repo.downgrade();
+    drop(repo);
+    ui.with(|_, cx| model.update(cx, |model, cx| model.close(&path, cx)));
+    ui.wait(100);
+    assert!(weak.upgrade().is_some());
+    let_on(&path);
+    until(ui.cx, "it is discarded", |_| read(&path, "b.slow") == "one\n");
+    until(ui.cx, "the tab is forgotten", |_| weak.upgrade().is_none());
 }
 
 /// Git does not have the file, so nobody could bring it back.
