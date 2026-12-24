@@ -185,6 +185,7 @@ pub struct TextField {
     look: Look,
     transform: Option<Transform>,
     has_icon: bool,
+    room: Option<(f32, f32)>,
     _events: Subscription,
 }
 
@@ -210,7 +211,14 @@ impl TextField {
             }
             _ => {}
         });
-        Self { state, look: Look::new(label, cx), transform: None, has_icon: false, _events: events }
+        Self {
+            state,
+            look: Look::new(label, cx),
+            transform: None,
+            has_icon: false,
+            room: None,
+            _events: events,
+        }
     }
 
     /// As a field with one line is in a dialog.
@@ -235,6 +243,12 @@ impl TextField {
     /// Whoever shows it puts an icon in front of the text.
     pub fn room_for_icon(mut self) -> Self {
         self.has_icon = true;
+        self
+    }
+
+    /// The room before and after the text, for whoever puts something there.
+    pub fn room(mut self, before: f32, after: f32) -> Self {
+        self.room = Some((before, after));
         self
     }
 
@@ -429,8 +443,8 @@ impl Look {
 impl Render for TextField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let y = px(if self.look.large { 7. } else { 5. });
-        let left = px(if self.has_icon { 32. } else { 9. });
-        let padding = Edges { top: y, right: px(9.), bottom: y, left };
+        let (left, right) = self.room.unwrap_or(if self.has_icon { (32., 9.) } else { (9., 9.) });
+        let padding = Edges { top: y, right: px(right), bottom: y, left: px(left) };
         let role = if self.state.read(cx).presentation().is_masked() {
             Role::PasswordInput
         } else {
