@@ -58,4 +58,15 @@ describe('Markdown', () => {
     await click(document.querySelectorAll('.md-link')[1]);
     expect(onLink).toHaveBeenCalledExactlyOnceWith('https://x.test/');
   });
+
+  it('shows the characters that entities stand for, except in code', async () => {
+    show('a &amp; b &lt;c&gt; &copy; &#65;&#x42; & c, `&amp;` \\&amp; &amp;lt; &notit; &nope; &semi; &#0; &#128;');
+    expect($('p').textContent).toBe('a & b <c> \u00a9 AB & c, &amp; &amp; &lt; &notit; &nope; ; \ufffd \u0080');
+    show('[R&amp;D](https://x.test/?a=1&amp;b=2) ![x &gt; y](&#104;ttps://x.test/c) [bad](java&#115;cript:alert(1)) &lt;/textarea&gt;&lt;img src=x&gt;');
+    expect(texts('.md-link')).toEqual(['R&D', 'x > y']);
+    expect($('p').textContent).toBe('R&D x > y bad </textarea><img src=x>');
+    expect(host.host.querySelector('img, textarea')).toBeNull();
+    await click($('.md-link'));
+    expect(onLink).toHaveBeenLastCalledWith('https://x.test/?a=1&b=2');
+  });
 });
