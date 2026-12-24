@@ -22,6 +22,7 @@ members = [
   "crates/gud-i18n",
   "crates/gud-markdown",
   "app/src-tauri",
+  "app/native",
 ]
 
 [workspace.package]

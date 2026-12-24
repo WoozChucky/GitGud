@@ -1,0 +1,119 @@
+//! A window without a screen, and what a user does to it.
+
+#![allow(dead_code)] // each file of tests takes what it needs
+
+use std::time::Duration;
+
+use gitgud_native::{frame::Frame, overlay, texts, ui};
+use gpui_kit::test::{ClickOptions, ElementSnapshot, TestEventExt, TestQueryExt, TestWindowExt};
+use gpui_kit::{
+    px, size, AnyWindowHandle, App, AppContext, Context, Entity, Focusable, MouseButton, Pixels, Point,
+    Render, TestAppContext, Window,
+};
+
+pub struct Ui<'a> {
+    pub cx: &'a mut TestAppContext,
+    window: AnyWindowHandle,
+}
+
+impl<'a> Ui<'a> {
+    /// A window of 1000 by 700 pixels with this content.
+    pub fn open<V: Render + Focusable>(
+        cx: &'a mut TestAppContext,
+        content: impl FnOnce(&mut Window, &mut Context<V>) -> V,
+    ) -> (Self, Entity<V>) {
+        let mut view = None;
+        cx.update(|cx| {
+            ui::init(cx);
+            texts::init(Some("en"), cx);
+        });
+        let window = cx.open_window(size(px(1000.), px(700.)), |window, cx| {
+            let content = cx.new(|cx| content(window, cx));
+            view = Some(content.clone());
+            Frame::root(content, window, cx)
+        });
+        let mut ui = Self { cx, window: window.into() };
+        ui.with(|window, _| window.activate_window());
+        (ui, view.unwrap())
+    }
+
+    /// Does something, and everything that follows from it.
+    pub fn with<R>(&mut self, act: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+        let result = self.cx.update_window(self.window, |_, window, cx| act(window, cx)).unwrap();
+        self.settle();
+        result
+    }
+
+    fn settle(&mut self) {
+        self.cx.run_until_parked();
+        self.cx.update_window(self.window, |_, window, cx| window.render_frame(cx)).unwrap();
+        self.cx.run_until_parked();
+    }
+
+    pub fn wait(&mut self, milliseconds: u64) {
+        self.cx.executor().advance_clock(Duration::from_millis(milliseconds));
+        self.settle();
+    }
+
+    pub fn press(&mut self, key: &str) {
+        self.with(|window, cx| window.press(key, cx));
+    }
+
+    pub fn write(&mut self, text: &str) {
+        self.with(|window, cx| window.input(text, cx));
+    }
+
+    /// Presses what has this name.
+    pub fn click(&mut self, label: &str) {
+        let at = self.find(label).bounds().center();
+        self.click_at(at);
+    }
+
+    pub fn click_at(&mut self, at: Point<Pixels>) {
+        self.with(|window, cx| window.pointer_move(at, None, cx));
+        self.with(|window, cx| window.pointer_down(at, MouseButton::Left, cx));
+        self.with(|window, cx| window.pointer_up(at, MouseButton::Left, cx));
+    }
+
+    pub fn move_to(&mut self, at: Point<Pixels>) {
+        self.with(|window, cx| window.pointer_move(at, None, cx));
+    }
+
+    pub fn double_click(&mut self, id: &'static str) {
+        self.with(|window, cx| window.click_with_options(id, ClickOptions::new().with_count(2), cx));
+    }
+
+    pub fn find(&mut self, label: &str) -> ElementSnapshot {
+        self.with(|window, _| window.find_by_label(label))
+    }
+
+    pub fn has(&mut self, label: &str) -> bool {
+        self.with(|window, _| !window.find_all_by_label(label).is_empty())
+    }
+
+    pub fn elements(&mut self) -> Vec<ElementSnapshot> {
+        self.with(|window, _| window.elements())
+    }
+
+    /// The names of what has the focus.
+    pub fn focused(&mut self) -> Vec<String> {
+        let elements = self.elements().into_iter();
+        let focused = elements.filter(|element| element.try_focused() == Ok(Some(true)));
+        focused.filter_map(|element| element.label().map(str::to_owned)).collect()
+    }
+
+    /// Presses Tab until this has the focus.
+    pub fn tab_to(&mut self, label: &str) {
+        for _ in 0..30 {
+            if self.focused() == [label] {
+                return;
+            }
+            self.press("tab");
+        }
+        panic!("Tab does not reach {label}");
+    }
+
+    pub fn is_open(&mut self) -> bool {
+        self.with(|_, cx| overlay::is_open(cx))
+    }
+}

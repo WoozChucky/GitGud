@@ -1,0 +1,228 @@
+//! The window as Windows sees it: where it is, when it can be seen, and how it
+//! goes.
+//!
+//! It is drawn before anybody can see it. Until then it is cloaked, which means
+//! that Windows treats it as visible but does not show it; a hidden window is
+//! not drawn at all.
+//!
+//! What sends messages to the window (everything here but the attributes) must
+//! not be called while GPUI is being updated: it could not answer them. So
+//! these functions are for the time between two updates.
+
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use futures::channel::oneshot;
+use futures::future::{select, Either};
+use gpui::{
+    prelude::*, px, size, AsyncApp, Bounds, Context, SharedString, TitlebarOptions, Window, WindowBounds,
+    WindowHandle, WindowOptions,
+};
+use gpui_base::Root;
+use gud_app::placement::Placement;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+use windows_sys::Win32::Foundation::{HWND, RECT};
+use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK, DWMWA_USE_IMMERSIVE_DARK_MODE};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetWindowPlacement, SetForegroundWindow, SetWindowPlacement, ShowWindow, SW_HIDE, SW_SHOWMAXIMIZED,
+    SW_SHOWNORMAL, WINDOWPLACEMENT,
+};
+
+use crate::problems;
+
+/// As in `tauri.conf.json`.
+const SIZE: (f32, f32) = (1280., 800.);
+const SMALLEST: (f32, f32) = (900., 600.);
+
+/// Drawing has to work by then. Usually it takes a tenth of a second.
+const PATIENCE: Duration = Duration::from_secs(10);
+
+/// A window of ours, by its `HWND`. When it is gone, all of this does nothing.
+#[derive(Clone, Copy)]
+struct Native(isize);
+
+impl Native {
+    fn of(window: &Window) -> Option<Self> {
+        match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+            RawWindowHandle::Win32(handle) => Some(Self(handle.hwnd.get())),
+            _ => None,
+        }
+    }
+
+    fn attribute(self, attribute: i32, on: bool) -> bool {
+        let value = i32::from(on);
+        // SAFETY: both attributes take a BOOL, which lives as long as the call.
+        unsafe { DwmSetWindowAttribute(self.0 as HWND, attribute as u32, (&raw const value).cast(), 4) == 0 }
+    }
+
+    /// Whether Windows shows it although it counts as visible.
+    fn cloak(self, on: bool) -> bool {
+        self.attribute(DWMWA_CLOAK, on)
+    }
+
+    /// GitGud is dark whatever Windows is.
+    fn dark_title_bar(self) {
+        self.attribute(DWMWA_USE_IMMERSIVE_DARK_MODE, true);
+    }
+
+    fn show(self, how: i32) {
+        // SAFETY: no pointers but the handle.
+        unsafe { ShowWindow(self.0 as HWND, how) };
+    }
+
+    fn come_to_the_front(self) {
+        // SAFETY: as above.
+        unsafe { SetForegroundWindow(self.0 as HWND) };
+    }
+
+    fn placement(self) -> Option<WINDOWPLACEMENT> {
+        let length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+        let mut placement = WINDOWPLACEMENT { length, ..Default::default() };
+        // SAFETY: `length` is set as required.
+        (unsafe { GetWindowPlacement(self.0 as HWND, &mut placement) } != 0).then_some(placement)
+    }
+
+    /// The bounds it has when it is not maximized.
+    fn normal_bounds(self) -> Option<[i32; 4]> {
+        let RECT { left, top, right, bottom } = self.placement()?.rcNormalPosition;
+        Some([left, top, right, bottom])
+    }
+
+    fn place(self, [left, top, right, bottom]: [i32; 4], how: i32) {
+        let Some(mut placement) = self.placement() else { return };
+        placement.showCmd = how as u32;
+        placement.rcNormalPosition = RECT { left, top, right, bottom };
+        // SAFETY: `length` came with the rest.
+        unsafe { SetWindowPlacement(self.0 as HWND, &placement) };
+    }
+}
+
+/// What the program needs of its window later on.
+#[derive(Clone)]
+pub struct MainWindow {
+    pub handle: WindowHandle<Root>,
+    native: Native,
+    /// Remembers where the window is.
+    placement: Option<Rc<Placement>>,
+}
+
+/// Opens the window where it was last time if `remember` says so, and shows it
+/// once it is drawn. The error is for the problem log.
+///
+/// The focus is taken at once, because nobody else has the window's place yet.
+/// Taking over from the other interface needs another order: neither the focus
+/// nor a taskbar button before that one is gone, and maximized only then.
+pub async fn open(
+    title: &'static str,
+    remember: bool,
+    content: impl FnOnce(&mut Window, &mut Context<Root>) -> Root + 'static,
+    cx: &mut AsyncApp,
+) -> Result<MainWindow, String> {
+    let opening = cx.update(|cx| {
+        let bounds = Bounds::centered(None, size(px(SIZE.0), px(SIZE.1)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(SMALLEST.0), px(SMALLEST.1))),
+            titlebar: Some(TitlebarOptions { title: Some(SharedString::from(title)), ..Default::default() }),
+            show: false,
+            focus: false,
+            // Fetches and pushes go on while another program has the focus, and
+            // what they say should not come later.
+            inactive_frame_interval: None,
+            ..Default::default()
+        };
+        cx.open_window(options, |window, cx| cx.new(|cx| content(window, cx)))
+    });
+    let handle = opening.await.map_err(|e| format!("the window does not open: {e:#}"))?;
+    let native = handle.update(cx, |_, window, _| Native::of(window)).ok().flatten();
+    let native = native.ok_or("the window closed at once")?;
+
+    native.cloak(true);
+    native.dark_title_bar();
+    // A window that was never shown has no bounds worth keeping, so only what
+    // changes them comes from the file.
+    let before = native.normal_bounds();
+    let placement = remember.then(|| Rc::new(Placement::restore(native.0)));
+    let saved = native.normal_bounds().filter(|bounds| Some(*bounds) != before);
+
+    // GPUI puts its window where it wants the first time it is activated. That
+    // has to be over before ours counts.
+    let _ = handle.update(cx, |_, window, _| window.activate_window());
+    cx.spawn(async |_| ()).await;
+    let maximized = placement.as_ref().is_some_and(|placement| placement.maximized());
+    let how = if maximized { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL };
+    match saved {
+        Some(bounds) => native.place(bounds, how),
+        None => native.show(how),
+    }
+
+    if !is_drawn(handle, cx).await {
+        return Err("nothing can be drawn".into());
+    }
+    let _ = handle.update(cx, |_, window, cx| {
+        // Windows' own colours changed, and GPUI follows them.
+        let watch = window.observe_window_appearance(move |_, _| native.dark_title_bar());
+        watch.detach();
+        let Some(placement) = placement.clone() else { return };
+        let (moved, left) = (placement.clone(), placement);
+        let activation = cx.observe_window_activation(window, move |_, window, _| {
+            if !window.is_window_active() {
+                left.save();
+            }
+        });
+        activation.detach();
+        cx.observe_window_bounds(window, move |_, _, _| moved.save_toggle()).detach();
+    });
+    if !native.cloak(false) {
+        return Err("the window cannot be shown".into());
+    }
+    native.come_to_the_front();
+    Ok(MainWindow { handle, native, placement })
+}
+
+impl MainWindow {
+    /// Remembers where the window is.
+    pub fn save_place(&self) {
+        if let Some(placement) = &self.placement {
+            placement.save();
+        }
+    }
+
+    /// For the end of the program, which may still have something to save.
+    pub fn hide(&self) {
+        self.native.show(SW_HIDE);
+    }
+}
+
+/// Waits until two whole frames were drawn without an error. One error is not
+/// the end: GPUI may get the graphics device back.
+async fn is_drawn(handle: WindowHandle<Root>, cx: &mut AsyncApp) -> bool {
+    let start = Instant::now();
+    while let Some(rest) = PATIENCE.checked_sub(start.elapsed()) {
+        let before = problems::drawing_errors();
+        let (sender, drawn) = oneshot::channel();
+        // Each callback runs before its own frame, so the third is after two.
+        if handle.update(cx, |_, window, _| after_frames(3, sender, window)).is_err() {
+            return false;
+        }
+        let timer = cx.background_executor().timer(rest);
+        match select(drawn, Box::pin(timer)).await {
+            Either::Left((Ok(()), _)) if problems::drawing_errors() == before => return true,
+            Either::Left((Ok(()), _)) => {}
+            _ => return false,
+        }
+    }
+    false
+}
+
+fn after_frames(count: u32, done: oneshot::Sender<()>, window: &mut Window) {
+    // Without this nothing is drawn when nothing changed.
+    window.refresh();
+    window.on_next_frame(move |window, _| {
+        if count > 1 {
+            after_frames(count - 1, done, window);
+        } else {
+            let _ = done.send(()); // it took too long, and nobody waits
+        }
+    });
+}

@@ -28,6 +28,14 @@
     "actions": "More actions",
     "browse": "Browse…"
   },
+  "edit": {
+    "undo": "Undo",
+    "redo": "Redo",
+    "cut": "Cut",
+    "copy": "Copy",
+    "paste": "Paste",
+    "selectAll": "Select all"
+  },
   "conflictModal": {
     "title": "Resolve conflict — {path}",
     "hint": "Merge the markers by hand, then Save (Ctrl+Enter). Cancel keeps the conflict."

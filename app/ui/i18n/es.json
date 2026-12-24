@@ -211,6 +211,14 @@
     "actions": "Más acciones",
     "browse": "Examinar…"
   },
+  "edit": {
+    "undo": "Deshacer",
+    "redo": "Rehacer",
+    "cut": "Cortar",
+    "copy": "Copiar",
+    "paste": "Pegar",
+    "selectAll": "Seleccionar todo"
+  },
   "conflictModal": {
     "hint": "Une los marcadores a mano y luego Guarda (Ctrl+Enter). Cancelar mantiene el conflicto.",
     "title": "Resolver conflicto — {path}"

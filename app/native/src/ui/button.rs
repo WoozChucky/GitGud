@@ -1,0 +1,480 @@
+use gpui::{
+    div, prelude::*, px, svg, App, ClickEvent, ElementId, FocusHandle, SharedString, TimedTransformation,
+    Transformation, Window,
+};
+use gpui_base::A11yDisabledExt as _;
+
+use super::press::{Paint, Press, Shown};
+use super::{Icon, IconName};
+use crate::theme::{tokens, Tokens};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ButtonKind {
+    #[default]
+    Plain,
+    /// What the user most likely wants.
+    Primary,
+    /// Commits.
+    Success,
+    /// Loses something.
+    Danger,
+    /// Beside another button.
+    Ghost,
+    /// Leads somewhere else, such as to a web page.
+    Link,
+}
+
+impl ButtonKind {
+    pub const ALL: [Self; 6] =
+        [Self::Plain, Self::Primary, Self::Success, Self::Danger, Self::Ghost, Self::Link];
+
+    fn paint(self, tokens: &Tokens, shown: Shown) -> Paint {
+        let hovered = shown == Shown::Hovered;
+        // Only the plain one looks pressed; the others have a colour of their
+        // own under the mouse, and that wins on the web page.
+        let pressed = shown == Shown::Pressed;
+        let none = gpui::transparent_black();
+        match self {
+            Self::Plain => Paint {
+                bg: match shown {
+                    Shown::Hovered => tokens.btn_bg_hover,
+                    Shown::Pressed => tokens.btn_bg_active,
+                    _ => tokens.btn_bg,
+                },
+                border: if hovered || pressed { tokens.accent } else { tokens.border },
+                text: tokens.fg,
+            },
+            Self::Primary => Paint {
+                bg: if hovered || pressed { tokens.accent_hover() } else { tokens.accent },
+                border: tokens.accent,
+                text: tokens.on_accent,
+            },
+            Self::Success => Paint {
+                bg: if hovered || pressed { tokens.btn_success_bg_hover } else { tokens.btn_success_bg },
+                border: if hovered || pressed { tokens.green } else { tokens.btn_success_border },
+                text: tokens.green,
+            },
+            Self::Danger => Paint {
+                bg: if hovered || pressed { tokens.wash_diff_del } else { none },
+                border: tokens.red,
+                text: tokens.red,
+            },
+            Self::Ghost | Self::Link => Paint {
+                bg: if hovered || pressed { tokens.wash_white } else { none },
+                border: none,
+                text: match self {
+                    _ if hovered || pressed => tokens.fg,
+                    Self::Link => tokens.accent,
+                    _ => tokens.fg_dim,
+                },
+            },
+        }
+    }
+}
+
+/// A button with a text.
+#[derive(IntoElement)]
+pub struct Button {
+    press: Press,
+    kind: ButtonKind,
+    icon: Option<IconName>,
+}
+
+impl Button {
+    pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self { press: Press::new(id, label), kind: ButtonKind::Plain, icon: None }
+    }
+
+    pub fn kind(mut self, kind: ButtonKind) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    /// Before the text.
+    pub fn icon(mut self, icon: IconName) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.press.disabled = disabled;
+        self
+    }
+
+    /// Also shown while the button is disabled, to say why.
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.press.tooltip = Some(text.into());
+        self
+    }
+
+    /// For whoever has to put the focus there.
+    pub fn track_focus(mut self, focus: &FocusHandle) -> Self {
+        self.press.focus = Some(focus.clone());
+        self
+    }
+
+    pub fn on_click(mut self, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.press.on_click = Some(Box::new(on_click));
+        self
+    }
+
+    pub fn shown(mut self, shown: Shown) -> Self {
+        self.press.shown = shown;
+        self
+    }
+}
+
+impl RenderOnce for Button {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = tokens(cx);
+        let (kind, disabled, label) = (self.kind, self.press.disabled, self.press.label.clone());
+        let now = kind.paint(&tokens, self.press.shown);
+        let hovered = kind.paint(&tokens, Shown::Hovered);
+        let pressed = kind.paint(&tokens, Shown::Pressed);
+        self.press
+            .element(1., tokens.radius_sm, window, cx)
+            .justify_center()
+            .gap(px(6.))
+            .px(px(10.))
+            .py(px(4.))
+            .border_1()
+            .border_color(now.border)
+            .rounded(tokens.radius_sm)
+            .bg(now.bg)
+            .text_color(now.text)
+            .text_size(tokens.text_md)
+            .whitespace_nowrap()
+            .when(kind == ButtonKind::Primary, |this| this.font_weight(tokens.semibold))
+            .when(!disabled, |this| {
+                this.hover(|style| style.bg(hovered.bg).border_color(hovered.border).text_color(hovered.text))
+                    .active(|style| style.bg(pressed.bg).border_color(pressed.border))
+            })
+            .children(self.icon.map(|icon| Icon::new(icon).size(px(15.))))
+            .child(label)
+            .a11y_disabled(disabled)
+    }
+}
+
+/// A button that is only an icon. Its name is its tooltip.
+#[derive(IntoElement)]
+pub struct IconButton {
+    press: Press,
+    icon: IconName,
+    busy: bool,
+}
+
+impl IconButton {
+    pub fn new(id: impl Into<ElementId>, icon: IconName, label: impl Into<SharedString>) -> Self {
+        let label = label.into();
+        let mut press = Press::new(id, label.clone());
+        press.tooltip = Some(label);
+        Self { press, icon, busy: false }
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.press.disabled = disabled;
+        self
+    }
+
+    /// Turns the icon.
+    pub fn busy(mut self, busy: bool) -> Self {
+        self.busy = busy;
+        self
+    }
+
+    /// For a button that switches something on and off.
+    pub fn pressed(mut self, pressed: bool) -> Self {
+        self.press.pressed = Some(pressed);
+        self
+    }
+
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.press.tooltip = Some(text.into());
+        self
+    }
+
+    pub fn track_focus(mut self, focus: &FocusHandle) -> Self {
+        self.press.focus = Some(focus.clone());
+        self
+    }
+
+    pub fn on_click(mut self, on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.press.on_click = Some(Box::new(on_click));
+        self
+    }
+
+    pub fn shown(mut self, shown: Shown) -> Self {
+        self.press.shown = shown;
+        self
+    }
+}
+
+impl RenderOnce for IconButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = tokens(cx);
+        let on = self.press.pressed == Some(true);
+        let lit = matches!(self.press.shown, Shown::Hovered | Shown::Pressed);
+        let (id, disabled) = (self.press.id.clone(), self.press.disabled);
+        let colour = if lit { tokens.fg } else { tokens.fg_dim };
+        let icon = if self.busy {
+            let turning = Spin::new((id, "spin"), self.icon.path(), 900);
+            turning.size(px(15.)).colour(if on { tokens.accent } else { colour }).into_any_element()
+        } else {
+            let icon = Icon::new(self.icon).size(px(15.));
+            if on { icon.colour(tokens.accent) } else { icon }.into_any_element()
+        };
+        self.press
+            .element(1., tokens.radius_sm, window, cx)
+            .justify_center()
+            .size(px(28.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .rounded(tokens.radius_sm)
+            .text_color(colour)
+            .when(lit, |this| this.bg(tokens.wash_white_strong))
+            .when(!disabled, |this| {
+                this.hover(|style| style.bg(tokens.wash_white_strong).text_color(tokens.fg))
+            })
+            .child(icon)
+            .a11y_disabled(disabled)
+    }
+}
+
+/// A picture that turns. Where Windows is told to show less movement it still
+/// does, as on the web page: standing still would look like a program that
+/// hangs. It then takes eight steps in two seconds.
+#[derive(IntoElement)]
+struct Spin {
+    id: ElementId,
+    path: SharedString,
+    /// Milliseconds for one turn.
+    turn: u64,
+    size: gpui::Pixels,
+    colour: gpui::Hsla,
+}
+
+impl Spin {
+    fn new(id: impl Into<ElementId>, path: impl Into<SharedString>, turn: u64) -> Self {
+        Self { id: id.into(), path: path.into(), turn, size: px(12.), colour: gpui::black() }
+    }
+
+    fn size(mut self, size: gpui::Pixels) -> Self {
+        self.size = size;
+        self
+    }
+
+    fn colour(mut self, colour: gpui::Hsla) -> Self {
+        self.colour = colour;
+        self
+    }
+}
+
+/// How many eighths of a turn are done.
+struct Steps(u8);
+
+impl Steps {
+    fn new(cx: &mut Context<Self>) -> Self {
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
+            let step = this.update(cx, |this, cx| {
+                this.0 = (this.0 + 1) % 8;
+                cx.notify();
+            });
+            if step.is_err() {
+                return; // it is no longer shown
+            }
+        })
+        .detach();
+        Self(0)
+    }
+}
+
+impl RenderOnce for Spin {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let picture = svg().path(self.path).flex_none().size(self.size).text_color(self.colour);
+        if cx.reduce_motion() {
+            let step = window.use_keyed_state(self.id, cx, |_, cx| Steps::new(cx)).read(cx).0;
+            let turned = gpui::radians(f32::from(step) * std::f32::consts::TAU / 8.);
+            return picture.with_transformation(Transformation::rotate(turned));
+        }
+        let turn = std::time::Duration::from_millis(self.turn);
+        picture.with_timed_transformation(TimedTransformation::rotation(turn, Transformation::default()))
+    }
+}
+
+/// Something is going on. What it is stands beside it.
+#[derive(IntoElement)]
+pub struct Spinner {
+    id: ElementId,
+}
+
+impl Spinner {
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self { id: id.into() }
+    }
+}
+
+impl RenderOnce for Spinner {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = tokens(cx);
+        let ring = div().absolute().inset_0().rounded_full().border_2().border_color(tokens.border);
+        let arc = Spin::new(self.id, super::icon::ARC, 800).colour(tokens.accent);
+        div().relative().flex_none().size(px(12.)).child(ring).child(arc)
+    }
+}
+
+type OnChoose = std::rc::Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+/// Buttons that belong together, one of which is on.
+struct Choices {
+    id: ElementId,
+    options: Vec<SharedString>,
+    chosen: usize,
+    disabled: bool,
+    on_choose: Option<OnChoose>,
+    shown: Vec<Shown>,
+}
+
+impl Choices {
+    fn new(id: impl Into<ElementId>, options: impl IntoIterator<Item = impl Into<SharedString>>) -> Self {
+        Self {
+            id: id.into(),
+            options: options.into_iter().map(Into::into).collect(),
+            chosen: 0,
+            disabled: false,
+            on_choose: None,
+            shown: Vec::new(),
+        }
+    }
+
+    fn presses(self) -> impl Iterator<Item = (usize, bool, Press)> {
+        let Self { options, chosen, disabled, on_choose, shown, .. } = self;
+        options.into_iter().enumerate().map(move |(at, label)| {
+            let mut press = Press::new(at, label);
+            press.disabled = disabled;
+            press.pressed = Some(at == chosen);
+            press.shown = shown.get(at).copied().unwrap_or_default();
+            press.on_click = on_choose.clone().map(|on_choose| -> super::press::OnClick {
+                Box::new(move |_, window, cx| on_choose(at, window, cx))
+            });
+            (at, at == chosen, press)
+        })
+    }
+}
+
+macro_rules! choices {
+    ($name:ident) => {
+        impl $name {
+            pub fn new(
+                id: impl Into<ElementId>,
+                options: impl IntoIterator<Item = impl Into<SharedString>>,
+            ) -> Self {
+                Self(Choices::new(id, options))
+            }
+
+            pub fn chosen(mut self, chosen: usize) -> Self {
+                self.0.chosen = chosen;
+                self
+            }
+
+            pub fn disabled(mut self, disabled: bool) -> Self {
+                self.0.disabled = disabled;
+                self
+            }
+
+            /// Told the number of the option, also of the one that is on.
+            pub fn on_choose(mut self, on_choose: impl Fn(usize, &mut Window, &mut App) + 'static) -> Self {
+                self.0.on_choose = Some(std::rc::Rc::new(on_choose));
+                self
+            }
+
+            /// How each option looks, for the gallery.
+            pub fn shown(mut self, shown: impl Into<Vec<Shown>>) -> Self {
+                self.0.shown = shown.into();
+                self
+            }
+        }
+    };
+}
+
+/// Options in one frame.
+#[derive(IntoElement)]
+pub struct Segment(Choices);
+
+choices!(Segment);
+
+impl RenderOnce for Segment {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = tokens(cx);
+        let (id, disabled) = (self.0.id.clone(), self.0.disabled);
+        let last = self.0.options.len().saturating_sub(1);
+        // What is inside the frame, whose corners do not clip it.
+        let corner = tokens.radius_sm - px(1.);
+        div()
+            .id(id)
+            .flex_none()
+            .flex()
+            .border_1()
+            .border_color(tokens.border)
+            .rounded(tokens.radius_sm)
+            .children(self.0.presses().map(|(at, on, press)| {
+                let lit = matches!(press.shown, Shown::Hovered | Shown::Pressed);
+                let label = press.label.clone();
+                press
+                    .element(0., px(0.), window, cx)
+                    .px(px(10.))
+                    .py(px(3.))
+                    .text_size(tokens.text_sm)
+                    .whitespace_nowrap()
+                    .text_color(if on || lit { tokens.fg } else { tokens.fg_dim })
+                    .when(on, |this| this.bg(tokens.wash_active))
+                    .when(lit, |this| this.bg(tokens.wash_white))
+                    .when(at == 0, |this| this.rounded_l(corner))
+                    .when(at == last, |this| this.rounded_r(corner))
+                    .when(at > 0, |this| this.border_l_1().border_color(tokens.border))
+                    .when(!disabled, |this| {
+                        this.hover(|style| style.bg(tokens.wash_white).text_color(tokens.fg))
+                    })
+                    .child(label)
+                    .a11y_disabled(disabled)
+            }))
+    }
+}
+
+/// Options side by side, each with a frame of its own.
+#[derive(IntoElement)]
+pub struct ToggleRow(Choices);
+
+choices!(ToggleRow);
+
+impl RenderOnce for ToggleRow {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = tokens(cx);
+        let (id, disabled) = (self.0.id.clone(), self.0.disabled);
+        div().id(id).flex_none().flex().gap(px(4.)).children(self.0.presses().map(|(_, on, press)| {
+            let shown = press.shown;
+            let label = press.label.clone();
+            press
+                .element(1., tokens.radius_sm, window, cx)
+                .px(px(10.))
+                .py(px(4.))
+                .border_1()
+                .rounded(tokens.radius_sm)
+                .text_size(tokens.text_md)
+                .whitespace_nowrap()
+                .map(|this| match shown {
+                    Shown::Hovered => this.bg(tokens.btn_bg_hover).border_color(tokens.accent),
+                    Shown::Pressed => this.bg(tokens.btn_bg_active).border_color(tokens.accent),
+                    _ if on => this.bg(tokens.wash_active).border_color(tokens.accent_line),
+                    _ => this.border_color(tokens.border),
+                })
+                .text_color(if on { tokens.fg } else { tokens.fg_dim })
+                .when(!disabled, |this| {
+                    this.hover(|style| style.bg(tokens.btn_bg_hover).border_color(tokens.accent))
+                        .active(|style| style.bg(tokens.btn_bg_active))
+                })
+                .child(label)
+                .a11y_disabled(disabled)
+        }))
+    }
+}

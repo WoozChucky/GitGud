@@ -23,9 +23,15 @@ try {
         throw "Helper build failed (cargo exit $LASTEXITCODE)"
     }
 
-    & cargo build --target-dir $TargetDir
+    # The two interfaces are built apart: together, each would get what only the
+    # other asks of the crates they share.
+    & cargo build --target-dir $TargetDir --workspace --exclude gitgud-native
     if ($LASTEXITCODE -ne 0) {
         throw "Workspace build failed (cargo exit $LASTEXITCODE)"
+    }
+    & cargo build --target-dir $TargetDir -p gitgud-native
+    if ($LASTEXITCODE -ne 0) {
+        throw "Native interface build failed (cargo exit $LASTEXITCODE)"
     }
 
     if ($Run) {

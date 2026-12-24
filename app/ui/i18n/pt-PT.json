@@ -28,6 +28,14 @@
     "actions": "Mais ações",
     "browse": "Procurar…"
   },
+  "edit": {
+    "undo": "Anular",
+    "redo": "Refazer",
+    "cut": "Cortar",
+    "copy": "Copiar",
+    "paste": "Colar",
+    "selectAll": "Selecionar tudo"
+  },
   "conflictModal": {
     "title": "Resolver conflito — {path}",
     "hint": "Junte à mão as partes marcadas e depois guarde (Ctrl+Enter). Cancelar mantém o conflito."
