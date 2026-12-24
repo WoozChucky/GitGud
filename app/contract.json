@@ -1364,6 +1364,26 @@
       "kind": "sync",
       "returns": "bool"
     },
+    "ui_state_all": {
+      "args": {},
+      "kind": "sync",
+      "returns": "Result<UiState, String>"
+    },
+    "ui_state_import": {
+      "args": {
+        "values": "BTreeMap<String, Value>"
+      },
+      "kind": "sync",
+      "returns": "Result<UiState, String>"
+    },
+    "ui_state_set": {
+      "args": {
+        "key": "String",
+        "value": "Value"
+      },
+      "kind": "sync",
+      "returns": "Result<(), String>"
+    },
     "unstage_files": {
       "args": {
         "path": "String",
@@ -2218,6 +2238,16 @@
         "sync": "SyncSettings",
         "terminal_shell": "Option<String>",
         "tools": "ToolSettings"
+      },
+      "serde": [
+        "default"
+      ]
+    },
+    "UiState": {
+      "fields": {
+        "imported": "bool",
+        "values": "BTreeMap<String, Value>",
+        "version": "u32"
       },
       "serde": [
         "default"

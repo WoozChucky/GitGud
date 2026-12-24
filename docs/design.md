@@ -31,8 +31,8 @@ comes before the name, so a test copy never sees or changes a saved login.
 `user.email` config. Empty means git's own configuration applies.
 
 **New profile** copies preferences from the current one, but no repositories,
-integrations or secrets. Deleting a profile removes its file and its secrets;
-the default profile and the active profile cannot be deleted.
+integrations or secrets. Deleting a profile removes its file, its secrets and
+its notices; the default profile and the active profile cannot be deleted.
 
 **Races**: long commands (OAuth sign-in, connect) capture the profile when they
 start and store the result there.
@@ -71,6 +71,29 @@ Restoring does not reorder the recent list.
   the toolbar always fits.
 - With `GUD_CONFIG_DIR` set, WebView2 keeps its data in `webview2` in that
   folder, so a test copy neither sees nor changes the usual layout.
+
+## What the interface remembers by itself
+
+Pane sizes, folds, hidden branches, notices and unfinished texts are in
+`ui-state.json` in the config folder, shared by all profiles and by every
+interface: `version`, `imported`, and `values` by key. A key ends with the path
+of a repository or the id of a profile where it is about one.
+
+- Values follow a moment after a change, many at once, and at the end. While the
+  file cannot be written, GitGud tries again and again. An update is refused as
+  long as a text somebody typed is not in the file; a pane size does not stop it.
+- The web interface handed over its `localStorage` once (`imported`). It still
+  writes the layout there as well, so that going back to 0.1.4 loses none of it.
+- Unfinished commit messages (`gg.draft.<path>`) and pull requests
+  (`gg.pull-draft.<path>.<branch>`) are private: they are only in this file,
+  never in `localStorage`, a log or a problem report.
+- A commit draft with "Amend" ticked names the commit it is for (`head`). Once
+  another one is checked out or on top, the tick goes, and so does the message
+  that was loaded with it unless somebody changed it.
+- A file that makes no sense is kept as `ui-state.json.bad`, and GitGud starts
+  with defaults. One with a higher `version` is kept as `ui-state.json.v<n>`.
+  That number only goes up when older versions would misread the values: new keys
+  are no reason, because everybody keeps those they do not know.
 
 ## Decisions worth knowing
 

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { joinMessage, splitMessage } from '../../app/drafts';
+import { uiState } from '../../app/ui-state';
 import type { PullRequest } from '../../shared/hosting';
 import { Icon } from '../../shared/Icon';
 import { Modal } from '../../shared/Modal';
@@ -31,8 +32,12 @@ export type CreatePullOptions = {
   onCreated: (pr: PullRequest, target: PullTarget) => void;
 };
 
-/** What was typed into a dialog that was closed, by repository and branch. */
-const unfinished = new Map<string, Text>();
+/** What was typed and not used yet, by repository and branch. */
+const DRAFT_KEY = 'gg.pull-draft.';
+function unfinished(key: string): Text | null {
+  const saved = uiState.get(key) as Partial<Text> | null;
+  return saved && typeof saved.title === 'string' && typeof saved.body === 'string' ? { title: saved.title, body: saved.body } : null;
+}
 const EMPTY: Text = { title: '', body: '' };
 const filled = (text: Text) => !!(text.title.trim() || text.body.trim());
 const nameOf = ({ repo }: PullTarget) => `${repo.owner}/${repo.name}`;
@@ -40,7 +45,7 @@ const nameOf = ({ repo }: PullTarget) => `${repo.owner}/${repo.name}`;
 export function CreatePull({ options, onClose }: { options: CreatePullOptions; onClose: () => void }) {
   const { shell, path, remote, ai } = options;
   const { t } = shell;
-  const key = `${path}\0${options.branch}`;
+  const key = `${DRAFT_KEY}${path}.${options.branch}`;
   const [attempt, setAttempt] = useState(0);
   const { data, error: loadError, loading } = useAsync(() => shell.invoke<PullTargets | null>('pull_targets', { path, remote }), [attempt]);
   // What is new is told from the last fetch, so there has to be a recent one.
@@ -51,7 +56,7 @@ export function CreatePull({ options, onClose }: { options: CreatePullOptions; o
   const [head, setHead] = useState(options.branch);
   const [picked, setPicked] = useState<{ target?: number; base?: string }>({});
   // null until the user or the AI wrote something: the commits fill it in.
-  const [own, setOwn] = useState<Text | null>(() => unfinished.get(key) ?? null);
+  const [own, setOwn] = useState<Text | null>(() => unfinished(key));
   const [replaced, setReplaced] = useState<Text | null>(null);
   const [draft, setDraft] = useState(false);
   const [writing, setWriting] = useState<symbol | null>(null);
@@ -79,8 +84,7 @@ export function CreatePull({ options, onClose }: { options: CreatePullOptions; o
 
   function write(next: Text | null) {
     setOwn(next);
-    if (next && filled(next)) unfinished.set(key, next);
-    else unfinished.delete(key);
+    uiState.set(key, next && filled(next) ? next : null);
   }
   function stopWriting() {
     current.current = null;
@@ -119,7 +123,7 @@ export function CreatePull({ options, onClose }: { options: CreatePullOptions; o
       const pr = await shell.invoke<PullRequest>('create_pull', {
         path, remote, repo: target.repo, head, base, title: text.title.trim(), body: text.body.trim(), draft,
       });
-      unfinished.delete(key);
+      uiState.set(key, null);
       options.onCreated(pr, target);
     } catch (reason) {
       setError(String(reason));

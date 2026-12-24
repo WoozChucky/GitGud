@@ -1,4 +1,5 @@
 import { useEffect, useState, type KeyboardEvent } from 'react';
+import { uiState } from '../../app/ui-state';
 import { Icon } from '../../shared/Icon';
 import { CommentBox, CommentList } from '../../shared/Comments';
 import { EmptyState } from '../../shared/EmptyState';
@@ -38,7 +39,7 @@ export function TrackerPanel({ tracker, shell, active, revision, onCount }: Trac
   const [project, setProject] = useState('');
   const [text, setText] = useState('');
   const [boards, setBoards] = useState<Board[]>([]);
-  const [board, setBoard] = useState(() => config.hasBoards ? localStorage.getItem(BOARD_KEY) ?? '' : '');
+  const [board, setBoard] = useState(() => config.hasBoards ? String(uiState.get(BOARD_KEY) ?? '') : '');
   const [view, setView] = useState<View>({ kind: 'loading' });
   const [selected, setSelected] = useState<string | null>(null);
   const [detailRevision, setDetailRevision] = useState(0);
@@ -79,7 +80,7 @@ export function TrackerPanel({ tracker, shell, active, revision, onCount }: Trac
     <div id={tracker + '-head'}>
       {config.hasBoards
         ? <select id="trello-board" title={t('tabs.trello.boardTitle')} value={currentBoard?.id ?? ''} onChange={event => {
-          localStorage.setItem(BOARD_KEY, event.target.value);
+          uiState.set(BOARD_KEY, event.target.value);
           setSelected(null);
           setBoard(event.target.value);
         }}>{boards.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select>

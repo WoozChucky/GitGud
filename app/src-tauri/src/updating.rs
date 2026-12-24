@@ -78,7 +78,11 @@ pub fn install<R: Runtime>(app: &AppHandle<R>, core: &Core, updates: &Updates) -
     let mut ready = updates.ready.lock().map_err(|e| e.to_string())?;
     let update = ready.as_ref().ok_or("The update has not been downloaded yet.")?;
     let open: Vec<_> = std::env::args_os().skip(1).collect();
-    hand_over(&core.busy(), || update.start(&open).map_err(for_page), || core.shutdown())?;
+    let start = || {
+        core.save_ui_state()?; // the installer ends this process at once
+        update.start(&open).map_err(for_page)
+    };
+    hand_over(&core.busy(), start, || core.shutdown())?;
     *ready = None; // a second click must not start a second one
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.close(); // which saves where it was

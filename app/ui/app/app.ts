@@ -1,6 +1,6 @@
 import type { Backend } from './backend';
 import { Commands } from './commands';
-import { Drafts } from './drafts';
+import { Drafts, joinMessage, splitMessage } from './drafts';
 import { History } from './history';
 import { resolveLocale, translator } from './i18n';
 import { bugReport } from './links';
@@ -9,6 +9,7 @@ import { Notices, type Notice } from './notices';
 import { Store } from './store';
 import { Sync, type Fetched } from './sync';
 import type { UiSettings } from './types';
+import { uiState } from './ui-state';
 import { Workspace, type RepoTab } from './workspace';
 import { confirmDialog, openAbout, showToast } from '../features/overlays/overlays';
 import type { RepoLibrary } from '../features/repositories/library';
@@ -119,7 +120,7 @@ export class App {
       poll: () => { this.store.set(({ poll }) => ({ poll: poll + 1 })); void this.news.look(); },
       arrived: (path, upstream, count) => { if (this.store.get().ui?.notify.commits) this.notices.add({ kind: 'commits', path, repo: this.workspace.label(path), upstream, count }); },
     });
-    this.workspace.store.subscribe(() => { this.queueSession(); this.settleCommits(); });
+    this.workspace.store.subscribe(() => { this.queueSession(); this.settleCommits(); this.settleAmending(); });
   }
 
   get t() { return this.translate; }
@@ -250,14 +251,22 @@ export class App {
     const known = new Set(this.store.get().profiles.map(profile => profile.id));
     const { profiles } = await this.mutateProfiles('create_profile', { draft });
     const created = profiles.find(profile => !known.has(profile.id));
-    if (created) await this.switchProfile(created.id);
+    if (!created) return;
+    this.forgetProfile(created.id);
+    await this.switchProfile(created.id);
   };
   updateProfile = async (id: string, draft: ProfileDraft): Promise<void> => {
     await this.mutateProfiles('update_profile', { id, draft });
   };
   deleteProfile = async (id: string): Promise<void> => {
     await this.mutateProfiles('delete_profile', { id });
+    this.forgetProfile(id);
   };
+  /** Ids are used again: a new profile must not inherit from a deleted one. */
+  private forgetProfile(id: string): void {
+    this.notices.forget(id);
+    this.news.forget(id);
+  }
 
   switchProfile = async (id: string): Promise<void> => {
     if (id === this.store.get().profile || this.store.get().switching) return;
@@ -350,6 +359,23 @@ export class App {
     });
   }
 
+  /** Amending is meant for the commit that was the last one when it was ticked.
+   * After another one, made in a terminal or while GitGud was closed, it would
+   * replace the wrong one. */
+  private settleAmending(): void {
+    for (const [path, { status }] of Object.entries(this.workspace.store.get().repos)) {
+      const { amend, head } = this.drafts.get(path).draft;
+      if (!status || !amend || head === (status.head_oid ?? undefined)) continue;
+      this.drafts.change(path, { amend: false });
+      if (head) void this.dropMessageOf(path, head);
+    }
+  }
+  /** Clears the message that ticking "Amend" had loaded, unless it was changed. */
+  private async dropMessageOf(path: string, oid: string): Promise<void> {
+    const message = await this.backend.invoke<string>('commit_message', { path, oid }).catch(() => null);
+    if (message !== null && joinMessage(this.drafts.get(path).draft) === joinMessage(splitMessage(message))) this.drafts.change(path, { summary: '', description: '' });
+  }
+
   openNotice = async (notice: Notice): Promise<void> => {
     this.notices.setRead(true, item => item.id === notice.id);
     if (notice.kind === 'error') return;
@@ -381,8 +407,8 @@ export class App {
       const info = await this.backend.invoke<{ current: string; latest: string | null; url: string | null; installable: boolean }>('check_for_updates');
       this.store.set({ version: info.current, update: info.latest ? { version: info.latest, url: info.url, installable: info.installable } : null });
       this.notices.setRead(true, notice => notice.kind === 'update' && notice.version !== info.latest);
-      if (info.latest && localStorage.getItem(TOLD_KEY) !== info.latest) {
-        localStorage.setItem(TOLD_KEY, info.latest);
+      if (info.latest && uiState.get(TOLD_KEY) !== info.latest) {
+        uiState.set(TOLD_KEY, info.latest);
         this.notices.add({ kind: 'update', version: info.latest });
       }
       if (announce && !info.latest) this.notify(this.t('settings.general.updateLatestToast', { version: info.current }));

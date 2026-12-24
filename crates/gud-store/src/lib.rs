@@ -11,12 +11,16 @@ pub mod profiles;
 pub use credentials::Vault;
 pub use profiles::{Profile, ProfileDraft, Profiles, DEFAULT_PROFILE};
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 const DEFAULT_DISCOVER_DEPTH: usize = 4;
 const MAX_RECENTS: usize = 20;
+/// How long a file that another program has open is waited for.
+const IN_USE: Duration = Duration::from_millis(400);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -390,7 +394,7 @@ pub fn is_repo_root(path: &Path) -> bool {
 /// `None` when the file is missing or damaged. A damaged file is copied
 /// aside first: the next save would otherwise replace it for good.
 fn read_toml<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
-    let text = std::fs::read_to_string(path).ok()?;
+    let text = while_in_use(|| std::fs::read_to_string(path)).ok()?;
     match toml::from_str(&text) {
         Ok(value) => Some(value),
         Err(e) => {
@@ -403,19 +407,46 @@ fn read_toml<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
     }
 }
 
-/// Writes through a temporary file, so a crash never leaves half a file.
 fn write_toml<T: Serialize>(path: &Path, value: &T) -> Result<(), StoreError> {
-    let text = toml::to_string_pretty(value)?;
+    Ok(replace_file(path, toml::to_string_pretty(value)?.as_bytes())?)
+}
+
+/// Writes through a temporary file, so that neither a crash nor a power cut
+/// leaves half a file.
+pub fn replace_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(format!(".{}.tmp", std::process::id()));
-    std::fs::write(&temporary, text)?;
-    std::fs::rename(&temporary, path).inspect_err(|_| {
+    let write = || {
+        let mut file = std::fs::File::create(&temporary)?;
+        file.write_all(contents)?;
+        file.sync_all()
+    };
+    write().and_then(|()| while_in_use(|| std::fs::rename(&temporary, path))).inspect_err(|_| {
         let _ = std::fs::remove_file(&temporary);
-    })?;
-    Ok(())
+    })
+}
+
+/// Virus scanners, backups and the like open files for a moment, and Windows
+/// refuses others meanwhile. Does `work` again until that moment is over.
+pub fn while_in_use<T>(mut work: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    let start = Instant::now();
+    loop {
+        match work() {
+            Err(e) if is_in_use(&e) && start.elapsed() < IN_USE => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            done => return done,
+        }
+    }
+}
+
+fn is_in_use(error: &std::io::Error) -> bool {
+    // Access denied, sharing violation, lock violation. The first can also be
+    // meant for good, which nobody can tell apart.
+    cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33))
 }
 
 #[derive(thiserror::Error, Debug)]

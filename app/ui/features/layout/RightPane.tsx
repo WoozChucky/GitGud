@@ -93,7 +93,7 @@ function Changes({ path, repo }: { path: string; repo: RepoState }) {
         onContext={(entry, side, x, y) => openMenu(x, y, commands.changeMenu(path, entry, side))}/>}
     </div>
     <CommitComposer t={t} draft={draft} staged={staged.length} unstaged={unstaged.filter(entry => entry.kind !== 'conflicted').length} 
-      ai={ai} writing={writing !== null} canUndo={replaced !== null} onDraft={patch => drafts.change(path, patch)}
+      ai={ai} writing={writing !== null} canUndo={replaced !== null} onDraft={patch => drafts.change(path, patch.amend ? { ...patch, head: repo.status?.head_oid ?? undefined } : patch)}
       onCommit={() => commands.commit(path)}
       onStageAll={() => commands.stage(path, unstaged.filter(entry => entry.kind !== 'conflicted').map(entry => entry.path))}
       onWrite={scope => void commands.writeMessage(path, scope)} onStopWriting={() => drafts.stopWriting(path)}

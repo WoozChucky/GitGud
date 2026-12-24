@@ -391,7 +391,7 @@
     "remove": "Quitar",
     "combine": "Combinar",
     "updateReady": "GitGud v{version} está listo",
-    "updateReadyHint": "GitGud se cierra, instala la actualización y se vuelve a abrir. Los mensajes de commit sin usar se pierden y los terminales se cierran.",
+    "updateReadyHint": "GitGud se cierra, instala la actualización y se vuelve a abrir. Los mensajes de commit y pull requests sin terminar se conservan. Los comentarios sin enviar se pierden y los terminales se cierran.",
     "updateInstall": "Instalar y reiniciar"
   },
   "prompts": {

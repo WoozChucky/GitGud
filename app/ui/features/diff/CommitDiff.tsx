@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Backend } from '../../app/backend';
+import { uiState } from '../../app/ui-state';
 import { Icon } from '../../shared/Icon';
 import type { Translate } from '../../shared/shell';
 import { useAsync } from '../../shared/useAsync';
@@ -26,7 +27,7 @@ const SIDE_KEY = 'gg.diff.sideBySide';
 export function CommitDiff(props: CommitDiffProps) {
   const { invoke, path, oid, file, t } = props;
   const [mode, setMode] = useState<Mode>('diff');
-  const [sideBySide, setSideBySide] = useState(() => localStorage.getItem(SIDE_KEY) === '1');
+  const [sideBySide, setSideBySide] = useState(() => uiState.get(SIDE_KEY) === 1);
   useEffect(() => setMode('diff'), [oid, file]);
   const tab = (value: Mode, label: string, title?: string) =>
     <button className={'seg-btn' + (mode === value ? ' active' : '')} aria-pressed={mode === value} title={title} onClick={() => setMode(value)}>{t(label)}</button>;
@@ -36,7 +37,7 @@ export function CommitDiff(props: CommitDiffProps) {
       <span className="surface-path" title={file}>{file}</span>
       <span className="spacer"/>
       {mode === 'diff' && <button className="seg-btn" title={t('diffSurface.sideBySideTitle')} aria-pressed={sideBySide} onClick={() => {
-        localStorage.setItem(SIDE_KEY, sideBySide ? '0' : '1');
+        uiState.set(SIDE_KEY, sideBySide ? 0 : 1);
         setSideBySide(!sideBySide);
       }}>{t(sideBySide ? 'diffSurface.sideBySide' : 'diffSurface.inline')}</button>}
       <div className="segment">

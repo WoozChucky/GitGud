@@ -12,6 +12,7 @@ mod updating;
 mod webview;
 mod window_state;
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -19,6 +20,7 @@ use gud_app::diffs::HunkDiffView;
 use gud_app::remotes::RemoteOpOutput;
 use gud_app::repos::RepoSummary;
 use gud_app::terminals::TerminalOptions;
+use gud_app::ui_state::UiState;
 use gud_app::{
     ai, commits, editor, external, hosting, problems, prompts, pulls, rebase, sign_in, trackers, Core,
     CoreOptions,
@@ -26,6 +28,7 @@ use gud_app::{
 use gud_git::ops;
 use gud_repos::RepoInfo;
 use gud_store::{ProfileDraft, Profiles, Session, Settings, UiSettings};
+use serde_json::Value;
 use sink::TauriSink;
 use tauri::{AppHandle, Manager, State};
 
@@ -113,6 +116,22 @@ fn switch_profile(state: State<'_, Core>, id: String) -> Result<Profiles, String
 #[tauri::command]
 fn set_session(state: State<'_, Core>, session: Session, profile: String) -> Result<(), String> {
     state.set_session(session, profile)
+}
+
+// Not `async`, so that changes arrive in order.
+#[tauri::command]
+fn ui_state_all(state: State<'_, Core>) -> Result<UiState, String> {
+    state.ui_state_all()
+}
+
+#[tauri::command]
+fn ui_state_set(state: State<'_, Core>, key: String, value: Value) -> Result<(), String> {
+    state.ui_state_set(key, value)
+}
+
+#[tauri::command]
+fn ui_state_import(state: State<'_, Core>, values: BTreeMap<String, Value>) -> Result<UiState, String> {
+    state.ui_state_import(values)
 }
 
 // ---- settings UI (Phase 4 part 4) ----
@@ -1512,6 +1531,9 @@ fn main() {
             delete_profile,
             switch_profile,
             set_session,
+            ui_state_all,
+            ui_state_set,
+            ui_state_import,
             list_repos,
             clone_dir,
             clone_repo,

@@ -27,6 +27,7 @@ pub mod start;
 pub mod stashes;
 pub mod terminals;
 pub mod trackers;
+pub mod ui_state;
 pub mod uri;
 pub mod worktrees;
 

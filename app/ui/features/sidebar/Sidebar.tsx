@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useApp, useAppState } from '../../app/context';
 import type { Branch, RemoteBranch } from '../../app/types';
+import { uiState } from '../../app/ui-state';
 import type { RepoState } from '../../app/workspace';
 import { EmptyState } from '../../shared/EmptyState';
 import { Icon, type IconName } from '../../shared/Icon';
@@ -18,10 +19,8 @@ import './sidebar.css';
 /** Followed by the repository's path; without one, how a new repository starts. */
 const OPEN_KEY = 'gg.sections', FOLDERS_KEY = 'gg.folders.';
 function readSet(key: string, fallback: Iterable<string>): Set<string> {
-  try {
-    const saved = JSON.parse(localStorage.getItem(key) ?? 'null');
-    return new Set(Array.isArray(saved) ? saved : fallback);
-  } catch { return new Set(fallback); }
+  const saved = uiState.get(key);
+  return new Set(Array.isArray(saved) ? saved : fallback);
 }
 /** A remembered set of names, toggled one at a time. */
 function useNames(key: string, fallback: Iterable<string> = []): [Set<string>, (name: string, on?: boolean) => void] {
@@ -30,7 +29,7 @@ function useNames(key: string, fallback: Iterable<string> = []): [Set<string>, (
     const next = new Set(current);
     if (on ?? !next.has(name)) next.add(name);
     else next.delete(name);
-    localStorage.setItem(key, JSON.stringify([...next]));
+    uiState.set(key, [...next]);
     return next;
   })];
 }

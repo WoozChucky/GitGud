@@ -1,4 +1,5 @@
 import { Store } from './store';
+import { uiState } from './ui-state';
 
 type About = { path: string; repo: string };
 /** Kept as facts rather than text, so they follow the language. */
@@ -34,12 +35,8 @@ export class Notices {
     // What came in before the first profile was known belongs to that one.
     const early = this.profile === null ? this.store.get().items : [];
     this.profile = profile;
-    let saved: Notice[] = [];
-    try {
-      const list = JSON.parse(localStorage.getItem(KEY + profile) ?? '[]');
-      if (Array.isArray(list)) saved = list;
-    } catch { /* unreadable: start over */ }
-    this.put([...early, ...saved]);
+    const saved = uiState.get(KEY + profile);
+    this.put([...early, ...Array.isArray(saved) ? saved as Notice[] : []]);
   }
 
   /** The same news again replaces the older entry. */
@@ -55,10 +52,12 @@ export class Notices {
 
   remove = (id: string): void => this.put(this.store.get().items.filter(item => item.id !== id));
   clear = (): void => this.put([]);
+  /** What is left of a profile that is not the one shown. */
+  forget(profile: string): void { uiState.set(KEY + profile, null); }
 
   private put(list: Notice[]): void {
     const items = list.slice(0, LIMIT);
     this.store.set({ items });
-    if (this.profile !== null) localStorage.setItem(KEY + this.profile, JSON.stringify(items));
+    if (this.profile !== null) uiState.set(KEY + this.profile, items);
   }
 }

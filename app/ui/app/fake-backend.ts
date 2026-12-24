@@ -20,6 +20,7 @@ export function fakeBackend() {
     entries: [] as Args[],
     conflicts: [] as Args[],
     unexpected: [] as string[],
+    remembered: { version: 1, imported: false, values: {} } as { version: number; imported: boolean; values: Record<string, unknown> },
   };
   const row = (n: number, extra: Args = {}) => ({
     oid: oid(n), lane: 0, parents: n < 3 ? [oid(n + 1)] : [], subject: 'Commit ' + n, author_name: 'Ann', author_email: 'ann@x', author_time: 1, refs: [], is_head: n === 1, ...extra,
@@ -33,7 +34,14 @@ export function fakeBackend() {
       ui: { locale: 'en', display: { author_date: 'relative', graph_avatars: false }, confirm: {}, tools: {}, editor_profiles: [], sync: { minutes: 1 }, notify: { commits: true, pulls: true, issues: true } },
       session: state.sessions[state.profiles.active] ?? null,
     }),
+    delete_profile: ({ id }) => state.profiles = { ...state.profiles, profiles: state.profiles.profiles.filter(other => other.id !== id) },
     set_session: ({ session, profile: id }) => { state.sessions[id] = session; },
+    ui_state_all: () => state.remembered,
+    ui_state_set: ({ key, value }) => {
+      if (value === null) delete state.remembered.values[key];
+      else state.remembered.values[key] = value;
+    },
+    ui_state_import: ({ values }) => state.remembered = { version: 1, imported: true, values: { ...values, ...state.remembered.values } },
     list_recent: () => state.recent[state.profiles.active] ?? [], list_favorites: () => state.favorites[state.profiles.active] ?? [], list_repos: () => [{ path: '/src/delta', name: 'delta' }],
     open_repo: ({ path }) => { if (path.includes('gone')) throw 'folder not found: ' + path; return { path: path.replace(/\/sub$/, ''), report: null }; },
     close_repo: () => null, take_pending_open: () => null, recent_problems: () => 'frozen for 900 ms\n', about: () => ({ version: '0.1.0', system: 'Windows 11 24H2 (26100), Git 2.56.1' }),

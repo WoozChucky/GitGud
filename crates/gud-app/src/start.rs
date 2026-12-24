@@ -122,12 +122,13 @@ impl Core {
         Ok(())
     }
 
-    /// Lets go of what would outlive GitGud: the port file and the shells.
-    /// Waits for nothing, so Git goes on with what it is doing, and may run
-    /// twice. Work given to [`run_ordered`](Self::run_ordered), such as saving
-    /// a setting, is not waited for either: an interface first waits for the
-    /// last of it.
+    /// Writes what is remembered and lets go of what would outlive GitGud: the
+    /// port file and the shells. Waits for nothing else, so Git goes on with
+    /// what it is doing, and may run twice. Work given to
+    /// [`run_ordered`](Self::run_ordered), such as saving a setting, is not
+    /// waited for either: an interface first waits for the last of it.
     pub fn shutdown(&self) {
+        let _ = self.save_ui_state(); // too late to ask anybody
         if let Ok(mut ipc) = self.ipc().lock() {
             *ipc = None; // stops listening
         }

@@ -24,8 +24,10 @@ impl Core {
             .save()
             .map_err(|e| e.to_string())?;
         next.save().map_err(|e| e.to_string())?;
-        *profiles = next;
-        Ok(profiles.clone())
+        *profiles = next.clone();
+        drop(profiles);
+        self.forget_profile(&id);
+        Ok(next)
     }
 
     pub fn update_profile(&self, id: String, draft: ProfileDraft) -> Result<Profiles, String> {
@@ -38,17 +40,21 @@ impl Core {
         Ok(profiles.clone())
     }
 
-    /// Removes the profile, its settings file and its secrets. Repositories on
-    /// disk are not touched.
+    /// Removes the profile, its settings file, its secrets and its notices.
+    /// Repositories on disk are not touched.
     pub fn delete_profile(&self, id: String) -> Result<Profiles, String> {
         let mut profiles = self.profiles().lock().map_err(|e| e.to_string())?;
         let mut next = profiles.clone();
         next.remove(&id).map_err(|e| e.to_string())?;
         let settings = Settings::load_profile(&id);
         next.save().map_err(|e| e.to_string())?;
-        *profiles = next;
-        settings.erase().map_err(|e| e.to_string())?;
-        Ok(profiles.clone())
+        *profiles = next.clone();
+        // Before anybody can make a new profile with this id.
+        let erased = settings.erase();
+        drop(profiles);
+        self.forget_profile(&id);
+        erased.map_err(|e| e.to_string())?;
+        Ok(next)
     }
 
     pub fn switch_profile(&self, id: String) -> Result<Profiles, String> {

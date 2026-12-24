@@ -7,6 +7,7 @@ import type {
   Branch, CherryPickStatus, ConflictFile, GraphFeed, GraphRow, OpOutput, RebaseStatus, Remote, RemoteBranch,
   StashEntry, Status, Submodule, Tag, Worktree,
 } from './types';
+import { uiState } from './ui-state';
 
 /** `parent` is the open repository this one is a submodule of. */
 export type RepoTab = { path: string; alias: string | null; parent?: string | null };
@@ -81,10 +82,8 @@ export const GRAPH_WINDOW = 500;
 const HIDDEN_KEY = 'gg.hiddenBranches.', VIEW_KEY = 'gg.rpView.';
 
 function readHidden(path: string): string[] {
-  try {
-    const saved = JSON.parse(localStorage.getItem(HIDDEN_KEY + path) ?? '[]');
-    return Array.isArray(saved) ? saved.filter(name => typeof name === 'string') : [];
-  } catch { return []; }
+  const saved = uiState.get(HIDDEN_KEY + path);
+  return Array.isArray(saved) ? saved.filter(name => typeof name === 'string') : [];
 }
 
 function newRepo(path: string): RepoState {
@@ -93,7 +92,7 @@ function newRepo(path: string): RepoState {
     worktrees: null, submodules: null, conflicts: [], rebase: null, cherryPick: null,
     window: GRAPH_WINDOW, maybeMore: false, loadingMore: false,
     selection: { kind: 'wip' }, commitFile: null, changedFile: null,
-    viewMode: localStorage.getItem(VIEW_KEY + path) === 'tree' ? 'tree' : 'path',
+    viewMode: uiState.get(VIEW_KEY + path) === 'tree' ? 'tree' : 'path',
     hidden: readHidden(path), busy: [], error: null, reveal: null,
   };
 }
@@ -323,13 +322,13 @@ export class Workspace {
   }
 
   setViewMode(path: string, viewMode: 'path' | 'tree'): void {
-    localStorage.setItem(VIEW_KEY + path, viewMode);
+    uiState.set(VIEW_KEY + path, viewMode);
     this.update(path, { viewMode });
   }
 
   setHidden(path: string, names: string[], hidden: boolean): void {
     this.update(path, repo => ({ hidden: hidden ? [...new Set([...repo.hidden, ...names])] : repo.hidden.filter(name => !names.includes(name)) }));
-    localStorage.setItem(HIDDEN_KEY + path, JSON.stringify(this.repo(path)?.hidden ?? []));
+    uiState.set(HIDDEN_KEY + path, this.repo(path)?.hidden ?? []);
     void this.refresh(path);
   }
 

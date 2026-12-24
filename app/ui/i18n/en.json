@@ -216,7 +216,7 @@
     "remove": "Remove",
     "combine": "Combine",
     "updateReady": "GitGud v{version} is ready",
-    "updateReadyHint": "GitGud closes, installs the update and opens again. Commit messages you have not used yet are lost, and terminals are closed.",
+    "updateReadyHint": "GitGud closes, installs the update and opens again. Unfinished commit messages and pull requests are kept. Comments you have not sent are lost, and terminals are closed.",
     "updateInstall": "Install and restart"
   },
   "prompts": {

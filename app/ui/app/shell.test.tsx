@@ -8,6 +8,7 @@ import { App } from './app';
 import { AppProvider } from './context';
 import { fakeBackend, oid } from './fake-backend';
 import { Shell } from './Shell';
+import { uiState } from './ui-state';
 
 vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
 HTMLCanvasElement.prototype.getContext = (() => new Proxy({}, { get: () => () => ({}), set: () => true })) as never;
@@ -18,6 +19,7 @@ let fake: ReturnType<typeof fakeBackend>;
 let app: App;
 
 async function boot() {
+  await uiState.load(fake.backend);
   app = new App(fake.backend);
   const services = { app, avatars: new Avatars(fake.backend.invoke), terminals: new TerminalSessions(fake.backend, () => app.t) };
   act(() => mount(host.host, <AppProvider services={services}><Shell/></AppProvider>));
@@ -58,6 +60,131 @@ describe('opening a repository', () => {
     fake.handlers.repo_status = answer;
     await act(async () => { status.resolve(answer({ path: '/src/alpha' })); await opening; });
     expect(app.store.get().settingsTab).toBe('general');
+  });
+});
+
+describe('after a restart', () => {
+  /** With nothing in localStorage, where drafts must not be anyway. */
+  const restart = async () => {
+    act(() => unmount(host.host));
+    localStorage.clear();
+    await boot();
+    await open('/src/alpha');
+  };
+  const summary = () => $<HTMLInputElement>('#commit-summary');
+
+  it('an unfinished commit message is still there, and gone after the commit', async () => {
+    fake.state.entries = [{ Modified: { path: 'a.ts', xy: 'M.' } }];
+    await boot();
+    await open('/src/alpha');
+    await type(summary(), 'Half done');
+    await type($<HTMLTextAreaElement>('#commit-description'), 'Because');
+    act(() => app.drafts.change('/src/alpha', { signOff: true }));
+    await restart();
+    expect([summary().value, $<HTMLTextAreaElement>('#commit-description').value]).toEqual(['Half done', 'Because']);
+    await open('/src/beta');
+    expect(summary().value).toBe('');
+    await open('/src/alpha');
+    await act(() => app.commands.commit('/src/alpha'));
+    expect(fake.calls('commit')[0]).toMatchObject({ message: 'Half done\n\nBecause', signOff: true });
+    // Signing off is a habit, not part of one message.
+    expect(fake.state.remembered.values['gg.draft./src/alpha']).toEqual({ summary: '', description: '', amend: false, signOff: true });
+    act(() => app.drafts.change('/src/alpha', { signOff: false }));
+    expect(fake.state.remembered.values).not.toHaveProperty(['gg.draft./src/alpha']);
+    await restart();
+    expect(summary().value).toBe('');
+  });
+
+  it('a draft that makes no sense is left out', async () => {
+    fake.state.remembered.values = { 'gg.draft./src/alpha': { summary: 5, amend: 'yes', description: 'Kept' }, 'gg.draft./src/beta': 'x' };
+    await boot();
+    expect(app.drafts.get('/src/alpha').draft).toEqual({ summary: '', description: 'Kept', amend: false, signOff: false });
+    expect(app.drafts.get('/src/beta').draft.summary).toBe('');
+  });
+
+  it('the layout of each repository and of the window is still there', async () => {
+    const saved = (key: string) => fake.state.remembered.values[key];
+    fake.handlers.commit_file_sides = () => { throw 'not needed'; };
+    await boot();
+    await open('/src/alpha');
+    await click($('#rp-changes .segment .seg-btn:last-child'));
+    expect(saved('gg.rpView./src/alpha')).toBe('tree');
+    await menu(row('tree'));
+    await pick('Hide in graph');
+    expect(saved('gg.hiddenBranches./src/alpha')).toEqual(['feat/tree']);
+    await click($(`[data-oid="${oid(2)}"]`));
+    await settle();
+    await click($('.detail-file-row'));
+    const sideBySide = () => $('#diff-surface .surface-head > .seg-btn').getAttribute('aria-pressed');
+    expect(sideBySide()).toBe('false');
+    await click($('#diff-surface .surface-head > .seg-btn'));
+    expect(saved('gg.diff.sideBySide')).toBe(1);
+
+    vi.spyOn(TerminalSessions.prototype, 'attach').mockImplementation(() => {});
+    act(() => app.store.set({ terminalOpen: true }));
+    const handle = $('#terminal-resize');
+    handle.setPointerCapture = () => {};
+    const drag = (event: string, clientY: number) => act(async () => { handle.dispatchEvent(new MouseEvent(event, { bubbles: true, clientY })); });
+    await drag('pointerdown', 500);
+    await drag('pointermove', 450);
+    expect(saved('gg.terminal.height')).toBeUndefined(); // once, at the end
+    await drag('pointerup', 450);
+    expect(saved('gg.terminal.height')).toBe(310);
+
+    await restart();
+    expect($('#rp-changes .segment .seg-btn.active').textContent).toBe('Tree');
+    expect(fake.calls('repo_graph').at(-1)).toMatchObject({ path: '/src/alpha', exclude: ['feat/tree'] });
+    act(() => app.store.set({ terminalOpen: true }));
+    expect($('#terminal-panel').style.height).toBe('310px');
+    await click($(`[data-oid="${oid(2)}"]`));
+    await settle();
+    await click($('.detail-file-row'));
+    expect(sideBySide()).toBe('true');
+  });
+
+  describe('amending', () => {
+    const amend = () => $<HTMLInputElement>('#commit-options input');
+    const restartAt = async (head: string) => {
+      const status = fake.handlers.repo_status;
+      fake.handlers.repo_status = args => ({ ...status(args) as object, head_oid: head });
+      await restart();
+      return [amend().checked, summary().value, $<HTMLTextAreaElement>('#commit-description').value];
+    };
+    beforeEach(async () => {
+      await boot();
+      await open('/src/alpha');
+      await click(amend());
+      await settle();
+      expect([amend().checked, summary().value]).toEqual([true, 'Message of 1']);
+    });
+
+    it('goes on with the same commit', async () => {
+      await type(summary(), 'Better');
+      expect(await restartAt(oid(1))).toEqual([true, 'Better', 'Body']);
+    });
+    it('is off after another commit, and its message is gone', async () => {
+      expect(await restartAt(oid(7))).toEqual([false, '', '']);
+      expect(fake.state.remembered.values).not.toHaveProperty(['gg.draft./src/alpha']);
+    });
+    it('is off after another commit, but what was typed stays', async () => {
+      await type(summary(), 'Better');
+      expect(await restartAt(oid(7))).toEqual([false, 'Better', 'Body']);
+      expect(fake.state.remembered.values['gg.draft./src/alpha']).toEqual({ summary: 'Better', description: 'Body', amend: false, signOff: false });
+    });
+  });
+
+  it('a new profile has no notices of a deleted one with the same name', async () => {
+    fake.handlers.create_profile = ({ draft }) => fake.state.profiles = { ...fake.state.profiles, profiles: [...fake.state.profiles.profiles, { ...draft, id: 'work' }] };
+    fake.state.remembered.values = { 'gg.notices.work': [{ kind: 'error', text: 'x', id: 'error:x', at: 1, read: false }], 'gg.news.work': { '/a': { pulls: 3 } } };
+    await boot();
+    await act(() => app.deleteProfile('work'));
+    expect([fake.state.remembered.values, localStorage.getItem('gg.notices.work'), localStorage.getItem('gg.news.work')])
+      .toEqual([{ 'gg.notices.default': [] }, null, null]);
+    // Left by a version that did not clean up.
+    act(() => uiState.set('gg.notices.work', [{ kind: 'error', text: 'x', id: 'error:x', at: 1, read: false }]));
+    await act(() => app.createProfile({ name: 'Work', color: '', git_name: '', git_email: '' }));
+    expect(app.store.get().profile).toBe('work');
+    expect(app.notices.store.get().items).toEqual([]);
   });
 });
 
@@ -919,8 +1046,20 @@ describe('starting a pull request', () => {
     expect(texts('#create-pull [role="alert"]')).toEqual(['A pull request already exists']);
     await press($('#create-pull'), 'Escape');
     expect($('#create-pull')).toBeNull();
+    act(() => unmount(host.host));
+    localStorage.clear();
+    await boot(); // also after a restart
+    await open('/src/alpha');
     await start('feat/search');
     expect(field('title').value).toBe('Mine');
+    expect(Object.keys(fake.state.remembered.values)).toContain('gg.pull-draft./src/alpha.feat/search');
+    fake.handlers.create_pull = () => ({ number: 5, url: 'https://x/5' });
+    await click($('#btn-create-pull'));
+    await settle();
+    expect(Object.keys(fake.state.remembered.values)).not.toContain('gg.pull-draft./src/alpha.feat/search');
+    await start('feat/search');
+    expect(field('title').value).toBe('Add search');
+    await type(field('title'), 'Other');
     await type(field('title'), '');
     await type(field('body'), '');
     await press($('#create-pull'), 'Escape');

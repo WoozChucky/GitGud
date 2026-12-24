@@ -21,6 +21,7 @@ use crate::events::EventSink;
 use crate::prompts::PromptHub;
 use crate::rebase::RebaseHub;
 use crate::run::{Queue, RunningList};
+use crate::ui_state::Store;
 
 /// What a program has to say about itself before there is a [`Core`].
 pub struct CoreOptions {
@@ -87,6 +88,8 @@ struct Inner {
     /// For what has to happen one after the other.
     queue: Queue,
     running: Arc<RunningList>,
+    /// Read when it is first needed.
+    ui_state: OnceLock<Store>,
 }
 
 /// The state, for the commands in this crate.
@@ -131,6 +134,10 @@ impl Core {
 
     pub(crate) fn running(&self) -> &Arc<RunningList> {
         &self.0.running
+    }
+
+    pub(crate) fn ui_state_store(&self) -> &OnceLock<Store> {
+        &self.0.ui_state
     }
 
     pub(crate) fn ipc(&self) -> &Mutex<Option<SocketService>> {
@@ -203,6 +210,7 @@ impl Core {
             pending_open: Mutex::new(None),
             queue: Queue::default(),
             running: Arc::default(),
+            ui_state: OnceLock::new(),
         }))
     }
 

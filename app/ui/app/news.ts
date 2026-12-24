@@ -1,5 +1,6 @@
 import type { Issue, PullRequest } from '../shared/hosting';
 import type { Backend } from './backend';
+import { uiState } from './ui-state';
 
 export type NewsKind = 'pulls' | 'issues';
 type Item = Pick<PullRequest & Issue, 'number' | 'title' | 'author' | 'url'>;
@@ -57,11 +58,11 @@ export class News {
     if (before !== undefined && number > before) this.remember(profile!, path, kind, number);
   }
 
-  private seen(profile: string): Seen {
-    try { return JSON.parse(localStorage.getItem(KEY + profile) ?? '{}') ?? {}; } catch { return {}; }
-  }
+  forget(profile: string): void { uiState.set(KEY + profile, null); }
+
+  private seen(profile: string): Seen { return uiState.get(KEY + profile) as Seen | null ?? {}; }
   private remember(profile: string, path: string, kind: NewsKind, number: number | undefined): void {
     const seen = this.seen(profile);
-    localStorage.setItem(KEY + profile, JSON.stringify({ ...seen, [path]: { ...seen[path], [kind]: number } }));
+    uiState.set(KEY + profile, { ...seen, [path]: { ...seen[path], [kind]: number } });
   }
 }
