@@ -23,7 +23,7 @@ use gpui_base::{ScrollbarMode, ScrollbarStyles, ScrollbarTheme};
 
 pub use anchor::Anchor;
 pub use button::{Button, ButtonKind, IconButton, Segment, Spinner, ToggleRow, Tool};
-pub use caps::caps;
+pub use caps::{caps, spaced};
 pub use check::Checkbox;
 pub use empty_state::EmptyState;
 pub use field::{FieldEvent, ReadText, TextArea, TextField};

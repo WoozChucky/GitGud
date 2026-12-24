@@ -24,7 +24,7 @@ macro_rules! icons {
                 match self { $(Self::$name => $glyph,)* }
             }
 
-            pub(super) fn path(self) -> SharedString {
+            pub(crate) fn path(self) -> SharedString {
                 match self { $(Self::$name => concat!("icons/", $key, ".svg").into(),)* }
             }
         }

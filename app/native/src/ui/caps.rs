@@ -12,8 +12,12 @@ const APART: f32 = 0.06;
 
 /// The caption of a section.
 pub fn caps(text: impl Into<SharedString>, cx: &App) -> Div {
-    let text: SharedString = text.into().to_uppercase().into();
-    div().overflow_hidden().text_size(tokens(cx).text_sm).child(Caps { text })
+    spaced(text.into().to_uppercase(), cx)
+}
+
+/// The caption of a column: as far apart, but not in capitals.
+pub fn spaced(text: impl Into<SharedString>, cx: &App) -> Div {
+    div().overflow_hidden().text_size(tokens(cx).text_sm).child(Caps { text: text.into() })
 }
 
 /// GPUI cannot space letters, so this puts each where it belongs. An element
