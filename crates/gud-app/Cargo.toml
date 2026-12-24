@@ -9,6 +9,7 @@ description = "What GitGud does, whichever interface shows it (no Tauri, no GPUI
 
 [dependencies]
 base64.workspace = true
+md-5.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

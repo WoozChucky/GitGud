@@ -6,7 +6,6 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod commit_commands;
 mod profile_commands;
 mod pull_commands;
 mod sink;
@@ -20,9 +19,10 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+use gud_app::diffs::HunkDiffView;
 use gud_app::remotes::RemoteOpOutput;
 use gud_app::repos::RepoSummary;
-use gud_app::{editor, problems, prompts, rebase, uri, Core, CoreOptions, Event, EventSink};
+use gud_app::{commits, editor, problems, prompts, rebase, uri, Core, CoreOptions, Event, EventSink};
 use gud_git::ops;
 use gud_integrations::{
     GitHubAdapter, HostingAdapter, IssueState, IssueTrackerAdapter, MergeMethod, PrState,
@@ -31,7 +31,6 @@ use gud_ipc::{protocol, DomainHandler, Response, SocketService};
 use gud_repos::RepoInfo;
 use gud_store::{Settings, UiSettings};
 use gud_terminal::{Output, PtySession, ShellCandidate, SpawnOpts};
-use md5::{Digest as _, Md5};
 use serde::Serialize;
 use serde_json::{json, Value};
 use sink::TauriSink;
@@ -384,22 +383,14 @@ async fn repo_graph(
 
 #[tauri::command]
 async fn stage_files(state: State<'_, Core>, path: String, paths: Vec<String>) -> Result<(), String> {
-    ops::staging::stage(&state.executor, std::path::Path::new(&path), &paths)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    state.stage_files(path, paths).await
 }
 
 #[tauri::command]
 async fn unstage_files(state: State<'_, Core>, path: String, paths: Vec<String>) -> Result<(), String> {
-    ops::staging::unstage(&state.executor, std::path::Path::new(&path), &paths)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    state.unstage_files(path, paths).await
 }
 
-/// Throw away unstaged changes: `tracked` files are restored, `untracked`
-/// ones deleted.
 #[tauri::command]
 async fn discard_files(
     state: State<'_, Core>,
@@ -407,23 +398,16 @@ async fn discard_files(
     tracked: Vec<String>,
     untracked: Vec<String>,
 ) -> Result<(), String> {
-    ops::staging::discard(&state.executor, std::path::Path::new(&path), &tracked, &untracked)
-        .await
-        .map_err(|e| e.to_string())
+    state.discard_files(path, tracked, untracked).await
 }
 
-/// `git apply <file>` onto the working tree (sidebar branch menu's
-/// "Apply patch…"); git's combined output goes to the UI.
 #[tauri::command]
 async fn apply_patch(
     state: State<'_, Core>,
     path: String,
     patch_path: String,
 ) -> Result<RemoteOpOutput, String> {
-    let run = ops::staging::apply_patch_file(&state.executor, std::path::Path::new(&path), &patch_path)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(remote_out(run))
+    state.apply_patch(path, patch_path).await
 }
 
 #[tauri::command]
@@ -436,17 +420,46 @@ async fn commit(
     message_only: Option<bool>,
     expected_head: Option<String>,
 ) -> Result<(), String> {
-    let opts = ops::CommitOptions {
-        amend: amend.unwrap_or(false),
-        sign_off: sign_off.unwrap_or(false),
-        allow_empty: false,
-        message_only: message_only.unwrap_or(false),
-        expected_head,
-    };
-    ops::staging::commit(&state.executor, std::path::Path::new(&path), &message, &opts)
-        .await
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    state.commit(path, message, amend, sign_off, message_only, expected_head).await
+}
+
+#[tauri::command]
+async fn commit_files(state: State<'_, Core>, path: String, oid: String) -> Result<Vec<String>, String> {
+    state.commit_files(path, oid).await
+}
+
+#[tauri::command]
+async fn commit_file_sides(
+    state: State<'_, Core>,
+    path: String,
+    oid: String,
+    file: String,
+) -> Result<gud_git::CommitFileSides, String> {
+    state.commit_file_sides(path, oid, file).await
+}
+
+#[tauri::command]
+async fn commit_message(state: State<'_, Core>, path: String, oid: String) -> Result<String, String> {
+    state.commit_message(path, oid).await
+}
+
+#[tauri::command]
+async fn commit_file_statuses(
+    state: State<'_, Core>,
+    path: String,
+    oid: String,
+) -> Result<Vec<gud_git::CommitFileStatus>, String> {
+    state.commit_file_statuses(path, oid).await
+}
+
+#[tauri::command]
+async fn repo_blame(
+    state: State<'_, Core>,
+    path: String,
+    oid: String,
+    file: String,
+) -> Result<Vec<gud_git::BlameLine>, String> {
+    state.repo_blame(path, oid, file).await
 }
 
 #[tauri::command]
@@ -454,23 +467,9 @@ async fn list_branches(state: State<'_, Core>, path: String) -> Result<Vec<ops::
     state.list_branches(path).await
 }
 
-/// Gravatar URL for a commit author (Phase 7d): MD5 of the
-/// trimmed, lowercased email — the Gravatar spec's identifier. `d=404` keeps
-/// unregistered authors image-less (the graph keeps its lane node); `s=40`
-/// covers the ~22px node at 2x. Empty/whitespace email → empty string (the
-/// frontend draws the plain lane node).
 #[tauri::command]
 fn gravatar_url(email: String) -> String {
-    let email = email.trim().to_lowercase();
-    if email.is_empty() {
-        return String::new();
-    }
-    let digest = Md5::digest(email.as_bytes());
-    let mut hex = String::with_capacity(32);
-    for b in digest.iter() {
-        hex.push_str(&format!("{b:02x}"));
-    }
-    format!("https://www.gravatar.com/avatar/{hex}?d=404&s=40")
+    commits::gravatar_url(email)
 }
 
 #[tauri::command]
@@ -574,33 +573,10 @@ fn remote_out(run: gud_git::GitRun) -> RemoteOpOutput {
 async fn repo_diff(
     state: State<'_, Core>,
     path: String,
-    // `unstaged` | `staged` | `commit:<oid>`
     target: String,
     file: Option<String>,
 ) -> Result<String, String> {
-    let repo = std::path::Path::new(&path);
-    let target = match target.strip_prefix("commit:") {
-        Some(oid) => gud_git::DiffTarget::Commit(oid),
-        None if target == "staged" => gud_git::DiffTarget::Staged,
-        None if target == "unstaged" => gud_git::DiffTarget::Unstaged,
-        _ => return Err(format!("bad diff target: {target}")),
-    };
-    gud_git::diff_text(&state.executor, repo, target, file.as_deref()).await.map_err(|e| e.to_string())
-}
-
-/// Structured diff for the Changes tab (Phase 6 part 6a):
-/// hunks with per-hunk stage/unstage buttons. `unstaged` | `staged`
-/// only — hunk staging is a worktree/index operation.
-#[derive(Serialize)]
-struct HunkView {
-    header: String,
-    lines: Vec<String>,
-}
-
-#[derive(Serialize)]
-struct HunkDiffView {
-    binary: bool,
-    hunks: Vec<HunkView>,
+    state.repo_diff(path, target, file).await
 }
 
 #[tauri::command]
@@ -610,28 +586,9 @@ async fn repo_diff_hunks(
     target: String,
     file: String,
 ) -> Result<HunkDiffView, String> {
-    let repo = std::path::Path::new(&path);
-    let text = match target.as_str() {
-        "staged" => gud_git::diff_text(&state.executor, repo, gud_git::DiffTarget::Staged, Some(&file)).await,
-        "unstaged" => {
-            gud_git::diff_text(&state.executor, repo, gud_git::DiffTarget::Unstaged, Some(&file)).await
-        }
-        "untracked" => gud_git::ops::diff::untracked_diff_text(&state.executor, repo, &file).await,
-        _ => return Err(format!("bad diff target for hunk view: {target}")),
-    }
-    .map_err(|e| e.to_string())?;
-    let diff = gud_git::parse_file_diff(&text);
-    Ok(HunkDiffView {
-        binary: diff.binary,
-        hunks: diff
-            .hunks
-            .iter()
-            .map(|h| HunkView { header: h.header.clone(), lines: h.lines.clone() })
-            .collect(),
-    })
+    state.repo_diff_hunks(path, target, file).await
 }
 
-/// Whole texts of a changed file, which its diff is coloured from.
 #[tauri::command]
 async fn working_file_sides(
     state: State<'_, Core>,
@@ -639,26 +596,7 @@ async fn working_file_sides(
     file: String,
     staged: bool,
 ) -> Result<gud_git::CommitFileSides, String> {
-    gud_git::working_file_sides(&state.executor, std::path::Path::new(&path), staged, &file)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-// Reject a stale hunk selection instead of applying a different hunk that
-// inherited its index after a worktree/index change.
-fn displayed_hunk_patch(
-    diff: &gud_git::FileDiff,
-    index: usize,
-    expected_header: Option<&str>,
-    expected_lines: Option<&[String]>,
-) -> Result<String, String> {
-    let hunk = diff.hunks.get(index).ok_or_else(|| "The diff changed; refresh and try again.".to_string())?;
-    if expected_header.is_some_and(|header| header != hunk.header)
-        || expected_lines.is_some_and(|lines| lines != hunk.lines)
-    {
-        return Err("The diff changed; refresh and try again.".into());
-    }
-    gud_git::patch_for_hunk(diff, index).ok_or_else(|| "The selected hunk is unavailable.".to_string())
+    state.working_file_sides(path, file, staged).await
 }
 
 #[tauri::command]
@@ -670,16 +608,7 @@ async fn stage_hunk(
     expected_header: Option<String>,
     expected_lines: Option<Vec<String>>,
 ) -> Result<(), String> {
-    let repo = std::path::Path::new(&path);
-    // Re-fetch so the index addresses the CURRENT diff (same
-    // model as `git add -p` re-running after each answer).
-    let text = gud_git::diff_text(&state.executor, repo, gud_git::DiffTarget::Unstaged, Some(&file))
-        .await
-        .map_err(|e| e.to_string())?;
-    let diff = gud_git::parse_file_diff(&text);
-    let patch =
-        displayed_hunk_patch(&diff, hunk_index, expected_header.as_deref(), expected_lines.as_deref())?;
-    ops::staging::stage_hunk(&state.executor, repo, &patch).await.map_err(|e| e.to_string())
+    state.stage_hunk(path, file, hunk_index, expected_header, expected_lines).await
 }
 
 #[tauri::command]
@@ -691,14 +620,7 @@ async fn unstage_hunk(
     expected_header: Option<String>,
     expected_lines: Option<Vec<String>>,
 ) -> Result<(), String> {
-    let repo = std::path::Path::new(&path);
-    let text = gud_git::diff_text(&state.executor, repo, gud_git::DiffTarget::Staged, Some(&file))
-        .await
-        .map_err(|e| e.to_string())?;
-    let diff = gud_git::parse_file_diff(&text);
-    let patch =
-        displayed_hunk_patch(&diff, hunk_index, expected_header.as_deref(), expected_lines.as_deref())?;
-    ops::staging::unstage_hunk(&state.executor, repo, &patch).await.map_err(|e| e.to_string())
+    state.unstage_hunk(path, file, hunk_index, expected_header, expected_lines).await
 }
 
 #[tauri::command]
@@ -3028,11 +2950,11 @@ fn main() {
             repo_diff,
             repo_diff_hunks,
             working_file_sides,
-            commit_commands::commit_files,
-            commit_commands::commit_file_sides,
-            commit_commands::commit_message,
-            commit_commands::commit_file_statuses,
-            commit_commands::repo_blame,
+            commit_files,
+            commit_file_sides,
+            commit_message,
+            commit_file_statuses,
+            repo_blame,
             stage_hunk,
             unstage_hunk,
             stage_files,
@@ -3245,21 +3167,6 @@ fn main() {
     gud_ipc::portfile::clear();
 }
 
-#[cfg(test)]
-mod hunk_selection_tests {
-    use super::*;
-
-    #[test]
-    fn rejects_changed_or_renumbered_hunks() {
-        let diff = gud_git::parse_file_diff("diff --git a/a b/a\n@@ -1 +1 @@\n-old\n+new\n");
-        let hunk = &diff.hunks[0];
-        assert!(displayed_hunk_patch(&diff, 0, Some(&hunk.header), Some(&hunk.lines)).is_ok());
-        assert!(displayed_hunk_patch(&diff, 0, Some("@@ -2 +2 @@"), Some(&hunk.lines)).is_err());
-        assert!(displayed_hunk_patch(&diff, 0, Some(&hunk.header), Some(&["+other".into()])).is_err());
-        assert!(displayed_hunk_patch(&diff, 1, Some(&hunk.header), Some(&hunk.lines)).is_err());
-    }
-}
-
 // Focus View pure helpers. The fan-out itself needs git
 // + credentials, so it is covered by the CDP smoke, not hermetically.
 #[cfg(test)]
@@ -3326,33 +3233,6 @@ mod focus_tests {
         // highest numbers (total-1 down to total-FOCUS_MAX_TOTAL).
         assert_eq!(feed.items[0].pr.number, total - 1);
         assert_eq!(feed.items[FOCUS_MAX_TOTAL - 1].pr.number, total - FOCUS_MAX_TOTAL as u64);
-    }
-}
-
-#[cfg(test)]
-mod graph_avatar_tests {
-    use super::*;
-
-    /// Known MD5 vector: md5("test") is the canonical Gravatar
-    /// test hash.
-    #[test]
-    fn gravatar_url_known_vector() {
-        assert_eq!(
-            gravatar_url("test".to_string()),
-            "https://www.gravatar.com/avatar/098f6bcd4621d373cade4e832627b4f6?d=404&s=40"
-        );
-    }
-
-    #[test]
-    fn gravatar_url_normalizes_and_rejects_empty() {
-        // Gravatar spec: hash the trimmed, lowercased email — so case and
-        // surrounding whitespace never split one identity into two URLs.
-        assert_eq!(
-            gravatar_url("  Test@Example.COM  ".to_string()),
-            gravatar_url("test@example.com".to_string())
-        );
-        assert_eq!(gravatar_url("".to_string()), "");
-        assert_eq!(gravatar_url("   ".to_string()), "");
     }
 }
 
