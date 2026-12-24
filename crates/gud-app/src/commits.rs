@@ -1,6 +1,8 @@
 //! Staging, committing, and what one commit holds.
 
-use gud_git::ops;
+use std::future::Future;
+
+use gud_git::{ops, GitExecutor};
 use md5::{Digest as _, Md5};
 
 use crate::remotes::{remote_out, RemoteOpOutput};
@@ -76,7 +78,9 @@ impl Core {
         Ok(remote_out(run))
     }
 
-    pub async fn commit(
+    /// Under the name of the profile that is active when this is called, also
+    /// when another one is chosen before Git begins.
+    pub fn commit(
         &self,
         path: String,
         message: String,
@@ -84,19 +88,27 @@ impl Core {
         sign_off: Option<bool>,
         message_only: Option<bool>,
         expected_head: Option<String>,
-    ) -> Result<(), String> {
-        let _running = self.runs(RunningKind::Change, &path);
-        let opts = ops::CommitOptions {
-            amend: amend.unwrap_or(false),
-            sign_off: sign_off.unwrap_or(false),
-            allow_empty: false,
-            message_only: message_only.unwrap_or(false),
-            expected_head,
-        };
-        ops::staging::commit(self.author()?, std::path::Path::new(&path), &message, &opts)
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok(())
+    ) -> impl Future<Output = Result<(), String>> + Send + use<> {
+        let (core, author) = (self.clone(), self.author().map(GitExecutor::as_now));
+        async move {
+            let _running = core.runs(RunningKind::Change, &path);
+            let opts = ops::CommitOptions {
+                amend: amend.unwrap_or(false),
+                sign_off: sign_off.unwrap_or(false),
+                allow_empty: false,
+                message_only: message_only.unwrap_or(false),
+                expected_head,
+            };
+            ops::staging::commit(&author?, std::path::Path::new(&path), &message, &opts)
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        }
+    }
+
+    /// The branch that is checked out, or None for a commit without one.
+    pub async fn head_branch(&self, path: String) -> Result<Option<String>, String> {
+        gud_git::head_branch(self.executor(), std::path::Path::new(&path)).await.map_err(|e| e.to_string())
     }
 
     /// Files a commit touched, using first-parent semantics for merges.

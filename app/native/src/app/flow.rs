@@ -154,7 +154,7 @@ impl Flow {
             None if takes_turns(&operation) => Some(self.read(RepoState::index_turn).await),
             turn => turn,
         };
-        if !self.profile.holds() {
+        if !self.settled().await {
             self.with(|cx| repo.update(cx, |repo, cx| repo.end(number, cx)));
             return Ended::Told;
         }
@@ -264,6 +264,13 @@ impl Flow {
         // Not through the window, which may be gone while Git still runs.
         let app: &mut gpui::AsyncApp = &mut self.cx;
         app.update(act)
+    }
+
+    /// The same once it is known: the core may be about to take another one, but
+    /// that can fail.
+    pub async fn settled(&mut self) -> bool {
+        self.with(|cx| AppModel::get(cx).update(cx, |model, _| model.switched())).await;
+        self.profile.holds()
     }
 
     /// Whether its profile is still the one that is shown.

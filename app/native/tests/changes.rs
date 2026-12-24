@@ -910,6 +910,120 @@ fn a_failure_counts_although_the_next_file_was_staged(cx: &mut TestAppContext) {
     assert_eq!(text(&mut ui, SUMMARY), "Both");
 }
 
+/// Whoever staged it is not asked for a name, but a commit has one.
+#[gpui_kit::test]
+fn a_commit_is_not_made_in_the_name_of_another_profile(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    stages_slowly(&path);
+    write(&path, "b.slow", "new\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    ui.click(SUMMARY);
+    ui.write("Second");
+    ui.press("ctrl-enter");
+    has_begun(&mut ui, &path);
+
+    // One that is not there cannot be chosen, and that stops nothing.
+    ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile("gone", cx)));
+    until(ui.cx, "that is over", |cx| model.read_with(cx, |model, _| !model.is_switching()));
+    let_on(&path);
+    committed(&mut ui, &repo, &path, "Second");
+
+    std::fs::remove_file(std::path::Path::new(&path).join(".git/go")).unwrap();
+    std::fs::remove_file(std::path::Path::new(&path).join(".git/begun")).unwrap();
+    // Or Git would look at the other one through it, to see what has changed.
+    write(&path, ".git/info/attributes", "c.slow filter=slow\n");
+    write(&path, "c.slow", "new\n");
+    refresh(&mut ui, &repo);
+    are(&mut ui, &["+ c.slow"], &[]);
+    ui.click(SUMMARY);
+    ui.write("Third");
+    ui.press("ctrl-enter");
+    has_begun(&mut ui, &path);
+    let work = ProfileDraft { name: "Work".into(), ..ProfileDraft::default() };
+    model.update(ui.cx, |model, cx| model.create_profile(work, cx).detach());
+    until(ui.cx, "the other profile", |cx| {
+        model.read_with(cx, |model, _| !model.is_switching() && model.tabs().tabs().is_empty())
+    });
+    let_on(&path);
+    let text = "Nothing was committed in a, because another profile was chosen before.";
+    until(ui.cx, "it is told", |cx| cx.update(last_error).as_deref() == Some(text));
+    assert_eq!(count(&path), "2");
+    assert_eq!(git(&path, &["status", "--short"]), "A  c.slow");
+    assert_eq!(draft(&mut ui, &path).summary, "Third");
+}
+
+/// The core takes the other profile before the window knows whether it can.
+#[gpui_kit::test]
+fn a_commit_waits_until_the_profile_is_known(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    write(&path, "b.txt", "new\n");
+    write(&path, "c.txt", "new\n");
+    git(&path, &["add", "b.txt"]);
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    let press = |ui: &mut Ui, message: &str| {
+        ui.click(SUMMARY);
+        ui.write(message);
+        let turn = busy(ui, &repo);
+        ui.press("ctrl-enter");
+        turn
+    };
+    let turn = press(&mut ui, "Second");
+    ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile("gone", cx)));
+    drop(turn);
+    committed(&mut ui, &repo, &path, "Second");
+
+    let core = model.read_with(ui.cx, |model, _| model.bridge().core().clone());
+    let work = ProfileDraft { name: "Work".into(), ..ProfileDraft::default() };
+    let profiles = core.create_profile(work).unwrap();
+    let other = profiles.profiles.iter().find(|one| one.id != profiles.active).unwrap().id.clone();
+    git(&path, &["add", "c.txt"]);
+    refresh(&mut ui, &repo);
+    are(&mut ui, &[], &["A c.txt"]);
+    let turn = press(&mut ui, "Third");
+    ui.with(|_, cx| {
+        model.update(cx, |model, cx| model.switch_profile(&other, cx));
+        drop(turn);
+    });
+    let text = "Nothing was committed in a, because another profile was chosen before.";
+    until(ui.cx, "it is told", |cx| cx.update(last_error).as_deref() == Some(text));
+    assert_eq!(count(&path), "2");
+}
+
+#[gpui_kit::test]
+fn a_commit_goes_only_to_the_branch_that_was_shown(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    git(&path, &["branch", "other"]);
+    stages_slowly(&path);
+    write(&path, "b.slow", "new\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    ui.click(SUMMARY);
+    ui.write("Second");
+    ui.press("ctrl-enter");
+    has_begun(&mut ui, &path);
+    // Somebody does it in a terminal.
+    git(&path, &["symbolic-ref", "HEAD", "refs/heads/other"]);
+    let_on(&path);
+    fails(&mut ui, &repo, "Nothing was committed, because another branch is checked out by now.");
+    assert_eq!(count(&path), "1");
+    assert_eq!(text(&mut ui, SUMMARY), "Second");
+
+    // The user sees the other one now.
+    until(ui.cx, "it shows", |cx| {
+        repo.read_with(cx, |repo, _| repo.data().status.as_ref().unwrap().branch.as_deref() == Some("other"))
+    });
+    ui.with(|_, _| ());
+    ui.click(SUMMARY);
+    ui.press("ctrl-enter");
+    until(ui.cx, "it is committed", |_| git(&path, &["log", "-1", "--format=%s", "other"]) == "Second");
+    is_quiet(&mut ui, &repo);
+}
+
 /// What the status bar says that is going on.
 fn doing(ui: &mut Ui) -> Option<String> {
     let id = ElementId::from("running");

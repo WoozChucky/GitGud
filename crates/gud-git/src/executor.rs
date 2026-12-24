@@ -299,6 +299,11 @@ impl GitExecutor {
         *self.scope.write().unwrap_or_else(|e| e.into_inner()) = Some(scope);
     }
 
+    /// A copy that keeps the profile of now, whichever is chosen later.
+    pub fn as_now(&self) -> Self {
+        Self { scope: Arc::new(RwLock::new(self.scope())), ..self.clone() }
+    }
+
     fn scope(&self) -> Option<GitScope> {
         self.scope.read().unwrap_or_else(|e| e.into_inner()).clone()
     }

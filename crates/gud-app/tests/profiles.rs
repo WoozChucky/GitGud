@@ -127,6 +127,29 @@ async fn an_opened_repository_belongs_to_the_profile_that_asked() {
     assert_eq!(told(&events, &repo).await, 1);
 }
 
+/// It is asked for before the switch, and Git begins after it.
+#[tokio::test]
+async fn a_commit_has_the_name_of_the_profile_that_asked() {
+    let _turn = turn().await;
+    let (tmp, (core, _)) = (TempDir::new().unwrap(), common::core());
+    let repo = init_repo(&tmp);
+    let work = work_as_ann(&core);
+    let draft = ProfileDraft {
+        name: "Home".into(),
+        git_name: "Ann at Home".into(),
+        git_email: "ann@home.invalid".into(),
+        ..ProfileDraft::default()
+    };
+    let home = core.create_profile(draft).unwrap().profiles.pop().unwrap().id;
+    std::fs::write(repo.join("src/a.txt"), "changed").unwrap();
+    core.stage_files(text(&repo), vec![]).await.unwrap();
+    let commit = core.commit(text(&repo), "c2".into(), None, None, None, None);
+    core.switch_profile(home).unwrap();
+    commit.await.unwrap();
+    assert_eq!(last_commit(&repo), ANN);
+    core.switch_profile(work).unwrap();
+}
+
 #[tokio::test]
 async fn a_tab_closed_while_its_repository_opens_is_not_watched() {
     let _turn = turn().await;

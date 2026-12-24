@@ -7,8 +7,7 @@
 //! draft of another one.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use gpui::{div, prelude::*, px, App, Context, Entity, Subscription, Window};
 use gpui_base::input::InputEvent;
@@ -21,7 +20,8 @@ use gud_ui_core::repo::{head, Operation, Scope};
 use gud_ui_core::t;
 use tokio::sync::OwnedMutexGuard;
 
-use crate::app::{drafts, flow, settings, RepoState};
+use crate::app::flow::{self, Ended};
+use crate::app::{drafts, settings, tell_error, RepoState};
 use crate::changes::{says, Compact};
 use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
@@ -212,10 +212,15 @@ impl Composer {
         // changes meanwhile.
         let said = to_stage_first(&draft, &status).unwrap_or_default();
         let questions = composer::questions(&draft, Some(&status), Some(&settings(cx).confirm));
-        let known = self.repo.read(cx).known_failures();
+        let pressed = Pressed {
+            draft,
+            branch: status.branch.clone(),
+            said,
+            known: self.repo.read(cx).known_failures(),
+        };
         self.repo.update(cx, |repo, cx| repo.set_committing(true, cx));
         flow::start(&self.repo, window, cx, async move |flow| {
-            commit(flow, draft, said, known, questions).await;
+            commit(flow, pressed, questions).await;
             // The boxes follow what came with the commit.
             let repo = flow.repo().clone();
             flow.with(|cx| repo.update(cx, |repo, cx| repo.set_committing(false, cx)));
@@ -229,6 +234,17 @@ fn to_stage_first(draft: &CommitDraft, status: &StatusReport) -> Option<Vec<Stri
     wanted.then(|| to_stage(status.entries.iter().filter_map(Change::of))).flatten()
 }
 
+/// What the user has decided with the button.
+struct Pressed {
+    draft: CommitDraft,
+    /// Which one was checked out.
+    branch: Option<String>,
+    /// All that the button may stage by itself.
+    said: Vec<String>,
+    /// How many failures the user knew of.
+    known: usize,
+}
+
 /// What to do for a commit.
 struct Plan {
     /// Held when the plan depends on it.
@@ -237,36 +253,40 @@ struct Plan {
     first: Option<Vec<String>>,
 }
 
+/// Something that the user counted on has failed, which is told. Only during a
+/// turn, or something could still be on its way.
+async fn has_failed(flow: &mut flow::Flow, known: usize) -> bool {
+    let Some(failure) = flow.read(|repo| repo.failed_since(known).cloned()) else { return false };
+    // Only one message shows at a time, and the other one comes first.
+    flow.refresh(Scope::Files).await;
+    let text = flow.with(|cx| says(cx).not_committed(failure.reason()));
+    flow.fail(&text);
+    true
+}
+
 /// The button was pressed when the lists were as it said, but a file may be on
 /// its way from one to the other: Space does not wait for Git. So this waits
-/// for what runs, and takes what is staged then. `said` is all it may stage by
-/// itself. None when there is nothing left to commit, no way to know, or when
-/// something of what it waited for has failed: the user knew of `known`
-/// failures.
-async fn plan(flow: &mut flow::Flow, draft: &CommitDraft, said: Vec<String>, known: usize) -> Option<Plan> {
+/// for what runs, and takes what is staged then. None when there is nothing
+/// left to commit, no way to know, or when something of what it waited for has
+/// failed.
+async fn plan(flow: &mut flow::Flow, pressed: &Pressed) -> Option<Plan> {
     let is_busy = flow.read(|repo| repo.operations().is_any());
     let turn = if is_busy { Some(flow.read(RepoState::index_turn).await) } else { None };
-    if let Some(failure) = flow.read(|repo| repo.failed_since(known).cloned()) {
-        drop(turn);
-        // Only one message shows at a time, and the other one comes first.
-        flow.refresh(Scope::Files).await;
-        let text = flow.with(|cx| says(cx).not_committed(failure.reason()));
-        flow.fail(&text);
+    if has_failed(flow, pressed.known).await {
         return None;
     }
-    let status = if is_busy {
-        // Not from the repository, which reads it only as long as its tab is open.
-        let read = |core: gud_app::Core, path| async move { core.repo_status(path).await };
-        Arc::new(flow.get(read).await?)
-    } else {
-        flow.read(|repo| repo.data().status.clone())?
+    // Not from the repository when it is being changed, or when its tab was
+    // closed: it is read again only as long as that is open.
+    let status = match flow.read(|repo| repo.data().status.clone()).filter(|_| !is_busy) {
+        Some(status) => status,
+        None => Arc::new(flow.get(|core, path| async move { core.repo_status(path).await }).await?),
     };
-    let first = to_stage_first(draft, &status).map(|mut paths| {
-        let said: HashSet<String> = said.into_iter().collect();
+    let first = to_stage_first(&pressed.draft, &status).map(|mut paths| {
+        let said: HashSet<&String> = pressed.said.iter().collect();
         paths.retain(|path| said.contains(path));
         paths
     });
-    let is_ready = composer::ready(draft, &Files::from(&split(&status)), false).is_ok();
+    let is_ready = composer::ready(&pressed.draft, &Files::from(&split(&status)), false).is_ok();
     if !is_ready || first.as_ref().is_some_and(Vec::is_empty) {
         // The lists and the button show it when it is said.
         flow.refresh(Scope::Files).await;
@@ -277,47 +297,92 @@ async fn plan(flow: &mut flow::Flow, draft: &CommitDraft, said: Vec<String>, kno
     Some(Plan { turn, first })
 }
 
-async fn commit(
-    flow: &mut flow::Flow,
-    draft: CommitDraft,
-    said: Vec<String>,
-    known: usize,
-    questions: Vec<gud_ui_core::Question>,
-) {
+/// How far a commit came.
+enum Made {
+    /// Git was not asked for it. The reason is told, unless it is that another
+    /// profile was chosen.
+    Not,
+    Refused(String),
+    Yes,
+}
+
+async fn commit(flow: &mut flow::Flow, pressed: Pressed, questions: Vec<gud_ui_core::Question>) {
+    let made = try_commit(flow, &pressed, questions).await;
+    let (path, name) = flow.read(|repo| (repo.path().to_owned(), repo.name().to_owned()));
+    let refusal = match &made {
+        Made::Yes => {
+            // Also when another profile was chosen meanwhile: the draft of what
+            // was committed must not wait there for a second time.
+            flow.with(|cx| {
+                drafts(cx).update(cx, |drafts, cx| {
+                    drafts.change(cx, |drafts| (drafts.committed(&path, &pressed.draft), ()));
+                });
+            });
+            return flow.tell(t("toasts.committed"));
+        }
+        Made::Refused(reason) => Some(reason.as_str()),
+        Made::Not => None,
+    };
+    // The user looks at something else by now and would count on the commit.
+    if !flow.holds() {
+        flow.with(|cx| tell_error(says(cx).not_committed_in(&name, refusal), cx));
+    }
+}
+
+async fn try_commit(flow: &mut flow::Flow, pressed: &Pressed, questions: Vec<gud_ui_core::Question>) -> Made {
     // Before anything is staged: a no leaves everything as it was.
     for question in questions {
         if !flow.ask(question).await {
-            return;
+            return Made::Not;
         }
     }
-    let Some(Plan { mut turn, first }) = plan(flow, &draft, said, known).await else { return };
+    let Some(Plan { mut turn, first }) = plan(flow, pressed).await else { return Made::Not };
     if let Some(paths) = first {
         let work = |core: gud_app::Core, path| async move { core.stage_files(path, paths).await };
         let ended = flow.run_in(turn.take(), Operation::Stage, work).await;
         if !flow.say(ended, None) {
-            return;
+            return Made::Not;
         }
     }
-    // Known also when another profile is chosen meanwhile: the draft of what
-    // was committed must not wait there for a second time.
-    let made = Arc::new(AtomicBool::new(false));
-    let (is_made, sent) = (made.clone(), draft.clone());
-    let work = |core: gud_app::Core, path| async move {
-        let CommitDraft { amend, sign_off, ref head, .. } = sent;
-        let done = core.commit(path, sent.message(), Some(amend), Some(sign_off), None, head.clone()).await;
-        is_made.store(done.is_ok(), Ordering::Release);
-        done
+    // Whatever was done until now took its time, and nobody comes in between
+    // from here on.
+    let turn = match turn {
+        Some(turn) => turn,
+        None => flow.read(RepoState::index_turn).await,
     };
-    let ended = flow.run_in(turn, Operation::Commit, work).await;
-    if made.load(Ordering::Acquire) {
-        let path = flow.read(|repo| repo.path().to_owned());
-        flow.with(|cx| {
-            drafts(cx).update(cx, |drafts, cx| {
-                drafts.change(cx, |drafts| (drafts.committed(&path, &draft), ()));
-            });
-        });
+    if has_failed(flow, pressed.known).await {
+        return Made::Not;
     }
-    flow.say(ended, t("toasts.committed"));
+    let branch = flow.get(|core, path| async move { core.head_branch(path).await }).await;
+    let Some(branch) = branch else { return Made::Not };
+    if branch != pressed.branch {
+        flow.refresh(Scope::All).await;
+        let text = flow.with(|cx| says(cx).other_branch());
+        flow.fail(text);
+        return Made::Not;
+    }
+    let made = Arc::new(OnceLock::new());
+    let (result, sent) = (made.clone(), pressed.draft.clone());
+    let work = |core: gud_app::Core, path| {
+        let (message, CommitDraft { amend, sign_off, head, .. }) = (sent.message(), sent);
+        let done = core.commit(path, message, Some(amend), Some(sign_off), None, head);
+        async move {
+            let done = done.await;
+            let _ = result.set(done.clone());
+            done
+        }
+    };
+    let ended = flow.run_in(Some(turn), Operation::Commit, work).await;
+    let failure = match &ended {
+        Ended::Failed(failure) => Some(failure.reason().to_owned()),
+        _ => None,
+    };
+    flow.say(ended, None);
+    match made.get() {
+        Some(Ok(())) => Made::Yes,
+        Some(Err(error)) => Made::Refused(failure.unwrap_or_else(|| error.clone())),
+        None => Made::Not,
+    }
 }
 
 /// Pasted text can bring line ends of Windows along.

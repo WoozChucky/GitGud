@@ -888,9 +888,8 @@ async fn edit_message(flow: &mut Flow, oid: String) {
         |cx: &App| vec![FormField::multiline("message", cx.t("modal.message")).value(message).required()];
     flow.form(t("modal.editCommitMessage"), None, "modal.amend", fields, async move |flow, values| {
         let (oid, message) = (oid.clone(), values.text("message").to_string());
-        let work = |core: gud_app::Core, path| async move {
-            core.commit(path, message, Some(true), None, Some(true), Some(oid)).await
-        };
+        let work =
+            |core: gud_app::Core, path| core.commit(path, message, Some(true), None, Some(true), Some(oid));
         let ended = flow.run(Operation::EditMessage, work).await;
         flow.form_error(ended, None)
     });
