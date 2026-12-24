@@ -83,6 +83,17 @@ fn are(ui: &mut Ui, unstaged: &[&str], staged: &[&str]) {
     assert_eq!(both(ui), wanted);
 }
 
+/// Waits until something has this name.
+fn sees(ui: &mut Ui, label: &str) {
+    for _ in 0..400 {
+        if ui.has(label) {
+            return;
+        }
+        wait(ui.cx, 10);
+    }
+    panic!("there is no {label}");
+}
+
 /// The changed file in the middle.
 fn shown(ui: &mut Ui, repo: &Entity<RepoState>) -> Option<(String, Side)> {
     let file = repo.read_with(ui.cx, |repo, _| repo.view().changed_file.clone());
@@ -559,6 +570,118 @@ fn what_cannot_be_is_not_offered(cx: &mut TestAppContext) {
     ui.press("ctrl-enter");
     wait(ui.cx, 50);
     assert!(git(&conflict, &["status", "--short"]).contains("UU a.txt"));
+}
+
+// ---- a commit ----
+
+fn commit_file(ui: &mut Ui, repo: &Entity<RepoState>) -> Option<String> {
+    repo.read_with(ui.cx, |repo, _| repo.view().commit_file.clone())
+}
+
+fn select(ui: &mut Ui, repo: &Entity<RepoState>, oid: &str) {
+    ui.with(|_, cx| repo.update(cx, |repo, cx| repo.select(Some(oid.to_owned()), cx)));
+}
+
+#[gpui_kit::test]
+fn a_commit_shows_its_message_and_files(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    std::fs::create_dir_all(format!("{path}/src")).unwrap();
+    for name in ["src/gone", "old name that is long", "kept"] {
+        write(&path, name, &format!("a text\nthat is in\nno other file\n{name}\n"));
+    }
+    git(&path, &["add", "."]);
+    git(&path, &["commit", "-q", "-m", "Second"]);
+    git(&path, &["mv", "old name that is long", "src/new"]);
+    git(&path, &["rm", "-q", "src/gone"]);
+    write(&path, "kept", "changed\n");
+    write(&path, "src/added", "new\n");
+    git(&path, &["add", "."]);
+    git(&path, &["commit", "-q", "-m", "Third\n\nWhy it was\nnecessary"]);
+    let last = git(&path, &["rev-parse", "HEAD"]);
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+
+    select(&mut ui, &repo, &last);
+    let files = |ui: &mut Ui| names(list(ui, "commit-files"));
+    sees(&mut ui, "M kept");
+    assert_eq!(files(&mut ui), ["M kept", "A src/added", "D src/gone", "R src/new"]);
+    assert!(ui.has("1 modified · 1 added · 1 deleted · 1 renamed"));
+
+    to_lists(&mut ui);
+    ui.press("down");
+    assert_eq!(commit_file(&mut ui, &repo).as_deref(), Some("src/added"));
+    ui.press("space");
+    assert_eq!(commit_file(&mut ui, &repo), None);
+    ui.press("enter");
+    assert_eq!(commit_file(&mut ui, &repo).as_deref(), Some("src/added"));
+    ui.click("D src/gone");
+    assert_eq!(commit_file(&mut ui, &repo).as_deref(), Some("src/gone"));
+    ui.click("D src/gone");
+    assert_eq!(commit_file(&mut ui, &repo), None);
+    ui.click("Tree");
+    assert_eq!(files(&mut ui), ["src/", "A src/added", "D src/gone", "R src/new", "M kept"]);
+    ui.click("src/");
+    assert_eq!(files(&mut ui), ["src/", "M kept"]);
+
+    // Its parent, and from there the first one, which has none.
+    let parent = git(&path, &["rev-parse", "HEAD~"]);
+    ui.click(&parent[..7]);
+    let selected = |ui: &mut Ui| repo.read_with(ui.cx, |repo, _| repo.view().commit().map(str::to_owned));
+    assert_eq!(selected(&mut ui).as_deref(), Some(parent.as_str()));
+    let first = git(&path, &["rev-parse", "HEAD~2"]);
+    ui.click(&first[..7]);
+    assert_eq!(selected(&mut ui), Some(first));
+    sees(&mut ui, "1 added");
+    assert_eq!(files(&mut ui), ["A a.txt"]);
+}
+
+// ---- conflicts ----
+
+#[gpui_kit::test]
+fn a_side_is_chosen_for_a_conflict(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = conflicted(&place, "a", "base\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    assert!(ui.has("Both changed: a.txt"));
+    assert_eq!(ui.find("Mark resolved").disabled(), Some(true), "the marks are still there");
+    ui.click("Theirs");
+    until(ui.cx, "it is solved", |cx| repo.read_with(cx, |repo, _| repo.data().conflicts.is_empty()));
+    is_quiet(&mut ui, &repo);
+    assert!(!ui.has("Mark resolved"));
+    assert_eq!(std::fs::read_to_string(format!("{path}/a.txt")).unwrap(), "theirs\nbase\n");
+    are(&mut ui, &[], &["M a.txt"]);
+}
+
+/// What is typed there exists nowhere else.
+#[gpui_kit::test]
+fn a_conflict_is_merged_by_hand(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = conflicted(&place, "a", "base\r\n");
+    // As Git leaves it, but with the line ends of Windows throughout.
+    let merged = "<<<<<<< HEAD\r\nours\r\n=======\r\ntheirs\r\n>>>>>>> other\r\nbase\r\n";
+    write(&path, "a.txt", merged);
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    let title = "Resolve conflict — a.txt";
+    ui.click("Edit");
+    assert!(ui.is_open());
+    ui.press("escape");
+    assert!(!ui.is_open(), "nothing was changed");
+    ui.click("Edit");
+    assert_eq!(text(&mut ui, title), merged.replace('\r', ""));
+    ui.press("ctrl-a");
+    ui.write("both");
+    ui.press("enter");
+    ui.press("escape");
+    assert!(ui.is_open(), "only Cancel throws it away");
+    ui.press("ctrl-enter");
+    until(ui.cx, "it is saved", |cx| repo.read_with(cx, |repo, _| repo.data().conflicts.is_empty()));
+    is_quiet(&mut ui, &repo);
+    assert!(!ui.is_open());
+    assert_eq!(std::fs::read_to_string(format!("{path}/a.txt")).unwrap(), "both\r\n");
+    assert_eq!(git(&path, &["diff", "--name-only", "--diff-filter=U"]), "");
 }
 
 /// A repository that stopped in a merge, with a.txt changed on both sides.

@@ -23,6 +23,7 @@ pub struct Compact {
     room: (f32, f32),
     size: Option<Pixels>,
     dim: bool,
+    link: bool,
     wide: bool,
 }
 
@@ -30,7 +31,7 @@ impl Compact {
     /// `room` is left at the sides, and above and below.
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>, room: (f32, f32)) -> Self {
         let press = Press::new(id, label);
-        Self { press, kind: Kind::Plain, icon: None, room, size: None, dim: false, wide: false }
+        Self { press, kind: Kind::Plain, icon: None, room, size: None, dim: false, link: false, wide: false }
     }
 
     /// Without a frame.
@@ -61,6 +62,12 @@ impl Compact {
     pub fn dim(mut self) -> Self {
         self.dim = true;
         self
+    }
+
+    /// It leads somewhere: paler, and with the accent under the mouse.
+    pub fn link(mut self) -> Self {
+        self.link = true;
+        self.dim()
     }
 
     pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
@@ -96,6 +103,7 @@ impl RenderOnce for Compact {
             ),
         };
         let text = match self.kind {
+            _ if self.link => [tokens.fg_dim, tokens.accent],
             Kind::Success => [tokens.green, tokens.green],
             Kind::Ghost => [tokens.fg_dim, tokens.fg],
             Kind::Plain => [if self.dim { tokens.fg_dim } else { tokens.fg }, tokens.fg],
