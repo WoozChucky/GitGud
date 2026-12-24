@@ -874,6 +874,7 @@
     "cherryPicked": "Cherry-pick de {oid} hecho.",
     "committed": "Commit creado.",
     "copied": "Copiado.",
+    "copyRefused": "No se copió nada, porque otro programa está usando el portapapeles. Inténtalo de nuevo.",
     "discarded": "Cambios descartados.",
     "fetched": "Fetch completado.",
     "merged": "{name} fusionada.",

@@ -130,6 +130,7 @@ Tests are in `overlay.rs`.
 | `ask.message` | The message of a merge or an amended commit goes to Git, or is cancelled | `shell.rs`: `a_message_goes_to_git_or_is_cancelled`, `git_is_answered_above_everything_else` |
 | `ask.rebase` | The steps of a rebase in another order, with another action | `shell.rs`: `the_steps_of_a_rebase_can_be_put_in_another_order`, down to the file of Git |
 | `bell.keeps` | What went wrong and what is new stays, at most a hundred, by profile, read and deleted | `shell.rs`: `the_bell_keeps_what_went_wrong`; `core/notices.rs`; pair: `bell` |
+| `tell.copied` | Copying says that it worked, or that another program keeps the clipboard | `src/app/actions.rs`: `copying_says_whether_it_worked` |
 | `news.ask` | New versions and reviews are told once, oldest first | `core/news.rs`; nothing asks for them yet |
 | `status.line` | Path, last fetch, last command with its output, shortcuts, version | pair: `fetched`, `output`, `shortcuts`, `about` |
 | `keys.window` | Ctrl+O, Ctrl+Tab, Alt+Left and Right, Alt+1 to 9, Ctrl+F, Ctrl+Alt+F, Ctrl+`, ?, the browser keys; Alt+Left, Alt+digit and ? not where something is written; AltGr is not Ctrl+Alt; in a terminal Ctrl+F is for the shell | `shell.rs`: `shortcuts_work_where_nothing_else_wants_them`; `src/shell/keys.rs`: `what_is_looked_for_depends_on_where_the_focus_is`; Ctrl and the key left of the 1 on a Portuguese keyboard by hand |

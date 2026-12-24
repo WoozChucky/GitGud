@@ -545,7 +545,7 @@ impl ScreenView {
                 }
             }
             // It is still selected, for another try.
-            cx.update(|cx| tell_error(own(cx).copy_refused, cx));
+            cx.update(|cx| tell_error(cx.t("toasts.copyRefused"), cx));
         })
         .detach();
         true

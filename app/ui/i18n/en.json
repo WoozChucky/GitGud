@@ -850,6 +850,7 @@
     "cherryPicked": "Cherry-picked {oid}.",
     "committed": "Committed.",
     "copied": "Copied.",
+    "copyRefused": "Nothing was copied, because another program is using the clipboard. Try it again.",
     "discarded": "Changes discarded.",
     "fetched": "Fetched.",
     "merged": "Merged {name}.",

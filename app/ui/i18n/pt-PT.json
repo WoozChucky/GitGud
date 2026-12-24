@@ -850,6 +850,7 @@
     "cherryPicked": "Cherry-pick de {oid} concluído.",
     "committed": "Commit feito.",
     "copied": "Copiado.",
+    "copyRefused": "Nada foi copiado, porque outro programa está a usar a área de transferência. Tente novamente.",
     "discarded": "Alterações descartadas.",
     "fetched": "Fetch concluído.",
     "merged": "Merge de {name} concluído.",

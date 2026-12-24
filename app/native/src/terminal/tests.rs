@@ -326,7 +326,11 @@ fn a_copy_that_does_not_work_is_told(cx: &mut TestAppContext) {
     screen.select(gud_screen::Select::All);
     let refused = |typed: &mut Typed| {
         let find = |_, window: &mut gpui::Window, _: &mut gpui::App| {
-            !window.find_all_by_label(super::texts::ENGLISH.copy_refused).is_empty()
+            !window
+                .find_all_by_label(
+                    "Nothing was copied, because another program is using the clipboard. Try it again.",
+                )
+                .is_empty()
         };
         typed.cx.update_window(typed.window, find).unwrap()
     };

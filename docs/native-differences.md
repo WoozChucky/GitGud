@@ -29,6 +29,7 @@ differs is a mistake.
 - **There is no splash screen**: the first picture has the settings and the tabs.
 - **Ctrl+F and Ctrl+Alt+F** do nothing while a menu is open, like every other shortcut. Where AltGr+F writes something, a field gets that.
 - **A clone that fails after its dialog was closed** says so.
+- **When another program keeps the clipboard**, GitGud says that nothing was copied. The web interface says nothing.
 
 Not there yet, so disabled or left out: the focus feed, the settings, the reflog,
 updates, repositories of an account when cloning, and everything of the AI.

@@ -14,7 +14,6 @@ pub(super) struct Own {
     /// Below it stands what would be pasted.
     pub paste_hint: &'static str,
     pub paste_refused: &'static str,
-    pub copy_refused: &'static str,
     pub link: &'static str,
     pub link_open: &'static str,
     /// Its output could not be dealt with.
@@ -27,7 +26,6 @@ pub(super) const ENGLISH: Own = Own {
     paste_many: "Paste {n} lines?",
     paste_hint: "The shell runs each line as soon as it is there:",
     paste_refused: "The terminal cannot take this. What was pasted before is still being read.",
-    copy_refused: "Nothing was copied, because another program is using the clipboard. Try it again.",
     link: "Open this address in the browser?",
     link_open: "Open",
     crashed: "GitGud could not show what the program printed, and ended it",
@@ -39,7 +37,6 @@ const SPANISH: Own = Own {
     paste_many: "¿Pegar {n} líneas?",
     paste_hint: "El intérprete ejecuta cada línea en cuanto llega:",
     paste_refused: "La terminal no puede recibir esto. Todavía se está leyendo lo que se pegó antes.",
-    copy_refused: "No se copió nada, porque otro programa está usando el portapapeles. Inténtalo de nuevo.",
     link: "¿Abrir esta dirección en el navegador?",
     link_open: "Abrir",
     crashed: "GitGud no pudo mostrar la salida del programa y lo terminó",
@@ -51,8 +48,6 @@ const PORTUGUESE: Own = Own {
     paste_many: "Colar {n} linhas?",
     paste_hint: "A shell executa cada linha assim que chega:",
     paste_refused: "O terminal não pode receber isto. O que foi colado antes ainda está a ser lido.",
-    copy_refused:
-        "Nada foi copiado, porque outro programa está a usar a área de transferência. Tente novamente.",
     link: "Abrir este endereço no navegador?",
     link_open: "Abrir",
     crashed: "O GitGud não conseguiu mostrar a saída do programa e terminou-o",
