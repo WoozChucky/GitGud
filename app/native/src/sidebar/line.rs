@@ -1,4 +1,9 @@
 //! How each line of the sidebar looks.
+//!
+//! What the mouse does belongs to the last picture, and the lists can have
+//! changed since. So the handlers know which line it is, and not where.
+
+use std::rc::Rc;
 
 use gpui::{
     div, linear_color_stop, linear_gradient, prelude::*, px, AnyElement, App, ClickEvent, Context, ElementId,
@@ -10,7 +15,7 @@ use gud_ui_core::menus::Action;
 use gud_ui_core::tabs::repo_name;
 
 use super::column::{Line, Place};
-use super::rows::{leaf, Row, Section};
+use super::rows::{leaf, Key, Row, Section};
 use super::{is_same_path, MenuAt, SidebarView};
 use crate::app::{actions, DraggedRef, Grip, RepoState};
 use crate::texts::{texts, Translate as _};
@@ -222,10 +227,12 @@ impl SidebarView {
         let Some(row) = self.rows.get(place.line).cloned() else { return gpui::Empty.into_any_element() };
         match row {
             Row::Head { section, count, open } => self.head(place, section, count, open, window, cx),
-            Row::Remote { .. } | Row::Folder { .. } | Row::Item { .. } => match self.shown(&row, cx) {
-                Some(shown) => self.row(place, &row, shown, window, cx),
-                None => gpui::Empty.into_any_element(),
-            },
+            Row::Remote { .. } | Row::Folder { .. } | Row::Item { .. } => {
+                match row.key(&self.data).zip(self.shown(&row, cx)) {
+                    Some((key, shown)) => self.row(place, &row, key, shown, window, cx),
+                    None => gpui::Empty.into_any_element(),
+                }
+            }
             Row::Empty(section) => self.empty(section, cx),
             Row::End { .. } => {
                 div().size_full().border_b_1().border_color(tokens(cx).border).into_any_element()
@@ -318,9 +325,9 @@ impl SidebarView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tokens = tokens(cx);
-        let line = place.line;
+        let key = Rc::new(Key::Head(section));
         let (icon, title) = self.title(section, cx);
-        let is_cursor = self.cursor.0 == line;
+        let is_cursor = self.cursor.0 == place.line;
         let has_focus = is_cursor && self.focus.is_focused(window);
         let ringed = is_cursor && is_ringed(&self.focus, window);
         let tabbed = is_cursor && self.focus.contains_focused(window, cx);
@@ -334,10 +341,10 @@ impl SidebarView {
                 press.tooltip = Some(button.label);
                 press.disabled = button.disabled;
                 press.mouse_only = !tabbed;
-                let (repo, run, this) = (self.repo.clone(), button.run, cx.weak_entity());
+                let (repo, run, this, key) = (self.repo.clone(), button.run, cx.weak_entity(), key.clone());
                 press.on_click = Some(Box::new(move |_, window, cx| {
                     cx.stop_propagation();
-                    let _ = this.update(cx, |this, cx| this.press(line, cx));
+                    let _ = this.update(cx, |this, cx| this.press(&key, cx));
                     run(&repo, window, cx);
                 }));
                 small_button(press, button.icon, 24., window, cx)
@@ -367,10 +374,16 @@ impl SidebarView {
             .text_color(tokens.fg_dim)
             .font_weight(tokens.semibold)
             .hover(|style| style.text_color(tokens.fg))
-            .on_any_mouse_down(cx.listener(move |this, _, _, cx| this.press(line, cx)))
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                this.on_click(line, event.click_count(), window, cx);
-            }))
+            .on_any_mouse_down({
+                let key = key.clone();
+                cx.listener(move |this, _, _, cx| this.press(&key, cx))
+            })
+            .on_click({
+                let key = key.clone();
+                cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    this.on_click(&key, event.click_count(), window, cx);
+                })
+            })
             .child(
                 div()
                     .flex_1()
@@ -435,7 +448,7 @@ impl SidebarView {
         Some(match section {
             Section::Branches => {
                 let of = data.branches.as_ref()?.get(index)?;
-                branch(of, self.hidden.contains(&of.name), cx)
+                branch(of, self.hidden_names.contains(&of.name), cx)
             }
             Section::Remotes => {
                 let branch = data.remote_branches.as_ref()?.get(index)?;
@@ -473,23 +486,24 @@ impl SidebarView {
         &self,
         place: Place,
         row: &Row,
+        key: Key,
         shown: Shown,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tokens = tokens(cx);
-        let line = place.line;
         let depth = match row {
             Row::Folder { depth, .. } | Row::Item { depth, .. } => *depth,
             _ => 0,
         };
         let has_menu = Self::has_menu(row);
-        let is_cursor = self.cursor.0 == line;
+        let is_cursor = self.cursor.0 == place.line;
         let has_focus = is_cursor && self.focus.is_focused(window);
         let ringed = is_cursor && is_ringed(&self.focus, window);
         // Or one of its buttons has it.
         let focused = is_cursor && self.focus.contains_focused(window, cx);
-        let is_menu_open = self.menu.as_ref().is_some_and(|key| row.is(key, &self.data));
+        let is_menu_open = self.menu.as_ref() == Some(&key);
+        let key = Rc::new(key);
         let paler = |element: gpui::Div| if shown.is_dim { element.opacity(0.45) } else { element };
         let badges: Vec<_> = shown
             .badges
@@ -514,7 +528,11 @@ impl SidebarView {
         let is_at = place.hovered || focused || is_menu_open;
         let buttons = (is_at && (has_menu || !shown.buttons.is_empty())).then(|| {
             let is_shown = focused || is_menu_open;
-            self.row_buttons(line, &shown, has_menu, focused, is_shown, window, cx).into_any_element()
+            // Two lines can have buttons at once, and nothing may be the same
+            // for both: neither the focus nor where the menu opens.
+            window.with_id(shown.id.clone(), |window| {
+                self.row_buttons(&key, &shown, has_menu, focused, is_shown, window, cx).into_any_element()
+            })
         });
         let mut element = div()
             .id(shown.id)
@@ -547,10 +565,16 @@ impl SidebarView {
                     this.hover(|style| style.bg(tokens.wash_row))
                 }
             })
-            .on_any_mouse_down(cx.listener(move |this, _, _, cx| this.press(line, cx)))
-            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                this.on_click(line, event.click_count(), window, cx);
-            }))
+            .on_any_mouse_down({
+                let key = key.clone();
+                cx.listener(move |this, _, _, cx| this.press(&key, cx))
+            })
+            .on_click({
+                let key = key.clone();
+                cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    this.on_click(&key, event.click_count(), window, cx);
+                })
+            })
             .child(paler(div().flex_none()).child(
                 Icon::new(shown.icon).size(px(13.)).colour(if shown.is_current {
                     tokens.green
@@ -565,7 +589,7 @@ impl SidebarView {
         if has_menu {
             element = element.on_aux_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 if event.is_right_click() {
-                    this.open_menu(line, MenuAt::Mouse(event.position()), window, cx);
+                    this.open_menu(&key, MenuAt::Mouse(event.position()), window, cx);
                 }
             }));
         }
@@ -595,7 +619,7 @@ impl SidebarView {
     #[allow(clippy::too_many_arguments)]
     fn row_buttons(
         &self,
-        line: usize,
+        key: &Rc<Key>,
         shown: &Shown,
         has_menu: bool,
         tabbed: bool,
@@ -610,11 +634,12 @@ impl SidebarView {
             let mut press = Press::new(("button", at), button.label.clone());
             press.tooltip = Some(button.label.clone());
             press.mouse_only = !tabbed;
-            let (repo, action, this) = (self.repo.clone(), button.action.clone(), cx.weak_entity());
+            let (repo, action, this, key) =
+                (self.repo.clone(), button.action.clone(), cx.weak_entity(), key.clone());
             press.on_click = Some(Box::new(move |event, window, cx| {
                 cx.stop_propagation();
                 let _ = this.update(cx, |this, cx| {
-                    this.press(line, cx);
+                    this.press(&key, cx);
                     // The button can be gone afterwards, with the focus.
                     if !matches!(event, ClickEvent::Keyboard(_)) {
                         this.focus.focus(window, cx);
@@ -630,10 +655,10 @@ impl SidebarView {
             press.tooltip = Some(label);
             press.mouse_only = !tabbed;
             let anchor = window.use_keyed_state("more-anchor", cx, |_, _| Anchor::default()).read(cx).clone();
-            let below = anchor.clone();
+            let (below, key) = (anchor.clone(), key.clone());
             press.on_click = Some(Box::new(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.open_menu(line, MenuAt::Button(below.bounds()), window, cx);
+                this.open_menu(&key, MenuAt::Button(below.bounds()), window, cx);
             })));
             let button = small_button(press, IconName::More, 24., window, cx);
             buttons.push(anchor.around(button).into_any_element());

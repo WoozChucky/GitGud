@@ -15,7 +15,8 @@ use gitgud_native::sidebar::SidebarView;
 use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     point, px, App, AppContext as _, Entity, InputEvent as _, KeyDownEvent, Keystroke, Modifiers,
-    MouseButton, MouseMoveEvent, Pixels, Point, Role, ScrollDelta, TestAppContext,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollDelta,
+    TestAppContext, Window,
 };
 use gud_git::ops::status::StatusEntry;
 use gud_git::{BranchInfo, RemoteInfo, StatusReport, TagInfo};
@@ -838,6 +839,173 @@ fn a_hidden_branch_can_be_shown_again(cx: &mut TestAppContext) {
     right_click(&mut ui, "folder::feat");
     ui.click("Hide folder in graph");
     assert_eq!(hidden(&mut ui), ["feat/a", "feat/ui/b"]);
+}
+
+/// A button of the mouse goes down and up, in the picture there is.
+fn press_at(at: Point<Pixels>, button: MouseButton, click_count: usize, window: &mut Window, cx: &mut App) {
+    let modifiers = Modifiers::default();
+    let down = MouseDownEvent { button, position: at, modifiers, click_count, first_mouse: false };
+    window.dispatch_event(down.to_platform_input(), cx);
+    let up = MouseUpEvent { button, position: at, modifiers, click_count };
+    window.dispatch_event(up.to_platform_input(), cx);
+}
+
+/// Leaves out a branch, and lets the mouse do something before there is a
+/// picture without it.
+fn without(
+    ui: &mut Ui,
+    repo: &Entity<RepoState>,
+    name: &'static str,
+    mouse: impl FnOnce(&mut Window, &mut App) + 'static,
+) {
+    let window = ui.cx.windows()[0];
+    ui.with(|_, cx| {
+        change(repo, cx, |data| {
+            let mut branches = data.branches.as_deref().unwrap().clone();
+            branches.retain(|branch| branch.name != name);
+            data.branches = Some(Arc::new(branches));
+        });
+        cx.defer(move |cx| window.update(cx, |_, window, cx| mouse(window, cx)).unwrap());
+    });
+}
+
+#[gpui_kit::test]
+fn the_mouse_means_the_line_it_saw(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("shop");
+    for branch in ["a", "b", "c", "side", "u/one", "v/two", "zeta"] {
+        git(&path, &["branch", branch]);
+    }
+    let (mut ui, repo) = start(&place, &path, cx);
+
+    let folder = at(&mut ui, "folder::u");
+    without(&mut ui, &repo, "a", move |window, cx| press_at(folder, MouseButton::Left, 1, window, cx));
+    let now = shown(&mut ui);
+    assert!(now.contains(&"▸u (1)".into()) && now.contains(&"▾v".into()), "{now:?}");
+
+    let side = at(&mut ui, "branch:side");
+    without(&mut ui, &repo, "b", move |window, cx| press_at(side, MouseButton::Right, 1, window, cx));
+    assert!(ui.has("Check out side"), "{:?}", labels(&mut ui));
+    ui.press("escape");
+
+    // What is gone does nothing, and neither does what took its place.
+    let gone = at(&mut ui, "branch:c");
+    let twice = |at| {
+        move |window: &mut Window, cx: &mut App| {
+            press_at(at, MouseButton::Left, 1, window, cx);
+            press_at(at, MouseButton::Left, 2, window, cx);
+        }
+    };
+    without(&mut ui, &repo, "c", twice(gone));
+
+    let side = at(&mut ui, "branch:side");
+    without(&mut ui, &repo, "main", twice(side));
+    wait_for(&mut ui, &repo, "side is checked out", |repo| current(repo) == Some("side"));
+    assert_eq!(git(&path, &["reflog", "--format=%gs", "HEAD"]).matches("moving").count(), 1);
+}
+
+#[gpui_kit::test]
+fn two_clicks_on_two_lines_are_not_a_double_click(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("shop");
+    for branch in ["a", "side", "zeta"] {
+        git(&path, &["branch", branch]);
+    }
+    let (mut ui, repo) = start(&place, &path, cx);
+    let place = at(&mut ui, "branch:side");
+    ui.with(|window, cx| press_at(place, MouseButton::Left, 1, window, cx));
+    // Now another branch is there, and can be seen.
+    without(&mut ui, &repo, "a", |_, _| ());
+    assert_eq!(at(&mut ui, "branch:zeta"), place);
+    ui.with(|window, cx| press_at(place, MouseButton::Left, 2, window, cx));
+
+    double_click(&mut ui, "branch:side");
+    wait_for(&mut ui, &repo, "side is checked out", |repo| current(repo) == Some("side"));
+    let log = git(&path, &["reflog", "--format=%gs", "HEAD"]);
+    assert_eq!(log.matches("moving").count(), 1, "{log}");
+}
+
+#[gpui_kit::test]
+fn a_menu_opens_at_the_line_whose_button_was_pressed(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("shop");
+    let (mut ui, repo) = start(&place, &path, cx);
+    put(&mut ui, &repo, (0..20).map(|at| format!("b-{at:05}")));
+    let lower = ["branch:b-00003", "branch:b-00004"].map(|id| at(&mut ui, id));
+    let mut below = |mouse: Point<Pixels>| {
+        click(&mut ui, "branch:b-00002");
+        ui.press("tab");
+        ui.press("tab");
+        ui.move_to(mouse);
+        let more = ui.with(|window, _| window.within("branch:b-00002").find("more"));
+        assert_eq!(more.try_focused(), Ok(Some(true)));
+        ui.press("enter");
+        let entry = ui.find("Check out b-00002").bounds();
+        ui.press("escape");
+        entry.top() - more.bounds().bottom()
+    };
+    let away = below(point(px(900.), px(300.)));
+    assert!((px(0.)..px(20.)).contains(&away), "{away:?}");
+    for mouse in lower {
+        assert_eq!(below(mouse), away, "with the mouse at {mouse:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_line_below_the_heading_that_stays_is_not_under_the_mouse(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("shop");
+    let (mut ui, repo) = start(&place, &path, cx);
+    put(&mut ui, &repo, (0..500).map(|at| format!("b-{at:05}")));
+    scroll(&mut ui, -300.);
+    let head = ui.find("Branches").bounds();
+    ui.move_to(head.center());
+    let covered: Vec<_> =
+        lines(&mut ui).into_iter().filter(|line| line.bounds().contains(&head.center())).collect();
+    assert_eq!(covered.len(), 2, "the heading and what is below it");
+    for line in covered.iter().filter(|line| line.label() != Some("Branches")) {
+        let id = format!("branch:{}", line.label().unwrap());
+        let more = ui.with(|window, _| window.within("sidebar-sections").within(id).try_find("more"));
+        assert!(more.is_none());
+    }
+}
+
+#[gpui_kit::test]
+fn a_pull_request_starts_with_a_push(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (path, _) = full(&place);
+    commit(&path, "a.txt", "three\n", "Third");
+    let (mut ui, repo) = start(&place, &path, cx);
+    let button = "Push main and start a pull request";
+    let can = |ui: &mut Ui, label: &str| {
+        let button =
+            ui.with(|window, _| window.within("sidebar-sections").within("head:pulls").find_by_label(label));
+        button.disabled() != Some(true)
+    };
+    assert!(can(&mut ui, button));
+    let data = repo.read_with(ui.cx, |repo, _| repo.data().clone());
+    ui.with(|_, cx| change(&repo, cx, |data| data.remotes = Some(Arc::default())));
+    assert!(!can(&mut ui, button), "there is nowhere to push to");
+    let mut detached = data.clone();
+    let mut list = detached.branches.as_deref().unwrap().clone();
+    list.iter_mut().for_each(|branch| branch.is_current = false);
+    detached.branches = Some(Arc::new(list));
+    ui.with(|_, cx| change(&repo, cx, |data| *data = detached));
+    assert!(!can(&mut ui, "Start a pull request"), "there is nothing to push");
+
+    ui.with(|_, cx| change(&repo, cx, |now| *now = data));
+    ui.click(button);
+    let head = git(&path, &["rev-parse", "HEAD"]);
+    // The remote is a folder, so no browser opens afterwards.
+    let said = "This remote has no web page GitGud knows about.";
+    until(ui.cx, "it is pushed", |_| git(&place.path("shop.git"), &["rev-parse", "main"]) == head);
+    for _ in 0..400 {
+        if ui.has(said) {
+            return;
+        }
+        wait(ui.cx, 5);
+    }
+    panic!("{:?}", labels(&mut ui));
 }
 
 #[gpui_kit::test]

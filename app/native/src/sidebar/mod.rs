@@ -6,7 +6,7 @@ mod column;
 mod line;
 mod rows;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
 use gpui::{
@@ -57,6 +57,19 @@ struct Servers {
     trello: bool,
 }
 
+impl Servers {
+    /// The sections for them, and whether to offer to connect a tracker.
+    fn sections(this: Option<&Self>) -> (Vec<Section>, bool) {
+        let mut sections = vec![Section::Pulls];
+        let Some(Self { host, jira, trello }) = this else { return (sections, false) };
+        // Bitbucket has none.
+        sections.extend(host.as_ref().filter(|host| *host != "bitbucket").map(|_| Section::Issues));
+        sections.extend(jira.then_some(Section::Jira));
+        sections.extend(trello.then_some(Section::Trello));
+        (sections, !jira && !trello)
+    }
+}
+
 pub struct SidebarView {
     repo: Entity<RepoState>,
     /// The path the folds were read for.
@@ -67,6 +80,8 @@ pub struct SidebarView {
     /// The lists the lines were made of.
     data: Data,
     hidden: Vec<String>,
+    /// The same, to look one up for each line in view.
+    hidden_names: HashSet<String>,
     /// None until the core has said.
     servers: Option<Servers>,
     /// The latest question for them is the one that counts.
@@ -79,6 +94,8 @@ pub struct SidebarView {
     /// The lines have the focus together. One of them is where the keyboard is.
     focus: FocusHandle,
     cursor: (usize, Option<Key>),
+    /// The line of the last click. Another one can be there for the next.
+    clicked: Option<Key>,
     /// The line whose menu is open.
     menu: Option<Key>,
     _changes: [Subscription; 3],
@@ -114,6 +131,28 @@ fn is_same_path(one: &str, other: &str) -> bool {
     plain(one) == plain(other)
 }
 
+/// What two clicks or Enter do. Nothing for the branch that is checked out.
+fn activation(data: &Data, section: Section, index: usize) -> Option<Action> {
+    Some(match section {
+        Section::Branches => {
+            let branch = data.branches.as_ref()?.get(index).filter(|branch| !branch.is_current)?;
+            Action::Checkout(branch.name.clone())
+        }
+        Section::Remotes => {
+            let branch = data.remote_branches.as_ref()?.get(index)?;
+            Action::CheckoutRemote { remote: branch.remote.clone(), name: branch.name.clone() }
+        }
+        Section::Tags => Action::Checkout(data.tags.as_ref()?.get(index)?.name.clone()),
+        Section::Worktrees => Action::OpenWorktree(data.worktrees.as_ref()?.get(index)?.path.clone()),
+        Section::Submodules => {
+            let submodule = data.submodules.as_ref()?.get(index)?;
+            let download = matches!(submodule.state, SubmoduleState::Uninitialized);
+            Action::OpenSubmodule { path: submodule.path.clone(), download }
+        }
+        _ => return None,
+    })
+}
+
 impl SidebarView {
     pub fn new(repo: &Entity<RepoState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let label = cx.t("sidebar.filterPlaceholder");
@@ -147,6 +186,7 @@ impl SidebarView {
             looked_for: String::new(),
             data: Data::default(),
             hidden: Vec::new(),
+            hidden_names: HashSet::new(),
             servers: None,
             servers_asked: Epoch::default(),
             open,
@@ -155,6 +195,7 @@ impl SidebarView {
             column: ColumnState::default(),
             focus: cx.focus_handle(),
             cursor: (0, None),
+            clicked: None,
             menu: None,
             _changes: changes,
         };
@@ -179,14 +220,18 @@ impl SidebarView {
             && same(&new.submodules, &old.submodules);
         let has_changes = |data: &Data| data.status.as_ref().is_some_and(|status| !status.entries.is_empty());
         let is_new = !is_same || repo.path() != self.path;
-        if !is_new && has_changes(new) == has_changes(old) && repo.view().hidden() == self.hidden {
+        let hides_same = repo.view().hidden() == self.hidden;
+        if !is_new && has_changes(new) == has_changes(old) && hides_same {
             return;
         }
         let ask = !same(&new.remotes, &old.remotes);
         let first = self.first_in_view();
         // Not the graph: it is long, and nobody else needs an old one.
         self.data = Data { graph: None, ..new.clone() };
-        self.hidden = repo.view().hidden().to_vec();
+        if !hides_same {
+            self.hidden = repo.view().hidden().to_vec();
+            self.hidden_names = self.hidden.iter().cloned().collect();
+        }
         if repo.path() != self.path {
             self.path = repo.path().to_owned();
             (self.open, self.closed) = folds(&self.path, cx);
@@ -234,21 +279,14 @@ impl SidebarView {
 
     /// The same, with this line `y` below the upper edge.
     fn fill_around(&mut self, fixed: Option<(Key, f64)>) {
-        let mut sections = vec![Section::Pulls];
-        let servers = self.servers.as_ref();
-        if servers.and_then(|servers| servers.host.as_deref()).is_some_and(|host| host != "bitbucket") {
-            sections.push(Section::Issues);
-        }
-        let (jira, trello) = servers.map_or((false, false), |servers| (servers.jira, servers.trello));
-        sections.extend(jira.then_some(Section::Jira));
-        sections.extend(trello.then_some(Section::Trello));
+        let (sections, connect) = Servers::sections(self.servers.as_ref());
         let look = Look {
             data: &self.data,
             filter: &self.looked_for,
             open: &self.open,
             closed: &self.closed,
             servers: &sections,
-            connect: servers.is_some() && !jira && !trello,
+            connect,
         };
         self.rows = look.rows();
         self.column.set_lines(self.rows.iter().map(line::height).collect());
@@ -288,9 +326,11 @@ impl SidebarView {
 
     /// The mouse was pressed in a line, which is in view then. The focus comes
     /// at the same moment, and marks the line.
-    fn press(&mut self, at: usize, cx: &mut Context<Self>) {
-        self.set_cursor(at);
-        cx.notify();
+    fn press(&mut self, key: &Key, cx: &mut Context<Self>) {
+        if let Some(at) = self.find(key) {
+            self.set_cursor(at);
+            cx.notify();
+        }
     }
 
     fn go(&mut self, at: Option<usize>, cx: &mut Context<Self>) {
@@ -309,10 +349,10 @@ impl SidebarView {
         let is_line = self.focus.is_focused(window);
         let key = event.keystroke.key.as_str();
         if key == "menu" || (key == "f10" && held.shift && !held.control && !held.alt) {
-            if Self::has_menu(&row) {
+            if let Some(key) = row.key(&self.data).filter(|_| Self::has_menu(&row)) {
                 // It may have been scrolled away.
                 self.column.reveal(at);
-                self.open_menu(at, MenuAt::Below(self.column.bounds(at)), window, cx);
+                self.open_menu(&key, MenuAt::Below(self.column.bounds(at)), window, cx);
             }
         } else if held.modified() {
             return;
@@ -352,16 +392,18 @@ impl SidebarView {
         window.prevent_default();
     }
 
-    fn on_click(&mut self, at: usize, clicks: usize, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_click(&mut self, key: &Key, clicks: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.clicked.replace(key.clone());
+        let Some(at) = self.find(key) else { return };
         self.focus.focus(window, cx);
-        self.press(at, cx);
+        self.press(key, cx);
         if self.rows.get(at).is_some_and(|row| row.open().is_some()) {
             // Also the second of two quick ones: each opens or closes.
             return self.toggle(at, cx);
         }
         match clicks {
-            1 => self.select(at, cx),
-            2 => self.activate(at, window, cx),
+            2 if before.as_ref() == Some(key) => self.activate(at, window, cx),
+            1 | 2 => self.select(at, cx),
             _ => {}
         }
     }
@@ -423,32 +465,10 @@ impl SidebarView {
 
     fn activate(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Row::Item { section, index, .. }) = self.rows.get(at) else { return };
-        if let Some(action) = self.activation(*section, *index) {
+        if let Some(action) = activation(&self.data, *section, *index) {
             let repo = self.repo.clone();
             window.defer(cx, move |window, cx| act::perform(&repo, action, window, cx));
         }
-    }
-
-    fn activation(&self, section: Section, index: usize) -> Option<Action> {
-        let data = &self.data;
-        Some(match section {
-            Section::Branches => {
-                let branch = data.branches.as_ref()?.get(index).filter(|branch| !branch.is_current)?;
-                Action::Checkout(branch.name.clone())
-            }
-            Section::Remotes => {
-                let branch = data.remote_branches.as_ref()?.get(index)?;
-                Action::CheckoutRemote { remote: branch.remote.clone(), name: branch.name.clone() }
-            }
-            Section::Tags => Action::Checkout(data.tags.as_ref()?.get(index)?.name.clone()),
-            Section::Worktrees => Action::OpenWorktree(data.worktrees.as_ref()?.get(index)?.path.clone()),
-            Section::Submodules => {
-                let submodule = data.submodules.as_ref()?.get(index)?;
-                let download = matches!(submodule.state, SubmoduleState::Uninitialized);
-                Action::OpenSubmodule { path: submodule.path.clone(), download }
-            }
-            _ => return None,
-        })
     }
 
     /// Whether [`Self::entries`] has some.
@@ -485,23 +505,22 @@ impl SidebarView {
         })
     }
 
-    fn open_menu(&mut self, at: usize, place: MenuAt, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(row) = self.rows.get(at) else { return };
-        let Some(entries) = self.entries(row, cx) else { return };
-        let key = row.key(&self.data);
-        let is_again = matches!(place, MenuAt::Button(_)) && key.is_some() && self.menu == key;
+    fn open_menu(&mut self, key: &Key, place: MenuAt, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.find(key) else { return };
+        let Some(entries) = self.rows.get(at).and_then(|row| self.entries(row, cx)) else { return };
+        let is_again = matches!(place, MenuAt::Button(_)) && self.menu.as_ref() == Some(key);
         self.focus.focus(window, cx);
         self.set_cursor(at);
         if is_again {
             return overlay::close_menu_later(window, cx);
         }
-        self.menu = key.clone();
+        self.menu = Some(key.clone());
         cx.notify();
-        let (repo, this) = (self.repo.clone(), cx.weak_entity());
+        let (repo, this, key) = (self.repo.clone(), cx.weak_entity(), key.clone());
         let closed = move |_: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| {
                 // Another one may be open already.
-                if this.menu == key {
+                if this.menu.as_ref() == Some(&key) {
                     this.menu = None;
                     cx.notify();
                 }
@@ -615,5 +634,41 @@ impl Render for SidebarView {
                     .child(lines)
                     .child(Scrollbar::vertical(self.column.scroll())),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_branch_that_is_checked_out_is_not_checked_out_again() {
+        let branch = |name: &str, is_current| BranchInfo {
+            name: name.into(),
+            oid: "1".repeat(40),
+            upstream: None,
+            ahead: 0,
+            behind: 0,
+            is_current,
+            subject: String::new(),
+        };
+        let list = Arc::new(vec![branch("main", true), branch("side", false)]);
+        let data = Data { branches: Some(list), ..Data::default() };
+        let of = |index| activation(&data, Section::Branches, index);
+        assert_eq!([of(0), of(1), of(2)], [None, Some(Action::Checkout("side".into())), None]);
+    }
+
+    #[test]
+    fn each_server_has_a_section() {
+        use Section::{Issues, Jira, Pulls, Trello};
+        let of = |host: Option<&str>, jira, trello| {
+            Servers::sections(Some(&Servers { host: host.map(str::to_owned), jira, trello }))
+        };
+        assert_eq!(Servers::sections(None), (vec![Pulls], false), "nobody knows yet");
+        assert_eq!(of(None, false, false), (vec![Pulls], true));
+        assert_eq!(of(Some("bitbucket"), false, false), (vec![Pulls], true));
+        assert_eq!(of(Some("github"), true, false), (vec![Pulls, Issues, Jira], false));
+        assert_eq!(of(None, false, true), (vec![Pulls, Trello], false));
+        assert_eq!(of(Some("gitlab"), true, true), (vec![Pulls, Issues, Jira, Trello], false));
     }
 }
