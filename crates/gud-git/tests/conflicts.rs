@@ -258,3 +258,55 @@ async fn resolving_a_bogus_path_fails_cleanly() {
     let run = gud_git::resolve_conflict(&e, &repo, "nope.txt", gud_git::ResolveStrategy::Ours).await.unwrap();
     assert_ne!(run.code, Some(0), "bogus path must fail cleanly");
 }
+
+// ---- names with brackets ----
+
+/// A stopped merge: `file` is in conflict, `i.tsx`, `b.txt` and `old.txt` are
+/// committed and unchanged.
+async fn stopped_merge(file: &str) -> Repo {
+    let tmp = TempDir::new().unwrap();
+    let repo = init_repo(&tmp).await;
+    for (name, text) in [(file, "base\n"), ("i.tsx", "committed\n"), ("b.txt", "b\n"), ("old.txt", "old\n")] {
+        std::fs::write(repo.join(name), text).unwrap();
+    }
+    git(&repo, &["add", "-A"]).await;
+    git(&repo, &["commit", "-q", "-m", "base"]).await;
+    git(&repo, &["checkout", "-q", "-b", "side"]).await;
+    std::fs::write(repo.join(file), "side\n").unwrap();
+    git(&repo, &["commit", "-q", "-a", "-m", "side"]).await;
+    git(&repo, &["checkout", "-q", "main"]).await;
+    std::fs::write(repo.join(file), "main\n").unwrap();
+    git(&repo, &["commit", "-q", "-a", "-m", "main"]).await;
+    let run = gud_git::merge_commit(&exec(), &repo, "side", false).await.unwrap();
+    assert_ne!(run.code, Some(0), "the merge must stop");
+    (tmp, repo)
+}
+
+#[tokio::test]
+async fn resolving_a_file_with_brackets_leaves_others_alone() {
+    use gud_git::ResolveStrategy::{Accept, Delete, Manual, Ours, Theirs};
+    for (strategy, expected) in [
+        (Ours, Some("main\n")),
+        (Theirs, Some("side\n")),
+        (Manual("by hand\n".into()), Some("by hand\n")),
+        (Accept, None),
+        (Delete, None),
+    ] {
+        let name = format!("{strategy:?}");
+        let (_tmp, repo) = stopped_merge("[id].tsx").await;
+        std::fs::write(repo.join("i.tsx"), "mine").unwrap();
+
+        let run = gud_git::resolve_conflict(&exec(), &repo, "[id].tsx", strategy).await.unwrap();
+        assert_eq!(run.code, Some(0), "{name}: {}", run.stderr);
+
+        assert!(unmerged(&exec(), &repo).await.is_empty(), "{name}: the conflict is resolved");
+        if let Some(expected) = expected {
+            let text = std::fs::read_to_string(repo.join("[id].tsx")).unwrap().replace("\r\n", "\n");
+            assert_eq!(text, expected, "{name}");
+        }
+        let other = std::fs::read_to_string(repo.join("i.tsx"));
+        assert_eq!(other.ok().as_deref(), Some("mine"), "{name}: the other file keeps its work");
+        let staged = git(&repo, &["diff", "--cached", "--name-only", "--", ":(literal)i.tsx"]).await;
+        assert_eq!(staged, "", "{name}: the other file is not staged");
+    }
+}

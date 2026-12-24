@@ -45,6 +45,7 @@ pub async fn diff_text(
         }
     };
     if let Some(p) = path {
+        args.insert(0, "--literal-pathspecs"); // `[id].tsx` is a name, not a pattern
         args.push("--");
         args.push(p);
     }

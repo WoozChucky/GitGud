@@ -134,7 +134,8 @@ pub async fn conflict_files(exec: &GitExecutor, repo: &Path) -> Result<Vec<Confl
 /// the path, which clears its unmerged state (`git add -A` also stages
 /// deletions; `git rm -f --ignore-unmatch` covers unmerged + absent).
 /// A non-zero exit is returned as-is (e.g. "no 'ours' side" when the
-/// stage is missing) — the caller surfaces git's stderr.
+/// stage is missing) — the caller surfaces git's stderr. Paths are literal:
+/// `[id].tsx` must not touch `i.tsx`.
 pub async fn resolve_conflict(
     exec: &GitExecutor,
     repo: &Path,
@@ -144,26 +145,27 @@ pub async fn resolve_conflict(
     match strategy {
         ResolveStrategy::Ours | ResolveStrategy::Theirs => {
             let flag = if matches!(strategy, ResolveStrategy::Ours) { "--ours" } else { "--theirs" };
-            let run = exec.run(repo, &["checkout", flag, "--", path]).await?;
+            let run = exec.run(repo, &["--literal-pathspecs", "checkout", flag, "--", path]).await?;
             if run.code != Some(0) {
                 return Ok(run); // missing stage: git's own error message
             }
-            exec.run(repo, &["add", "-A", "--", path]).await
+            exec.run(repo, &["--literal-pathspecs", "add", "-A", "--", path]).await
         }
         ResolveStrategy::Manual(content) => {
             std::fs::write(repo.join(path), content.as_bytes()).map_err(GitError::Io)?;
-            exec.run(repo, &["add", "-A", "--", path]).await
+            exec.run(repo, &["--literal-pathspecs", "add", "-A", "--", path]).await
         }
         ResolveStrategy::Accept => {
             // Stage the worktree as-is: the external tool (or manual edit)
             // wrote the resolution; `add -A` also stages a deletion.
-            exec.run(repo, &["add", "-A", "--", path]).await
+            exec.run(repo, &["--literal-pathspecs", "add", "-A", "--", path]).await
         }
         ResolveStrategy::Delete => {
             // Best effort: git rm handles the unmerged index entry; an
             // already-absent worktree file is fine (--ignore-unmatch).
             let _ = std::fs::remove_file(repo.join(path));
-            exec.run(repo, &["rm", "-f", "--quiet", "--ignore-unmatch", "--", path]).await
+            let args = ["--literal-pathspecs", "rm", "-f", "--quiet", "--ignore-unmatch", "--", path];
+            exec.run(repo, &args).await
         }
     }
 }

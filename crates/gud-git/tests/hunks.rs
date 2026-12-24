@@ -239,3 +239,36 @@ async fn binary_diff_has_no_hunks() {
     assert!(d.hunks.is_empty());
     assert!(gud_git::patch_for_hunk(&d, 0).is_none());
 }
+
+#[tokio::test]
+async fn diff_of_a_file_with_brackets_shows_only_that_file() {
+    let tmp = TempDir::new().unwrap();
+    let repo = init_repo(&tmp).await;
+    let exec = gud_git::GitExecutor::system();
+    let file = Some("[id].tsx");
+    for text in ["one\n", "two\n"] {
+        std::fs::write(repo.join("[id].tsx"), text).unwrap();
+        std::fs::write(repo.join("i.tsx"), text).unwrap();
+        git(&repo, &["add", "-A"]).await;
+        git(&repo, &["commit", "-q", "-m", text.trim()]).await;
+    }
+    let only_that_file = |text: String, what: &str| {
+        assert_eq!(text.matches("diff --git").count(), 1, "{what}: {text}");
+        assert!(text.contains("+++ b/[id].tsx"), "{what}: {text}");
+    };
+
+    let range = gud_git::DiffTarget::Range("HEAD^", "HEAD");
+    only_that_file(gud_git::diff_text(&exec, &repo, range, file).await.unwrap(), "range");
+    let commit = gud_git::DiffTarget::Commit("HEAD");
+    only_that_file(gud_git::diff_text(&exec, &repo, commit, file).await.unwrap(), "commit");
+
+    std::fs::write(repo.join("[id].tsx"), "three\n").unwrap();
+    std::fs::write(repo.join("i.tsx"), "three\n").unwrap();
+    let unstaged = gud_git::DiffTarget::Unstaged;
+    only_that_file(gud_git::diff_text(&exec, &repo, unstaged, file).await.unwrap(), "unstaged");
+    git(&repo, &["add", "-A"]).await;
+    let staged = gud_git::DiffTarget::Staged;
+    only_that_file(gud_git::diff_text(&exec, &repo, staged, file).await.unwrap(), "staged");
+    let amended = gud_git::DiffTarget::Amended;
+    only_that_file(gud_git::diff_text(&exec, &repo, amended, file).await.unwrap(), "amended");
+}
