@@ -140,6 +140,26 @@ fn send_round_trips_through_the_shell() {
     assert!(got, "typed input must echo back through the PTY");
 }
 
+/// Windows asks where the cursor is, and `PtySession` answers. A terminal that
+/// saw the question would answer again, and Windows then swallows the first key.
+#[cfg(windows)]
+#[test]
+fn the_question_that_was_answered_is_not_passed_on() {
+    let session = PtySession::spawn(echo_opts("gud-hello")).expect("pty spawn");
+    let mut output = Vec::new();
+    let end = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < end {
+        match session.recv(Duration::from_millis(200)) {
+            Some(Output::Data(chunk)) => output.extend(chunk),
+            Some(Output::Eof) => break,
+            None => {}
+        }
+    }
+    let output = String::from_utf8_lossy(&output);
+    assert!(output.contains("gud-hello"), "{output:?}");
+    assert!(!output.contains("\x1b[6n"), "{output:?}");
+}
+
 #[test]
 fn default_shell_resolves_on_this_platform() {
     assert!(default_shell().is_some());

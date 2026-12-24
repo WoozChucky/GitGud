@@ -15,7 +15,8 @@
 //!    child process until the host answers with a position report. The
 //!    reader thread answers `ESC[1;1R` once on Windows, so headless
 //!    consumers (tests, daemons) work without a terminal emulator
-//!    present. Upstream: wezterm#6783; same fix as turborepo#11816 /
+//!    present. It keeps that query to itself: a terminal emulator would
+//!    answer again, and ConPTY then swallows the first key. Upstream: wezterm#6783; same fix as turborepo#11816 /
 //!    nx#38178.
 //! 2. Teardown: ConPTY keeps the output pipe open after the child exits,
 //!    so pipe EOF is not an exit signal on Windows. A waiter thread polls
@@ -40,6 +41,38 @@ use std::thread;
 use std::time::Duration;
 
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
+
+/// Takes the first cursor-position query out of the output, also when it is
+/// split across reads. Later ones are the shell's and are not touched.
+#[cfg(windows)]
+#[derive(Default)]
+struct CursorQuery {
+    /// The end of the last read, when it could be the start of the query.
+    held: Vec<u8>,
+    answered: bool,
+}
+
+#[cfg(windows)]
+impl CursorQuery {
+    const TEXT: &'static [u8] = b"\x1b[6n";
+
+    /// What to pass on of `data`. Calls `answer` when the query is complete.
+    fn take_from(&mut self, data: Vec<u8>, answer: impl FnOnce()) -> Vec<u8> {
+        if self.answered {
+            return data;
+        }
+        let mut data = [std::mem::take(&mut self.held), data].concat();
+        let length = Self::TEXT.len();
+        if let Some(at) = data.windows(length).position(|part| part == Self::TEXT) {
+            self.answered = true;
+            data.drain(at..at + length);
+            answer();
+        } else if let Some(part) = (1..length).rev().find(|&part| data.ends_with(&Self::TEXT[..part])) {
+            self.held = data.split_off(data.len() - part);
+        }
+        data
+    }
+}
 
 /// One unit of output from [`PtySession::recv`].
 #[derive(Debug)]
@@ -154,34 +187,24 @@ impl PtySession {
         let writer_for_dsr = Arc::clone(&writer_slot);
         thread::spawn(move || {
             let mut buf = vec![0u8; 4096];
-            // Rolling 3-byte tail so a query split across reads is still
-            // spotted; bounded — drained to ≤3 bytes every iteration.
             #[cfg(windows)]
-            let mut scan: Vec<u8> = Vec::new();
-            #[cfg(windows)]
-            let mut dsr_answered = false;
+            let mut query = CursorQuery::default();
             loop {
                 match reader.read(&mut buf) {
                     Ok(0) => break, // EOF: backend closed the pipe
                     Ok(n) => {
+                        let data = buf[..n].to_vec();
                         #[cfg(windows)]
-                        if !dsr_answered {
-                            scan.extend_from_slice(&buf[..n]);
-                            if scan.windows(4).any(|w| w == b"\x1b[6n") {
-                                dsr_answered = true;
-                                // Best effort: if the writer is already
-                                // released the session is dying anyway.
-                                if let Ok(mut slot) = locked(&writer_for_dsr) {
-                                    if let Some(w) = slot.as_mut() {
-                                        let _ = w.write_all(b"\x1b[1;1R");
-                                    }
+                        let data = query.take_from(data, || {
+                            // Best effort: if the writer is already
+                            // released the session is dying anyway.
+                            if let Ok(mut slot) = locked(&writer_for_dsr) {
+                                if let Some(w) = slot.as_mut() {
+                                    let _ = w.write_all(b"\x1b[1;1R");
                                 }
                             }
-                            if scan.len() > 3 {
-                                scan.drain(..scan.len() - 3);
-                            }
-                        }
-                        if tx.send(Output::Data(buf[..n].to_vec())).is_err() {
+                        });
+                        if !data.is_empty() && tx.send(Output::Data(data)).is_err() {
                             break; // consumer gone
                         }
                     }
@@ -546,6 +569,23 @@ pub fn shell_candidates() -> Vec<ShellCandidate> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn only_the_first_cursor_query_is_taken_out() {
+        let run = |reads: &[&str]| {
+            let (mut query, mut answers) = (CursorQuery::default(), 0);
+            let passed: Vec<u8> = reads
+                .iter()
+                .flat_map(|read| query.take_from(read.as_bytes().to_vec(), || answers += 1))
+                .collect();
+            (String::from_utf8(passed).unwrap(), answers)
+        };
+        assert_eq!(run(&["\x1b[6n", "hello"]), ("hello".into(), 1));
+        assert_eq!(run(&["a\x1b", "[", "6nb\x1b[6n"]), ("ab\x1b[6n".into(), 1));
+        assert_eq!(run(&["a\x1b[", "2Jb\x1b", "\x1b[6nc"]), ("a\x1b[2Jb\x1bc".into(), 1));
+        assert_eq!(run(&["no query"]), ("no query".into(), 0));
+    }
 
     #[test]
     fn default_shell_is_some() {

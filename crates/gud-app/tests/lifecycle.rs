@@ -228,9 +228,10 @@ fn the_first_output_of_a_shell_is_kept() {
     program.core.terminal_write(&id, b"exit\r").unwrap();
     let output = String::from_utf8_lossy(&to_the_exit(&id, &said)).into_owned();
     if cfg!(windows) {
-        // Windows itself speaks first and asks where the cursor is. The banner
-        // of the shell comes a few pieces later.
-        assert!(output.starts_with("\x1b[6n"), "{output:?}");
+        // Windows itself speaks first, the shell a few pieces later. Where the
+        // cursor is was asked and answered before anybody could see it.
+        assert!(output.starts_with('\x1b'), "{output:?}");
+        assert!(!output.contains("\x1b[6n"), "{output:?}");
         assert!(output.contains("Microsoft Windows"), "{output:?}");
     }
     let writing = |id: &str| program.core.terminal_write(id, b"x");
