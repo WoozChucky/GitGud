@@ -127,9 +127,10 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// One that would not be seen in a window as low as this one is not kept.
     fn choose_height(&mut self, height: f32, window: &Window, cx: &mut Context<Self>) {
         let height = limited(height, window);
-        if height != self.height {
+        if height != limited(self.height, window) {
             self.height = height;
             self.save_height(cx);
         }
@@ -193,7 +194,7 @@ impl TerminalView {
             .role(Role::Splitter)
             .aria_label(label)
             .aria_orientation(Orientation::Horizontal)
-            .aria_numeric_value(self.height.into())
+            .aria_numeric_value(limited(self.height, window).into())
             .aria_min_numeric_value(SMALLEST.into())
             .aria_max_numeric_value(highest.into())
             .track_focus(&focus.tab_stop(true))
@@ -229,7 +230,7 @@ impl TerminalView {
                     _ => return,
                 };
                 let step = if event.keystroke.modifiers.shift { up * 4. } else { up };
-                this.choose_height(this.height + step, window, cx);
+                this.choose_height(limited(this.height, window) + step, window, cx);
                 cx.stop_propagation();
             }))
             .when(self.drag.is_some(), |this| this.child(self.follow(cx)))

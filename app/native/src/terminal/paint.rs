@@ -38,6 +38,8 @@ pub(super) struct Drawing {
     pub cursor: Option<Area>,
     /// The cursor of a terminal without the focus.
     pub outline: Option<Area>,
+    /// Below what an input method composes.
+    pub composed: Option<Area>,
     pub thumb: Option<Area>,
 }
 
@@ -69,6 +71,8 @@ pub(super) struct View<'a> {
     pub place: Place,
     pub baseline: Pixels,
     pub looks: &'a Looks,
+    /// How wide what an input method composes is, if there is something.
+    pub composed: Option<Pixels>,
     pub selection: Hsla,
 }
 
@@ -91,6 +95,12 @@ impl Drawing {
             let under = on_text.filter(|cursor| cursor.row == at).map(|cursor| cursor.column);
             self.add_characters(at, row, under, &mut colours);
         }
+        self.composed = view.composed.map(|width| {
+            let at = picture.cursor.map_or((0, 0), |cursor| (cursor.row, cursor.column));
+            // Black, and white for the text, are those of xterm.js.
+            let bounds = Bounds::new(place.corner(at.0, at.1), size(width, place.cell.height));
+            Area { bounds, colour: gpui::black() }
+        });
         let bar = Bar::new(place, picture.rows.len(), picture.history);
         self.thumb = looks.bar.zip(bar).map(|(strength, bar)| Area {
             bounds: bar.thumb(picture.offset),
@@ -280,7 +290,9 @@ mod tests {
         // The second time it must not have more.
         for _ in 0..2 {
             let place = place();
-            drawing.draw(&View { picture, place, baseline: px(12.), looks, selection: SELECTION });
+            let composed = (!looks.composing.is_empty()).then_some(px(30.));
+            let baseline = px(12.);
+            drawing.draw(&View { picture, place, baseline, looks, composed, selection: SELECTION });
         }
         drawing
     }
@@ -347,6 +359,15 @@ mod tests {
         let wide = drawn(&showing("\u{65e5}\x1b[H"), &LOOKS);
         assert!(wide.areas.contains(&cells(0..2, accent)));
         assert_eq!(letters(&wide), [(0, 0)]);
+    }
+
+    #[test]
+    fn what_is_composed_stands_at_the_cursor() {
+        let screen = showing("a\r\nbcd");
+        assert_eq!(drawn(&screen, &LOOKS).composed, None);
+        let looks = Looks { composing: "かn".into(), ..LOOKS };
+        let bounds = Bounds::new(place().corner(1, 3), size(px(30.), px(15.)));
+        assert_eq!(drawn(&screen, &looks).composed, Some(Area { bounds, colour: gpui::black() }));
     }
 
     #[test]

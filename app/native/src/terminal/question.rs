@@ -27,12 +27,12 @@ pub(super) struct Question {
     pub confirm: SharedString,
 }
 
-struct QuestionView {
+pub(super) struct QuestionView {
     question: Question,
     /// `None` once it is answered.
     answer: Option<oneshot::Sender<bool>>,
     first: FocusHandle,
-    scroll: ScrollHandle,
+    pub(super) scroll: ScrollHandle,
     id: Option<ModalId>,
 }
 

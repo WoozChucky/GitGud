@@ -5,16 +5,18 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui_kit::test::TestWindowExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    px, size, AnyWindowHandle, AppContext as _, ClipboardItem, Entity, EntityInputHandler as _,
-    Focusable as _, Keystroke, TestAppContext, VisualTestContext,
+    px, size, AnyWindowHandle, AppContext as _, ClipboardEntry, ClipboardItem, Entity,
+    EntityInputHandler as _, ExternalPaths, Focusable as _, InputEvent as _, KeyDownEvent, Keystroke,
+    TestAppContext, VisualTestContext,
 };
 use gud_screen::{encode, Screen, Size, Snapshot, SpawnOptions, Theme};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetKeyboardState, VK_NUMPAD0};
 
 use super::element::Caret;
 use super::paint::colour;
-use super::question::Question;
+use super::question::{Question, QuestionView};
 use super::screen_view::{preview, Early, ScreenView};
 use crate::frame::Frame;
 use crate::{overlay, shell, texts, ui};
@@ -61,6 +63,11 @@ impl<'a> Typed<'a> {
                 window.render_frame(cx);
             })
             .unwrap();
+        self.sent()
+    }
+
+    /// What the shell gets of all that was typed since the last time.
+    fn sent(&mut self) -> Vec<u8> {
         self.cx.run_until_parked();
         let early = self.view.update(self.cx, |view, _| std::mem::take(&mut view.early));
         early.into_iter().flat_map(bytes).collect()
@@ -196,6 +203,8 @@ fn every_key_reaches_the_shell(cx: &mut TestAppContext) {
         ("ctrl-pagedown", "\x1b[6;5~"),
         ("shift-f10", "\x1b[21;2~"),
         ("ctrl-space", "\0"),
+        ("alt-0", "\x1b0"),
+        ("alt-9", "\x1b9"),
         ("ctrl-3", "\x1b"),
         ("ctrl-7", "\x1f"),
         ("ctrl-8", "\x7f"),
@@ -247,6 +256,88 @@ fn text_reaches_the_shell_as_it_is(cx: &mut TestAppContext) {
     assert_eq!(typed.press("enter"), "aé€?\r".as_bytes());
 }
 
+/// AltGr is Ctrl and Alt for Windows. GPUI says when such a key types something,
+/// and that arrives as text afterwards.
+#[gpui_kit::test]
+fn a_key_that_types_with_altgr_is_no_shortcut(cx: &mut TestAppContext) {
+    let mut typed = Typed::new(cx);
+    let mut press = |key_char: Option<&str>| {
+        let keystroke =
+            Keystroke { key_char: key_char.map(Into::into), ..Keystroke::parse("ctrl-alt-e").unwrap() };
+        let event = KeyDownEvent { keystroke, is_held: false, prefer_character_input: key_char.is_some() };
+        let press = |_, window: &mut gpui::Window, cx: &mut gpui::App| {
+            window.dispatch_event(event.to_platform_input(), cx).propagate
+        };
+        let is_free = typed.cx.update_window(typed.window, press).unwrap();
+        (is_free, typed.sent())
+    };
+    assert_eq!(press(Some("€")), (true, Vec::new()));
+    assert_eq!(press(None), (false, b"\x1b\x05".to_vec()), "without AltGr it is one");
+}
+
+/// Alt and digits of the pad write a character by its number. Windows puts it
+/// together from keys nobody has taken.
+#[gpui_kit::test]
+fn a_character_is_typed_by_its_number(cx: &mut TestAppContext) {
+    let mut typed = Typed::new(cx);
+    let hold = |key: Option<u16>| {
+        let mut keys = [0_u8; 256];
+        if let Some(key) = key {
+            keys[usize::from(key)] = 0x80;
+        }
+        // SAFETY: it reads 256 bytes, and changes only what this thread is told.
+        assert_ne!(unsafe { SetKeyboardState(keys.as_ptr()) }, 0);
+    };
+    for digit in 0..=9 {
+        hold(Some(VK_NUMPAD0 + digit));
+        assert_eq!(typed.press(&format!("alt-{digit}")), b"", "Alt and {digit} of the pad");
+        assert_eq!(typed.press(&format!("ctrl-{digit}")), b"", "Ctrl and {digit} of the pad");
+    }
+    // The one above the letters, while another key of the pad is down.
+    hold(Some(VK_NUMPAD0 + 7));
+    assert_eq!(typed.press("alt-8"), b"\x1b8");
+    hold(None);
+    assert_eq!(typed.press("alt-7"), b"\x1b7");
+}
+
+#[gpui_kit::test]
+fn a_copy_that_does_not_work_is_told(cx: &mut TestAppContext) {
+    let mut typed = Typed::new(cx);
+    let (screen, _) = typed.has_shell(&["/c", "exit"]);
+    wait_for_end(&screen);
+    screen.print("\x1b[2J\x1b[Hsome text");
+    screen.select(gud_screen::Select::All);
+    let refused = |typed: &mut Typed| {
+        let find = |_, window: &mut gpui::Window, _: &mut gpui::App| {
+            !window.find_all_by_label(super::texts::ENGLISH.copy_refused).is_empty()
+        };
+        typed.cx.update_window(typed.window, find).unwrap()
+    };
+    // Somebody else has the clipboard, for longer than it is tried.
+    assert!(typed.with(|view, _, cx| view.copy_with(|_, _| false, cx)));
+    assert!(!refused(&mut typed), "it is tried again first");
+    for _ in 0..5 {
+        typed.cx.executor().advance_clock(Duration::from_millis(20));
+        typed.with(|_, _, _| ());
+    }
+    assert!(refused(&mut typed));
+    assert!(screen.copy().is_some(), "it is still selected");
+}
+
+#[gpui_kit::test]
+fn files_are_not_pasted(cx: &mut TestAppContext) {
+    let mut typed = Typed::new(cx);
+    let paths = ExternalPaths(["C:/one.txt", "C:/two.txt"].into_iter().map(Into::into).collect());
+    let mut item = ClipboardItem { entries: vec![ClipboardEntry::ExternalPaths(paths)] };
+    typed.cx.write_to_clipboard(item.clone());
+    assert_eq!(typed.press("ctrl-v"), b"");
+    assert!(!typed.cx.update(|cx| overlay::is_open(cx)));
+    // Some programs offer both.
+    item.entries.extend(ClipboardItem::new_string("text".into()).entries);
+    typed.cx.write_to_clipboard(item);
+    assert_eq!(typed.press("ctrl-v"), b"text");
+}
+
 #[gpui_kit::test]
 fn what_an_input_method_composes_is_sent_once(cx: &mut TestAppContext) {
     let mut typed = Typed::new(cx);
@@ -266,6 +357,17 @@ fn what_an_input_method_composes_is_sent_once(cx: &mut TestAppContext) {
         })
         .unwrap();
     assert_eq!(typed.press("enter"), "漢\r".as_bytes());
+}
+
+#[gpui_kit::test]
+fn what_an_input_method_composes_is_drawn(cx: &mut TestAppContext) {
+    let mut typed = Typed::new(cx);
+    let mut black = |text: &str| {
+        typed.with(|view, window, cx| view.replace_and_mark_text_in_range(None, text, None, window, cx));
+        let quads = typed.cx.update_window(typed.window, |_, window, _| window.painted_quads()).unwrap();
+        quads.iter().filter(|quad| quad.background == gpui::black().into()).count()
+    };
+    assert_eq!((black("か"), black("")), (1, 0));
 }
 
 #[gpui_kit::test]
@@ -298,6 +400,70 @@ fn keys_are_kept_until_the_next_shell(cx: &mut TestAppContext) {
         }),
         b"dir"
     );
+}
+
+#[gpui_kit::test]
+fn a_shell_closed_while_it_starts_does_not_come_back(cx: &mut TestAppContext) {
+    let mut typed = Typed::new(cx);
+    typed.cx.executor().allow_parking();
+    let view = typed.view.clone();
+    let mut start = |is_closed: bool| {
+        let act = |_, window: &mut gpui::Window, cx: &mut gpui::App| {
+            view.update(cx, |view, cx| view.show(window, cx));
+            // It is started when there is room for it.
+            window.render_frame(cx);
+            view.update(cx, |view, cx| {
+                assert!(view.starting.is_some());
+                if is_closed {
+                    view.end();
+                    view.hide(cx);
+                }
+            });
+        };
+        typed.cx.update_window(typed.window, act).unwrap();
+        typed.cx.run_until_parked();
+        typed.with(|view, _, _| view.screen.is_some() || view.starting.is_some())
+    };
+    assert!(!start(true));
+    assert!(start(false), "one that is not closed is there by now");
+}
+
+#[gpui_kit::test]
+fn a_new_shell_has_the_size_of_the_panel(cx: &mut TestAppContext) {
+    let mut typed = Typed::new(cx);
+    // It was started with 80 by 24, and the panel has another size since.
+    let (screen, _) = typed.has_shell(&["/k", "prompt $G"]);
+    let wanted = typed.with(|view, _, _| view.size).unwrap();
+    assert!(wanted.columns != 80 && wanted.rows != 24);
+    typed.until("it has the size of the panel", |_| {
+        let snapshot = snapshot(&screen);
+        (snapshot.columns, snapshot.rows.len()) == (wanted.columns.into(), wanted.rows.into())
+    });
+}
+
+#[gpui_kit::test]
+fn long_text_in_a_question_scrolls(cx: &mut TestAppContext) {
+    let mut typed = Typed::new(cx);
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let made = seen.clone();
+    typed.cx.update(|cx| {
+        let made = move |_: &mut QuestionView, _: Option<&mut gpui::Window>, cx: &mut gpui::Context<_>| {
+            made.replace(Some(cx.entity()));
+        };
+        cx.observe_new(made).detach();
+    });
+    let what = "line\n".repeat(100).into();
+    let question = Question { title: "Title".into(), hint: None, what, confirm: "Yes".into() };
+    let _answer = typed.with(|_, window, cx| question.ask(window, cx));
+    let view = seen.take().unwrap();
+    let mut after = |key: &str| {
+        typed.press(key);
+        let scroll = view.read_with(typed.cx, |view, _| view.scroll.clone());
+        assert!(scroll.max_offset().y > px(500.));
+        f32::from(scroll.offset().y)
+    };
+    let keys = ["up", "down", "down", "up", "pagedown", "pageup", "pageup"];
+    assert_eq!(keys.map(&mut after), [0., -34., -68., -34., -180., -34., 0.]);
 }
 
 #[gpui_kit::test]
@@ -403,6 +569,9 @@ fn a_question_shows_what_will_run() {
     assert_eq!(preview(b"one\r\r\ttwo"), "one\n\n    two");
     let long = preview("é".repeat(6000).as_bytes());
     assert_eq!((long.chars().count(), long.ends_with("é…")), (5001, true));
+    // This one turns around what follows it.
+    assert_eq!(preview("del \u{202e}x\u{2066}".as_bytes()), "del <U+202E>x<U+2066>");
+    assert_eq!(preview("e\u{301}ש👩\u{200d}💻".as_bytes()), "e\u{301}ש👩\u{200d}💻");
     // The same line ends as those that are sent.
     let gud_screen::Paste::Ask { lines, bytes } = gud_screen::prepare_paste("a\r\nb\rc\x1b[0m\nd", false)
     else {

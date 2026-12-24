@@ -2,6 +2,19 @@
 
 use gpui::Keystroke;
 use gud_screen::{Code, Key};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_NUMPAD0};
+
+/// Whether this is Alt or Ctrl with a digit of the numeric pad. With Alt such
+/// digits write a character by its number, which arrives as text at the end, and
+/// xterm.js sends nothing for either. GPUI gives them the names of those above the
+/// letters, but Windows knows which key is down.
+pub(super) fn is_on_pad(stroke: &Keystroke) -> bool {
+    let held = stroke.modifiers;
+    let digit = stroke.key.parse::<u16>().ok().filter(|digit| *digit <= 9 && (held.alt || held.control));
+    // SAFETY: it only looks up what this thread was told of the keyboard. A key
+    // that is down makes it negative.
+    digit.is_some_and(|digit| unsafe { GetKeyState(i32::from(VK_NUMPAD0 + digit)) } < 0)
+}
 
 /// `None` for keys no shell knows, such as those that go back in a browser.
 pub(super) fn key(stroke: &Keystroke) -> Option<Key> {

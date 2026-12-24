@@ -5,8 +5,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    fill, outline, point, px, relative, rgb, size, App, BorderStyle, Bounds, ContentMask, CursorStyle,
-    Element, ElementId, ElementInputHandler, Entity, Focusable as _, GlobalElementId, Hitbox, HitboxBehavior,
+    fill, outline, point, px, relative, size, App, BorderStyle, Bounds, ContentMask, CursorStyle, Element,
+    ElementId, ElementInputHandler, Entity, Focusable as _, GlobalElementId, Hitbox, HitboxBehavior,
     InspectorElementId, LayoutId, Pixels, Style, Window,
 };
 use gud_screen::{Link, Snapshot, Width};
@@ -113,16 +113,19 @@ impl Element for Grid {
         if let Ok(mut picture) = self.picture.try_borrow_mut() {
             let picture = &mut *picture;
             let (place, baseline) = (*place, *baseline);
+            let composing = &looks.composing;
+            let composed = (!composing.is_empty()).then(|| Glyphs::width(composing, window));
             picture.drawing.draw(&View {
                 picture: &picture.snapshot,
                 place,
                 baseline,
                 looks: &looks,
+                composed,
                 selection,
             });
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 window.paint_layer(|window| paint_text(picture, &place, baseline, window));
-                window.paint_layer(|window| paint_above(picture, &looks, &place, baseline, window));
+                window.paint_layer(|window| paint_above(&picture.drawing, composing, baseline, window));
             });
         }
         window.set_cursor_style(looks.pointer, hitbox);
@@ -156,22 +159,17 @@ fn paint_text(picture: &mut Picture, place: &Place, baseline: Pixels, window: &m
 }
 
 /// What lies on the text.
-fn paint_above(picture: &Picture, looks: &Looks, place: &Place, baseline: Pixels, window: &mut Window) {
-    let drawing = &picture.drawing;
+fn paint_above(drawing: &Drawing, composing: &str, baseline: Pixels, window: &mut Window) {
     if let Some(cursor) = drawing.cursor {
         window.paint_quad(fill(cursor.bounds, cursor.colour));
     }
     if let Some(cursor) = drawing.outline {
         window.paint_quad(outline(cursor.bounds, cursor.colour, BorderStyle::Solid));
     }
-    if !looks.composing.is_empty() {
-        let at = picture.snapshot.cursor.map_or((0, 0), |cursor| (cursor.row, cursor.column));
-        let corner = place.corner(at.0, at.1);
-        let width = Glyphs::width(&looks.composing, window);
-        // Black and white are those of xterm.js.
-        window.paint_quad(fill(Bounds::new(corner, size(width, place.cell.height)), gpui::black()));
-        let line = corner + point(px(0.), baseline);
-        Glyphs::paint_text(&looks.composing, line, rgb(0xffffff).into(), window);
+    if let Some(composed) = drawing.composed {
+        window.paint_quad(fill(composed.bounds, composed.colour));
+        let line = composed.bounds.origin + point(px(0.), baseline);
+        Glyphs::paint_text(composing, line, gpui::white(), window);
     }
     if let Some(thumb) = drawing.thumb {
         window.paint_quad(fill(thumb.bounds, thumb.colour));

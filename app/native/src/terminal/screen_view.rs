@@ -72,7 +72,7 @@ pub(super) struct ScreenView {
     focus: FocusHandle,
     pub(super) screen: Option<Arc<Screen>>,
     /// While a shell is on its way.
-    starting: Option<Task<()>>,
+    pub(super) starting: Option<Task<()>>,
     /// As soon as it is known how much room there is.
     needs_shell: bool,
     /// Counts them, so that nothing meant for one arrives in the next.
@@ -84,7 +84,7 @@ pub(super) struct ScreenView {
     pub(super) failure: Option<SharedString>,
     pub(super) picture: Rc<RefCell<Picture>>,
     place: Option<Place>,
-    size: Option<Size>,
+    pub(super) size: Option<Size>,
     is_visible: bool,
     /// What is typed goes here: the terminal has the focus, and its window too.
     is_focused: bool,
@@ -432,7 +432,7 @@ impl ScreenView {
         let stroke = &event.keystroke;
         // Something of the keyboard types a character: that comes as text. And
         // the key that hides the panel is not the shell's.
-        if event.prefer_character_input || opens_terminal(stroke) {
+        if event.prefer_character_input || opens_terminal(stroke) || keys::is_on_pad(stroke) {
             return;
         }
         let taken = if stroke.key == "menu" {
@@ -520,8 +520,12 @@ impl ScreenView {
     /// Whether there was something to copy. The selection goes when it is on the
     /// clipboard.
     fn copy(&mut self, cx: &mut Context<Self>) -> bool {
+        self.copy_with(put_on_clipboard, cx)
+    }
+
+    pub(super) fn copy_with(&mut self, put: fn(&str, &mut App) -> bool, cx: &mut Context<Self>) -> bool {
         let Some(text) = self.running().and_then(|screen| screen.copy()) else { return false };
-        if put_on_clipboard(&text, cx) {
+        if put(&text, cx) {
             self.clear_selection(cx);
             return true;
         }
@@ -530,7 +534,7 @@ impl ScreenView {
             for _ in 0..COPY_TRIES {
                 cx.background_executor().timer(COPY_AGAIN).await;
                 let again = this.update(cx, |this, cx| {
-                    let is_there = put_on_clipboard(&text, cx);
+                    let is_there = put(&text, cx);
                     if is_there && this.shells == shell {
                         this.clear_selection(cx);
                     }
@@ -540,6 +544,8 @@ impl ScreenView {
                     return;
                 }
             }
+            // It is still selected, for another try.
+            cx.update(|cx| tell_error(own(cx).copy_refused, cx));
         })
         .detach();
         true
@@ -888,7 +894,7 @@ fn ask_to_open(link: Link, window: &mut Window, cx: &mut App) {
     window.defer(cx, move |window, cx| {
         let own = own(cx);
         let address = link.address().to_owned();
-        let what = address.clone().into();
+        let what = in_order(&address).into();
         let question = Question { title: own.link.into(), hint: None, what, confirm: own.link_open.into() };
         let answer = question.ask(window, cx);
         cx.spawn(async move |cx| {
@@ -900,6 +906,21 @@ fn ask_to_open(link: Link, window: &mut Window, cx: &mut App) {
     });
 }
 
+/// The text, with names for the characters that would change the order in which
+/// the others are shown: it could be read as something else.
+fn in_order(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    for letter in text.chars() {
+        match letter {
+            '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {
+                shown.push_str(&format!("<U+{:04X}>", u32::from(letter)));
+            }
+            _ => shown.push(letter),
+        }
+    }
+    shown
+}
+
 /// What will run, made from what will be sent. Of very much text only the
 /// beginning: nobody reads more, and all of it has to be laid out.
 pub(super) fn preview(bytes: &[u8]) -> String {
@@ -907,8 +928,8 @@ pub(super) fn preview(bytes: &[u8]) -> String {
     let text = String::from_utf8_lossy(bytes).replace('\r', "\n").replace('\t', "    ");
     let text = text.strip_suffix('\n').unwrap_or(&text);
     match text.char_indices().nth(LETTERS) {
-        Some((end, _)) => format!("{}…", text.get(..end).unwrap_or_default()),
-        None => text.to_owned(),
+        Some((end, _)) => in_order(text.get(..end).unwrap_or_default()) + "…",
+        None => in_order(text),
     }
 }
 

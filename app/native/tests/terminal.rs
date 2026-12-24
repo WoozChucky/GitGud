@@ -14,8 +14,9 @@ use gitgud_native::shell::{self, Shell};
 use gitgud_native::terminal::TerminalView;
 use gpui_kit::test::{ClickOptions, ElementSnapshot, TestEventExt as _, TestWindowExt as _};
 use gpui_kit::{
-    point, px, ClipboardItem, Entity, InputEvent as _, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
-    Pixels, Point, Role, ScrollDelta, ScrollEvent, TestAppContext, WeakEntity,
+    point, px, size, ClipboardItem, Entity, InputEvent as _, Modifiers, MouseButton, MouseDownEvent,
+    MouseUpEvent, Pixels, Point, Role, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
+    WeakEntity,
 };
 use gud_store::{Session, SessionTab, UiSettings};
 
@@ -336,6 +337,15 @@ fn what_is_selected_is_copied(cx: &mut TestAppContext) {
     program.ui.press("ctrl-c");
     program.waits("a new line", |text| text.contains(">rest\n") && text.ends_with('>'));
 
+    // Blanks are nothing to copy.
+    program.ui.write("blank");
+    program.sees(">blank");
+    let after = program.place_of("blank") + point(px(program.cell().0 * 9.), px(0.));
+    program.click(after, MouseButton::Left, 2, Modifiers::default());
+    program.ui.press("ctrl-c");
+    program.waits("it interrupts", |text| text.contains(">blank\n") && text.ends_with('>'));
+    assert_eq!(program.copied().as_deref(), Some("secon"));
+
     let from = program.place_of("first");
     program.click(from, MouseButton::Left, 2, Modifiers::default());
     program.ui.press("ctrl-shift-c");
@@ -452,6 +462,43 @@ fn the_height_is_remembered(cx: &mut TestAppContext) {
     assert_eq!(height(&mut program), 260);
 }
 
+#[gpui_kit::test]
+fn a_smaller_window_limits_the_height_and_a_larger_one_brings_it_back(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("one");
+    let mut program = start(&place, &[&path], cx);
+    let resize = |program: &mut Program, height: f32| {
+        let window = program.ui.cx.windows()[0];
+        VisualTestContext::from_window(window, program.ui.cx).simulate_resize(size(px(1000.), px(height)));
+        program.ui.with(|_, _| ());
+    };
+    let panel = |program: &mut Program| {
+        let elements = program.ui.elements();
+        let panel = elements.iter().find(|element| element.role() == Some(Role::Region));
+        f32::from(panel.expect("no panel").bounds().size.height)
+    };
+    let remembered =
+        |program: &mut Program| program.ui.with(|_, cx| memory::get("gg.terminal.height", cx).unwrap());
+    program.toggle();
+    let strip = program.ui.find("Resize the terminal").bounds().center();
+    program.drag(strip, point(strip.x, px(0.)));
+    assert_eq!((panel(&mut program), remembered(&mut program)), (440., 440.into()));
+
+    resize(&mut program, 600.);
+    assert_eq!((panel(&mut program), remembered(&mut program)), (340., 440.into()));
+    resize(&mut program, 700.);
+    assert_eq!(panel(&mut program), 440.);
+
+    // The keyboard begins at what is seen, and what changes nothing is not kept.
+    resize(&mut program, 600.);
+    program.ui.with(|window, cx| window.focus_next(cx));
+    program.ui.tab_to("Resize the terminal");
+    program.ui.press("up");
+    assert_eq!((panel(&mut program), remembered(&mut program)), (340., 440.into()));
+    program.ui.press("down");
+    assert_eq!((panel(&mut program), remembered(&mut program)), (332., 332.into()));
+}
+
 /// Reports of buttons and dragging, as text.
 const MOUSE: &str = "\\033[?1002h\\033[?1006h";
 
@@ -480,10 +527,13 @@ fn a_program_can_use_the_mouse(cx: &mut TestAppContext) {
 fn a_link_is_opened_only_when_wanted(cx: &mut TestAppContext) {
     let place = Place::new(cx);
     let path = place.repo("one");
-    let link = "\x1b]8;;https://example.com/somewhere\x07harmless\x1b]8;;\x07 text";
+    // The character in its address would turn around how the rest is shown.
+    let link = "\x1b]8;;https://example.com/\u{202e}somewhere\x07harmless\x1b]8;;\x07 text";
     commit(&path, "link.txt", link, "Link");
     let mut program = start(&place, &[&path], cx);
     program.toggle();
+    // UTF-8, from the next line on.
+    program.run("chcp 65001 >nul");
     program.run("type link.txt");
     program.sees("\nharmless text");
     let at = program.place_of("text");
@@ -495,6 +545,7 @@ fn a_link_is_opened_only_when_wanted(cx: &mut TestAppContext) {
     assert!(program.ui.is_open());
     // It says where it leads, whatever the text is.
     assert!(program.ui.has("Open this address in the browser?"));
+    assert!(program.ui.has("https://example.com/<U+202E>somewhere"));
     program.ui.press("escape");
     assert!(!program.ui.is_open());
 }
@@ -544,7 +595,7 @@ fn changing_the_height_leaves_the_keyboard_with_the_shell(cx: &mut TestAppContex
 }
 
 /// The first two numbers of `mode con` are the lines and columns programs have.
-fn size(program: &mut Program, mark: &str) -> [usize; 2] {
+fn told_size(program: &mut Program, mark: &str) -> [usize; 2] {
     program.run(&format!("cls & mode con & echo {mark}"));
     program.sees(&format!("\n{mark}"));
     let text = program.text();
@@ -561,13 +612,13 @@ fn programs_are_told_the_size(cx: &mut TestAppContext) {
     program.toggle();
     program.waits("the shell is there", |text| text.ends_with('>'));
     let before = program.fits();
-    assert_eq!(size(&mut program, "first"), before);
+    assert_eq!(told_size(&mut program, "first"), before);
 
     let strip = program.ui.find("Resize the terminal").bounds().center();
     program.drag(strip, strip - point(px(0.), px(120.)));
     let after = program.fits();
     assert!(after[0] > before[0]);
-    assert_eq!(size(&mut program, "second"), after);
+    assert_eq!(told_size(&mut program, "second"), after);
 }
 
 #[gpui_kit::test]
@@ -644,6 +695,56 @@ fn a_program_hears_of_two_buttons(cx: &mut TestAppContext) {
         let kinds = kinds.iter().map(|kind| (kind.split(';').next().unwrap(), kind.ends_with('m')));
         kinds.eq([("0", false), ("2", false), ("2", true), ("0", true)])
     });
+}
+
+/// The numbers of each report of the mouse, without the first.
+fn reports(text: &str) -> Vec<String> {
+    let text = text.replace('\n', "");
+    text.split("^[[<").skip(1).map(str::to_owned).collect()
+}
+
+#[gpui_kit::test]
+fn a_program_hears_of_a_button_nobody_saw_going_up(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("one");
+    let mut program = start(&place, &[&path], cx);
+    program.toggle();
+    program.listen(&path, MOUSE);
+    let at = program.place_of("ready");
+    let is = |text: &str, count: usize| {
+        let reports = reports(text);
+        let is_up = |(at, report): (usize, &String)| {
+            report.starts_with("0;") && report.ends_with(if at % 2 == 0 { 'M' } else { 'm' })
+        };
+        reports.len() == count && reports.iter().enumerate().all(is_up)
+    };
+    // Beside the window, so that the mouse comes back without it.
+    program.ui.move_to(at);
+    program.ui.with(|window, cx| window.pointer_down(at, MouseButton::Left, cx));
+    program.waits("it went down", |text| is(text, 1));
+    program.ui.move_to(at);
+    program.waits("it went up beside the window", |text| is(text, 2));
+
+    // While the terminal is hidden.
+    program.ui.with(|window, cx| window.pointer_down(at, MouseButton::Left, cx));
+    program.waits("it is down again", |text| is(text, 3));
+    program.toggle();
+    program.toggle();
+    program.waits("it went up when the terminal was hidden", |text| is(text, 4));
+}
+
+#[gpui_kit::test]
+fn a_program_hears_where_the_wheel_turned(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("one");
+    let mut program = start(&place, &[&path], cx);
+    program.toggle();
+    program.listen(&path, MOUSE);
+    let row = program.text().lines().count();
+    let (width, height) = program.cell();
+    let at = program.place_of("ready") + point(px(width * 4.), px(height * 2.));
+    program.wheel(at, 1.);
+    program.waits("where it was", |text| reports(text) == [format!("64;5;{}M", row + 2)]);
 }
 
 #[gpui_kit::test]
