@@ -46,14 +46,14 @@ impl Core {
         target: String,
         file: Option<String>,
     ) -> Result<String, String> {
-        let repo = std::path::Path::new(&path);
+        let (exec, repo) = (self.executor().for_reading(), std::path::Path::new(&path));
         let target = match target.strip_prefix("commit:") {
             Some(oid) => gud_git::DiffTarget::Commit(oid),
             None if target == "staged" => gud_git::DiffTarget::Staged,
             None if target == "unstaged" => gud_git::DiffTarget::Unstaged,
             _ => return Err(format!("bad diff target: {target}")),
         };
-        gud_git::diff_text(self.executor(), repo, target, file.as_deref()).await.map_err(|e| e.to_string())
+        gud_git::diff_text(&exec, repo, target, file.as_deref()).await.map_err(|e| e.to_string())
     }
 
     pub async fn repo_diff_hunks(
@@ -62,15 +62,11 @@ impl Core {
         target: String,
         file: String,
     ) -> Result<HunkDiffView, String> {
-        let repo = std::path::Path::new(&path);
+        let (exec, repo) = (self.executor().for_reading(), std::path::Path::new(&path));
         let text = match target.as_str() {
-            "staged" => {
-                gud_git::diff_text(self.executor(), repo, gud_git::DiffTarget::Staged, Some(&file)).await
-            }
-            "unstaged" => {
-                gud_git::diff_text(self.executor(), repo, gud_git::DiffTarget::Unstaged, Some(&file)).await
-            }
-            "untracked" => gud_git::ops::diff::untracked_diff_text(self.executor(), repo, &file).await,
+            "staged" => gud_git::diff_text(&exec, repo, gud_git::DiffTarget::Staged, Some(&file)).await,
+            "unstaged" => gud_git::diff_text(&exec, repo, gud_git::DiffTarget::Unstaged, Some(&file)).await,
+            "untracked" => gud_git::ops::diff::untracked_diff_text(&exec, repo, &file).await,
             _ => return Err(format!("bad diff target for hunk view: {target}")),
         }
         .map_err(|e| e.to_string())?;
@@ -92,9 +88,8 @@ impl Core {
         file: String,
         staged: bool,
     ) -> Result<gud_git::CommitFileSides, String> {
-        gud_git::working_file_sides(self.executor(), std::path::Path::new(&path), staged, &file)
-            .await
-            .map_err(|e| e.to_string())
+        let (exec, repo) = (self.executor().for_reading(), std::path::Path::new(&path));
+        gud_git::working_file_sides(&exec, repo, staged, &file).await.map_err(|e| e.to_string())
     }
 
     pub async fn stage_hunk(

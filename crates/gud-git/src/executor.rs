@@ -158,6 +158,8 @@ pub struct GitExecutor {
     extra_env: Vec<(String, String)>,
     scope: Arc<RwLock<Option<GitScope>>>,
     watcher: Option<Arc<dyn CommandWatcher>>,
+    /// See [`for_reading`](GitExecutor::for_reading).
+    is_for_reading: bool,
 }
 
 /// Result of one git invocation, correlated by `command_id`.
@@ -219,6 +221,7 @@ impl GitExecutor {
             extra_env: Vec::new(),
             scope: Arc::default(),
             watcher: None,
+            is_for_reading: false,
         }
     }
 
@@ -232,6 +235,7 @@ impl GitExecutor {
             extra_env: Vec::new(),
             scope: Arc::default(),
             watcher: None,
+            is_for_reading: false,
         }
     }
 
@@ -279,6 +283,14 @@ impl GitExecutor {
     pub fn with_watcher(mut self, watcher: Arc<dyn CommandWatcher>) -> Self {
         self.watcher = Some(watcher);
         self
+    }
+
+    /// A copy whose commands end when nobody waits for them any more: whoever
+    /// drops the future of one stops git, with the helpers it started. Only for
+    /// commands that change nothing. All others run to their end, or they
+    /// would leave a lock or half of a change behind.
+    pub fn for_reading(&self) -> Self {
+        Self { is_for_reading: true, ..self.clone() }
     }
 
     /// Applies to every git command started from now on, by this executor
@@ -407,7 +419,10 @@ impl GitExecutor {
         let stdin = if input.is_some() { Stdio::piped() } else { Stdio::null() };
         let mut cmd = self.build_command(cwd, args, command_id, stdin);
         let watched = self.watched(command_id);
-        let mut child = cmd.spawn().map_err(GitError::Spawn)?;
+        let mut running =
+            Running { child: Some(cmd.spawn().map_err(GitError::Spawn)?), stops: self.is_for_reading };
+        let child =
+            running.child.as_mut().ok_or_else(|| GitError::Io(std::io::Error::other("no process")))?;
         if let Some(input) = input {
             use tokio::io::AsyncWriteExt;
             let mut stdin = child
@@ -651,6 +666,26 @@ async fn read_to_end(pipe: Option<impl tokio::io::AsyncRead + Unpin>) -> std::io
     Ok(all)
 }
 
+/// A process, and whether it stops when nobody waits for it any more.
+struct Running {
+    child: Option<tokio::process::Child>,
+    stops: bool,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // Without an id it has ended by itself.
+        let child = self.child.take().filter(|child| self.stops && child.id().is_some());
+        let Some(mut child) = child else { return };
+        // To end only this process is not enough. The `git` that is found first
+        // on Windows is a small program that starts the real one and waits.
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => drop(runtime.spawn(async move { stop(&mut child).await })),
+            Err(_) => drop(child.start_kill()),
+        }
+    }
+}
+
 /// Stops git together with the helpers it started (`git-remote-https`,
 /// `index-pack`), which would otherwise keep downloading for a while.
 async fn stop(child: &mut tokio::process::Child) {
@@ -871,5 +906,29 @@ mod tests {
         assert_eq!(code, Some(3));
         assert!(err.is_empty());
         std::fs::remove_dir_all(&dir).ok();
+    }
+    /// `cmd` waits for `ping` as the first `git` on Windows waits for the real
+    /// one. The file cannot be deleted while one of them has it open.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_read_ends_when_nobody_waits_for_it_and_all_else_goes_on() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let exec = GitExecutor::with_bin("cmd");
+        for (exec, seconds, file) in [(exec.for_reading(), "60", "read.txt"), (exec, "4", "write.txt")] {
+            let file = dir.path().join(file);
+            let name = file.file_name().unwrap().to_str().unwrap().to_owned();
+            let args = ["/C", "ping", "-n", seconds, "127.0.0.1", ">", name.as_str()];
+            let run = exec.run(dir.path(), &args);
+            let is_dropped = tokio::time::timeout(std::time::Duration::from_millis(700), run).await.is_err();
+            assert!(is_dropped && file.exists(), "it runs");
+            let start = std::time::Instant::now();
+            while std::fs::remove_file(&file).is_err() {
+                assert!(start.elapsed().as_secs() < 20, "{name} is still written");
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            // Four pings take three seconds, one of which may have passed.
+            let went_on = start.elapsed().as_millis() > 1500;
+            assert_eq!(went_on, name == "write.txt", "{name} {:?}", start.elapsed());
+        }
     }
 }

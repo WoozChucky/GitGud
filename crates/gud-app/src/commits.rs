@@ -102,8 +102,8 @@ impl Core {
         oid: String,
         file: String,
     ) -> Result<gud_git::CommitFileSides, String> {
-        let repo = std::path::Path::new(&path);
-        gud_git::commit_file_sides(self.executor(), repo, &oid, &file).await.map_err(|e| e.to_string())
+        let (exec, repo) = (self.executor().for_reading(), std::path::Path::new(&path));
+        gud_git::commit_file_sides(&exec, repo, &oid, &file).await.map_err(|e| e.to_string())
     }
 
     /// Full raw commit message (subject, body and trailers).
@@ -129,8 +129,8 @@ impl Core {
         oid: String,
         file: String,
     ) -> Result<Vec<gud_git::BlameLine>, String> {
-        let repo = std::path::Path::new(&path);
-        gud_git::blame_file(self.executor(), repo, &oid, &file).await.map_err(|e| e.to_string())
+        let (exec, repo) = (self.executor().for_reading(), std::path::Path::new(&path));
+        gud_git::blame_file(&exec, repo, &oid, &file).await.map_err(|e| e.to_string())
     }
 }
 
