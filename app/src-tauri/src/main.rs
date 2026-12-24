@@ -6,7 +6,6 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod profile_commands;
 mod pull_commands;
 mod sink;
 mod updating;
@@ -29,7 +28,7 @@ use gud_integrations::{
 };
 use gud_ipc::{protocol, DomainHandler, Response, SocketService};
 use gud_repos::RepoInfo;
-use gud_store::{Settings, UiSettings};
+use gud_store::{ProfileDraft, Profiles, Session, Settings, UiSettings};
 use gud_terminal::{Output, PtySession, ShellCandidate, SpawnOpts};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -220,24 +219,48 @@ fn spawn_external_terminal(shell: &str, path: &std::path::Path) -> Result<(), St
     gud_terminal::open_terminal(shell, path).map_err(|e| format!("failed to launch {shell}: {e}"))
 }
 
-// ---- settings UI (Phase 4 part 4) ----
+// ---- profiles ----
 
-/// Whole settings snapshot; the frontend reads `ui` from it. Cloned under
-/// the lock so the borrow never escapes.
 #[tauri::command]
-fn get_settings(state: State<'_, Core>) -> Result<Settings, String> {
-    let s = state.settings.lock().map_err(|e| e.to_string())?;
-    Ok(s.clone())
+fn list_profiles(state: State<'_, Core>) -> Result<Profiles, String> {
+    state.list_profiles()
 }
 
-/// Replace the `ui` subset wholesale. The settings view is the only mutator
-/// of `ui` (ai_* / add_recent touch their own fields), so a
-/// whole-struct replace has no lost-update window.
+#[tauri::command]
+fn create_profile(state: State<'_, Core>, draft: ProfileDraft) -> Result<Profiles, String> {
+    state.create_profile(draft)
+}
+
+#[tauri::command]
+fn update_profile(state: State<'_, Core>, id: String, draft: ProfileDraft) -> Result<Profiles, String> {
+    state.update_profile(id, draft)
+}
+
+#[tauri::command]
+fn delete_profile(state: State<'_, Core>, id: String) -> Result<Profiles, String> {
+    state.delete_profile(id)
+}
+
+#[tauri::command]
+fn switch_profile(state: State<'_, Core>, id: String) -> Result<Profiles, String> {
+    state.switch_profile(id)
+}
+
+#[tauri::command]
+fn set_session(state: State<'_, Core>, session: Session, profile: String) -> Result<(), String> {
+    state.set_session(session, profile)
+}
+
+// ---- settings UI (Phase 4 part 4) ----
+
+#[tauri::command]
+fn get_settings(state: State<'_, Core>) -> Result<Settings, String> {
+    state.get_settings()
+}
+
 #[tauri::command]
 fn set_ui_settings(state: State<'_, Core>, ui: UiSettings) -> Result<(), String> {
-    let mut s = state.settings.lock().map_err(|e| e.to_string())?;
-    s.ui = ui;
-    s.save().map_err(|e| e.to_string())
+    state.set_ui_settings(ui)
 }
 
 /// Shell-picker data: what "Auto" resolves to now, plus the candidate list.
@@ -2733,12 +2756,12 @@ fn main() {
         }))
         .manage(core)
         .invoke_handler(tauri::generate_handler![
-            profile_commands::list_profiles,
-            profile_commands::create_profile,
-            profile_commands::update_profile,
-            profile_commands::delete_profile,
-            profile_commands::switch_profile,
-            profile_commands::set_session,
+            list_profiles,
+            create_profile,
+            update_profile,
+            delete_profile,
+            switch_profile,
+            set_session,
             list_repos,
             clone_dir,
             clone_repo,
