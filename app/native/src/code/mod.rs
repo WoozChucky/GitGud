@@ -379,10 +379,26 @@ impl CodeView {
             return; // something else is shown, without this button
         };
         let (header, lines) = (header.clone(), lines.clone());
+        // Under its new name alone a renamed file is a new one, in one part. With
+        // only that the old name would stay deleted.
+        let status = self.repo.read(cx).data().status.clone();
+        let changes = status.iter().flat_map(|status| status.entries.iter().filter_map(Change::of));
+        let change = changes.filter(|change| change.path == file.path);
+        let names = if file.side == Side::Staged { to_unstage(change) } else { to_stage(change) };
+        let names = names.filter(|names| names.len() > 1);
         let this = cx.weak_entity();
         let repo = self.repo.clone();
         flow::start(&repo, window, cx, async move |flow| {
-            let ended = if file.side == Side::Staged {
+            let ended = if let Some(names) = names {
+                if file.side == Side::Staged {
+                    let work =
+                        |core: gud_app::Core, path| async move { core.unstage_files(path, names).await };
+                    flow.run(Operation::Unstage, work).await
+                } else {
+                    let work = |core: gud_app::Core, path| async move { core.stage_files(path, names).await };
+                    flow.run(Operation::Stage, work).await
+                }
+            } else if file.side == Side::Staged {
                 let work = |core: gud_app::Core, path| async move {
                     core.unstage_hunk(path, file.path, hunk, Some(header), Some(lines)).await
                 };

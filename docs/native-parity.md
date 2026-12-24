@@ -218,6 +218,7 @@ Tests are in `changes.rs`.
 | `changes.turns` | Commands that change the index run one after the other, in the order they were given | `commands_that_change_the_index_take_turns` |
 | `changes.again` | A file that was staged and unstaged can be staged again | `a_file_is_staged_again_after_it_was_unstaged` |
 | `changes.conflicted` | "Stage all" leaves files in conflict out, and they have no button to stage | `conflicts_are_not_staged_by_mistake` |
+| `changes.renamed` | A renamed file is staged, unstaged and discarded under both of its names, for one file, all of them, from the menu, the keyboard, the open file and its hunk; what a copy was made from is left alone | `a_renamed_file_goes_with_both_of_its_names`; `core/changes.rs` |
 | `composer.look` | The box empty, with text, with too long a first line and while amending | by eye, next to the web interface |
 | `composer.commit` | What is staged is committed, or everything when nothing is, as the button says; Ctrl+Enter in both fields | `a_commit_is_written_and_made` |
 | `composer.settle` | A commit waits for files that are still being staged or unstaged. It never stages a file that the button did not count, and says so when nothing is left to commit | `a_commit_waits_for_what_is_being_staged`, `a_question_does_not_make_old_lists_count`, `a_no_stages_nothing` |

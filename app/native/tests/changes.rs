@@ -817,6 +817,79 @@ fn nothing_is_committed_when_staging_before_it_fails(cx: &mut TestAppContext) {
     assert_eq!(committed_files(&path), "b.txt\nd.txt");
 }
 
+/// With only the new name, the old one would stay deleted in the next commit.
+#[gpui_kit::test]
+fn a_renamed_file_goes_with_both_of_its_names(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let long: String = (0..40).map(|line| format!("line {line}\n")).collect();
+    commit(&path, "old.txt", &long, "Second");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    let staged = || git(&path, &["diff", "--cached", "--name-status", "-M"]);
+    let renamed = |ui: &mut Ui| {
+        git(&path, &["reset", "-q", "--hard"]);
+        git(&path, &["clean", "-fdq"]);
+        git(&path, &["mv", "old.txt", "new.txt"]);
+        refresh(ui, &repo);
+        are(ui, &[], &["R new.txt"]);
+    };
+    type Way<'a> = (&'a str, &'a dyn Fn(&mut Ui));
+    let ways: [Way; 5] = [
+        ("the keyboard", &|ui| {
+            ui.click("R new.txt");
+            ui.press("space");
+        }),
+        ("its menu", &|ui| {
+            right_click(ui, "R new.txt");
+            // The line has a button with this name too.
+            let found = ui.with(|window, _| window.find_all_by_label("Unstage"));
+            let menu = ElementId::from("menu");
+            let entry = found.iter().find(|entry| entry.path().contains(&menu)).unwrap();
+            ui.click_at(entry.bounds().center());
+        }),
+        ("all of them", &|ui| ui.click("Unstage all")),
+        ("the button above its text", &|ui| {
+            ui.click("R new.txt");
+            sees(ui, "Unstage file");
+            ui.click("Unstage file");
+        }),
+        ("its only part", &|ui| {
+            ui.click("R new.txt");
+            sees(ui, "Unstage this hunk");
+            ui.click("Unstage this hunk");
+        }),
+    ];
+    for (way, unstage) in ways {
+        renamed(&mut ui);
+        unstage(&mut ui);
+        are(&mut ui, &["D old.txt", "+ new.txt"], &[]);
+        is_quiet(&mut ui, &repo);
+        assert_eq!(staged(), "", "with {way}");
+        ui.with(|_, cx| repo.update(cx, |repo, cx| repo.open_changed_file(None, cx)));
+    }
+
+    // Git knows of a rename that is not staged only after `git add -N`.
+    let known = |ui: &mut Ui| {
+        git(&path, &["add", "-N", "new.txt"]);
+        refresh(ui, &repo);
+        are(ui, &["R new.txt"], &[]);
+        ui.click("R new.txt");
+    };
+    known(&mut ui);
+    ui.press("space");
+    are(&mut ui, &[], &["R new.txt"]);
+    git(&path, &["reset", "-q"]);
+    known(&mut ui);
+    ui.press("escape");
+    ui.click("Discard all…");
+    ui.press("enter");
+    until(ui.cx, "the old one is back", |_| std::path::Path::new(&path).join("old.txt").exists());
+    is_quiet(&mut ui, &repo);
+    let back = std::fs::read_to_string(std::path::Path::new(&path).join("old.txt")).unwrap();
+    assert_eq!(back.replace("\r\n", "\n"), long, "with all that was in it");
+}
+
 /// It has nothing to do with the files, and can take long.
 #[gpui_kit::test]
 fn a_commit_does_not_wait_for_a_fetch(cx: &mut TestAppContext) {

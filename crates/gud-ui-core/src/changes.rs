@@ -65,6 +65,14 @@ impl<'a> Change<'a> {
         Some(Change { path, kind, xy, old_path })
     }
 
+    /// Its names on this side. A renamed file has two, and with only the new
+    /// one the old one stays deleted there. The file that a copy was made from
+    /// has nothing to do with it.
+    fn names(self, side: Side) -> impl Iterator<Item = String> + use<'a> {
+        let old_path = self.old_path.filter(|_| self.flag(side) == 'R');
+        iter::once(self.path).chain(old_path).map(str::to_owned)
+    }
+
     fn flag(&self, side: Side) -> char {
         let at = usize::from(side == Side::Unstaged);
         self.xy.chars().nth(at).unwrap_or('.')
@@ -129,14 +137,6 @@ fn some(paths: Vec<String>) -> Option<Vec<String>> {
     (!paths.is_empty()).then_some(paths)
 }
 
-/// The names of a change on one side. A renamed file has two there, and with
-/// only the new one the old one stays deleted. The file that a copy was made
-/// from has nothing to do with it.
-fn names<'a>(change: Change<'a>, side: Side) -> impl Iterator<Item = &'a str> {
-    let old_path = change.old_path.filter(|_| change.flag(side) == 'R');
-    iter::once(change.path).chain(old_path)
-}
-
 /// What to give to `Core::stage`. Conflicts are left out, because staging one
 /// says that it is solved. None when nothing is left: an empty list would
 /// stage everything.
@@ -145,8 +145,7 @@ pub fn to_stage<'a>(changes: impl IntoIterator<Item = Change<'a>>) -> Option<Vec
         changes
             .into_iter()
             .filter(|change| change.kind != Kind::Conflicted && change.is_on(Side::Unstaged))
-            .flat_map(|change| names(change, Side::Unstaged))
-            .map(str::to_owned)
+            .flat_map(|change| change.names(Side::Unstaged))
             .collect(),
     )
 }
@@ -157,8 +156,7 @@ pub fn to_unstage<'a>(changes: impl IntoIterator<Item = Change<'a>>) -> Option<V
         changes
             .into_iter()
             .filter(|change| change.kind != Kind::Conflicted && change.is_on(Side::Staged))
-            .flat_map(|change| names(change, Side::Staged))
-            .map(str::to_owned)
+            .flat_map(|change| change.names(Side::Staged))
             .collect(),
     )
 }
@@ -189,7 +187,7 @@ pub fn to_discard<'a>(changes: impl IntoIterator<Item = Change<'a>>) -> Option<D
             Kind::Conflicted => {}
             Kind::Untracked => discard.untracked.push(change.path.to_owned()),
             Kind::Modified | Kind::Renamed if change.is_on(Side::Unstaged) => {
-                let mut names = names(change, Side::Unstaged).map(str::to_owned);
+                let mut names = change.names(Side::Unstaged);
                 discard.tracked.extend(names.next());
                 discard.old_names.extend(names);
             }
