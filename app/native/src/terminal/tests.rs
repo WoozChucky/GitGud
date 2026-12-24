@@ -12,7 +12,9 @@ use gpui_kit::{
     TestAppContext, VisualTestContext,
 };
 use gud_screen::{encode, Screen, Size, Snapshot, SpawnOptions, Theme};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetKeyboardState, VK_NUMPAD0};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    SetKeyboardState, VK_ADD, VK_DECIMAL, VK_DIVIDE, VK_MULTIPLY, VK_NUMPAD0, VK_SEPARATOR, VK_SUBTRACT,
+};
 
 use super::element::Caret;
 use super::paint::colour;
@@ -292,6 +294,21 @@ fn a_character_is_typed_by_its_number(cx: &mut TestAppContext) {
         hold(Some(VK_NUMPAD0 + digit));
         assert_eq!(typed.press(&format!("alt-{digit}")), b"", "Alt and {digit} of the pad");
         assert_eq!(typed.press(&format!("ctrl-{digit}")), b"", "Ctrl and {digit} of the pad");
+    }
+    // Neither do its signs, whichever of them a country has for decimals.
+    for (sign, key) in [
+        ("*", VK_MULTIPLY),
+        ("+", VK_ADD),
+        ("-", VK_SUBTRACT),
+        ("/", VK_DIVIDE),
+        (".", VK_DECIMAL),
+        (",", VK_DECIMAL),
+        (",", VK_SEPARATOR),
+    ] {
+        hold(Some(key));
+        assert_eq!(typed.press(&format!("alt-{sign}")), b"", "Alt and {sign} of the pad");
+        hold(None);
+        assert_eq!(typed.press(&format!("alt-{sign}")), format!("\x1b{sign}").as_bytes());
     }
     // The one above the letters, while another key of the pad is down.
     hold(Some(VK_NUMPAD0 + 7));
