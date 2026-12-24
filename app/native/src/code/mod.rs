@@ -23,8 +23,8 @@ use std::time::Duration;
 
 use futures::StreamExt as _;
 use gpui::{
-    div, prelude::*, px, App, ClickEvent, Context, Entity, MouseButton, Role, SharedString, Subscription,
-    Task, Window,
+    div, prelude::*, px, App, ClickEvent, Context, Entity, FocusHandle, MouseButton, Role, SharedString,
+    Subscription, Task, Window,
 };
 use gpui_base::TestSupportExt as _;
 use gud_app::diffs::HunkView;
@@ -130,6 +130,8 @@ pub struct CodeView {
     is_followed: bool,
     /// What the hunks were read for.
     status: Option<Arc<StatusReport>>,
+    /// Ctrl+F was pressed before there was a text, and what had the focus then.
+    wants_find: Option<Option<FocusHandle>>,
     _slow: Option<Task<()>>,
     _changes: [Subscription; 4],
 }
@@ -141,7 +143,7 @@ impl CodeView {
             cx.observe_in(repo, window, |this, _, window, cx| this.update(window, cx)),
             cx.subscribe_in(repo, window, |this, _, event, window, cx| {
                 match event {
-                    RepoEvent::Find => this.pane.update(cx, |pane, cx| pane.open_finder(window, cx)),
+                    RepoEvent::Find => this.find(window, cx),
                     // Git may say the same about a file whose text is another one.
                     RepoEvent::Refreshed => {
                         let is_followed = std::mem::take(&mut this.is_followed);
@@ -174,6 +176,7 @@ impl CodeView {
             is_as_before: false,
             is_followed: false,
             status: None,
+            wants_find: None,
             _slow: None,
             _changes: changes,
         };
@@ -206,6 +209,15 @@ impl CodeView {
         cx.notify();
     }
 
+    /// Whoever opens a file and searches it at once does not have to wait for it.
+    fn find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.body, Body::Waiting | Body::Loading) {
+            self.wants_find = Some(window.focused(cx));
+        } else {
+            self.pane.update(cx, |pane, cx| pane.open_finder(window, cx));
+        }
+    }
+
     fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
         if self.mode != mode {
             self.mode = mode;
@@ -216,6 +228,7 @@ impl CodeView {
     /// Reads something else than what is shown.
     fn read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.body = Body::Waiting;
+        self.wants_find = None;
         self.pane.update(cx, |pane, cx| pane.clear(window, cx));
         self.start(window, cx);
         self._slow = Some(cx.spawn(async move |this, cx| {
@@ -320,6 +333,10 @@ impl CodeView {
             self.pane.update(cx, |pane, cx| pane.clear(window, cx));
         }
         self.body = body;
+        // Unless the user has gone somewhere else meanwhile.
+        if self.wants_find.take().is_some_and(|focused| focused == window.focused(cx)) {
+            self.find(window, cx);
+        }
         cx.notify();
     }
 
