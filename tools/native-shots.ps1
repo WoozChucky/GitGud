@@ -10,8 +10,9 @@
 # folder, one for each copy of the sources): <state>.web.png, <state>.native.png
 # and <state>.png with both, the web interface on the left. Both programs have to
 # be built (tools/build.ps1). Runs wait for each other, also those of other
-# copies. What a debug build of the web program registers for gitgud:// links is
-# put back at the end, so none may be started meanwhile.
+# copies. The web program makes itself the one that opens gitgud:// links. Who did
+# before is put back at the end, or by the next run if this one is killed, so no
+# other debug build may be started meanwhile.
 #
 # The web interface goes first and says where things are. The native one then gets
 # the same clicks at the same places, so it also shows when something moved. The
@@ -421,6 +422,38 @@ function Stop-Program {
     }
 }
 
+# ---- who opens gitgud:// links ----
+#
+# The web program only writes over what is there, and so does the way back: the
+# key of the user is never deleted, whenever this is stopped. A file that is
+# still there is from a run that was killed, of whichever copy of the sources.
+$Links = 'Software\Classes\gitgud'
+$Kept = Join-Path ([IO.Path]::GetTempPath()) 'gitgud-shots-links.reg'
+
+# Whether there was anything to keep. Without a file to put it back from, the web
+# program must not start.
+function Save-Links {
+    if (Test-Path $Kept) { Restore-Links }
+    $there = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($Links) # throws when it cannot be read
+    if (-not $there) { return $false }
+    $there.Dispose()
+    $new = "$Kept.new"
+    if (Test-Path $new) { Remove-Item $new }
+    & reg export "HKCU\$Links" $new /y *> $null
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $new -PathType Leaf) -or (Get-Item $new).Length -eq 0) {
+        throw "HKCU\$Links could not be saved to $new, so the web program was not started"
+    }
+    Move-Item $new $Kept # only a whole file has this name
+    $true
+}
+
+function Restore-Links {
+    if (-not (Test-Path $Kept)) { throw "$Kept is gone: start your own GitGud once, and it opens gitgud:// links again" }
+    & reg import $Kept *> $null
+    if ($LASTEXITCODE -ne 0) { throw "HKCU\$Links could not be put back. Import $Kept by hand" }
+    Remove-Item $Kept
+}
+
 # One run at a time: they share the port and what is registered.
 $turn = [Threading.Mutex]::new($false, 'gitgud-native-shots')
 try {
@@ -433,8 +466,6 @@ try {
 $placesFile = Join-Path $Out 'places.json'
 $Places = @{}
 if (Test-Path $placesFile) { $Places = Get-Content -Raw $placesFile | ConvertFrom-Json -AsHashtable }
-$kept = Join-Path $Out 'gitgud-links.reg'
-$key = 'HKCU\Software\Classes\gitgud'
 $names = 'GUD_CONFIG_DIR', 'GUD_SOCKET_PORT', 'WEBVIEW2_USER_DATA_FOLDER', 'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS', 'HTTP_PROXY', 'HTTPS_PROXY', 'GIT_AUTHOR_DATE', 'GIT_COMMITTER_DATE'
 $before = @{}
 foreach ($name in $names) { $before[$name] = [Environment]::GetEnvironmentVariable($name) }
@@ -442,13 +473,7 @@ $env:GUD_SOCKET_PORT = $null
 
 try {
     foreach ($which in $(if ($Only -eq 'both') { 'web', 'native' } else { $Only })) {
-        if ($which -eq 'web') {
-            # Left behind by a run that was ended in the middle.
-            if (Test-Path $kept) { & reg import $kept *> $null; Remove-Item $kept }
-            & reg query $key *> $null
-            $hadLinks = $LASTEXITCODE -eq 0
-            if ($hadLinks) { & reg export $key $kept /y > $null }
-        }
+        if ($which -eq 'web') { $hadLinks = Save-Links }
         try {
             foreach ($View in $Groups.Keys) {
                 $group = $Groups[$View]
@@ -466,8 +491,7 @@ try {
             }
         } finally {
             if ($which -eq 'web') {
-                & reg delete $key /f *> $null
-                if ($hadLinks) { & reg import $kept *> $null; Remove-Item $kept }
+                if ($hadLinks) { Restore-Links } else { & reg delete "HKCU\$Links" /f *> $null }
                 $Places | ConvertTo-Json -Depth 5 | Set-Content $placesFile
             }
         }
