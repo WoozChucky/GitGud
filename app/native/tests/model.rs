@@ -310,7 +310,10 @@ fn a_stash_is_the_one_that_was_meant(cx: &mut TestAppContext) {
     is_over(&mut ui);
 
     ui.with(|window, cx| actions::perform(&repo, Action::StashApply(one.clone()), window, cx));
-    until(ui.cx, "it is there", |_| std::fs::read_to_string(place.path("a/a.txt")).unwrap() == "one");
+    until(ui.cx, "it is there", |_| {
+        // Git deletes the file before it writes the new one.
+        std::fs::read_to_string(place.path("a/a.txt")).is_ok_and(|text| text == "one")
+    });
     is_over(&mut ui);
     assert_eq!(left(), ["three", "one"]);
     git(&a, &["checkout", "-q", "."]);
