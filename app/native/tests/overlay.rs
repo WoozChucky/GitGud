@@ -11,9 +11,10 @@ use gitgud_native::overlay::{
     self, ConfirmDialog, FormDialog, FormField, FormValues, Menu, MenuItem, PromptDialog, Toast,
 };
 use gitgud_native::ui::{Button, SelectOption};
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    actions, div, point, prelude::*, px, App, Context, FocusHandle, Focusable, KeyBinding, Render, Role,
-    SharedString, Task, TestAppContext, Window,
+    actions, div, point, prelude::*, px, App, Bounds, Context, FocusHandle, Focusable, KeyBinding, Pixels,
+    Render, Role, ScrollDelta, SharedString, Task, TestAppContext, Window,
 };
 
 actions!(test, [Shortcut]);
@@ -211,6 +212,122 @@ fn a_long_menu_scrolls_to_the_item_the_keyboard_is_on(cx: &mut TestAppContext) {
     ui.press("left");
     ui.press("right");
     assert!(seen(&mut ui, "Inner 1"));
+}
+
+/// Every entry with its place, and the menus themselves.
+fn places(ui: &mut Ui) -> Vec<(String, Bounds<Pixels>)> {
+    let found = ui.with(|window, _| {
+        [Role::Menu, Role::MenuItem].map(|role| window.find_all_by_role(role)).into_iter().flatten()
+    });
+    found.map(|element| (element.label().unwrap_or("menu").to_owned(), element.bounds())).collect()
+}
+
+#[gpui_kit::test]
+fn a_menu_with_very_many_items_looks_like_any_other(cx: &mut TestAppContext) {
+    let (mut ui, _) = open(cx);
+    let log = Log::default();
+    // The longest text is in an item, in one with an arrow, in the note, or is
+    // too long for the window.
+    for (note, name, more) in [
+        ("A note", "A name that is longer than all of the others", "More"),
+        ("A note", "A name", "More of what is longer than the others"),
+        ("A note that is longer than all of the others here", "A name", "More"),
+        ("A note", "A name", "More"),
+        ("A note", &*"A name that has no end ".repeat(20), "More"),
+    ] {
+        for scale in [1., 1.25, 1.5] {
+            ui.scale(scale);
+            let mut look = |count: usize| {
+                let name = item(name.to_owned().leak(), &log);
+                let inner = vec![item("In", &log)];
+                let mut items = vec![
+                    MenuItem::hint(note.to_owned()),
+                    name,
+                    item("Off", &log).disabled(true),
+                    MenuItem::more(more.to_owned(), inner).separated(),
+                    item("Lost", &log).danger().separated(),
+                ];
+                items.extend((items.len()..count).map(|at| MenuItem::new(format!("{at}"), |_, _| ())));
+                let menu = Menu::new(point(px(20.), px(20.)), items);
+                ui.with(|window, cx| overlay::open_menu(menu, window, cx));
+                ui.click(more);
+                let mut places = places(&mut ui);
+                // What is in view in any case.
+                places.truncate(16);
+                ui.press("escape");
+                places
+            };
+            let (short, long) = (look(100), look(101));
+            assert_eq!((short.len(), long.len()), (16, 16));
+            assert_eq!(short, long, "{scale}: {note}, {name}, {more}");
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn of_very_many_items_only_those_in_view_are_made(cx: &mut TestAppContext) {
+    let (mut ui, _) = open(cx);
+    let log = Log::default();
+    let items = |of: &'static str| {
+        let log = log.clone();
+        (0..10_000).map(move |at| {
+            let log = log.clone();
+            MenuItem::new(format!("{of} {at}"), move |_, _| log.borrow_mut().push(format!("{of} {at}")))
+        })
+    };
+    let menu = |ui: &mut Ui| {
+        let mut first: Vec<_> = items("Item").collect();
+        first.push(MenuItem::more("More", items("Inner").collect()).separated());
+        ui.with(|window, cx| overlay::open_menu(Menu::new(point(px(20.), px(20.)), first), window, cx));
+    };
+    // Whole, in one of the menus.
+    let seen = |ui: &mut Ui, label: &str| {
+        let places = places(ui);
+        assert!(places.len() < 80, "{}", places.len());
+        let Some((_, item)) = places.iter().find(|(name, _)| name == label) else { return false };
+        let mut menus = places.iter().filter(|(name, _)| name == "menu");
+        menus.any(|(_, menu)| menu.contains(&item.origin) && menu.contains(&item.bottom_right()))
+    };
+    menu(&mut ui);
+    assert!(seen(&mut ui, "Item 0") && !seen(&mut ui, "Item 40"));
+    ui.press("up");
+    assert!(seen(&mut ui, "More") && seen(&mut ui, "Item 9999") && !seen(&mut ui, "Item 0"));
+    ui.press("right");
+    assert!(seen(&mut ui, "Inner 0") && seen(&mut ui, "More"));
+    ui.press("up");
+    assert!(seen(&mut ui, "Inner 9999") && !seen(&mut ui, "Inner 0"));
+    // Screen readers are told where the keyboard is, also with that out of view.
+    let turn = |ui: &mut Ui, id: &'static str, y: f32| {
+        ui.with(|window, cx| window.scroll(id, ScrollDelta::Pixels(point(px(0.), px(y))), cx));
+    };
+    turn(&mut ui, "flyout", 28. * 5000.);
+    assert!(ui.has("Inner 9999") && !seen(&mut ui, "Inner 9999") && !ui.has("Inner 9998"));
+    ui.press("up");
+    assert!(seen(&mut ui, "Inner 9998"));
+    ui.press("down");
+    ui.press("up");
+    ui.press("enter");
+    assert_eq!(log.take(), ["Inner 9998"]);
+
+    // With the wheel, and then the mouse.
+    menu(&mut ui);
+    ui.move_to(point(px(100.), px(100.)));
+    turn(&mut ui, "menu", -28. * 5000.);
+    assert!(seen(&mut ui, "Item 5005") && !seen(&mut ui, "Item 0"));
+    ui.click("Item 5005");
+    assert_eq!(log.take(), ["Item 5005"]);
+    assert!(!ui.is_open());
+
+    // A menu of choices shows the one that counts, and goes to what is typed.
+    let choices = Menu::new(point(px(20.), px(20.)), items("Item").collect()).choices().active(7000);
+    ui.with(|window, cx| overlay::open_menu(choices, window, cx));
+    assert!(seen(&mut ui, "Item 7000"));
+    for key in ["i", "t", "e", "m", "space", "1", "2", "3"] {
+        ui.press(key);
+    }
+    assert!(seen(&mut ui, "Item 123"));
+    ui.press("enter");
+    assert_eq!(log.take(), ["Item 123"]);
 }
 
 #[gpui_kit::test]

@@ -19,7 +19,7 @@ use gpui_kit::{
     TestAppContext, Window,
 };
 use gud_git::ops::status::StatusEntry;
-use gud_git::{BranchInfo, RemoteInfo, StatusReport, TagInfo};
+use gud_git::{BranchInfo, RemoteBranchInfo, RemoteInfo, StatusReport, TagInfo};
 use gud_store::{Session, SessionTab};
 
 /// The whole window with this repository in front.
@@ -581,6 +581,35 @@ fn of_very_many_branches_only_those_in_view_are_made(cx: &mut TestAppContext) {
     ui.press("home");
     assert_eq!(ui.find("Branches").bounds().top(), list.top());
     assert!(ui.has("new-3"));
+}
+
+#[gpui_kit::test]
+fn of_very_many_upstreams_only_those_in_view_are_made(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("shop");
+    git(&path, &["branch", "side"]);
+    let (mut ui, repo) = start(&place, &path, cx);
+    let upstream = |at: usize| RemoteBranchInfo {
+        name: format!("b-{at:05}"),
+        oid: "1".repeat(40),
+        remote: "origin".into(),
+        subject: String::new(),
+    };
+    let list = Some(Arc::new((0..10_000).map(upstream).collect::<Vec<_>>()));
+    ui.with(|_, cx| change(&repo, cx, |data| data.remote_branches = list));
+    right_click(&mut ui, "branch:side");
+    let more = ui.find("Set upstream").bounds().center();
+    ui.move_to(more);
+    let mut made = || ui.with(|window, _| window.within("flyout").find_all_by_role(Role::MenuItem));
+    let first = made();
+    assert!((10..40).contains(&first.len()), "{}", first.len());
+    assert_eq!(first[0].label(), Some("origin/b-00000"));
+    ui.press("right");
+    ui.press("up");
+    let mut made = || ui.with(|window, _| window.within("flyout").find_all_by_role(Role::MenuItem));
+    let last = made();
+    assert!((10..40).contains(&last.len()), "{}", last.len());
+    assert_eq!(last.last().unwrap().label(), Some("origin/b-09999"));
 }
 
 #[gpui_kit::test]

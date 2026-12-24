@@ -56,6 +56,7 @@ Tests are in `overlay.rs`.
 |---|---|---|
 | `menu.keys` | Up and Down go round, past what is disabled; Right and Left open and leave the next menu; Enter picks, in the second menu Space too; Escape closes all | `a_menu_is_used_with_the_keyboard`, `space_picks_only_in_the_second_menu` |
 | `menu.scroll` | A menu that is too high scrolls to the item the keyboard is on | `a_long_menu_scrolls_to_the_item_the_keyboard_is_on`; `src/ui/placed.rs` |
+| `menu.many` | A menu with ten thousand items, such as the upstreams of a branch, opens and moves as fast as a short one and looks the same | `of_very_many_items_only_those_in_view_are_made`, `a_menu_with_very_many_items_looks_like_any_other`; `sidebar.rs`: `of_very_many_upstreams_only_those_in_view_are_made` |
 | `menu.mouse` | The next menu opens under the mouse; a press elsewhere closes and still counts there | `a_menu_is_used_with_the_mouse` |
 | `menu.place` | It stays in the window and turns to the other side at its edge | `a_menu_stays_in_the_window` |
 | `menu.focus` | The focus goes back to where it was | `the_focus_returns_when_a_menu_closes` |

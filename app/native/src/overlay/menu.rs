@@ -1,3 +1,5 @@
+mod long;
+
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -8,6 +10,7 @@ use gpui::{
 };
 use gpui_base::{A11yDisabledExt as _, Scrollbar, TestSupportExt as _};
 
+use self::long::Long;
 use crate::theme::tokens;
 use crate::ui::{fit, letter, placed, TypeAhead};
 
@@ -16,6 +19,8 @@ type OnClose = Box<dyn FnOnce(&mut Window, &mut App)>;
 type Seen = Rc<Cell<Bounds<Pixels>>>;
 
 const MARGIN: Pixels = px(8.);
+/// How much of the height of the window a menu takes at most.
+const HIGHEST: f32 = 0.7;
 
 /// A line of a menu.
 #[derive(Clone)]
@@ -147,12 +152,10 @@ impl OpenMenu {
         let before = window.focused(cx);
         focus.focus(window, cx);
         let on_close = menu.on_close;
-        let scroll = ScrollHandle::new();
-        if let Some(active) = menu.active {
-            scroll.scroll_to_item(row_of(&menu.items, active));
-        }
         let view = cx.new(|cx| MenuView {
             at: menu.at,
+            long: Long::new(&menu.items),
+            long_inner: None,
             items: menu.items,
             anchor: menu.anchor,
             min_width: menu.min_width,
@@ -163,11 +166,14 @@ impl OpenMenu {
             seen: Seen::default(),
             seen_flyout: Seen::default(),
             seen_parent: Seen::default(),
-            scroll,
+            scroll: ScrollHandle::new(),
             scroll_inner: ScrollHandle::new(),
             typed: menu.choices.then(TypeAhead::default),
             _resized: cx.observe_window_bounds(window, |_, window, cx| close_later(window, cx)),
         });
+        if let Some(active) = menu.active {
+            view.read(cx).reveal(false, active);
+        }
         Self { id, view, focus, layer, before, on_close }
     }
 
@@ -213,6 +219,9 @@ pub(super) struct MenuView {
     seen_parent: Seen,
     scroll: ScrollHandle,
     scroll_inner: ScrollHandle,
+    /// For very many items.
+    long: Option<Long>,
+    long_inner: Option<Long>,
     /// For a menu of choices.
     typed: Option<TypeAhead>,
     _resized: Subscription,
@@ -252,6 +261,8 @@ impl MenuView {
         self.open = self.open.filter(|at| items.get(*at).is_some_and(|item| item.items().is_some()));
         self.inner = self.inner.filter(|_| self.open.is_some());
         self.items = items;
+        self.long = Long::new(&self.items);
+        self.long_inner = Long::new(self.inner_items());
         cx.notify();
     }
 
@@ -268,8 +279,9 @@ impl MenuView {
                 self.seen_flyout = Seen::default();
                 self.scroll_inner = ScrollHandle::new();
                 self.inner = None;
+                self.open = Some(at);
+                self.long_inner = Long::new(self.inner_items());
             }
-            self.open = Some(at);
             if with_keyboard {
                 self.inner = step(self.inner_items(), None, true);
             }
@@ -277,9 +289,20 @@ impl MenuView {
         }
     }
 
-    fn pick(&mut self, item: &MenuItem, window: &mut Window, cx: &mut Context<Self>) {
-        let Kind::Pick(on_pick) = &item.kind else { return };
-        let on_pick = on_pick.clone();
+    /// The next picture shows this item.
+    fn reveal(&self, inner: bool, item: usize) {
+        let (items, scroll, long) = if inner {
+            (self.inner_items(), &self.scroll_inner, &self.long_inner)
+        } else {
+            (&self.items[..], &self.scroll, &self.long)
+        };
+        match long {
+            Some(long) => long.reveal(item),
+            None => scroll.scroll_to_item(row_of(items, item)),
+        }
+    }
+
+    fn pick(&mut self, on_pick: OnPick, window: &mut Window, cx: &mut Context<Self>) {
         window.defer(cx, move |window, cx| {
             super::close_menu(window, cx);
             // Not in the same breath: the focus that is back has to be known
@@ -306,7 +329,7 @@ impl MenuView {
                 if inside {
                     self.inner = step(self.inner_items(), self.inner, forward);
                     if let Some(inner) = self.inner {
-                        self.scroll_inner.scroll_to_item(row_of(self.inner_items(), inner));
+                        self.reveal(true, inner);
                     }
                     cx.notify();
                 } else {
@@ -327,11 +350,11 @@ impl MenuView {
             key @ ("enter" | "space") if key == "enter" || inside || self.typed.is_some() => {
                 let (items, at) =
                     if inside { (self.inner_items(), self.inner) } else { (&self.items[..], self.active) };
-                let Some((at, item)) = at.and_then(|at| Some((at, items.get(at)?.clone()))) else { return };
-                if item.items().is_some() {
-                    self.enter(at, true, cx);
-                } else if item.is_usable() {
-                    self.pick(&item, window, cx);
+                let Some((at, item)) = at.and_then(|at| Some((at, items.get(at)?))) else { return };
+                match &item.kind {
+                    Kind::More(_) => self.enter(at, true, cx),
+                    Kind::Pick(on_pick) if item.is_usable() => self.pick(on_pick.clone(), window, cx),
+                    _ => {}
                 }
             }
             _ => {}
@@ -342,7 +365,7 @@ impl MenuView {
     fn go_to(&mut self, item: Option<usize>, cx: &mut Context<Self>) {
         self.active = item;
         if let Some(item) = item {
-            self.scroll.scroll_to_item(row_of(&self.items, item));
+            self.reveal(false, item);
         }
         cx.notify();
     }
@@ -363,83 +386,118 @@ impl MenuView {
         true
     }
 
-    /// The lines of the menu, or of the one beside it.
-    fn rows(&self, inner: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// The lines of the menu, or of the one beside it. Of very many only those
+    /// that are in view, in an element as large as all of them.
+    fn rows(&self, inner: bool, room: Pixels, cx: &Context<Self>) -> Vec<AnyElement> {
+        let (items, scroll, long) = if inner {
+            (self.inner_items(), &self.scroll_inner, &self.long_inner)
+        } else {
+            (&self.items[..], &self.scroll, &self.long)
+        };
+        let Some(long) = long else {
+            return items.iter().enumerate().flat_map(|(at, item)| self.row(inner, at, item, cx)).collect();
+        };
+        let shown = long.in_view(scroll, room * HIGHEST);
+        // Also where the keyboard is, for screen readers, and what the other
+        // menu is beside.
+        let marked = if inner { [self.inner, None] } else { [self.active, self.open] };
+        let mut wanted: Vec<_> = shown.chain(marked.into_iter().flatten()).collect();
+        wanted.sort_unstable();
+        wanted.dedup();
+        let rows = wanted.into_iter().filter_map(|at| {
+            let row = self.row(inner, at, items.get(at)?, cx);
+            let place = div().absolute().top(px(long.top(at))).left_0().right_0().flex().flex_col();
+            Some(place.children(row))
+        });
+        let all = div().relative().flex_none().h(px(long.end()));
+        let all = all.w(long.width()).min_w_full().max_w_full();
+        vec![all.children(rows).into_any_element()]
+    }
+
+    /// An item, and the line above it.
+    fn row(
+        &self,
+        inner: bool,
+        at: usize,
+        item: &MenuItem,
+        cx: &Context<Self>,
+    ) -> impl Iterator<Item = AnyElement> + use<> {
         let tokens = tokens(cx);
-        let (items, active) =
-            if inner { (self.inner_items(), self.inner) } else { (&self.items[..], self.active) };
-        let mut rows = Vec::with_capacity(items.len());
-        for (at, item) in items.iter().enumerate() {
-            if let Kind::Hint = item.kind {
-                let hint = div().flex_none().px(px(10.)).pt(px(4.)).pb(px(6.));
-                let hint = hint.text_color(tokens.fg_dim).text_size(tokens.text_sm).child(item.label.clone());
-                rows.push(hint.into_any_element());
-                continue;
-            }
-            if item.separated && at > 0 {
-                let line = div().flex_none().h(px(1.)).mx(px(8.)).my(px(3.)).bg(tokens.border);
-                rows.push(line.into_any_element());
-            }
-            let more = item.items().is_some();
-            let is_open = !inner && self.open == Some(at);
-            let wash = if item.danger { tokens.wash_diff_del } else { tokens.wash_white_strong };
-            let colour = match (item.disabled, item.danger) {
-                (_, true) => tokens.red,
-                (true, false) => tokens.fg_dim,
-                _ => tokens.fg,
-            };
-            let row = div()
-                .id(("item", at))
-                .test_support()
-                .role(Role::MenuItem)
-                .aria_label(item.label.clone())
-                .when(more, |this| this.aria_expanded(is_open))
-                .when(active == Some(at), |this| {
-                    let this = if item.disabled { this } else { this.bg(wash) };
-                    if inner || self.inner.is_none() {
-                        this.aria_active_descendant()
-                    } else {
-                        this
-                    }
-                })
-                .relative()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .min_h(px(28.))
-                .px(px(10.))
-                .py(px(4.))
-                .rounded(tokens.radius_sm)
-                .text_size(tokens.text_md)
-                .text_color(colour)
-                .when(item.disabled, |this| this.opacity(0.45))
-                .when(!item.disabled, |this| {
-                    let picked = item.clone();
-                    this.cursor_pointer()
-                        .hover(|style| style.bg(wash))
-                        .on_hover(cx.listener(move |this, over: &bool, _, cx| {
-                            if *over && !inner {
-                                this.active = Some(at);
-                                this.inner = None;
-                                this.enter(at, false, cx);
-                                cx.notify();
-                            }
-                        }))
-                        .on_click(cx.listener(move |this, _, window, cx| match more {
-                            true => this.enter(at, true, cx),
-                            false => this.pick(&picked, window, cx),
-                        }))
-                })
-                .child(div().flex_1().whitespace_nowrap().child(item.label.clone()))
-                .when(more, |this| this.child(arrow(cx)))
-                .when(is_open, |this| {
-                    let seen = self.seen_parent.clone();
-                    this.child(watch(seen))
-                });
-            rows.push(row.a11y_disabled(item.disabled).into_any_element());
+        if let Kind::Hint = item.kind {
+            let hint = div().flex_none().px(px(10.)).pt(px(4.)).pb(px(6.));
+            let hint = hint.text_color(tokens.fg_dim).text_size(tokens.text_sm).child(item.label.clone());
+            return [None, Some(hint.into_any_element())].into_iter().flatten();
         }
-        rows
+        let line = (item.separated && at > 0).then(|| {
+            let line = div().flex_none().h(px(1.)).mx(px(8.)).my(px(3.)).bg(tokens.border);
+            line.into_any_element()
+        });
+        let (count, is_long) = if inner {
+            (self.inner_items().len(), self.long_inner.is_some())
+        } else {
+            (self.items.len(), self.long.is_some())
+        };
+        let active = if inner { self.inner } else { self.active };
+        let on_pick = if let Kind::Pick(on_pick) = &item.kind { Some(on_pick.clone()) } else { None };
+        let more = item.items().is_some();
+        let is_open = !inner && self.open == Some(at);
+        let wash = if item.danger { tokens.wash_diff_del } else { tokens.wash_white_strong };
+        let colour = match (item.disabled, item.danger) {
+            (_, true) => tokens.red,
+            (true, false) => tokens.fg_dim,
+            _ => tokens.fg,
+        };
+        let row = div()
+            .id(("item", at))
+            .test_support()
+            .role(Role::MenuItem)
+            .aria_label(item.label.clone())
+            // Where only some are there, nobody could count them.
+            .when(is_long, |this| this.aria_position_in_set(at + 1).aria_size_of_set(count))
+            .when(more, |this| this.aria_expanded(is_open))
+            .when(active == Some(at), |this| {
+                let this = if item.disabled { this } else { this.bg(wash) };
+                if inner || self.inner.is_none() {
+                    this.aria_active_descendant()
+                } else {
+                    this
+                }
+            })
+            .relative()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .min_h(px(28.))
+            .px(px(10.))
+            .py(px(4.))
+            .rounded(tokens.radius_sm)
+            .text_size(tokens.text_md)
+            .text_color(colour)
+            .when(item.disabled, |this| this.opacity(0.45))
+            .when(!item.disabled, |this| {
+                this.cursor_pointer()
+                    .hover(|style| style.bg(wash))
+                    .on_hover(cx.listener(move |this, over: &bool, _, cx| {
+                        if *over && !inner {
+                            this.active = Some(at);
+                            this.inner = None;
+                            this.enter(at, false, cx);
+                            cx.notify();
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, _, window, cx| match &on_pick {
+                        Some(on_pick) => this.pick(on_pick.clone(), window, cx),
+                        None => this.enter(at, true, cx),
+                    }))
+            })
+            .child(div().flex_1().whitespace_nowrap().child(item.label.clone()))
+            .when(more, |this| this.child(arrow(cx)))
+            .when(is_open, |this| {
+                let seen = self.seen_parent.clone();
+                this.child(watch(seen))
+            });
+        [line, Some(row.a11y_disabled(item.disabled).into_any_element())].into_iter().flatten()
     }
 }
 
@@ -481,7 +539,7 @@ fn card(
         .flex_col()
         .min_w(min_width)
         .max_w(room.width - px(16.))
-        .max_h(room.height * 0.7)
+        .max_h(room.height * HIGHEST)
         .p(px(4.))
         .bg(tokens.bg_alt)
         .border_1()
@@ -505,8 +563,15 @@ fn card(
 impl Render for MenuView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let room = window.viewport_size();
+        if let Some(long) = &mut self.long {
+            long.measure(&self.items, window, cx);
+        }
+        let inner = self.open.and_then(|at| self.items.get(at)?.items());
+        if let Some((long, items)) = self.long_inner.as_mut().zip(inner) {
+            long.measure(items, window, cx);
+        }
         let at = self.at;
-        let menu = card("menu", self.min_width, room, &self.scroll, self.rows(false, cx), cx)
+        let menu = card("menu", self.min_width, room, &self.scroll, self.rows(false, room.height, cx), cx)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key));
         // The bar and what looks at the size must not scroll along.
@@ -523,7 +588,8 @@ impl Render for MenuView {
 
         let flyout = self.open.map(|_| {
             let parent = self.seen_parent.clone();
-            let card = card("flyout", px(150.), room, &self.scroll_inner, self.rows(true, cx), cx);
+            let card =
+                card("flyout", px(150.), room, &self.scroll_inner, self.rows(true, room.height, cx), cx);
             let card = div()
                 .relative()
                 .child(card)
