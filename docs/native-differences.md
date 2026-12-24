@@ -36,6 +36,16 @@ updates, repositories of an account when cloning, and everything of the AI.
 
 ## Graph
 
+- **The whole history** is read in the background, up to a million commits, instead of a page each time the end comes near. The search covers all of it.
+- **Commits that are being read stay in place** when new ones come above them.
+- **The wheel** moves the history smoothly, unless Windows shows no animations, and it moves either the rows or the lanes, never both.
+- **The labels of a commit** stay unfolded on the way from one to the next.
+- **Times in the history** ("5 minutes ago") are kept up to date while nothing else happens.
+- **Tooltips in the history** come only where text is cut.
+- **The menu key and Shift+F10** open the menu of the selected commit.
+- **The search in the history** belongs to its repository, and closing it gives the keyboard back to the list.
+- **Pictures of authors** are asked for only when their commits stay in view for a moment, and at most six at once.
+
 ## Changes and composer
 
 - **Lists of files** are one stop for Tab. Home, End, PageUp and PageDown work in them, Left and Right close and open folders, and the menu key opens the menu at the line.

@@ -11,6 +11,7 @@ use common::Ui;
 use gitgud_native::app::{settings, AppModel, RepoEvent, RepoState};
 use gitgud_native::graph::{avatars, Frame, GraphView, Part, Row};
 use gitgud_native::memory;
+use gitgud_native::shell::Shell;
 use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
 use gpui_kit::{
     point, px, App, Entity, Image, ImageFormat, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
@@ -319,6 +320,111 @@ fn nothing_is_drawn_again_for_what_is_not_shown(cx: &mut TestAppContext) {
     graph.repo.update(graph.ui.cx, |repo, cx| repo.set_tree(true, cx));
     graph.ui.wait(100);
     assert_eq!(drawn.get(), 0);
+}
+
+/// Branches from the first commit of `main`, each with a commit of its own.
+fn many_branches(path: &str, count: usize) {
+    let first = git(path, &["rev-parse", "main"]);
+    let tree = git(path, &["rev-parse", "main^{tree}"]);
+    for at in 0..count {
+        let own = git(path, &["commit-tree", &tree, "-p", &first, "-m", &format!("Side {at}")]);
+        git(path, &["branch", &format!("side-{at}"), &own]);
+    }
+}
+
+#[gpui_kit::test]
+fn lanes_without_room_are_moved_sideways(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    many_branches(&path, 60);
+    let mut graph = Graph::open(&place, &path, cx);
+    let most = graph.frame().max_pan;
+    assert!(most > 0.);
+    // Two fingers are never quite straight: the larger part counts.
+    graph.wheel(ScrollDelta::Pixels(point(px(-30.), px(-5.))));
+    assert_eq!((graph.frame().pan, graph.frame().top), (30., 0.));
+    graph.wheel(ScrollDelta::Pixels(point(px(-5.), px(-30.))));
+    assert_eq!((graph.frame().pan, graph.frame().top), (30., 30.));
+    graph.wheel(ScrollDelta::Pixels(point(px(-1.0e6), px(0.))));
+    assert_eq!(graph.frame().pan, most);
+    graph.wheel(ScrollDelta::Pixels(point(px(1.0e6), px(0.))));
+    assert_eq!(graph.frame().pan, 0.);
+
+    // A commit somebody asks for is not left beside the band.
+    let last = git(&path, &["rev-parse", "main"]);
+    graph.wheel(ScrollDelta::Pixels(point(px(-1.0e6), px(0.))));
+    graph.repo.update(graph.ui.cx, |repo, cx| repo.go_to_commit(&last, cx));
+    let frame = graph.frame();
+    let row = frame.commits.clone().find(|row| frame.selected == Some(Row::Commit(*row))).unwrap();
+    let dot = frame.band.dots.iter().find(|dot| dot.row == row).unwrap();
+    assert!((0. ..=frame.columns().band as f32).contains(&dot.center.x), "{}", dot.center.x);
+}
+
+#[gpui_kit::test]
+fn only_text_that_is_cut_has_a_tooltip(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let long = "A subject that nobody can read to its end, ".repeat(8);
+    let long = long.trim();
+    git(&path, &["commit", "-q", "--allow-empty", "-m", long]);
+    let mut graph = Graph::open(&place, &path, cx);
+    let bounds = graph.frame().row_bounds(Row::Commit(1));
+    let subject = point(bounds.left() + px(300.), bounds.center().y);
+    graph.ui.move_to(subject);
+    assert!(graph.frame().cut_text().is_none());
+    graph.ui.move_to(subject - point(px(0.), px(ROW as f32)));
+    assert_eq!(graph.frame().cut_text().unwrap().1.as_ref(), long);
+}
+
+#[gpui_kit::test]
+fn every_repository_stays_where_it_was(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (one, other) = (place.empty_repo("one"), place.empty_repo("other"));
+    for path in [&one, &other] {
+        many_commits(path, 500);
+        git(path, &["reset", "-q", "--hard", "main"]);
+    }
+    let model = place.model(cx);
+    for path in [&other, &one] {
+        open(&model, path, cx);
+    }
+    let of = model.clone();
+    let (mut ui, _) = Ui::open(cx, |window, cx| Shell::new(&of, window, cx));
+    let show = |ui: &mut Ui, path: &str| {
+        ui.with(|_, cx| model.update(cx, |model, cx| model.open(path, cx)));
+    };
+    let click = |ui: &mut Ui, path: &str| {
+        let list = ui.with(|window, _| window.find("commits").bounds());
+        ui.click_at(list.center());
+        let repo = model.read_with(ui.cx, |model, _| model.repo(path).unwrap().clone());
+        let id = repo.read_with(ui.cx, |repo, _| repo.view().commit().map(str::to_owned)).unwrap();
+        git(path, &["rev-list", "--count", &format!("{id}..main")]).parse::<usize>().unwrap()
+    };
+    show(&mut ui, &one);
+    ui.with(|window, cx| window.scroll("commits", ScrollDelta::Pixels(point(px(0.), px(-5600.))), cx));
+    let there = click(&mut ui, &one);
+    assert!(there > 200, "{there}");
+    show(&mut ui, &other);
+    assert!(click(&mut ui, &other) < 20);
+    show(&mut ui, &one);
+    assert_eq!(click(&mut ui, &one), there);
+}
+
+#[gpui_kit::test]
+fn a_repository_that_vanishes_does_no_harm(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = two_branches(&place);
+    let mut graph = Graph::open(&place, &path, cx);
+    let before = graph.subjects();
+    std::fs::rename(&path, format!("{path}-gone")).unwrap();
+    graph.refresh();
+    assert_eq!(graph.subjects(), before);
+    graph.ui.press("end");
+    assert_eq!(graph.frame().selected, Some(Row::Commit(2)));
+    std::fs::rename(format!("{path}-gone"), &path).unwrap();
+    commit(&path, "c.txt", "c", "Back again");
+    graph.refresh();
+    assert_eq!(graph.subjects()[0], "Back again");
 }
 
 // ---- what can be done there ----
