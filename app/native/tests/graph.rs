@@ -6,9 +6,12 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use common::place::{commit, git, until, Place};
+use common::place::{commit, git, until, write, Place};
+use common::Ui;
 use gitgud_native::app::{AppModel, RepoState};
-use gpui_kit::{Entity, TestAppContext};
+use gitgud_native::graph::{Frame, GraphView, Row};
+use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+use gpui_kit::{point, px, Entity, MouseButton, Pixels, Point, ScrollDelta, TestAppContext};
 use gud_ui_core::repo::Scope;
 
 fn open(model: &Entity<AppModel>, path: &str, cx: &mut TestAppContext) -> Entity<RepoState> {
@@ -120,4 +123,196 @@ fn a_commit_far_down_can_be_selected_and_stays_so(cx: &mut TestAppContext) {
         assert_eq!(repo.view().commit(), None);
         assert!(repo.commit(&old).is_none());
     });
+}
+
+// ---- the list ----
+
+const ROW: f64 = 28.;
+
+/// A window with nothing but the graph of a repository.
+struct Graph<'a> {
+    ui: Ui<'a>,
+    view: Entity<GraphView>,
+    repo: Entity<RepoState>,
+}
+
+impl<'a> Graph<'a> {
+    fn open(place: &Place, path: &str, cx: &'a mut TestAppContext) -> Self {
+        let model = place.model(cx);
+        let repo = open(&model, path, cx);
+        let of = repo.clone();
+        let (ui, view) = Ui::open(cx, |window, cx| GraphView::new(&of, window, cx));
+        Self { ui, view, repo }
+    }
+
+    fn frame(&mut self) -> Rc<Frame> {
+        self.ui.with(|_, _| ());
+        self.view.read_with(self.ui.cx, |view, _| view.frame())
+    }
+
+    fn refresh(&mut self) {
+        refresh(&self.repo, self.ui.cx);
+    }
+
+    fn selected(&self) -> Option<String> {
+        self.repo.read_with(self.ui.cx, |repo, _| repo.view().commit().map(str::to_owned))
+    }
+
+    /// The subjects of the visible rows.
+    fn subjects(&mut self) -> Vec<String> {
+        self.frame().rows.iter().map(|(_, text)| text.subject.text.to_string()).collect()
+    }
+
+    /// The middle of the message of a row.
+    fn at(&mut self, row: Row) -> Point<Pixels> {
+        let bounds = self.frame().row_bounds(row);
+        point(bounds.right() - px(200.), bounds.center().y)
+    }
+
+    fn click(&mut self, row: Row) {
+        let at = self.at(row);
+        self.ui.click_at(at);
+    }
+
+    fn wheel(&mut self, delta: ScrollDelta) {
+        self.ui.with(|window, cx| window.scroll("commits", delta, cx));
+        for _ in 0..60 {
+            self.ui.wait(8);
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn all_that_is_visible_is_shown_and_nothing_else(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.empty_repo("a");
+    many_commits(&path, 3000);
+    git(&path, &["checkout", "-q", "main"]);
+    git(&path, &["tag", "v1"]);
+    let mut graph = Graph::open(&place, &path, cx);
+    let frame = graph.frame();
+    assert!(!frame.has_changes && frame.rows.len() < 30, "{}", frame.rows.len());
+    assert_eq!(graph.subjects()[..3], ["Commit 2999", "Commit 2998", "Commit 2997"]);
+    let names: Vec<_> = frame.rows[0].1.chips.iter().map(|chip| chip.name.to_string()).collect();
+    assert_eq!(names, ["main"]);
+    assert_eq!(frame.rows[0].1.more.as_ref().unwrap().1.text.as_ref(), "+1");
+    assert!(frame.rows[1].1.chips.is_empty());
+
+    // The wheel, the end, and the scrollbar.
+    graph.wheel(ScrollDelta::Lines(point(0., -3.)));
+    assert!((graph.frame().top - 100.).abs() < 1., "{}", graph.frame().top);
+    graph.wheel(ScrollDelta::Pixels(point(px(0.), px(-1.0e9))));
+    assert_eq!(graph.subjects().last().unwrap(), "Commit 0");
+    let frame = graph.frame();
+    let from = point(frame.bounds.right() - px(5.), frame.bounds.bottom() - px(5.));
+    graph.ui.with(|window, cx| window.pointer_down(from, MouseButton::Left, cx));
+    let to = point(from.x, frame.bounds.center().y);
+    graph.ui.with(|window, cx| window.pointer_move(to, Some(MouseButton::Left), cx));
+    graph.ui.with(|window, cx| window.pointer_up(to, MouseButton::Left, cx));
+    let middle = graph.frame().top / frame.extent.max();
+    assert!((0.4..0.6).contains(&middle), "{middle}");
+    assert_eq!(graph.selected(), None, "that was no click on a row");
+}
+
+#[gpui_kit::test]
+fn a_click_and_the_arrows_select(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.empty_repo("a");
+    many_commits(&path, 300);
+    git(&path, &["checkout", "-q", "main"]);
+    let id = |back: usize| git(&path, &["rev-parse", &format!("main~{back}")]);
+    let mut graph = Graph::open(&place, &path, cx);
+    graph.click(Row::Commit(4));
+    assert_eq!(graph.selected(), Some(id(4)));
+    assert_eq!(graph.frame().selected, Some(Row::Commit(4)));
+    for (key, back) in [("down", 5), ("up", 4), ("home", 0), ("up", 0), ("end", 299), ("down", 299)] {
+        graph.ui.press(key);
+        assert_eq!(graph.selected(), Some(id(back)), "{key}");
+        let frame = graph.frame();
+        let row = frame.row_bounds(Row::Commit(back as u32));
+        assert!(row.top() >= frame.bounds.top() && row.bottom() <= frame.bounds.bottom(), "{key}");
+    }
+    graph.ui.press("pageup");
+    let page = (graph.frame().extent.height / ROW).floor() as usize - 1;
+    assert_eq!(graph.selected(), Some(id(299 - page)));
+    graph.ui.press("ctrl-home");
+    assert_eq!(graph.selected(), Some(id(299 - page)), "that is for others");
+}
+
+#[gpui_kit::test]
+fn changes_are_a_row_of_their_own(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let second = commit(&path, "a.txt", "two\n", "Second");
+    let mut graph = Graph::open(&place, &path, cx);
+    assert_eq!(graph.frame().selected, None);
+    graph.ui.press("down");
+    assert_ne!(graph.selected(), Some(second.clone()), "as on the web page, the newest one is passed");
+
+    write(&path, "b.txt", "new");
+    graph.refresh();
+    assert_eq!(graph.subjects(), ["Uncommitted changes (1)", "Second", "First"]);
+    graph.ui.press("home");
+    assert_eq!((graph.selected(), graph.frame().selected), (None, Some(Row::Changes)));
+    graph.ui.press("down");
+    assert_eq!(graph.selected(), Some(second));
+    graph.click(Row::Changes);
+    assert_eq!(graph.selected(), None);
+}
+
+#[gpui_kit::test]
+fn what_is_read_stays_in_place_when_commits_come(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.empty_repo("a");
+    many_commits(&path, 2000);
+    git(&path, &["reset", "-q", "--hard", "main"]);
+    let mut graph = Graph::open(&place, &path, cx);
+    // At the top the new one is seen.
+    commit(&path, "a.txt", "1", "New one");
+    graph.refresh();
+    assert_eq!(graph.subjects()[..2], ["New one", "Commit 1999"]);
+
+    graph.wheel(ScrollDelta::Pixels(point(px(0.), px(-10_010.))));
+    let (before, top) = (graph.subjects(), graph.frame().top);
+    commit(&path, "a.txt", "2", "New two");
+    write(&path, "b.txt", "and a row for changes");
+    graph.refresh();
+    assert_eq!(graph.subjects(), before);
+    assert_eq!(graph.frame().top, top + 2. * ROW);
+    graph.ui.press("home");
+    assert_eq!(graph.subjects()[..3], ["Uncommitted changes (1)", "New two", "New one"]);
+}
+
+#[gpui_kit::test]
+fn no_commit_and_no_branch_can_be_shown(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.empty_repo("empty");
+    let detached = place.repo("detached");
+    git(&detached, &["checkout", "-q", "--detach"]);
+    {
+        let mut graph = Graph::open(&place, &path, cx);
+        assert!(graph.subjects().is_empty());
+        graph.ui.press("down");
+        write(&path, "a.txt", "new");
+        graph.refresh();
+        assert_eq!(graph.subjects(), ["Uncommitted changes (1)"]);
+    }
+    let mut graph = Graph::open(&place, &detached, cx);
+    let names: Vec<_> = graph.frame().rows[0].1.chips.iter().map(|chip| chip.name.to_string()).collect();
+    assert_eq!(names, ["HEAD", "main"]);
+}
+
+#[gpui_kit::test]
+fn nothing_is_drawn_again_for_what_is_not_shown(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let mut graph = Graph::open(&place, &path, cx);
+    let drawn = Rc::new(Cell::new(0));
+    let of = drawn.clone();
+    let _watching = graph.ui.cx.update(|cx| cx.observe(&graph.view, move |_, _| of.set(of.get() + 1)));
+    graph.refresh();
+    git(&path, &["config", "branch.main.description", "nothing of the graph"]);
+    graph.repo.update(graph.ui.cx, |repo, cx| repo.set_tree(true, cx));
+    graph.ui.wait(100);
+    assert_eq!(drawn.get(), 0);
 }
