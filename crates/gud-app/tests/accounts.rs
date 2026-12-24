@@ -1,10 +1,12 @@
 //! Accounts while something else happens: the profile is switched or deleted
-//! before the provider answers, or a second sign-in starts. The provider is a
-//! server in this file; nothing leaves the computer.
+//! before the provider answers, a second sign-in starts, or nobody waits any
+//! more. The provider is a server in this file; nothing leaves the computer.
 
 mod common;
 
+use std::future::Future;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use common::Events;
@@ -17,10 +19,15 @@ use tokio::sync::{Mutex, MutexGuard};
 use tokio::task::JoinHandle;
 
 /// Settings and environment belong to the whole process, so the tests here
-/// take turns, and each starts with an empty settings folder and no login.
+/// take turns, and each starts with an empty settings folder, no login and no
+/// proxy but its own.
 async fn fresh() -> (MutexGuard<'static, ()>, Core, Arc<Events>) {
     static TURN: Mutex<()> = Mutex::const_new(());
     let turn = TURN.lock().await;
+    for proxy in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
+        std::env::remove_var(proxy);
+    }
+    std::env::set_var("NO_PROXY", "127.0.0.1"); // nor the one Windows knows
     let folder = common::config();
     std::fs::remove_dir_all(&folder).unwrap();
     std::fs::create_dir_all(&folder).unwrap();
@@ -38,7 +45,7 @@ fn add_profile(core: &Core, name: &str) -> String {
     core.create_profile(draft).unwrap().profiles.pop().unwrap().id
 }
 
-async fn soon<T>(what: impl std::future::Future<Output = T>) -> T {
+async fn soon<T>(what: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(20), what).await.expect("nothing happened")
 }
 
@@ -66,6 +73,19 @@ async fn answer(mut connection: TcpStream, body: &str) {
     let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close";
     let text = format!("{head}\r\nContent-Length: {}\r\n\r\n{body}", body.len());
     connection.write_all(text.as_bytes()).await.unwrap();
+}
+
+/// Stands in for the way to github.com. Only for a test that has its turn.
+async fn proxy() -> TcpListener {
+    let (proxy, address) = listen().await;
+    std::env::set_var("HTTPS_PROXY", address);
+    proxy
+}
+
+/// The caller goes away while its command is under way.
+async fn abandon<T>(caller: JoinHandle<T>) {
+    caller.abort();
+    assert!(soon(caller).await.is_err_and(|e| e.is_cancelled()), "it was done already");
 }
 
 #[tokio::test]
@@ -128,12 +148,37 @@ async fn a_token_for_a_profile_that_was_deleted_is_not_stored() {
 }
 
 #[tokio::test]
+async fn a_sign_in_belongs_to_the_profile_that_asked() {
+    let (_turn, core, _) = fresh().await;
+    let proxy = proxy().await;
+    let other = add_profile(&core, "Without a client ID");
+    core.oauth_set_client_id("github".into(), "client".into()).unwrap();
+
+    let mut sign_in = Box::pin({
+        let core = core.clone();
+        async move { core.oauth_login("github".into()).await }
+    });
+    // It has only just begun when the profile is switched.
+    std::future::poll_fn(|cx| {
+        assert!(sign_in.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    core.switch_profile(other).unwrap();
+    let mut sign_in = tokio::spawn(sign_in);
+    let (head, _connection) = tokio::select! {
+        request = request(&proxy) => request,
+        result = &mut sign_in => panic!("it ended without a request: {result:?}"),
+    };
+    assert!(head.starts_with("CONNECT github.com:443 "), "{head}");
+    core.oauth_cancel().unwrap();
+    assert_eq!(done(sign_in).await, Ok(None));
+}
+
+#[tokio::test]
 async fn a_second_sign_in_ends_the_first() {
     let (_turn, core, events) = fresh().await;
-    // Stands in for the way to github.com, and never answers.
-    let (proxy, address) = listen().await;
-    std::env::set_var("HTTPS_PROXY", address);
-    std::env::remove_var("NO_PROXY");
+    let proxy = proxy().await;
     core.oauth_set_client_id("github".into(), "client".into()).unwrap();
     let sign_in = || {
         let core = core.clone();
@@ -154,5 +199,68 @@ async fn a_second_sign_in_ends_the_first() {
     assert_eq!(done(second).await, Ok(None));
     assert!(!core.github_token_status());
     assert!(events.0.lock().unwrap().is_empty(), "there was no code to show");
-    std::env::remove_var("HTTPS_PROXY");
+}
+
+#[tokio::test]
+async fn a_token_is_stored_although_nobody_waits_any_more() {
+    let (_turn, core, _) = fresh().await;
+    let (server, address) = listen().await;
+    let id = add_profile(&core, "Left");
+    core.switch_profile(id.clone()).unwrap();
+    core.hosting_set_server("github".into(), address).unwrap();
+
+    let caller = tokio::spawn({
+        let core = core.clone();
+        async move { core.github_connect("the-token".into()).await }
+    });
+    let (_, connection) = request(&server).await;
+    abandon(caller).await;
+    answer(connection, r#"{ "login": "octocat" }"#).await;
+    soon(async {
+        while Vault::new(&id).token("github").is_none() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_merge_is_sent_although_nobody_waits_any_more() {
+    let (_turn, core, _) = fresh().await;
+    let (server, address) = listen().await;
+    let id = add_profile(&core, "Merging");
+    core.switch_profile(id.clone()).unwrap();
+    core.hosting_set_server("github".into(), address.clone()).unwrap();
+    core.store_token(&Vault::new(&id), "github", "the-token").unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    for args in [&["init", "-q"][..], &["remote", "add", "origin", &format!("{address}/o/r.git")]] {
+        let git = std::process::Command::new("git").current_dir(&repo).args(args).status().unwrap();
+        assert!(git.success());
+    }
+
+    let caller = tokio::spawn({
+        let (core, path) = (core.clone(), repo.path().display().to_string());
+        async move { core.repo_pr_merge(path, 7, "squash".into()).await }
+    });
+    tokio::task::yield_now().await; // it has begun, and asks Git for the remote
+    abandon(caller).await;
+    let (head, _connection) = request(&server).await;
+    assert!(head.starts_with("PUT /api/v3/repos/o/r/pulls/7/merge "), "{head}");
+}
+
+#[tokio::test]
+async fn only_cancel_ends_a_sign_in() {
+    let (_turn, core, _) = fresh().await;
+    let proxy = proxy().await;
+    core.oauth_set_client_id("github".into(), "client".into()).unwrap();
+    let caller = tokio::spawn({
+        let core = core.clone();
+        async move { core.oauth_login("github".into()).await }
+    });
+    let (_, mut connection) = request(&proxy).await;
+    abandon(caller).await;
+    let ended = tokio::time::timeout(Duration::from_millis(100), connection.read_u8()).await;
+    assert!(ended.is_err(), "the sign-in ended with its caller");
+    core.oauth_cancel().unwrap();
+    assert!(soon(connection.read_u8()).await.is_err(), "it goes on after Cancel");
 }

@@ -45,13 +45,17 @@ impl Core {
         // `merge` | `squash` | `rebase`
         method: String,
     ) -> Result<(), String> {
-        let (adapter, repo) = self.hosting_adapter_for(&path).await?;
-        let m = match method.as_str() {
-            "squash" => MergeMethod::Squash,
-            "rebase" => MergeMethod::Rebase,
-            _ => MergeMethod::Merge,
-        };
-        adapter.merge_pr(&repo, number, m).await.map_err(|e| e.to_string())
+        let core = self.clone();
+        self.to_the_end(async move {
+            let (adapter, repo) = core.hosting_adapter_for(&path).await?;
+            let m = match method.as_str() {
+                "squash" => MergeMethod::Squash,
+                "rebase" => MergeMethod::Rebase,
+                _ => MergeMethod::Merge,
+            };
+            adapter.merge_pr(&repo, number, m).await.map_err(|e| e.to_string())
+        })
+        .await
     }
 
     pub async fn repo_pr_comments(
@@ -72,8 +76,12 @@ impl Core {
         if body.trim().is_empty() {
             return Err("comment is empty".into());
         }
-        let (adapter, repo) = self.hosting_adapter_for(&path).await?;
-        adapter.add_comment(&repo, number, &body).await.map_err(|e| e.to_string())
+        let core = self.clone();
+        self.to_the_end(async move {
+            let (adapter, repo) = core.hosting_adapter_for(&path).await?;
+            adapter.add_comment(&repo, number, &body).await.map_err(|e| e.to_string())
+        })
+        .await
     }
 
     pub async fn repo_pr_reviews(
@@ -103,8 +111,12 @@ impl Core {
         if st == gud_integrations::ReviewState::ChangesRequested && body.trim().is_empty() {
             return Err("a request for changes needs a body".into());
         }
-        let (adapter, repo) = self.hosting_adapter_for(&path).await?;
-        adapter.submit_review(&repo, number, st, &body).await.map_err(|e| e.to_string())
+        let core = self.clone();
+        self.to_the_end(async move {
+            let (adapter, repo) = core.hosting_adapter_for(&path).await?;
+            adapter.submit_review(&repo, number, st, &body).await.map_err(|e| e.to_string())
+        })
+        .await
     }
 
     /// Stack membership for a PR: parent + children derived from
@@ -145,8 +157,12 @@ impl Core {
         number: u64,
         body: String,
     ) -> Result<gud_integrations::Comment, String> {
-        let (adapter, repo) = self.hosting_adapter_for(&path).await?;
-        adapter.add_issue_comment(&repo, number, &body).await.map_err(|e| e.to_string())
+        let core = self.clone();
+        self.to_the_end(async move {
+            let (adapter, repo) = core.hosting_adapter_for(&path).await?;
+            adapter.add_issue_comment(&repo, number, &body).await.map_err(|e| e.to_string())
+        })
+        .await
     }
 }
 
@@ -279,14 +295,18 @@ impl Core {
         body: String,
         draft: bool,
     ) -> Result<PullRequest, String> {
-        let remotes = self.hosted_remotes(&path).await?;
-        let (adapter, source) =
-            self.host_of(&remotes, &remote)?.ok_or("The host of this repository is not connected.")?;
-        // Exactly as in the remote's address, so that a plain pull request is not
-        // taken for one between forks.
-        let repo = if same_repo(&repo, &source.repo) { source.repo.clone() } else { repo };
-        let pull = NewPullRequest { head_repo: source.repo, head, base, title, body, draft };
-        adapter.create_pr(&repo, &pull).await.map_err(|e| e.to_string())
+        let core = self.clone();
+        self.to_the_end(async move {
+            let remotes = core.hosted_remotes(&path).await?;
+            let (adapter, source) =
+                core.host_of(&remotes, &remote)?.ok_or("The host of this repository is not connected.")?;
+            // Exactly as in the remote's address, so that a plain pull request is not
+            // taken for one between forks.
+            let repo = if same_repo(&repo, &source.repo) { source.repo.clone() } else { repo };
+            let pull = NewPullRequest { head_repo: source.repo, head, base, title, body, draft };
+            adapter.create_pr(&repo, &pull).await.map_err(|e| e.to_string())
+        })
+        .await
     }
 
     /// Writes title and description from the commits and changes between two

@@ -200,9 +200,13 @@ impl Core {
         let token = token.trim().to_string();
         let adapter = self.hosting_connect_adapter(gud_integrations::Provider::GitHub, &token)?;
         let vault = self.vault()?;
-        let user = adapter.whoami().await.map_err(|e| e.to_string())?;
-        self.store_token(&vault, "github", &token)?;
-        Ok(user.login)
+        let core = self.clone();
+        self.to_the_end(async move {
+            let user = adapter.whoami().await.map_err(|e| e.to_string())?;
+            core.store_token(&vault, "github", &token)?;
+            Ok(user.login)
+        })
+        .await
     }
 
     pub fn github_disconnect(&self) -> Result<(), String> {
@@ -222,9 +226,13 @@ impl Core {
         let token = token.trim().to_string();
         let adapter = self.hosting_connect_adapter(gud_integrations::Provider::GitLab, &token)?;
         let vault = self.vault()?;
-        let user = adapter.whoami().await.map_err(|e| e.to_string())?;
-        self.store_token(&vault, "gitlab", &token)?;
-        Ok(user.login)
+        let core = self.clone();
+        self.to_the_end(async move {
+            let user = adapter.whoami().await.map_err(|e| e.to_string())?;
+            core.store_token(&vault, "gitlab", &token)?;
+            Ok(user.login)
+        })
+        .await
     }
 
     pub fn gitlab_disconnect(&self) -> Result<(), String> {
@@ -242,9 +250,13 @@ impl Core {
         let token = token.trim().to_string();
         let adapter = self.hosting_connect_adapter(gud_integrations::Provider::Bitbucket, &token)?;
         let vault = self.vault()?;
-        let user = adapter.whoami().await.map_err(|e| e.to_string())?;
-        self.store_token(&vault, "bitbucket", &token)?;
-        Ok(user.login)
+        let core = self.clone();
+        self.to_the_end(async move {
+            let user = adapter.whoami().await.map_err(|e| e.to_string())?;
+            core.store_token(&vault, "bitbucket", &token)?;
+            Ok(user.login)
+        })
+        .await
     }
 
     pub fn bitbucket_disconnect(&self) -> Result<(), String> {
@@ -266,10 +278,14 @@ impl Core {
             .and_then(|adapter| adapter.for_organization(&organization))
             .map_err(|e| e.to_string())?;
         let vault = self.vault()?;
-        let user = adapter.whoami().await.map_err(|e| e.to_string())?;
-        self.store_token(&vault, "azure-devops", &token)?;
-        self.remember_azure_organization(&vault, &adapter)?;
-        Ok(user.login)
+        let core = self.clone();
+        self.to_the_end(async move {
+            let user = adapter.whoami().await.map_err(|e| e.to_string())?;
+            core.store_token(&vault, "azure-devops", &token)?;
+            core.remember_azure_organization(&vault, &adapter)?;
+            Ok(user.login)
+        })
+        .await
     }
 
     fn remember_azure_organization(
@@ -294,8 +310,12 @@ impl Core {
         let adapter = gud_integrations::AzureDevOpsAdapter::new(&token)
             .and_then(|adapter| adapter.for_organization(&organization))
             .map_err(|e| e.to_string())?;
-        adapter.whoami().await.map_err(|e| e.to_string())?;
-        self.remember_azure_organization(&vault, &adapter)
+        let core = self.clone();
+        self.to_the_end(async move {
+            adapter.whoami().await.map_err(|e| e.to_string())?;
+            core.remember_azure_organization(&vault, &adapter)
+        })
+        .await
     }
 
     pub fn azure_disconnect(&self) -> Result<(), String> {
@@ -313,9 +333,13 @@ impl Core {
         let token = token.trim().to_string();
         let adapter = self.hosting_connect_adapter(gud_integrations::Provider::Codeberg, &token)?;
         let vault = self.vault()?;
-        let user = adapter.whoami().await.map_err(|e| e.to_string())?;
-        self.store_token(&vault, "codeberg", &token)?;
-        Ok(user.login)
+        let core = self.clone();
+        self.to_the_end(async move {
+            let user = adapter.whoami().await.map_err(|e| e.to_string())?;
+            core.store_token(&vault, "codeberg", &token)?;
+            Ok(user.login)
+        })
+        .await
     }
 
     pub fn codeberg_disconnect(&self) -> Result<(), String> {

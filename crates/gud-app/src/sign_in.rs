@@ -2,7 +2,8 @@
 
 use std::time::Duration;
 
-use gud_integrations::{GitHubAdapter, HostingAdapter};
+use gud_integrations::{GitHubAdapter, HostingAdapter, Provider};
+use gud_store::Vault;
 use serde::Serialize;
 
 use crate::hosting::{provider_key, provider_name};
@@ -48,22 +49,9 @@ impl Core {
     pub async fn oauth_login(&self, provider: String) -> Result<Option<String>, String> {
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         *self.sign_in_stop().lock().map_err(|e| e.to_string())? = Some(stop);
-        tokio::select! {
-            result = self.sign_in(&provider) => result.map(Some),
-            _ = stopped => Ok(None),
-        }
-    }
-
-    pub fn oauth_cancel(&self) -> Result<(), String> {
-        self.sign_in_stop().lock().map_err(|e| e.to_string())?.take();
-        Ok(())
-    }
-
-    async fn sign_in(&self, provider: &str) -> Result<String, String> {
-        use gud_integrations::{oauth, Provider};
         let (p, client_id) = {
             let s = self.settings().lock().map_err(|e| e.to_string())?;
-            match provider {
+            match provider.as_str() {
                 "github" => (Provider::GitHub, s.oauth.github_client_id.clone()),
                 "gitlab" => (Provider::GitLab, s.oauth.gitlab_client_id.clone()),
                 other => return Err(format!("unknown provider: {other} (expected github or gitlab)")),
@@ -75,6 +63,29 @@ impl Core {
         // The browser round trip takes minutes; the token belongs to the profile
         // that asked for it.
         let vault = self.vault()?;
+        let core = self.clone();
+        self.to_the_end(async move {
+            tokio::select! {
+                result = core.sign_in(&provider, p, client_id, vault) => result.map(Some),
+                _ = stopped => Ok(None),
+            }
+        })
+        .await
+    }
+
+    pub fn oauth_cancel(&self) -> Result<(), String> {
+        self.sign_in_stop().lock().map_err(|e| e.to_string())?.take();
+        Ok(())
+    }
+
+    async fn sign_in(
+        &self,
+        provider: &str,
+        p: Provider,
+        client_id: String,
+        vault: Vault,
+    ) -> Result<String, String> {
+        use gud_integrations::oauth;
         let tell = |url: &str, code: Option<&str>| {
             let code = code.map(Into::into);
             self.events().send(Event::SignIn { provider: provider.into(), url: url.into(), code });

@@ -82,13 +82,17 @@ impl Core {
         let adapter = gud_integrations::JiraAdapter::new(site.clone(), email.clone(), token.clone())
             .map_err(|e| e.to_string())?;
         let vault = self.vault()?;
-        let user = adapter.whoami().await.map_err(|e| e.to_string())?;
-        self.store_token(&vault, "jira", &token)?;
-        self.update_settings(vault.profile(), |s| {
-            s.jira.site_url = Some(site);
-            s.jira.email = email;
-        })?;
-        Ok(user.login)
+        let core = self.clone();
+        self.to_the_end(async move {
+            let user = adapter.whoami().await.map_err(|e| e.to_string())?;
+            core.store_token(&vault, "jira", &token)?;
+            core.update_settings(vault.profile(), |s| {
+                s.jira.site_url = Some(site);
+                s.jira.email = email;
+            })?;
+            Ok(user.login)
+        })
+        .await
     }
 
     pub fn jira_disconnect(&self) -> Result<(), String> {
@@ -148,7 +152,10 @@ impl Core {
     /// accepted it (fire-and-confirm, the Azure merge precedent).
     pub async fn jira_transition(&self, key: String, transition_id: String) -> Result<(), String> {
         let adapter = self.jira_adapter()?;
-        adapter.transition_issue(&key, &transition_id).await.map_err(|e| e.to_string())
+        self.to_the_end(async move {
+            adapter.transition_issue(&key, &transition_id).await.map_err(|e| e.to_string())
+        })
+        .await
     }
 
     pub async fn jira_list_comments(&self, key: String) -> Result<Vec<gud_integrations::Comment>, String> {
@@ -162,7 +169,8 @@ impl Core {
         body: String,
     ) -> Result<gud_integrations::Comment, String> {
         let adapter = self.jira_adapter()?;
-        adapter.add_comment(&key, &body).await.map_err(|e| e.to_string())
+        self.to_the_end(async move { adapter.add_comment(&key, &body).await.map_err(|e| e.to_string()) })
+            .await
     }
 }
 
@@ -212,12 +220,16 @@ impl Core {
         let adapter = gud_integrations::TrelloAdapter::new(api_key.clone(), token.clone())
             .map_err(|e| e.to_string())?;
         let vault = self.vault()?;
-        let user = adapter.whoami().await.map_err(|e| e.to_string())?;
-        self.store_token(&vault, "trello", &token)?;
-        self.update_settings(vault.profile(), |s| {
-            s.trello.api_key = Some(api_key);
-        })?;
-        Ok(user.login)
+        let core = self.clone();
+        self.to_the_end(async move {
+            let user = adapter.whoami().await.map_err(|e| e.to_string())?;
+            core.store_token(&vault, "trello", &token)?;
+            core.update_settings(vault.profile(), |s| {
+                s.trello.api_key = Some(api_key);
+            })?;
+            Ok(user.login)
+        })
+        .await
     }
 
     pub fn trello_disconnect(&self) -> Result<(), String> {
@@ -285,7 +297,10 @@ impl Core {
     /// (fire-and-confirm, the Azure/Jira precedent).
     pub async fn trello_move(&self, key: String, list_id: String) -> Result<(), String> {
         let adapter = self.trello_adapter()?;
-        adapter.transition_issue(&key, &list_id).await.map_err(|e| e.to_string())
+        self.to_the_end(
+            async move { adapter.transition_issue(&key, &list_id).await.map_err(|e| e.to_string()) },
+        )
+        .await
     }
 
     pub async fn trello_list_comments(&self, key: String) -> Result<Vec<gud_integrations::Comment>, String> {
@@ -299,6 +314,7 @@ impl Core {
         body: String,
     ) -> Result<gud_integrations::Comment, String> {
         let adapter = self.trello_adapter()?;
-        adapter.add_comment(&key, &body).await.map_err(|e| e.to_string())
+        self.to_the_end(async move { adapter.add_comment(&key, &body).await.map_err(|e| e.to_string()) })
+            .await
     }
 }
