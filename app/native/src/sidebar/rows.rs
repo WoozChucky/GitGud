@@ -234,7 +234,18 @@ fn folders<'a>(names: impl IntoIterator<Item = (usize, &'a str)>) -> Vec<Folder<
     folders
 }
 
-/// Text in lower case, looked for as a whole.
+/// A text as it is compared: letter for letter, so that what is typed and what
+/// is searched turn out the same. As a whole, a Greek word ends differently.
+fn lower(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.chars().flat_map(char::to_lowercase).map(|letter| if letter == 'ς' { 'σ' } else { letter })
+}
+
+/// What was typed into the filter, for [`Look`].
+pub fn looked_for(text: &str) -> String {
+    lower(text.trim()).collect()
+}
+
+/// Made by [`looked_for`], looked for as a whole.
 struct Filter<'a> {
     text: &'a str,
     buffer: String,
@@ -247,7 +258,7 @@ impl Filter<'_> {
         }
         self.buffer.clear();
         for part in parts {
-            self.buffer.extend(part.chars().flat_map(char::to_lowercase));
+            self.buffer.extend(lower(part));
         }
         self.buffer.contains(self.text)
     }
@@ -265,8 +276,8 @@ impl Filter<'_> {
 /// Everything the lines depend on.
 pub struct Look<'a> {
     pub data: &'a Data,
-    /// Trimmed and in lower case. While there is one, everything it finds is
-    /// shown, whatever is closed.
+    /// See [`looked_for`]. While there is one, everything it finds is shown,
+    /// whatever is closed.
     pub filter: &'a str,
     /// The sections that are open.
     pub open: &'a BTreeSet<String>,
@@ -635,6 +646,17 @@ mod tests {
         assert_eq!(show(&data, "origin/m", &[], &[], &[]), ["▾remote 1", " ▾origin 1", "  main"]);
         assert_eq!(show(&data, "libs", &[], &[], &[]), ["▾submodules 1", " feat"]);
         assert_eq!(show(&data, "feat a", &[], &[], &[]), ["nothing"], "one text, not words");
+    }
+
+    #[test]
+    fn capitals_make_no_difference() {
+        let data = data(&["ΟΔΟΣ", "île/Été"], &[], &[]);
+        for (typed, found) in
+            [("ΟΔΟΣ", "ΟΔΟΣ"), (" οδος ", "ΟΔΟΣ"), ("οδοσ", "ΟΔΟΣ"), ("ÉTÉ", "Été"), ("ÎLE/É", "Été")]
+        {
+            let lines = show(&data, &looked_for(typed), &[], &[], &[]);
+            assert_eq!(lines.last().map(|line| line.trim()), Some(found), "{typed}");
+        }
     }
 
     #[test]

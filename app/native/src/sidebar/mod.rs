@@ -20,8 +20,9 @@ use gud_ui_core::Save;
 use serde_json::Value;
 
 use self::column::{column, ColumnState};
-use self::rows::{folder_key, remote_key, Key, Look, Row, Section};
+use self::rows::{folder_key, looked_for, remote_key, Key, Look, Row, Section};
 use crate::app::{actions as act, tell, AppModel, Data, RepoEvent, RepoState};
+use crate::bridge::Epoch;
 use crate::memory;
 use crate::overlay::{self, Menu};
 use crate::texts::Translate as _;
@@ -61,13 +62,15 @@ pub struct SidebarView {
     /// The path the folds were read for.
     path: String,
     filter: Entity<TextField>,
-    /// What is looked for: trimmed and in lower case.
+    /// What was typed into it, as it is compared.
     looked_for: String,
     /// The lists the lines were made of.
     data: Data,
     hidden: Vec<String>,
     /// None until the core has said.
     servers: Option<Servers>,
+    /// The latest question for them is the one that counts.
+    servers_asked: Epoch,
     /// The sections that are open, and the folders that are closed.
     open: BTreeSet<String>,
     closed: BTreeSet<String>,
@@ -129,7 +132,7 @@ impl SidebarView {
             }),
             cx.subscribe(&filter, |this, filter, event, cx| {
                 if *event == FieldEvent::Change {
-                    this.looked_for = filter.read(cx).text(cx).trim().to_lowercase();
+                    this.looked_for = looked_for(&filter.read(cx).text(cx));
                     this.fill(cx);
                     this.column.put(0, 0.);
                 }
@@ -145,6 +148,7 @@ impl SidebarView {
             data: Data::default(),
             hidden: Vec::new(),
             servers: None,
+            servers_asked: Epoch::default(),
             open,
             closed,
             rows: Vec::new(),
@@ -199,7 +203,8 @@ impl SidebarView {
     /// Reads settings and the address of the origin; asks no server.
     fn ask_servers(&mut self, cx: &mut Context<Self>) {
         let repo = self.repo.read(cx);
-        let (bridge, ticket, path) = (repo.bridge().clone(), repo.ticket(), self.path.clone());
+        let ticket = self.servers_asked.next().and_also(repo.ticket());
+        let (bridge, path) = (repo.bridge().clone(), self.path.clone());
         let work = |core: gud_app::Core| async move {
             let host = core.integrations_status(path).await.ok().and_then(|status| status.provider);
             Ok(Servers { host, jira: core.jira_token_status(), trello: core.trello_token_status() })
@@ -223,7 +228,7 @@ impl SidebarView {
     fn first_in_view(&self) -> Option<(Key, f64)> {
         self.column.in_view().find_map(|line| {
             let key = self.rows.get(line)?.key(&self.data)?;
-            Some((key, self.column.y(line)))
+            Some((key, self.column.place(line)))
         })
     }
 
@@ -281,7 +286,8 @@ impl SidebarView {
         self.cursor = (at, self.rows.get(at).and_then(|row| row.key(&self.data)));
     }
 
-    /// The mouse was pressed in a line, which is in view then.
+    /// The mouse was pressed in a line, which is in view then. The focus comes
+    /// at the same moment, and marks the line.
     fn press(&mut self, at: usize, cx: &mut Context<Self>) {
         self.set_cursor(at);
         cx.notify();
@@ -303,8 +309,11 @@ impl SidebarView {
         let is_line = self.focus.is_focused(window);
         let key = event.keystroke.key.as_str();
         if key == "menu" || (key == "f10" && held.shift && !held.control && !held.alt) {
-            let line = self.column.bounds(at);
-            self.open_menu(at, MenuAt::Below(line), window, cx);
+            if Self::has_menu(&row) {
+                // It may have been scrolled away.
+                self.column.reveal(at);
+                self.open_menu(at, MenuAt::Below(self.column.bounds(at)), window, cx);
+            }
         } else if held.modified() {
             return;
         } else {

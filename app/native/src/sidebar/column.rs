@@ -123,7 +123,9 @@ impl Lines {
                 scrolled.max(self.top(line + 1) - height).min(self.top(line) - above)
             }
         };
-        wanted.min(self.end() - height).max(0.)
+        // Before the texts are measured nobody knows where the end is.
+        let last = self.measured.map_or(f64::INFINITY, |_| self.end() - height);
+        wanted.min(last).max(0.)
     }
 }
 
@@ -141,8 +143,19 @@ impl ColumnState {
         &self.scroll
     }
 
+    /// How far it is scrolled, or will be the next time it is drawn. The lines
+    /// can change again before that.
     fn scrolled(&self) -> f64 {
-        -self.scroll.offset().y.to_f64()
+        let scrolled = -self.scroll.offset().y.to_f64();
+        match self.goal.get() {
+            Some(goal) => self.lines.borrow().scrolled_to(goal, scrolled, self.view()),
+            None => scrolled,
+        }
+    }
+
+    fn scroll_to(&self, scrolled: f64) {
+        self.scroll.set_offset(point(px(0.), Pixels::from(-scrolled)));
+        self.goal.set(None);
     }
 
     fn view(&self) -> f64 {
@@ -151,8 +164,8 @@ impl ColumnState {
 
     /// Other lines. What is scrolled to stays as far from the top as it is.
     pub fn set_lines(&self, lines: Vec<Line>) {
+        self.scroll_to(self.scrolled());
         *self.lines.borrow_mut() = Lines::new(lines);
-        self.goal.set(None);
     }
 
     /// The next time it is drawn, `line` is `y` below the upper edge.
@@ -164,12 +177,17 @@ impl ColumnState {
         self.goal.set(Some(Goal::InView(line)));
     }
 
+    /// How far below the upper edge a line belongs: above it for a heading that
+    /// stays.
+    pub fn place(&self, line: usize) -> f64 {
+        self.lines.borrow().top(line) - self.scrolled()
+    }
+
     /// How far below the upper edge a line is drawn.
     pub fn y(&self, line: usize) -> f64 {
-        let (lines, scrolled) = (self.lines.borrow(), self.scrolled());
-        match lines.pinned(scrolled) {
+        match self.lines.borrow().pinned(self.scrolled()) {
             Some((head, y)) if head == line => y,
-            _ => lines.top(line) - scrolled,
+            _ => self.place(line),
         }
     }
 
@@ -304,9 +322,9 @@ impl Element for Column {
         let view = bounds.size.height.to_f64();
         let end = {
             let lines = self.state.lines.borrow();
-            if let Some(goal) = self.state.goal.take() {
-                let scrolled = lines.scrolled_to(goal, self.state.scrolled(), view);
-                self.state.scroll.set_offset(point(px(0.), Pixels::from(-scrolled)));
+            if let Some(goal) = self.state.goal.get() {
+                let scrolled = -self.state.scroll.offset().y.to_f64();
+                self.state.scroll_to(lines.scrolled_to(goal, scrolled, view));
             }
             lines.end()
         };
@@ -384,6 +402,7 @@ mod tests {
         let section = [Line::Head(30.), Line::Row(26.), Line::Row(26.), Line::Row(26.), Line::End(7.)];
         let mut lines = Lines::new([&section[..], &section[..], &[Line::Text]].concat());
         lines.place(&[40.]);
+        lines.measured = Some(size(px(200.), px(100.)));
         lines
     }
 
@@ -428,6 +447,21 @@ mod tests {
         assert_eq!(to(6, 40.), 105.);
         assert_eq!(to(1, 90.), 0., "not above the first");
         assert_eq!(to(10, 0.), 182., "and not below the last");
+    }
+
+    #[test]
+    fn lines_change_twice_before_they_are_drawn() {
+        let rows = |count| vec![Line::Row(26.); count];
+        let column = ColumnState::default();
+        column.set_lines(rows(100));
+        column.scroll_to(500.);
+        assert_eq!((column.in_view().start, column.place(19)), (19, -6.));
+        // Ten more above.
+        column.set_lines(rows(110));
+        column.put(29, -6.);
+        assert_eq!((column.in_view().start, column.place(29)), (29, -6.), "as it will be");
+        column.set_lines(rows(110));
+        assert_eq!(column.place(29), -6., "also when nobody says where to");
     }
 
     #[test]

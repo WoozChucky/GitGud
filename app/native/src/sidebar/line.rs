@@ -5,7 +5,7 @@ use gpui::{
     Entity, Hsla, Role, SharedString, Window,
 };
 use gpui_base::{A11yDisabledExt as _, TestSupportExt as _};
-use gud_git::{BranchInfo, SubmoduleState};
+use gud_git::{BranchInfo, SubmoduleInfo, SubmoduleState, WorktreeInfo};
 use gud_ui_core::menus::Action;
 use gud_ui_core::tabs::repo_name;
 
@@ -113,6 +113,83 @@ fn stash_label(subject: &str) -> &str {
     let rest = subject.strip_prefix("WIP on ").or_else(|| subject.strip_prefix("On "));
     let rest = rest.and_then(|rest| rest.split_once(':')).filter(|(branch, _)| !branch.is_empty());
     rest.and_then(|(_, rest)| rest.strip_prefix(' ')).unwrap_or(subject)
+}
+
+fn branch(branch: &BranchInfo, is_hidden: bool, cx: &App) -> Shown {
+    let tokens = tokens(cx);
+    let (name, texts) = (&branch.name, texts(cx));
+    let follows = branch.upstream.as_ref().map(|name| format!(" ⇄ {name}")).unwrap_or_default();
+    let tooltip = format!("{name}{follows}\n{}", branch.subject);
+    let icon = if branch.is_current { IconName::Check } else { IconName::Branch };
+    let mut shown = Shown::new(format!("branch:{name}"), icon, owned(leaf(name)), tooltip);
+    shown.is_current = branch.is_current;
+    shown.is_dim = is_hidden;
+    shown.grip = Some((Grip::Branch(name.clone()), branch.oid.clone()));
+    for (n, sign, key, colour) in [
+        (branch.ahead, '↑', "sidebar.nAhead", tokens.accent),
+        (branch.behind, '↓', "sidebar.nBehind", tokens.orange),
+    ] {
+        if n > 0 {
+            let said = SharedString::from(texts.with(key, &[("n", &n)]));
+            let text = format!("{sign}{n}").into();
+            shown.badges.push(Badge { text, colour, tooltip: Some(said.clone()), said });
+        }
+    }
+    if branch.upstream.is_none() {
+        shown.badges.push(Badge {
+            text: cx.t("sidebar.localOnly"),
+            colour: tokens.fg_faint,
+            tooltip: Some(cx.t("branches.noUpstreamHint")),
+            said: cx.t("sidebar.localOnly"),
+        });
+    }
+    if !branch.is_current {
+        let (icon, label) = if shown.is_dim {
+            (IconName::EyeOff, cx.t("sidebar.showBranch"))
+        } else {
+            (IconName::Eye, cx.t("sidebar.hideBranch"))
+        };
+        let action = Action::SetHidden { branches: vec![name.clone()], hidden: !shown.is_dim };
+        shown.buttons.push(Button { icon, label, action });
+    }
+    shown
+}
+
+fn worktree(worktree: &WorktreeInfo, open: &str, cx: &App) -> Shown {
+    let label = match &worktree.branch {
+        Some(branch) => owned(branch),
+        None => cx.t("tabs.worktrees.detached"),
+    };
+    let is_stale = worktree.prunable.is_some();
+    let note = if is_stale {
+        cx.t("tabs.worktrees.stale")
+    } else if worktree.is_main {
+        cx.t("tabs.worktrees.mainBadge")
+    } else {
+        owned(repo_name(&worktree.path))
+    };
+    let id = format!("worktree:{}", worktree.path);
+    let mut shown =
+        Shown::new(id, IconName::Worktree, label, owned(&worktree.path)).note(note, tokens(cx).fg_faint);
+    shown.is_current = is_same_path(&worktree.path, open);
+    shown.is_dim = is_stale;
+    shown
+}
+
+fn submodule(submodule: &SubmoduleInfo, cx: &App) -> Shown {
+    let tokens = tokens(cx);
+    let at = submodule.describe.as_ref().unwrap_or(&submodule.oid);
+    let tooltip = format!("{}\n{at}", submodule.path);
+    let id = format!("submodule:{}", submodule.path);
+    let shown = Shown::new(id, IconName::Submodule, owned(&submodule.path), tooltip);
+    match submodule.state {
+        SubmoduleState::InSync => shown,
+        SubmoduleState::Uninitialized => {
+            shown.note(cx.t("tabs.submodules.badgeUninitialized"), tokens.fg_faint)
+        }
+        SubmoduleState::Modified => shown.note(cx.t("tabs.submodules.badgeModified"), tokens.amber),
+        SubmoduleState::Conflicted => shown.note(cx.t("tabs.submodules.badgeConflict"), tokens.red),
+    }
 }
 
 type OnPress = Box<dyn Fn(&Entity<RepoState>, &mut Window, &mut App)>;
@@ -290,6 +367,7 @@ impl SidebarView {
             .text_color(tokens.fg_dim)
             .font_weight(tokens.semibold)
             .hover(|style| style.text_color(tokens.fg))
+            .on_any_mouse_down(cx.listener(move |this, _, _, cx| this.press(line, cx)))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.on_click(line, event.click_count(), window, cx);
             }))
@@ -353,9 +431,12 @@ impl SidebarView {
     }
 
     fn item(&self, section: Section, index: usize, cx: &App) -> Option<Shown> {
-        let (tokens, data) = (tokens(cx), &self.data);
+        let data = &self.data;
         Some(match section {
-            Section::Branches => self.branch(data.branches.as_ref()?.get(index)?, cx),
+            Section::Branches => {
+                let of = data.branches.as_ref()?.get(index)?;
+                branch(of, self.hidden.contains(&of.name), cx)
+            }
             Section::Remotes => {
                 let branch = data.remote_branches.as_ref()?.get(index)?;
                 let full = format!("{}/{}", branch.remote, branch.name);
@@ -382,87 +463,10 @@ impl SidebarView {
                 let tooltip = format!("{}\n{}\n{}", tag.name, tag.subject, tag.date);
                 Shown::new(format!("tag:{}", tag.name), IconName::Tag, owned(&tag.name), tooltip)
             }
-            Section::Worktrees => {
-                let worktree = data.worktrees.as_ref()?.get(index)?;
-                let label = match &worktree.branch {
-                    Some(branch) => owned(branch),
-                    None => cx.t("tabs.worktrees.detached"),
-                };
-                let note = if worktree.prunable.is_some() {
-                    cx.t("tabs.worktrees.stale")
-                } else if worktree.is_main {
-                    cx.t("tabs.worktrees.mainBadge")
-                } else {
-                    owned(repo_name(&worktree.path))
-                };
-                let id = format!("worktree:{}", worktree.path);
-                let mut shown = Shown::new(id, IconName::Worktree, label, owned(&worktree.path))
-                    .note(note, tokens.fg_faint);
-                shown.is_current = is_same_path(&worktree.path, &self.path);
-                shown.is_dim = worktree.prunable.is_some();
-                shown
-            }
-            Section::Submodules => {
-                let submodule = data.submodules.as_ref()?.get(index)?;
-                let at = submodule.describe.as_ref().unwrap_or(&submodule.oid);
-                let tooltip = format!("{}\n{at}", submodule.path);
-                let id = format!("submodule:{}", submodule.path);
-                let shown = Shown::new(id, IconName::Submodule, owned(&submodule.path), tooltip);
-                match submodule.state {
-                    SubmoduleState::InSync => shown,
-                    SubmoduleState::Uninitialized => {
-                        shown.note(cx.t("tabs.submodules.badgeUninitialized"), tokens.fg_faint)
-                    }
-                    SubmoduleState::Modified => {
-                        shown.note(cx.t("tabs.submodules.badgeModified"), tokens.amber)
-                    }
-                    SubmoduleState::Conflicted => {
-                        shown.note(cx.t("tabs.submodules.badgeConflict"), tokens.red)
-                    }
-                }
-            }
+            Section::Worktrees => worktree(data.worktrees.as_ref()?.get(index)?, &self.path, cx),
+            Section::Submodules => submodule(data.submodules.as_ref()?.get(index)?, cx),
             _ => return None,
         })
-    }
-
-    fn branch(&self, branch: &BranchInfo, cx: &App) -> Shown {
-        let tokens = tokens(cx);
-        let (name, texts) = (&branch.name, texts(cx));
-        let follows = branch.upstream.as_ref().map(|name| format!(" ⇄ {name}")).unwrap_or_default();
-        let tooltip = format!("{name}{follows}\n{}", branch.subject);
-        let icon = if branch.is_current { IconName::Check } else { IconName::Branch };
-        let mut shown = Shown::new(format!("branch:{name}"), icon, owned(leaf(name)), tooltip);
-        shown.is_current = branch.is_current;
-        shown.is_dim = self.hidden.contains(name);
-        shown.grip = Some((Grip::Branch(name.clone()), branch.oid.clone()));
-        for (n, sign, key, colour) in [
-            (branch.ahead, '↑', "sidebar.nAhead", tokens.accent),
-            (branch.behind, '↓', "sidebar.nBehind", tokens.orange),
-        ] {
-            if n > 0 {
-                let said = SharedString::from(texts.with(key, &[("n", &n)]));
-                let text = format!("{sign}{n}").into();
-                shown.badges.push(Badge { text, colour, tooltip: Some(said.clone()), said });
-            }
-        }
-        if branch.upstream.is_none() {
-            shown.badges.push(Badge {
-                text: cx.t("sidebar.localOnly"),
-                colour: tokens.fg_faint,
-                tooltip: Some(cx.t("branches.noUpstreamHint")),
-                said: cx.t("sidebar.localOnly"),
-            });
-        }
-        if !branch.is_current {
-            let (icon, label) = if shown.is_dim {
-                (IconName::EyeOff, cx.t("sidebar.showBranch"))
-            } else {
-                (IconName::Eye, cx.t("sidebar.hideBranch"))
-            };
-            let action = Action::SetHidden { branches: vec![name.clone()], hidden: !shown.is_dim };
-            shown.buttons.push(Button { icon, label, action });
-        }
-        shown
     }
 
     fn row(
@@ -483,8 +487,8 @@ impl SidebarView {
         let is_cursor = self.cursor.0 == line;
         let has_focus = is_cursor && self.focus.is_focused(window);
         let ringed = is_cursor && is_ringed(&self.focus, window);
-        let focused =
-            is_cursor && self.focus.contains_focused(window, cx) && window.last_input_was_keyboard();
+        // Or one of its buttons has it.
+        let focused = is_cursor && self.focus.contains_focused(window, cx);
         let is_menu_open = self.menu.as_ref().is_some_and(|key| row.is(key, &self.data));
         let paler = |element: gpui::Div| if shown.is_dim { element.opacity(0.45) } else { element };
         let badges: Vec<_> = shown
@@ -534,12 +538,16 @@ impl SidebarView {
             .tooltip(tooltip(shown.tooltip))
             .map(|this| {
                 if shown.is_current {
-                    this.bg(tokens.wash_current).font_weight(tokens.semibold)
+                    let this = this.bg(tokens.wash_current).font_weight(tokens.semibold);
+                    // It looks the same with the mouse in it. But without this
+                    // it is not drawn again then, and has no buttons.
+                    this.hover(|style| style)
                 } else {
-                    let this = if is_menu_open || ringed { this.bg(tokens.wash_row) } else { this };
+                    let this = if is_menu_open || has_focus { this.bg(tokens.wash_row) } else { this };
                     this.hover(|style| style.bg(tokens.wash_row))
                 }
             })
+            .on_any_mouse_down(cx.listener(move |this, _, _, cx| this.press(line, cx)))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.on_click(line, event.click_count(), window, cx);
             }))
@@ -603,9 +611,15 @@ impl SidebarView {
             press.tooltip = Some(button.label.clone());
             press.mouse_only = !tabbed;
             let (repo, action, this) = (self.repo.clone(), button.action.clone(), cx.weak_entity());
-            press.on_click = Some(Box::new(move |_, window, cx| {
+            press.on_click = Some(Box::new(move |event, window, cx| {
                 cx.stop_propagation();
-                let _ = this.update(cx, |this, cx| this.press(line, cx));
+                let _ = this.update(cx, |this, cx| {
+                    this.press(line, cx);
+                    // The button can be gone afterwards, with the focus.
+                    if !matches!(event, ClickEvent::Keyboard(_)) {
+                        this.focus.focus(window, cx);
+                    }
+                });
                 actions::perform(&repo, action.clone(), window, cx);
             }));
             buttons.push(small_button(press, button.icon, 24., window, cx).into_any_element());
@@ -713,7 +727,97 @@ fn connect(window: &mut Window, cx: &mut App) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::TestAppContext;
+
     use super::*;
+
+    fn badges(shown: &Shown) -> Vec<(&str, &str, Hsla)> {
+        shown.badges.iter().map(|badge| (badge.text.as_ref(), badge.said.as_ref(), badge.colour)).collect()
+    }
+
+    #[gpui_kit::test]
+    fn a_branch_says_how_far_it_is_from_its_upstream(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::ui::init(cx);
+            crate::texts::init(Some("en"), cx);
+            let (accent, orange, faint) = (tokens(cx).accent, tokens(cx).orange, tokens(cx).fg_faint);
+            let mut side = BranchInfo {
+                name: "feat/side".into(),
+                oid: "1".repeat(40),
+                upstream: Some("origin/feat/side".into()),
+                ahead: 2,
+                behind: 3,
+                is_current: false,
+                subject: "Something".into(),
+            };
+            let shown = branch(&side, false, cx);
+            assert_eq!(badges(&shown), [("↑2", "2 ahead", accent), ("↓3", "3 behind", orange)]);
+            assert_eq!(shown.tooltip, "feat/side ⇄ origin/feat/side\nSomething");
+            side.behind = 0;
+            assert_eq!(badges(&branch(&side, false, cx)), [("↑2", "2 ahead", accent)]);
+            (side.ahead, side.upstream) = (0, None);
+            assert_eq!(badges(&branch(&side, false, cx)), [("local", "local", faint)]);
+
+            let (seen, hidden) = (branch(&side, false, cx), branch(&side, true, cx));
+            assert!(!seen.is_dim && hidden.is_dim);
+            let eye = |shown: &Shown| shown.buttons.first().map(|button| button.label.clone());
+            assert_eq!(eye(&seen).as_deref(), Some("Hide in graph"));
+            assert_eq!(eye(&hidden).as_deref(), Some("Show in graph"));
+            side.is_current = true;
+            assert_eq!(eye(&branch(&side, false, cx)), None);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_worktree_says_which_one_it_is(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::ui::init(cx);
+            crate::texts::init(Some("en"), cx);
+            let mut tree = WorktreeInfo {
+                path: "C:/src/Shop-Other".into(),
+                head_oid: "1".repeat(40),
+                branch: Some("side".into()),
+                prunable: None,
+                is_main: false,
+            };
+            let look = |tree: &WorktreeInfo| {
+                let shown = worktree(tree, "c:\\src\\shop-other\\", cx);
+                (shown.label.to_string(), shown.badges[0].text.to_string(), shown.is_current, shown.is_dim)
+            };
+            assert_eq!(look(&tree), ("side".into(), "Shop-Other".into(), true, false));
+            (tree.path, tree.is_main) = ("C:/src/shop".into(), true);
+            assert_eq!(look(&tree), ("side".into(), "main".into(), false, false));
+            (tree.branch, tree.is_main, tree.prunable) = (None, false, Some("gone".into()));
+            assert_eq!(look(&tree), ("detached".into(), "stale".into(), false, true));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_submodule_says_what_is_the_matter_with_it(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            crate::ui::init(cx);
+            crate::texts::init(Some("en"), cx);
+            let (faint, amber, red) = (tokens(cx).fg_faint, tokens(cx).amber, tokens(cx).red);
+            for (state, badge) in [
+                (SubmoduleState::InSync, None),
+                (SubmoduleState::Uninitialized, Some(("uninitialized", faint))),
+                (SubmoduleState::Modified, Some(("modified", amber))),
+                (SubmoduleState::Conflicted, Some(("conflict", red))),
+            ] {
+                let info = SubmoduleInfo {
+                    path: "libs/a".into(),
+                    oid: "1".into(),
+                    state,
+                    describe: Some("v1".into()),
+                };
+                let shown = submodule(&info, cx);
+                assert_eq!(shown.tooltip, "libs/a\nv1");
+                let seen: Vec<_> =
+                    badges(&shown).into_iter().map(|(text, _, colour)| (text, colour)).collect();
+                assert_eq!(seen, badge.into_iter().collect::<Vec<_>>(), "{state:?}");
+            }
+        });
+    }
 
     #[test]
     fn a_stash_goes_by_what_was_typed_for_it() {

@@ -338,14 +338,16 @@ filled, and the web interface. All three are for the gate.
 
 | Id | Behaviour | Checked by |
 |---|---|---|
-| `side.list` | Branches and remotes in folders, stashes, tags, worktrees and submodules, each with its number and its badges; submodules only when there are some | `sidebar.rs`: `everything_in_a_repository_is_listed`; `src/sidebar/rows.rs` |
-| `side.look` | Headings, lines, badges, the buttons under the mouse, hidden branches | pair: `side-menu`, `side-filter` |
+| `side.list` | Branches and remotes in folders, stashes, tags, worktrees and submodules, each with its number and its badges; submodules only when there are some | `sidebar.rs`: `everything_in_a_repository_is_listed`; `src/sidebar/rows.rs`, `src/sidebar/line.rs` |
+| `side.look` | Headings, lines, badges, paler lines for hidden branches and stale worktrees | pair: `side-menu`, `side-filter`, `side-hidden`; `src/sidebar/line.rs` |
+| `side.marked` | The line under the mouse and the one that was clicked are marked and have their buttons | `sidebar.rs`: `the_mouse_brings_the_buttons_of_every_line`, `the_line_that_was_clicked_can_be_told`; pair: `side-click` |
+| `side.still` | What is looked at does not move when branches come or go above it, however often that happens at once | `sidebar.rs`: `two_changes_before_a_picture_move_nothing`, `a_change_leaves_a_heading_half_out_of_view` |
 | `side.heading` | The heading of a section stays at the top while its lines pass | `sidebar.rs`: `of_very_many_branches_only_those_in_view_are_made`; `src/sidebar/column.rs` |
 | `side.folds` | What is open and closed is remembered for each repository, with the keys of the web interface; folders with the same name on two remotes are two | `sidebar.rs`: `everything_in_a_repository_is_listed`, `a_new_repository_starts_with_what_was_open_before`, `folders_close_with_every_click` |
 | `side.filter` | One text, in all sections; sections without a match go, the rest is open; Ctrl+Alt+F, and Escape ends it | `sidebar.rs`: `a_filter_finds_in_all_sections`; `src/sidebar/rows.rs`: `a_filter_shows_what_it_finds_and_nothing_else` |
 | `side.select` | A click on a branch or a tag shows its commit in the graph, or says that it is further back | `sidebar.rs`: `a_click_shows_where_it_is`, `a_commit_that_is_not_loaded_is_told` |
 | `side.activate` | Two clicks or Enter check out a branch or a tag, make a branch for one of a remote, open a worktree or a submodule in a tab | `sidebar.rs`: `two_clicks_check_out`, `another_worktree_opens_in_a_tab`, `a_submodule_opens_in_a_tab` |
-| `side.menus` | Right button, menu key and the button with three dots open the menu of a line | `sidebar.rs`: `the_menus_work`, `the_keyboard_goes_through_all_lines` |
-| `side.hide` | A branch or a folder of branches is left out of the graph and shown again | `sidebar.rs`: `the_menus_work` |
-| `side.buttons` | The buttons of the headings and lines, such as taking out a stash | `sidebar.rs`: `a_stash_is_taken_out_with_its_button` |
-| `side.servers` | Sections for pull requests, and for issues where the host of the origin has them; what is in them comes in step 5 | `sidebar.rs`: `sections_for_servers_depend_on_where_the_repository_is` |
+| `side.menus` | Right button, menu key and the button with three dots open the menu of a line | `sidebar.rs`: `the_menus_work`, `the_keyboard_goes_through_all_lines`, `the_menu_key_brings_its_line_into_view` |
+| `side.hide` | A branch or a folder of branches is left out of the graph and shown again; while filtered, a folder is still all of it | `sidebar.rs`: `the_menus_work`, `a_hidden_branch_can_be_shown_again` |
+| `side.buttons` | The buttons of the headings and lines, such as taking out a stash | `sidebar.rs`: `a_stash_is_taken_out_with_its_button`, `the_buttons_of_headings_offer_what_is_possible` |
+| `side.servers` | Sections for pull requests, and for issues where the host of the origin has them; what is in them comes in step 5 | `sidebar.rs`: `sections_for_servers_depend_on_where_the_repository_is`, `an_answer_that_was_overtaken_does_not_count` |

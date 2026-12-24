@@ -8,13 +8,17 @@ use std::sync::Arc;
 
 use common::place::{commit, git, until, wait, write, Place};
 use common::Ui;
-use gitgud_native::app::{AppModel, Data, RepoEvent, RepoState};
+use gitgud_native::app::{AppModel, Data, DraggedRef, Grip, RepoEvent, RepoState};
 use gitgud_native::memory;
 use gitgud_native::shell::{self, Shell};
 use gitgud_native::sidebar::SidebarView;
 use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{point, px, AppContext as _, Entity, MouseButton, Role, ScrollDelta, TestAppContext};
-use gud_git::BranchInfo;
+use gpui_kit::{
+    point, px, App, AppContext as _, Entity, InputEvent as _, KeyDownEvent, Keystroke, Modifiers,
+    MouseButton, MouseMoveEvent, Pixels, Point, Role, ScrollDelta, TestAppContext,
+};
+use gud_git::ops::status::StatusEntry;
+use gud_git::{BranchInfo, RemoteInfo, StatusReport, TagInfo};
 use gud_store::{Session, SessionTab};
 
 /// The whole window with this repository in front.
@@ -472,13 +476,46 @@ fn branch(name: String) -> BranchInfo {
     }
 }
 
-fn put(ui: &mut Ui, repo: &Entity<RepoState>, branches: impl Iterator<Item = String>) {
-    let branches = Some(Arc::new(branches.map(branch).collect::<Vec<_>>()));
-    ui.with(|_, cx| {
-        repo.update(cx, |repo, cx| {
-            let data = Data { branches, ..repo.data().clone() };
-            repo.set_data(data, cx);
-        });
+/// Changes some of the lists, as if the repository had been read again.
+fn change(repo: &Entity<RepoState>, cx: &mut App, change: impl FnOnce(&mut Data)) {
+    repo.update(cx, |repo, cx| {
+        let mut data = repo.data().clone();
+        change(&mut data);
+        repo.set_data(data, cx);
+    });
+}
+
+fn branches(names: impl Iterator<Item = String>) -> Option<Arc<Vec<BranchInfo>>> {
+    Some(Arc::new(names.map(branch).collect()))
+}
+
+fn put(ui: &mut Ui, repo: &Entity<RepoState>, names: impl Iterator<Item = String>) {
+    let branches = branches(names);
+    ui.with(|_, cx| change(repo, cx, |data| data.branches = branches));
+}
+
+fn tag(name: &str) -> TagInfo {
+    TagInfo {
+        name: name.into(),
+        annotated: false,
+        oid: "1".repeat(40),
+        subject: String::new(),
+        date: String::new(),
+    }
+}
+
+/// How many times something has changed in it.
+fn count_changes(ui: &mut Ui, view: &Entity<SidebarView>) -> (Rc<Cell<usize>>, gpui_kit::Subscription) {
+    let changes = Rc::new(Cell::new(0));
+    let count = changes.clone();
+    let counting = ui.cx.update(|cx| cx.observe(view, move |_, _| count.set(count.get() + 1)));
+    (changes, counting)
+}
+
+/// Turns the wheel over the lines.
+fn scroll(ui: &mut Ui, y: f32) {
+    ui.with(|window, cx| {
+        window.scroll("sidebar-sections", ScrollDelta::Pixels(point(px(0.), px(y))), cx);
     });
 }
 
@@ -491,9 +528,7 @@ fn of_very_many_branches_only_those_in_view_are_made(cx: &mut TestAppContext) {
     let made = lines(&mut ui).len();
     assert!((20..60).contains(&made), "{made}");
 
-    ui.with(|window, cx| {
-        window.scroll("sidebar-sections", ScrollDelta::Pixels(point(px(0.), px(-100_000.))), cx);
-    });
+    scroll(&mut ui, -100_000.);
     let there = lines(&mut ui);
     assert!(there.len() < 60);
     let list = ui.with(|window, _| window.find("sidebar-sections")).bounds();
@@ -532,9 +567,7 @@ fn it_is_drawn_again_only_when_something_in_it_changed(cx: &mut TestAppContext) 
     let (mut ui, repo) = start(&place, &path, cx);
     let view = ui.with(|window, cx| cx.new(|cx| SidebarView::new(&repo, window, cx)));
     wait(ui.cx, 100); // for what it asks the core
-    let drawn = Rc::new(Cell::new(0));
-    let count = drawn.clone();
-    let _changes = ui.cx.update(|cx| cx.observe(&view, move |_, _| count.set(count.get() + 1)));
+    let (drawn, _counting) = count_changes(&mut ui, &view);
 
     ui.with(|_, cx| {
         repo.update(cx, |repo, cx| {
@@ -547,6 +580,22 @@ fn it_is_drawn_again_only_when_something_in_it_changed(cx: &mut TestAppContext) 
     assert_eq!(drawn.get(), 0, "the graph is none of its business");
     put(&mut ui, &repo, ["new".to_owned()].into_iter());
     assert_eq!(drawn.get(), 1);
+
+    // Only whether something changed in the folder counts, not what.
+    let mut files = |names: &[&str]| {
+        let entries = names.iter().map(|path| StatusEntry::Untracked { path: path.to_string() }).collect();
+        ui.with(|_, cx| {
+            change(&repo, cx, |data| {
+                let status = StatusReport { entries, ..data.status.as_deref().unwrap().clone() };
+                data.status = Some(Arc::new(status));
+            });
+        });
+        drawn.take()
+    };
+    assert_eq!(files(&["a"]), 2, "one of before");
+    assert_eq!(files(&["a", "b"]), 0);
+    assert_eq!(files(&["c"]), 0);
+    assert_eq!(files(&[]), 1);
 }
 
 #[gpui_kit::test]
@@ -559,9 +608,7 @@ fn the_end_can_be_seen(cx: &mut TestAppContext) {
     }
     let list = ui.with(|window, _| window.find("sidebar-sections")).bounds();
     ui.move_to(list.center());
-    ui.with(|window, cx| {
-        window.scroll("sidebar-sections", ScrollDelta::Pixels(point(px(0.), px(-9000.))), cx);
-    });
+    scroll(&mut ui, -9000.);
     let last = ui.find("Connect Jira or Trello").bounds();
     assert_eq!(list.bottom() - last.bottom(), px(8. + 12.));
     assert_eq!(last.size.height, px(26.), "as high as on the web page");
@@ -612,4 +659,262 @@ fn a_submodule_opens_in_a_tab(cx: &mut TestAppContext) {
         let active = |model: &AppModel, _: &_| model.tabs().active().map(|path| path.replace('\\', "/"));
         model.read_with(cx, active).is_some_and(|path| path.ends_with("libs/tool"))
     });
+}
+
+#[gpui_kit::test]
+fn two_changes_before_a_picture_move_nothing(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("shop");
+    let (mut ui, repo) = start(&place, &path, cx);
+    let many = |new: usize| {
+        let new = (0..new).map(|at| format!("a-new-{at:03}"));
+        branches(new.chain((0..500).map(|at| format!("b-{at:05}"))))
+    };
+    ui.with(|_, cx| change(&repo, cx, |data| data.branches = many(0)));
+    scroll(&mut ui, -6000.);
+    let list = ui.with(|window, _| window.find("sidebar-sections")).bounds();
+    let there = lines(&mut ui);
+    let line = there.iter().find(|line| line.bounds().top() > list.center().y).unwrap();
+    let (name, y) = (line.label().unwrap().to_owned(), line.bounds().top());
+
+    // As after a fetch: first the branches, then the rest.
+    let (new, of) = (many(50), repo.clone());
+    ui.with(|_, cx| {
+        change(&repo, cx, |data| data.branches = new);
+        cx.defer(move |cx| change(&of, cx, |data| data.tags = Some(Arc::new(vec![tag("v2")]))));
+    });
+    assert!(ui.has(&name), "{:?}", shown(&mut ui));
+    assert_eq!(ui.find(&name).bounds().top(), y);
+
+    // Where the keyboard goes to is not lost either.
+    click(&mut ui, &format!("branch:{name}"));
+    let end = KeyDownEvent {
+        keystroke: Keystroke::parse("end").unwrap(),
+        is_held: false,
+        prefer_character_input: false,
+    };
+    ui.with(|window, cx| {
+        window.dispatch_event(end.to_platform_input(), cx);
+        change(&repo, cx, |data| data.tags = Some(Arc::new(vec![tag("v2"), tag("v3")])));
+    });
+    assert!(ui.has("Pull requests"), "{:?}", shown(&mut ui));
+}
+
+#[gpui_kit::test]
+fn a_change_leaves_a_heading_half_out_of_view(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("shop");
+    let (mut ui, repo) = start(&place, &path, cx);
+    put(&mut ui, &repo, (0..500).map(|at| format!("b-{at:05}")));
+    scroll(&mut ui, -10.);
+    let y = ui.find("b-00003").bounds().top();
+    put(&mut ui, &repo, (0..501).map(|at| format!("b-{at:05}")));
+    assert_eq!(ui.find("b-00003").bounds().top(), y);
+}
+
+/// The mouse as it comes, without a new picture that nobody asked for.
+fn mouse_onto(ui: &mut Ui, position: Point<Pixels>) {
+    let window = ui.cx.windows()[0];
+    let moved = MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() };
+    let moved = moved.to_platform_input();
+    ui.cx.update_window(window, |_, window, cx| window.dispatch_event(moved, cx)).unwrap();
+    ui.cx.run_until_parked();
+}
+
+/// Whether the button with the three dots is there, in the picture there is.
+fn has_more(ui: &mut Ui, id: &str) -> bool {
+    let window = ui.cx.windows()[0];
+    let id = id.to_owned();
+    let found = |window: &mut gpui_kit::Window| {
+        window.within("sidebar-sections").within(id).try_find("more").is_some_and(|more| more.visible())
+    };
+    ui.cx.update_window(window, |_, window, _| found(window)).unwrap()
+}
+
+#[gpui_kit::test]
+fn the_mouse_brings_the_buttons_of_every_line(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (path, _) = full(&place);
+    let (mut ui, _) = start(&place, &path, cx);
+    click(&mut ui, "head:worktrees");
+    let own = lines(&mut ui).into_iter().find(|line| line.description() == Some("main")).unwrap();
+    let away = point(px(900.), px(300.));
+    for id in ["branch:side", "branch:main", "remote:origin"] {
+        let line = at(&mut ui, id);
+        ui.move_to(away);
+        assert!(!has_more(&mut ui, id), "{id}");
+        mouse_onto(&mut ui, line);
+        assert!(has_more(&mut ui, id), "{id}");
+        mouse_onto(&mut ui, away);
+        assert!(!has_more(&mut ui, id), "{id}");
+    }
+    mouse_onto(&mut ui, own.bounds().center());
+    let id = own.path().last().unwrap().to_string();
+    assert!(has_more(&mut ui, &id), "{id}");
+}
+
+#[gpui_kit::test]
+fn the_line_that_was_clicked_can_be_told(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (path, _) = full(&place);
+    let (mut ui, _) = start(&place, &path, cx);
+    let (side, elsewhere) = (at(&mut ui, "branch:side"), at(&mut ui, "branch:elsewhere"));
+    click(&mut ui, "branch:side");
+    ui.move_to(elsewhere);
+    assert!(has_more(&mut ui, "branch:side") && has_more(&mut ui, "branch:elsewhere"));
+
+    // Pressed is enough, or the one before would be marked until the button is up.
+    ui.press("ctrl-alt-f");
+    assert!(!has_more(&mut ui, "branch:side"), "the focus is somewhere else");
+    ui.move_to(elsewhere);
+    ui.with(|window, cx| window.pointer_down(elsewhere, MouseButton::Left, cx));
+    assert!(has_more(&mut ui, "branch:elsewhere") && !has_more(&mut ui, "branch:side"));
+    ui.with(|window, cx| window.pointer_up(elsewhere, MouseButton::Left, cx));
+
+    // After one of its buttons the keyboard goes on from that line.
+    ui.move_to(side);
+    let hide = ui.with(|window, _| window.within("branch:side").find_by_label("Hide in graph"));
+    ui.click_at(hide.bounds().center());
+    assert_eq!(ui.focused(), ["Repository"]);
+    ui.press("up");
+    ui.press("up");
+    ui.move_to(point(px(900.), px(300.)));
+    assert!(has_more(&mut ui, "branch:elsewhere") && !has_more(&mut ui, "branch:side"));
+}
+
+#[gpui_kit::test]
+fn an_answer_that_was_overtaken_does_not_count(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("shop");
+    let (github, bitbucket) =
+        ("https://github.com/example/shop.git", "https://bitbucket.org/example/shop.git");
+    git(&path, &["remote", "add", "origin", bitbucket]);
+    let (mut ui, repo) = start(&place, &path, cx);
+    let view = ui.with(|window, cx| cx.new(|cx| SidebarView::new(&repo, window, cx)));
+    let (changes, _counting) = count_changes(&mut ui, &view);
+    // Until it knows where the repository is, unless it was very quick.
+    for _ in 0..400 {
+        if changes.take() > 0 {
+            break;
+        }
+        wait(ui.cx, 5);
+    }
+    for url in [github, bitbucket] {
+        git(&path, &["remote", "set-url", "origin", url]);
+        ui.cx.update(|cx| {
+            let remote = RemoteInfo { name: "origin".into(), url: url.into() };
+            change(&repo, cx, |data| data.remotes = Some(Arc::new(vec![remote])));
+        });
+        // The core finds its answer, but nobody takes it yet.
+        std::thread::sleep(std::time::Duration::from_millis(1000));
+    }
+    wait(ui.cx, 100);
+    assert_eq!(changes.get(), 2, "one for each list, none for the answer about GitHub");
+}
+
+#[gpui_kit::test]
+fn a_hidden_branch_can_be_shown_again(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (path, _) = full(&place);
+    let (mut ui, repo) = start(&place, &path, cx);
+    let hidden = |ui: &mut Ui| {
+        let mut names = repo.read_with(ui.cx, |repo, _| repo.view().hidden().to_vec());
+        names.sort();
+        names
+    };
+    let side = at(&mut ui, "branch:side");
+    ui.move_to(side);
+    ui.click("Hide in graph");
+    assert_eq!(hidden(&mut ui), ["side"]);
+    assert!(!ui.has("Hide in graph"));
+    ui.click("Show in graph");
+    assert!(hidden(&mut ui).is_empty());
+    assert!(ui.has("Hide in graph"));
+
+    // The whole folder, also what the filter does not find.
+    ui.press("ctrl-alt-f");
+    ui.write("feat/ui");
+    assert!(!has(&mut ui, "branch:feat/a"));
+    right_click(&mut ui, "folder::feat");
+    ui.click("Hide folder in graph");
+    assert_eq!(hidden(&mut ui), ["feat/a", "feat/ui/b"]);
+}
+
+#[gpui_kit::test]
+fn the_buttons_of_headings_offer_what_is_possible(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("shop");
+    let (mut ui, repo) = start(&place, &path, cx);
+    let push_tags = "git push --tags — push all local tags to the remote";
+    let mut can = |remote: bool, tags: &[&str], files: &[&str]| {
+        let remote = remote.then(|| RemoteInfo { name: "origin".into(), url: String::new() });
+        let tags = tags.iter().map(|name| tag(name)).collect();
+        let entries = files.iter().map(|path| StatusEntry::Untracked { path: path.to_string() }).collect();
+        ui.with(|_, cx| {
+            change(&repo, cx, |data| {
+                data.remotes = Some(Arc::new(remote.into_iter().collect()));
+                data.tags = Some(Arc::new(tags));
+                let status = StatusReport { entries, ..data.status.as_deref().unwrap().clone() };
+                data.status = Some(Arc::new(status));
+            });
+        });
+        let mut can = |id: &'static str, label: &str| {
+            let button =
+                ui.with(|window, _| window.within("sidebar-sections").within(id).find_by_label(label));
+            button.disabled() != Some(true)
+        };
+        [can("head:stashes", "Stash changes"), can("head:tags", push_tags), can("head:tags", "Create tag")]
+    };
+    assert_eq!(can(false, &[], &[]), [false, false, true]);
+    assert_eq!(can(true, &[], &["a"]), [true, false, true]);
+    assert_eq!(can(false, &["v1"], &[]), [false, false, true]);
+    assert_eq!(can(true, &["v1"], &["a", "b"]), [true, true, true]);
+}
+
+#[gpui_kit::test]
+fn a_branch_of_another_repository_fits_nowhere(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (one, two) = (place.repo("one"), place.repo("two"));
+    let (mut ui, repo) = start(&place, &one, cx);
+    let model = ui.with(|_, cx| AppModel::get(cx));
+    ui.with(|_, cx| model.update(cx, |model, cx| model.open(&two, cx)));
+    let read = |cx: &mut TestAppContext| {
+        model.read_with(cx, |model, cx| {
+            let other = model.active().filter(|other| **other != repo)?;
+            other.read(cx).data().branches.is_some().then(|| other.clone())
+        })
+    };
+    until(ui.cx, "the other one is read", |cx| read(cx).is_some());
+    let other = read(ui.cx).unwrap();
+    let (side, main) = (Grip::Branch("side".into()), Grip::Branch("main".into()));
+    let dragged = DraggedRef::new(&repo, side, "1".repeat(40));
+    let fits = |ui: &mut Ui, onto: &Entity<RepoState>| {
+        ui.with(|_, cx| dragged.fits(onto, &main, &"2".repeat(40), cx))
+    };
+    assert!(fits(&mut ui, &repo));
+    assert!(!fits(&mut ui, &other));
+}
+
+#[gpui_kit::test]
+fn the_menu_key_brings_its_line_into_view(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("shop");
+    let (mut ui, repo) = start(&place, &path, cx);
+    put(&mut ui, &repo, (0..500).map(|at| format!("b-{at:05}")));
+    click(&mut ui, "branch:b-00003");
+    for away in [-6000., 6000.] {
+        scroll(&mut ui, away);
+        if away > 0. {
+            click(&mut ui, "branch:b-00009");
+            scroll(&mut ui, -6000.);
+        }
+        assert!(!has(&mut ui, "branch:b-00003"));
+        ui.press("menu");
+        let name = if away > 0. { "b-00009" } else { "b-00003" };
+        let line = ui.with(|window, _| window.within("sidebar-sections").find_by_label(name)).bounds();
+        let entry = ui.find(&format!("Check out {name}")).bounds();
+        let below = entry.top() - line.bottom();
+        assert!((px(0.)..px(20.)).contains(&below), "{below:?}");
+        ui.press("escape");
+    }
 }
