@@ -257,8 +257,9 @@ fn resolve_editor(state: State<'_, AppInner>) -> Result<Option<String>, String> 
 /// `explorer`. Fire-and-forget — the spawned program owns its window; we
 /// only report whether the spawn itself failed. `editor_profile`
 /// names a saved named-editor profile for the `editor` target; its program
-/// replaces the default resolution.
-#[tauri::command]
+/// replaces the default resolution. Runs off the UI thread: Windows
+/// may first ask the user whether the program may start.
+#[tauri::command(async)]
 fn open_externally(
     state: State<'_, AppInner>,
     path: String,
@@ -273,7 +274,6 @@ fn open_externally(
         let s = state.settings.lock().map_err(|e| e.to_string())?;
         (s.ui.terminal_shell.clone(), s.ui.external_editor.clone())
     };
-    let path_str = repo.to_string_lossy().into_owned();
     match what {
         ExternalTarget::Editor => {
             let named = editor_profile.as_deref().map(str::trim).filter(|n| !n.is_empty());
@@ -300,7 +300,7 @@ fn open_externally(
                             .to_string()
                     })?,
             };
-            spawn_external_editor(&editor, &path_str)
+            spawn_external_editor(&editor, &repo)
         }
         ExternalTarget::Terminal => {
             // Override → Windows Terminal → Command Prompt.
@@ -313,7 +313,7 @@ fn open_externally(
             let shell = shell_override
                 .filter(|p| !p.trim().is_empty())
                 .unwrap_or_else(|| std::env::var("SHELL").unwrap_or_else(|_| "sh".to_string()));
-            spawn_external_terminal(&shell, &path_str)
+            spawn_external_terminal(&shell, &repo)
         }
         ExternalTarget::Explorer => {
             gud_terminal::open_folder(&repo).map_err(|e| format!("cannot open the folder: {e}"))
@@ -321,44 +321,12 @@ fn open_externally(
     }
 }
 
-#[cfg(windows)]
-fn spawn_external_editor(editor: &str, path: &str) -> Result<(), String> {
-    // `start` resolves .cmd/.bat shims (VS Code's `code` is one) and gives
-    // the target its own window; CREATE_NO_WINDOW on the cmd wrapper keeps
-    // a console flash away.
-    spawn_no_window("cmd", &["/C", "start", "", editor, path])
+fn spawn_external_editor(editor: &str, path: &std::path::Path) -> Result<(), String> {
+    gud_terminal::open_in_editor(editor, path).map_err(|e| format!("failed to launch {editor}: {e}"))
 }
 
-#[cfg(windows)]
-fn spawn_external_terminal(shell: &str, path: &str) -> Result<(), String> {
-    spawn_no_window("cmd", &["/C", "start", "", "/D", path, shell])
-}
-
-#[cfg(windows)]
-fn spawn_no_window(program: &str, args: &[&str]) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut cmd = std::process::Command::new(program);
-    cmd.args(args).creation_flags(CREATE_NO_WINDOW);
-    cmd.spawn().map(|_| ()).map_err(|e| format!("failed to launch {program}: {e}"))
-}
-
-#[cfg(not(windows))]
-fn spawn_external_editor(editor: &str, path: &str) -> Result<(), String> {
-    std::process::Command::new(editor)
-        .arg(path)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("failed to launch {editor}: {e}"))
-}
-
-#[cfg(not(windows))]
-fn spawn_external_terminal(shell: &str, path: &str) -> Result<(), String> {
-    std::process::Command::new(shell)
-        .current_dir(path)
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| format!("failed to launch {shell}: {e}"))
+fn spawn_external_terminal(shell: &str, path: &std::path::Path) -> Result<(), String> {
+    gud_terminal::open_terminal(shell, path).map_err(|e| format!("failed to launch {shell}: {e}"))
 }
 
 // ---- settings UI (Phase 4 part 4) ----
@@ -1254,9 +1222,8 @@ async fn open_in_merge_tool(
 
 /// Open one file from a repo in the external editor. Same
 /// resolution as the ⋯ menu's editor target (settings override → `code` on
-/// PATH); the cmd+start wrapper resolves `.cmd` shims and gives the editor
-/// its own window. Returns the editor label for the launch toast.
-#[tauri::command]
+/// PATH). Returns the editor label for the launch toast.
+#[tauri::command(async)]
 fn open_file_in_editor(state: State<'_, AppInner>, path: String, file: String) -> Result<String, String> {
     let editor_override = {
         let s = state.settings.lock().map_err(|e| e.to_string())?;
@@ -1274,7 +1241,7 @@ fn open_file_in_editor(state: State<'_, AppInner>, path: String, file: String) -
     if !abs.is_file() {
         return Err(format!("file not found: {file}"));
     }
-    spawn_external_editor(&editor, &abs.to_string_lossy())?;
+    spawn_external_editor(&editor, &abs)?;
     Ok(editor)
 }
 

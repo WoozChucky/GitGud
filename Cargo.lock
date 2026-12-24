@@ -1775,6 +1775,7 @@ dependencies = [
  "portable-pty",
  "serde",
  "serde_json",
+ "tempfile",
  "windows-sys 0.101.0",
 ]
 

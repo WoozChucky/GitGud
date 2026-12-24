@@ -26,7 +26,9 @@
 //!    a background thread because `ClosePseudoConsole` can block on a full
 //!    pipe (microsoft/terminal#17716); the reader is draining, so it won't.
 
+mod launch;
 mod open;
+pub use launch::{launch, open_in_editor, open_terminal};
 pub use open::{open_folder, open_url};
 
 use std::io::{Read, Write};

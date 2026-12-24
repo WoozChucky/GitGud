@@ -34,6 +34,12 @@ pub fn open_folder(path: &Path) -> io::Result<()> {
 
 #[cfg(windows)]
 fn desktop_open(target: &OsStr) -> io::Result<()> {
+    shell_execute(target, "", None)
+}
+
+/// Open `target` the way a double click does, or start it with `parameters`.
+#[cfg(windows)]
+pub(crate) fn shell_execute(target: &OsStr, parameters: &str, directory: Option<&Path>) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::System::Com::{
         CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
@@ -43,7 +49,17 @@ fn desktop_open(target: &OsStr) -> io::Result<()> {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-    let file: Vec<u16> = target.encode_wide().chain(Some(0)).collect();
+    let wide = |text: &OsStr| -> io::Result<Vec<u16>> {
+        let mut text: Vec<u16> = text.encode_wide().collect();
+        if text.contains(&0) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "a name contains a NUL character"));
+        }
+        text.push(0);
+        Ok(text)
+    };
+    let file = wide(target)?;
+    let parameters = wide(OsStr::new(parameters))?;
+    let directory = directory.map(|directory| wide(directory.as_os_str())).transpose()?;
     // Browsers may register through COM, which needs a thread set up for it.
     let opened = std::thread::spawn(move || unsafe {
         let com =
@@ -54,6 +70,8 @@ fn desktop_open(target: &OsStr) -> io::Result<()> {
         // finish before this thread ends.
         info.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC;
         info.lpFile = file.as_ptr();
+        info.lpParameters = parameters.as_ptr();
+        info.lpDirectory = directory.as_ref().map_or(std::ptr::null(), |directory| directory.as_ptr());
         info.nShow = SW_SHOWNORMAL;
         let result = if ShellExecuteExW(&mut info) != 0 { Ok(()) } else { Err(io::Error::last_os_error()) };
         if com >= 0 {
