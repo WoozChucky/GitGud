@@ -519,13 +519,14 @@ async fn error_normalization() {
 
 /// reqwest names the address in its errors, and Trello's credentials are in it.
 #[tokio::test]
-async fn network_errors_hide_key_and_token() {
+async fn network_errors_name_the_host_but_not_key_and_token() {
     let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", closed.local_addr().unwrap());
+    let host = closed.local_addr().unwrap().to_string();
+    let base = format!("http://{host}");
     drop(closed);
     let adapter = TrelloAdapter::with_base_url(base, "KEY-SECRET", "TOKEN-SECRET").unwrap();
     let error = adapter.whoami().await.unwrap_err();
-    assert!(matches!(error, IntegrationsError::Network(_)), "{error:?}");
+    assert_eq!(error.to_string(), format!("network error: {host} could not be reached"));
     for text in [error.to_string(), format!("{error:?}")] {
         assert!(!text.contains("KEY-SECRET") && !text.contains("TOKEN-SECRET"), "{text}");
     }
