@@ -15,6 +15,8 @@ tokio.workspace = true
 gud-git = { path = "../gud-git" }
 gud-ipc = { path = "../gud-ipc" }
 gud-store = { path = "../gud-store" }
+gud-terminal = { path = "../gud-terminal" }
+gud-watch = { path = "../gud-watch" }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_SystemInformation"] }

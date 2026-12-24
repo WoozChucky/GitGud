@@ -1660,6 +1660,8 @@ dependencies = [
  "gud-git",
  "gud-ipc",
  "gud-store",
+ "gud-terminal",
+ "gud-watch",
  "serde",
  "serde_json",
  "tempfile",

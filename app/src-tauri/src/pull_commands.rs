@@ -2,11 +2,12 @@
 
 use std::path::Path;
 
+use gud_app::Core;
 use gud_integrations::{HostingAdapter, NewPullRequest, PullRequest, RepoRef, ResolvedHosting};
 use serde::Serialize;
 use tauri::State;
 
-use crate::{build_hosting_adapter, provider_key, resolve_ai, AppInner};
+use crate::{build_hosting_adapter, provider_key, resolve_ai};
 
 /// More commits than this are not worth reading for a description.
 const MAX_COMMITS: usize = 100;
@@ -35,7 +36,7 @@ fn same_repo(a: &RepoRef, b: &RepoRef) -> bool {
 /// Every remote whose host is known. `origin` comes first, as the panels show
 /// what its host has.
 async fn hosted_remotes(
-    state: &State<'_, AppInner>,
+    state: &State<'_, Core>,
     path: &str,
 ) -> Result<Vec<(String, ResolvedHosting)>, String> {
     let mut remotes = gud_git::remotes(&state.executor, Path::new(path)).await.map_err(|e| e.to_string())?;
@@ -55,7 +56,7 @@ type Host = (Box<dyn HostingAdapter>, ResolvedHosting);
 
 /// The host of `remote`; None when it is not known or not connected.
 fn host_of(
-    state: &State<'_, AppInner>,
+    state: &State<'_, Core>,
     remotes: &[(String, ResolvedHosting)],
     remote: &str,
 ) -> Result<Option<Host>, String> {
@@ -69,7 +70,7 @@ fn host_of(
 /// connected, so its website has to do.
 #[tauri::command]
 pub(crate) async fn pull_targets(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     remote: String,
 ) -> Result<Option<PullTargets>, String> {
@@ -114,7 +115,7 @@ pub(crate) struct PullCommits {
 /// Commits a pull request from `head` into `base` would have.
 #[tauri::command]
 pub(crate) async fn pull_commits(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     base: String,
     head: String,
@@ -132,7 +133,7 @@ pub(crate) async fn pull_commits(
 #[tauri::command]
 #[allow(clippy::too_many_arguments)] // the fields of the dialog
 pub(crate) async fn create_pull(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     remote: String,
     repo: RepoRef,
@@ -156,7 +157,7 @@ pub(crate) async fn create_pull(
 /// revisions. `into` is the target branch as the user knows it.
 #[tauri::command]
 pub(crate) async fn ai_generate_pull_request(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     base: String,
     head: String,

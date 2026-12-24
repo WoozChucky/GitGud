@@ -2,12 +2,10 @@
 
 use std::path::{Path, PathBuf};
 
-use gud_app::Event;
+use gud_app::{Core, Event};
 use gud_git::ops;
 use gud_repos::RepoInfo;
 use tauri::State;
-
-use crate::AppInner;
 
 fn home() -> Option<PathBuf> {
     std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
@@ -28,7 +26,7 @@ pub fn normalize(path: &str) -> PathBuf {
 
 /// The repository a folder belongs to. Opening a subfolder opens the
 /// repository around it.
-pub async fn repo_root(state: &AppInner, path: &Path) -> Result<PathBuf, String> {
+pub async fn repo_root(state: &Core, path: &Path) -> Result<PathBuf, String> {
     if !path.is_dir() {
         return Err(format!("folder not found: {}", path.display()));
     }
@@ -49,7 +47,7 @@ pub async fn repo_root(state: &AppInner, path: &Path) -> Result<PathBuf, String>
 /// Repositories on disk: the folders around the ones this profile knows,
 /// plus the roots configured in older versions.
 #[tauri::command]
-pub async fn list_repos(state: State<'_, AppInner>) -> Result<Vec<RepoInfo>, String> {
+pub async fn list_repos(state: State<'_, Core>) -> Result<Vec<RepoInfo>, String> {
     let (roots, depth, known) = {
         let s = state.settings.lock().map_err(|e| e.to_string())?;
         let mut known: Vec<PathBuf> = s.recent_repos.iter().chain(&s.favorite_repos).cloned().collect();
@@ -73,7 +71,7 @@ pub async fn list_repos(state: State<'_, AppInner>) -> Result<Vec<RepoInfo>, Str
 /// Where a clone goes unless told otherwise: the last destination, or the
 /// folder that holds the most recent repository.
 #[tauri::command]
-pub fn clone_dir(state: State<'_, AppInner>) -> Result<String, String> {
+pub fn clone_dir(state: State<'_, Core>) -> Result<String, String> {
     let s = state.settings.lock().map_err(|e| e.to_string())?;
     let recent = s.recent_repos.iter().find_map(|repo| repo.parent());
     let dir =
@@ -85,7 +83,7 @@ pub fn clone_dir(state: State<'_, AppInner>) -> Result<String, String> {
 /// `gud://clone-progress` events carrying `id`.
 #[tauri::command]
 pub async fn clone_repo(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     id: String,
     url: String,
     parent: String,
@@ -113,7 +111,7 @@ pub async fn clone_repo(
 }
 
 #[tauri::command]
-pub fn cancel_clone(state: State<'_, AppInner>, id: String) -> Result<(), String> {
+pub fn cancel_clone(state: State<'_, Core>, id: String) -> Result<(), String> {
     if let Some(stop) = state.clones.lock().map_err(|e| e.to_string())?.remove(&id) {
         let _ = stop.send(()); // finished in the meantime
     }

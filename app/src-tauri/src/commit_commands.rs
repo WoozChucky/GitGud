@@ -3,13 +3,13 @@
 //! Git operations live in `gud-git`; this module only adapts the app state
 //! and serialized command results to the frontend.
 
-use crate::AppInner;
+use gud_app::Core;
 use tauri::State;
 
 /// Files a commit touched, using first-parent semantics for merges.
 #[tauri::command]
 pub(crate) async fn commit_files(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     oid: String,
 ) -> Result<Vec<String>, String> {
@@ -20,7 +20,7 @@ pub(crate) async fn commit_files(
 /// Both sides of a commit's change to one file, for the Monaco diff view.
 #[tauri::command]
 pub(crate) async fn commit_file_sides(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     oid: String,
     file: String,
@@ -32,7 +32,7 @@ pub(crate) async fn commit_file_sides(
 /// Full raw commit message (subject, body and trailers).
 #[tauri::command]
 pub(crate) async fn commit_message(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     oid: String,
 ) -> Result<String, String> {
@@ -43,7 +43,7 @@ pub(crate) async fn commit_message(
 /// Per-file statuses for the commit-detail summary.
 #[tauri::command]
 pub(crate) async fn commit_file_statuses(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     oid: String,
 ) -> Result<Vec<gud_git::CommitFileStatus>, String> {
@@ -54,7 +54,7 @@ pub(crate) async fn commit_file_statuses(
 /// Per-line blame for one file at one revision (lossy-decoded).
 #[tauri::command]
 pub(crate) async fn repo_blame(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     oid: String,
     file: String,

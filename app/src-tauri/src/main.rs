@@ -15,81 +15,25 @@ mod updating;
 mod webview;
 mod window_state;
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use gud_app::editor::{self, EditorHub};
-use gud_app::prompts::{self, PromptHub};
-use gud_app::rebase::{self, RebaseHub};
-use gud_app::{problems, uri, Event, EventSink};
+use gud_app::{editor, problems, prompts, rebase, uri, Core, CoreOptions, Event, EventSink};
 use gud_git::ops;
 use gud_integrations::{
     GitHubAdapter, HostingAdapter, IssueState, IssueTrackerAdapter, MergeMethod, PrState,
 };
 use gud_ipc::{protocol, DomainHandler, Response, SocketService};
-use gud_store::{Profiles, Settings, UiSettings};
+use gud_store::{Settings, UiSettings};
 use gud_terminal::{Output, PtySession, ShellCandidate, SpawnOpts};
 use md5::{Digest as _, Md5};
 use serde::Serialize;
 use serde_json::{json, Value};
 use sink::TauriSink;
 use tauri::{AppHandle, Manager, State};
-
-struct AppInner {
-    /// Tells the interface what it did not ask for.
-    events: Arc<dyn EventSink>,
-    profiles: Mutex<Profiles>,
-    /// Settings of the active profile.
-    settings: Mutex<Settings>,
-    executor: gud_git::GitExecutor,
-    /// Kept alive for the process lifetime; the port file is cleared on exit.
-    ipc: Mutex<Option<SocketService>>,
-    /// Credential-prompt bridge (ask_pass domain ↔ UI), Phase 2.
-    hub: Arc<PromptHub>,
-    /// Rebase todo-editor bridge (seq_editor domain ↔ UI), Phase 3.
-    rebase_hub: Arc<RebaseHub>,
-    /// Commit-message editor bridge (editor domain ↔ UI), Phase 3 part 2.
-    editor_hub: Arc<EditorHub>,
-    /// FS watchers, one per open repo (Phase 4 part 1; multi-repo since
-    /// part 3). `open_repo` inserts (skipping a live watcher for
-    /// the same path); `close_repo` removes — dropping the entry stops the
-    /// watcher, same mechanism as the old single-slot replace.
-    watcher: Mutex<HashMap<PathBuf, gud_watch::FsWatcher>>,
-    /// Live PTY terminal sessions keyed by frontend-assigned id
-    /// (Phase 4 part 2), each paired with the repo path it was
-    /// opened for (part 3) so `close_repo` can kill a repo's shells. The
-    /// emitter thread for a session holds its own `Arc`, so a
-    /// replaced/closed session is fully released once its emitter sees EOF.
-    terms: Mutex<HashMap<String, (PathBuf, Arc<PtySession>)>>,
-    /// Repo path from a first-launch argument (`gitgud://…` URI or plain
-    /// directory), resolved in `setup` and pulled once by the frontend at
-    /// boot. Emitting an event during setup would race the
-    /// webview's listener registration; the pull pattern has no race.
-    pending_open: Mutex<Option<String>>,
-    /// Clones in progress, by the id the interface gave them.
-    clones: Mutex<HashMap<String, tokio::sync::oneshot::Sender<()>>>,
-    /// Stops the browser sign-in in progress, also by being replaced.
-    sign_in: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
-    /// One command at a time talks to a repository's remotes: two would
-    /// fight over the same refs, and the one the user asked for could fail.
-    remote_turns: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
-}
-
-impl AppInner {
-    fn remote_turns(&self, path: &str) -> Arc<tokio::sync::Mutex<()>> {
-        let mut turns = self.remote_turns.lock().unwrap_or_else(|e| e.into_inner());
-        turns.entry(PathBuf::from(path)).or_default().clone()
-    }
-
-    /// Waits for the repository's turn; dropping the guard ends it.
-    async fn remote_turn(&self, path: &str) -> tokio::sync::OwnedMutexGuard<()> {
-        self.remote_turns(path).lock_owned().await
-    }
-}
 
 /// Composite socket handler: routes by domain (the service takes a single
 /// handler). `cli` = the `gud` CLI, `ask_pass` = credential prompts,
@@ -111,36 +55,6 @@ impl DomainHandler for AppHandler {
             other => Response::err(format!("domain not allowed: {other}")),
         }
     }
-}
-
-/// Locate a helper binary next to this executable (dev: workspace target
-/// dir; packaged: beside the app binary). `None` disables the wiring —
-/// the corresponding git flow then fails fast instead of hanging on a
-/// terminal prompt.
-fn resolve_helper_bin(name: &str) -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    let name = if cfg!(windows) { format!("{name}.exe") } else { name.to_string() };
-    let candidate = dir.join(&name);
-    if candidate.exists() {
-        return Some(candidate);
-    }
-    // Packaged Windows (NSIS): the bundler installs `bundle.resources` into
-    // `$INSTDIR\resources`, not beside the exe.
-    let in_resources = dir.join("resources").join(&name);
-    in_resources.exists().then_some(in_resources)
-}
-
-fn resolve_askpass_bin() -> Option<PathBuf> {
-    resolve_helper_bin("gud-askpass")
-}
-
-fn resolve_seqeditor_bin() -> Option<PathBuf> {
-    resolve_helper_bin("gud-seqeditor")
-}
-
-fn resolve_editor_bin() -> Option<PathBuf> {
-    resolve_helper_bin("gud-editor")
 }
 
 /// Socket-service handler for the `cli` domain (the `gud` CLI talks to the
@@ -175,20 +89,20 @@ impl DomainHandler for CliHandler {
 /// frontend pulls this once at boot; taking leaves `None` behind so it is
 /// a one-shot.
 #[tauri::command]
-fn take_pending_open(state: State<'_, AppInner>) -> Option<String> {
+fn take_pending_open(state: State<'_, Core>) -> Option<String> {
     state.pending_open.lock().ok().and_then(|mut pending| pending.take())
 }
 
 /// Recently opened repos, most recent first (repo management view, part 3).
 #[tauri::command]
-fn list_recent(state: State<'_, AppInner>) -> Result<Vec<String>, String> {
+fn list_recent(state: State<'_, Core>) -> Result<Vec<String>, String> {
     let s = state.settings.lock().map_err(|e| e.to_string())?;
     Ok(s.recent_repos.iter().map(|p| p.display().to_string()).collect())
 }
 
 /// Drop one repo from the recent list (repo management view, part 3).
 #[tauri::command]
-fn remove_recent(state: State<'_, AppInner>, path: String) -> Result<(), String> {
+fn remove_recent(state: State<'_, Core>, path: String) -> Result<(), String> {
     let p = PathBuf::from(&path);
     let mut s = state.settings.lock().map_err(|e| e.to_string())?;
     s.recent_repos.retain(|x| *x != p);
@@ -197,14 +111,14 @@ fn remove_recent(state: State<'_, AppInner>, path: String) -> Result<(), String>
 
 /// Starred repos, most recently favorited first.
 #[tauri::command]
-fn list_favorites(state: State<'_, AppInner>) -> Result<Vec<String>, String> {
+fn list_favorites(state: State<'_, Core>) -> Result<Vec<String>, String> {
     let s = state.settings.lock().map_err(|e| e.to_string())?;
     Ok(s.favorite_repos.iter().map(|p| p.display().to_string()).collect())
 }
 
 /// Star a repo (dedup, moves to front).
 #[tauri::command]
-fn add_favorite(state: State<'_, AppInner>, path: String) -> Result<(), String> {
+fn add_favorite(state: State<'_, Core>, path: String) -> Result<(), String> {
     let mut s = state.settings.lock().map_err(|e| e.to_string())?;
     s.add_favorite(PathBuf::from(path));
     s.save().map_err(|e| e.to_string())
@@ -212,7 +126,7 @@ fn add_favorite(state: State<'_, AppInner>, path: String) -> Result<(), String> 
 
 /// Unstar a repo (no-op when not favorited).
 #[tauri::command]
-fn remove_favorite(state: State<'_, AppInner>, path: String) -> Result<(), String> {
+fn remove_favorite(state: State<'_, Core>, path: String) -> Result<(), String> {
     let p = PathBuf::from(&path);
     let mut s = state.settings.lock().map_err(|e| e.to_string())?;
     s.remove_favorite(&p);
@@ -223,7 +137,7 @@ fn remove_favorite(state: State<'_, AppInner>, path: String) -> Result<(), Strin
 /// frontend sends the full new order; the command is the single persistence
 /// path (same replace-wholesale shape as `set_ui_settings`).
 #[tauri::command]
-fn reorder_favorites(state: State<'_, AppInner>, order: Vec<String>) -> Result<(), String> {
+fn reorder_favorites(state: State<'_, Core>, order: Vec<String>) -> Result<(), String> {
     let mut s = state.settings.lock().map_err(|e| e.to_string())?;
     s.favorite_repos = order.iter().map(PathBuf::from).collect();
     s.save().map_err(|e| e.to_string())
@@ -244,7 +158,7 @@ enum ExternalTarget {
 /// else VS Code's `code` when on PATH. `None` = nothing usable — the ⋯ menu
 /// disables the editor item and points at Settings → General.
 #[tauri::command]
-fn resolve_editor(state: State<'_, AppInner>) -> Result<Option<String>, String> {
+fn resolve_editor(state: State<'_, Core>) -> Result<Option<String>, String> {
     let s = state.settings.lock().map_err(|e| e.to_string())?;
     match s.ui.external_editor.as_deref() {
         Some(p) if !p.trim().is_empty() => Ok(Some(p.to_string())),
@@ -261,7 +175,7 @@ fn resolve_editor(state: State<'_, AppInner>) -> Result<Option<String>, String> 
 /// may first ask the user whether the program may start.
 #[tauri::command(async)]
 fn open_externally(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     what: ExternalTarget,
     editor_profile: Option<String>,
@@ -334,7 +248,7 @@ fn spawn_external_terminal(shell: &str, path: &std::path::Path) -> Result<(), St
 /// Whole settings snapshot; the frontend reads `ui` from it. Cloned under
 /// the lock so the borrow never escapes.
 #[tauri::command]
-fn get_settings(state: State<'_, AppInner>) -> Result<Settings, String> {
+fn get_settings(state: State<'_, Core>) -> Result<Settings, String> {
     let s = state.settings.lock().map_err(|e| e.to_string())?;
     Ok(s.clone())
 }
@@ -343,7 +257,7 @@ fn get_settings(state: State<'_, AppInner>) -> Result<Settings, String> {
 /// of `ui` (ai_* / add_recent touch their own fields), so a
 /// whole-struct replace has no lost-update window.
 #[tauri::command]
-fn set_ui_settings(state: State<'_, AppInner>, ui: UiSettings) -> Result<(), String> {
+fn set_ui_settings(state: State<'_, Core>, ui: UiSettings) -> Result<(), String> {
     let mut s = state.settings.lock().map_err(|e| e.to_string())?;
     s.ui = ui;
     s.save().map_err(|e| e.to_string())
@@ -364,7 +278,7 @@ struct ShellList {
 // ---- updates and problems ----
 
 #[tauri::command]
-async fn about(state: State<'_, AppInner>) -> Result<updating::About, String> {
+async fn about(state: State<'_, Core>) -> Result<updating::About, String> {
     Ok(updating::about(&state.executor).await)
 }
 
@@ -375,7 +289,7 @@ async fn check_for_updates(app: AppHandle) -> Result<updating::UpdateInfo, Strin
 
 #[tauri::command]
 async fn download_update(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     app: AppHandle,
     ready: State<'_, updating::Ready>,
 ) -> Result<String, String> {
@@ -441,7 +355,7 @@ struct RepoSummary {
 
 #[tauri::command]
 async fn open_repo(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     // `false` when restoring tabs: that must not reorder the recent list.
     remember: Option<bool>,
@@ -479,7 +393,7 @@ async fn open_repo(
 /// any terminal sessions opened for it. Idempotent — closing an unwatched /
 /// terminal-less path is a no-op.
 #[tauri::command]
-fn close_repo(state: State<'_, AppInner>, path: String) -> Result<(), String> {
+fn close_repo(state: State<'_, Core>, path: String) -> Result<(), String> {
     let p = PathBuf::from(&path);
     {
         let mut w = state.watcher.lock().map_err(|e| e.to_string())?;
@@ -499,7 +413,7 @@ fn close_repo(state: State<'_, AppInner>, path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn repo_status(state: State<'_, AppInner>, path: String) -> Result<ops::StatusReport, String> {
+async fn repo_status(state: State<'_, Core>, path: String) -> Result<ops::StatusReport, String> {
     ops::status::status(&state.executor, std::path::Path::new(&path)).await.map_err(|e| e.to_string())
 }
 
@@ -507,7 +421,7 @@ async fn repo_status(state: State<'_, AppInner>, path: String) -> Result<ops::St
 
 #[tauri::command]
 async fn repo_graph(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     limit: Option<u32>,
     exclude: Option<Vec<String>>,
@@ -523,7 +437,7 @@ async fn repo_graph(
 }
 
 #[tauri::command]
-async fn stage_files(state: State<'_, AppInner>, path: String, paths: Vec<String>) -> Result<(), String> {
+async fn stage_files(state: State<'_, Core>, path: String, paths: Vec<String>) -> Result<(), String> {
     ops::staging::stage(&state.executor, std::path::Path::new(&path), &paths)
         .await
         .map_err(|e| e.to_string())?;
@@ -531,7 +445,7 @@ async fn stage_files(state: State<'_, AppInner>, path: String, paths: Vec<String
 }
 
 #[tauri::command]
-async fn unstage_files(state: State<'_, AppInner>, path: String, paths: Vec<String>) -> Result<(), String> {
+async fn unstage_files(state: State<'_, Core>, path: String, paths: Vec<String>) -> Result<(), String> {
     ops::staging::unstage(&state.executor, std::path::Path::new(&path), &paths)
         .await
         .map_err(|e| e.to_string())?;
@@ -542,7 +456,7 @@ async fn unstage_files(state: State<'_, AppInner>, path: String, paths: Vec<Stri
 /// ones deleted.
 #[tauri::command]
 async fn discard_files(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     tracked: Vec<String>,
     untracked: Vec<String>,
@@ -556,7 +470,7 @@ async fn discard_files(
 /// "Apply patch…"); git's combined output goes to the UI.
 #[tauri::command]
 async fn apply_patch(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     patch_path: String,
 ) -> Result<RemoteOpOutput, String> {
@@ -568,7 +482,7 @@ async fn apply_patch(
 
 #[tauri::command]
 async fn commit(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     message: String,
     amend: Option<bool>,
@@ -590,7 +504,7 @@ async fn commit(
 }
 
 #[tauri::command]
-async fn list_branches(state: State<'_, AppInner>, path: String) -> Result<Vec<ops::BranchInfo>, String> {
+async fn list_branches(state: State<'_, Core>, path: String) -> Result<Vec<ops::BranchInfo>, String> {
     ops::branch::branches(&state.executor, std::path::Path::new(&path)).await.map_err(|e| e.to_string())
 }
 
@@ -616,7 +530,7 @@ fn gravatar_url(email: String) -> String {
 /// Remote-tracking branches for the sidebar REMOTE section (Phase 7c).
 #[tauri::command]
 async fn list_remote_branches(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
 ) -> Result<Vec<ops::RemoteBranchInfo>, String> {
     ops::branch::remote_branches(&state.executor, std::path::Path::new(&path))
@@ -626,7 +540,7 @@ async fn list_remote_branches(
 
 #[tauri::command]
 async fn create_branch(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     name: String,
     start_point: Option<String>,
@@ -639,7 +553,7 @@ async fn create_branch(
 
 #[tauri::command]
 async fn delete_branch(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     name: String,
     force: Option<bool>,
@@ -653,7 +567,7 @@ async fn delete_branch(
 /// Commits that deleting these branches would leave on no branch or tag.
 #[tauri::command]
 async fn commits_only_on(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     local: Option<String>,
     remote: Option<String>,
@@ -670,7 +584,7 @@ async fn commits_only_on(
 
 #[tauri::command]
 async fn delete_remote_branch(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     remote: String,
     name: String,
@@ -683,7 +597,7 @@ async fn delete_remote_branch(
 }
 
 #[tauri::command]
-async fn checkout_branch(state: State<'_, AppInner>, path: String, target: String) -> Result<(), String> {
+async fn checkout_branch(state: State<'_, Core>, path: String, target: String) -> Result<(), String> {
     ops::branch::checkout(&state.executor, std::path::Path::new(&path), &target)
         .await
         .map_err(|e| e.to_string())?;
@@ -692,12 +606,7 @@ async fn checkout_branch(state: State<'_, AppInner>, path: String, target: Strin
 
 /// Rename a branch (`git branch -m`), sidebar branch menu.
 #[tauri::command]
-async fn rename_branch(
-    state: State<'_, AppInner>,
-    path: String,
-    old: String,
-    new: String,
-) -> Result<(), String> {
+async fn rename_branch(state: State<'_, Core>, path: String, old: String, new: String) -> Result<(), String> {
     ops::branch::rename_branch(&state.executor, std::path::Path::new(&path), &old, &new)
         .await
         .map_err(|e| e.to_string())?;
@@ -708,7 +617,7 @@ async fn rename_branch(
 /// --set-upstream-to=`), sidebar branch menu.
 #[tauri::command]
 async fn set_upstream(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     name: String,
     upstream: String,
@@ -720,17 +629,12 @@ async fn set_upstream(
 }
 
 #[tauri::command]
-async fn list_remotes(state: State<'_, AppInner>, path: String) -> Result<Vec<ops::RemoteInfo>, String> {
+async fn list_remotes(state: State<'_, Core>, path: String) -> Result<Vec<ops::RemoteInfo>, String> {
     ops::branch::remotes(&state.executor, std::path::Path::new(&path)).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn add_remote(
-    state: State<'_, AppInner>,
-    path: String,
-    name: String,
-    url: String,
-) -> Result<(), String> {
+async fn add_remote(state: State<'_, Core>, path: String, name: String, url: String) -> Result<(), String> {
     ops::branch::add_remote(&state.executor, std::path::Path::new(&path), &name, &url)
         .await
         .map(drop)
@@ -739,7 +643,7 @@ async fn add_remote(
 
 #[tauri::command]
 async fn set_remote_url(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     name: String,
     url: String,
@@ -751,7 +655,7 @@ async fn set_remote_url(
 }
 
 #[tauri::command]
-async fn remove_remote(state: State<'_, AppInner>, path: String, name: String) -> Result<(), String> {
+async fn remove_remote(state: State<'_, Core>, path: String, name: String) -> Result<(), String> {
     ops::branch::remove_remote(&state.executor, std::path::Path::new(&path), &name)
         .await
         .map(drop)
@@ -774,7 +678,7 @@ fn remote_out(run: gud_git::GitRun) -> RemoteOpOutput {
 
 #[tauri::command]
 async fn repo_diff(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     // `unstaged` | `staged` | `commit:<oid>`
     target: String,
@@ -807,7 +711,7 @@ struct HunkDiffView {
 
 #[tauri::command]
 async fn repo_diff_hunks(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     target: String,
     file: String,
@@ -836,7 +740,7 @@ async fn repo_diff_hunks(
 /// Whole texts of a changed file, which its diff is coloured from.
 #[tauri::command]
 async fn working_file_sides(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     file: String,
     staged: bool,
@@ -865,7 +769,7 @@ fn displayed_hunk_patch(
 
 #[tauri::command]
 async fn stage_hunk(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     file: String,
     hunk_index: usize,
@@ -886,7 +790,7 @@ async fn stage_hunk(
 
 #[tauri::command]
 async fn unstage_hunk(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     file: String,
     hunk_index: usize,
@@ -905,7 +809,7 @@ async fn unstage_hunk(
 
 #[tauri::command]
 async fn fetch_remote(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     remote: Option<String>,
 ) -> Result<RemoteOpOutput, String> {
@@ -924,7 +828,7 @@ const BACKGROUND_FETCH_LIMIT: std::time::Duration = std::time::Duration::from_se
 /// Fetches all remotes without ever asking for a password. Returns false when
 /// another command is talking to them already.
 #[tauri::command]
-async fn fetch_in_background(state: State<'_, AppInner>, path: String) -> Result<bool, String> {
+async fn fetch_in_background(state: State<'_, Core>, path: String) -> Result<bool, String> {
     let Ok(_turn) = state.remote_turns(&path).try_lock_owned() else {
         return Ok(false);
     };
@@ -935,7 +839,7 @@ async fn fetch_in_background(state: State<'_, AppInner>, path: String) -> Result
 }
 
 #[tauri::command]
-async fn pull_repo(state: State<'_, AppInner>, path: String) -> Result<RemoteOpOutput, String> {
+async fn pull_repo(state: State<'_, Core>, path: String) -> Result<RemoteOpOutput, String> {
     let _turn = state.remote_turn(&path).await;
     let run =
         ops::branch::pull(&state.executor, std::path::Path::new(&path)).await.map_err(|e| e.to_string())?;
@@ -944,7 +848,7 @@ async fn pull_repo(state: State<'_, AppInner>, path: String) -> Result<RemoteOpO
 
 #[tauri::command]
 async fn push_repo(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     remote: Option<String>,
     branch: Option<String>,
@@ -967,7 +871,7 @@ async fn push_repo(
 
 /// Pending credential prompts (UI rehydration on startup).
 #[tauri::command]
-async fn prompt_pending(state: State<'_, AppInner>) -> Result<Vec<prompts::PromptInfo>, String> {
+async fn prompt_pending(state: State<'_, Core>) -> Result<Vec<prompts::PromptInfo>, String> {
     Ok(state.hub.pending_list().await)
 }
 
@@ -975,7 +879,7 @@ async fn prompt_pending(state: State<'_, AppInner>) -> Result<Vec<prompts::Promp
 /// credential store (auto-answered on future prompts for the same target).
 #[tauri::command]
 async fn prompt_answer(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     session_id: String,
     value: String,
     remember: Option<bool>,
@@ -988,14 +892,14 @@ async fn prompt_answer(
 
 /// User cancelled a prompt (the git command fails cleanly).
 #[tauri::command]
-async fn prompt_cancel(state: State<'_, AppInner>, session_id: String) -> Result<(), String> {
+async fn prompt_cancel(state: State<'_, Core>, session_id: String) -> Result<(), String> {
     state.hub.cancel(&session_id).await
 }
 
 /// Escape hatch: delete a stored credential (kind: `u`/`pw`/`p`, target:
 /// the URL or key path). Wrong/stale secrets otherwise auto-answer forever.
 #[tauri::command]
-fn forget_credential(state: State<'_, AppInner>, kind: String, target: String) -> Result<(), String> {
+fn forget_credential(state: State<'_, Core>, kind: String, target: String) -> Result<(), String> {
     state.vault()?.delete(&kind, &target).map_err(|e| e.to_string())
 }
 
@@ -1007,7 +911,7 @@ fn forget_credential(state: State<'_, AppInner>, kind: String, target: String) -
 /// or abort.
 #[tauri::command]
 async fn repo_rebase_start(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     base: String,
 ) -> Result<RemoteOpOutput, String> {
@@ -1019,14 +923,14 @@ async fn repo_rebase_start(
 
 #[tauri::command]
 async fn repo_rebase_status(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
 ) -> Result<ops::rebase::RebaseStatus, String> {
     ops::rebase::rebase_status(&state.executor, std::path::Path::new(&path)).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-async fn repo_rebase_continue(state: State<'_, AppInner>, path: String) -> Result<RemoteOpOutput, String> {
+async fn repo_rebase_continue(state: State<'_, Core>, path: String) -> Result<RemoteOpOutput, String> {
     let run = ops::rebase::rebase_continue(&state.executor, std::path::Path::new(&path))
         .await
         .map_err(|e| e.to_string())?;
@@ -1034,7 +938,7 @@ async fn repo_rebase_continue(state: State<'_, AppInner>, path: String) -> Resul
 }
 
 #[tauri::command]
-async fn repo_rebase_abort(state: State<'_, AppInner>, path: String) -> Result<RemoteOpOutput, String> {
+async fn repo_rebase_abort(state: State<'_, Core>, path: String) -> Result<RemoteOpOutput, String> {
     let run = ops::rebase::rebase_abort(&state.executor, std::path::Path::new(&path))
         .await
         .map_err(|e| e.to_string())?;
@@ -1043,7 +947,7 @@ async fn repo_rebase_abort(state: State<'_, AppInner>, path: String) -> Result<R
 
 /// Pending rebase todo edits (UI rehydration on startup).
 #[tauri::command]
-async fn rebase_todo_pending(state: State<'_, AppInner>) -> Result<Vec<rebase::TodoInfo>, String> {
+async fn rebase_todo_pending(state: State<'_, Core>) -> Result<Vec<rebase::TodoInfo>, String> {
     Ok(state.rebase_hub.pending_list().await)
 }
 
@@ -1053,7 +957,7 @@ async fn rebase_todo_pending(state: State<'_, AppInner>) -> Result<Vec<rebase::T
 // editor, so git proceeds.
 #[tauri::command]
 async fn rebase_todo_apply(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     session_id: String,
     order: Vec<usize>,
     actions: Vec<String>,
@@ -1064,7 +968,7 @@ async fn rebase_todo_apply(
 /// User cancelled a todo edit (the editor answers non-zero; git aborts
 /// the todo edit cleanly — no rebase state, branch untouched).
 #[tauri::command]
-async fn rebase_todo_cancel(state: State<'_, AppInner>, session_id: String) -> Result<(), String> {
+async fn rebase_todo_cancel(state: State<'_, Core>, session_id: String) -> Result<(), String> {
     state.rebase_hub.cancel(&session_id).await
 }
 
@@ -1072,7 +976,7 @@ async fn rebase_todo_cancel(state: State<'_, AppInner>, session_id: String) -> R
 
 /// Pending commit-message edits (UI rehydration on startup).
 #[tauri::command]
-async fn editor_pending(state: State<'_, AppInner>) -> Result<Vec<editor::MessageInfo>, String> {
+async fn editor_pending(state: State<'_, Core>) -> Result<Vec<editor::MessageInfo>, String> {
     Ok(state.editor_hub.pending_list().await)
 }
 
@@ -1080,14 +984,14 @@ async fn editor_pending(state: State<'_, AppInner>) -> Result<Vec<editor::Messag
 /// message file verbatim and the editor answers 0, so git commits with
 /// it (rebase --continue, reword/squash, plain commit).
 #[tauri::command]
-async fn editor_apply(state: State<'_, AppInner>, session_id: String, content: String) -> Result<(), String> {
+async fn editor_apply(state: State<'_, Core>, session_id: String, content: String) -> Result<(), String> {
     state.editor_hub.apply(&session_id, content).await
 }
 
 /// User cancelled a message edit (the editor answers non-zero; git fails
 /// the operation cleanly — rebase state / index preserved).
 #[tauri::command]
-async fn editor_cancel(state: State<'_, AppInner>, session_id: String) -> Result<(), String> {
+async fn editor_cancel(state: State<'_, Core>, session_id: String) -> Result<(), String> {
     state.editor_hub.cancel(&session_id).await
 }
 
@@ -1096,7 +1000,7 @@ async fn editor_cancel(state: State<'_, AppInner>, session_id: String) -> Result
 /// Unmerged files with stage presence + worktree content (rebase, merge
 /// and cherry-pick conflicts alike).
 #[tauri::command]
-async fn repo_conflicts(state: State<'_, AppInner>, path: String) -> Result<Vec<ops::ConflictFile>, String> {
+async fn repo_conflicts(state: State<'_, Core>, path: String) -> Result<Vec<ops::ConflictFile>, String> {
     ops::conflict_files(&state.executor, std::path::Path::new(&path)).await.map_err(|e| e.to_string())
 }
 
@@ -1107,7 +1011,7 @@ async fn repo_conflicts(state: State<'_, AppInner>, path: String) -> Result<Vec<
 /// side") is surfaced as Err.
 #[tauri::command]
 async fn repo_resolve_conflict(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     file: String,
     strategy: String,
@@ -1208,11 +1112,7 @@ fn launch_tool(plan: &ops::LaunchPlan) -> Result<(), String> {
 /// refreshes when the file changes (watcher + window focus). Returns the
 /// tool label for the launch toast.
 #[tauri::command]
-async fn open_in_merge_tool(
-    state: State<'_, AppInner>,
-    path: String,
-    file: String,
-) -> Result<String, String> {
+async fn open_in_merge_tool(state: State<'_, Core>, path: String, file: String) -> Result<String, String> {
     let override_tool = {
         let s = state.settings.lock().map_err(|e| e.to_string())?;
         s.ui.tools.merge_tool.clone().filter(|t| !t.trim().is_empty())
@@ -1231,7 +1131,7 @@ async fn open_in_merge_tool(
 /// resolution as the ⋯ menu's editor target (settings override → `code` on
 /// PATH). Returns the editor label for the launch toast.
 #[tauri::command(async)]
-fn open_file_in_editor(state: State<'_, AppInner>, path: String, file: String) -> Result<String, String> {
+fn open_file_in_editor(state: State<'_, Core>, path: String, file: String) -> Result<String, String> {
     let editor_override = {
         let s = state.settings.lock().map_err(|e| e.to_string())?;
         s.ui.external_editor.clone()
@@ -1258,7 +1158,7 @@ fn open_file_in_editor(state: State<'_, AppInner>, path: String, file: String) -
 /// `git difftool` shape). Resolution + spawn mirror `open_in_merge_tool`.
 #[tauri::command]
 async fn open_in_diff_tool(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     file: String,
     staged: bool,
@@ -1289,7 +1189,7 @@ async fn open_in_diff_tool(
 /// Merge commits need `-m N` (out of scope; git's error surfaces).
 #[tauri::command]
 async fn repo_cherry_pick(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     oids: Vec<String>,
 ) -> Result<RemoteOpOutput, String> {
@@ -1302,7 +1202,7 @@ async fn repo_cherry_pick(
 
 #[tauri::command]
 async fn repo_cherry_pick_status(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
 ) -> Result<ops::cherry::CherryPickStatus, String> {
     ops::cherry::cherry_pick_status(&state.executor, std::path::Path::new(&path))
@@ -1311,10 +1211,7 @@ async fn repo_cherry_pick_status(
 }
 
 #[tauri::command]
-async fn repo_cherry_pick_continue(
-    state: State<'_, AppInner>,
-    path: String,
-) -> Result<RemoteOpOutput, String> {
+async fn repo_cherry_pick_continue(state: State<'_, Core>, path: String) -> Result<RemoteOpOutput, String> {
     let run = ops::cherry::cherry_pick_continue(&state.executor, std::path::Path::new(&path))
         .await
         .map_err(|e| e.to_string())?;
@@ -1322,7 +1219,7 @@ async fn repo_cherry_pick_continue(
 }
 
 #[tauri::command]
-async fn repo_cherry_pick_abort(state: State<'_, AppInner>, path: String) -> Result<RemoteOpOutput, String> {
+async fn repo_cherry_pick_abort(state: State<'_, Core>, path: String) -> Result<RemoteOpOutput, String> {
     let run = ops::cherry::cherry_pick_abort(&state.executor, std::path::Path::new(&path))
         .await
         .map_err(|e| e.to_string())?;
@@ -1336,12 +1233,7 @@ async fn repo_cherry_pick_abort(state: State<'_, AppInner>, path: String) -> Res
 // state kept, the operation-agnostic resolver serves it.
 
 #[tauri::command]
-async fn repo_reset(
-    state: State<'_, AppInner>,
-    path: String,
-    oid: String,
-    mode: String,
-) -> Result<(), String> {
+async fn repo_reset(state: State<'_, Core>, path: String, oid: String, mode: String) -> Result<(), String> {
     ops::history::reset_to(&state.executor, std::path::Path::new(&path), &oid, &mode)
         .await
         .map_err(|e| e.to_string())?;
@@ -1350,7 +1242,7 @@ async fn repo_reset(
 
 #[tauri::command]
 async fn repo_revert(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     oid: String,
     mainline: Option<u32>,
@@ -1363,7 +1255,7 @@ async fn repo_revert(
 
 #[tauri::command]
 async fn repo_merge(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     oid: String,
     ff_only: Option<bool>,
@@ -1384,7 +1276,7 @@ async fn repo_merge(
 /// Ok with a non-zero code, like the other stops.
 #[tauri::command]
 async fn repo_rebase_onto(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     base: String,
 ) -> Result<RemoteOpOutput, String> {
@@ -1399,7 +1291,7 @@ async fn repo_rebase_onto(
 /// origin/Y").
 #[tauri::command]
 async fn repo_push_head_to(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     remote: String,
     branch: String,
@@ -1421,7 +1313,7 @@ fn open_in_browser(url: String) -> Result<(), String> {
 
 #[tauri::command]
 async fn repo_stash_list(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
 ) -> Result<Vec<ops::stash::StashEntry>, String> {
     ops::stash::stash_list(&state.executor, std::path::Path::new(&path)).await.map_err(|e| e.to_string())
@@ -1429,7 +1321,7 @@ async fn repo_stash_list(
 
 #[tauri::command]
 async fn repo_stash_push(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     message: Option<String>,
     untracked: bool,
@@ -1443,7 +1335,7 @@ async fn repo_stash_push(
 
 #[tauri::command]
 async fn repo_stash_apply(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     index: String,
 ) -> Result<RemoteOpOutput, String> {
@@ -1455,7 +1347,7 @@ async fn repo_stash_apply(
 
 #[tauri::command]
 async fn repo_stash_pop(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     index: String,
 ) -> Result<RemoteOpOutput, String> {
@@ -1467,7 +1359,7 @@ async fn repo_stash_pop(
 
 #[tauri::command]
 async fn repo_stash_drop(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     index: String,
 ) -> Result<RemoteOpOutput, String> {
@@ -1525,14 +1417,14 @@ fn ai_config_view(settings: &Settings) -> AiConfigView {
 }
 
 #[tauri::command]
-fn ai_get_config(state: State<'_, AppInner>) -> Result<AiConfigView, String> {
+fn ai_get_config(state: State<'_, Core>) -> Result<AiConfigView, String> {
     let s = state.settings.lock().map_err(|e| e.to_string())?;
     Ok(ai_config_view(&s))
 }
 
 #[tauri::command]
 fn ai_save_provider(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     name: String,
     base_url: String,
     models: Vec<String>,
@@ -1559,7 +1451,7 @@ fn ai_save_provider(
 }
 
 #[tauri::command]
-fn ai_delete_provider(state: State<'_, AppInner>, name: String) -> Result<AiConfigView, String> {
+fn ai_delete_provider(state: State<'_, Core>, name: String) -> Result<AiConfigView, String> {
     let _ = state.vault()?.delete_ai_key(&name); // best effort
     let mut s = state.settings.lock().map_err(|e| e.to_string())?;
     s.ai.remove_provider(&name);
@@ -1568,7 +1460,7 @@ fn ai_delete_provider(state: State<'_, AppInner>, name: String) -> Result<AiConf
 }
 
 #[tauri::command]
-fn ai_set_active(state: State<'_, AppInner>, name: Option<String>) -> Result<AiConfigView, String> {
+fn ai_set_active(state: State<'_, Core>, name: Option<String>) -> Result<AiConfigView, String> {
     let mut s = state.settings.lock().map_err(|e| e.to_string())?;
     s.ai.active = name;
     s.save().map_err(|e| e.to_string())?;
@@ -1576,7 +1468,7 @@ fn ai_set_active(state: State<'_, AppInner>, name: Option<String>) -> Result<AiC
 }
 
 #[tauri::command]
-fn ai_set_instructions(state: State<'_, AppInner>, instructions: String) -> Result<AiConfigView, String> {
+fn ai_set_instructions(state: State<'_, Core>, instructions: String) -> Result<AiConfigView, String> {
     let mut s = state.settings.lock().map_err(|e| e.to_string())?;
     s.ai.user_instructions = instructions;
     s.save().map_err(|e| e.to_string())?;
@@ -1585,7 +1477,7 @@ fn ai_set_instructions(state: State<'_, AppInner>, instructions: String) -> Resu
 
 #[tauri::command]
 fn ai_set_task_model(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     task: String,
     model: Option<String>,
 ) -> Result<AiConfigView, String> {
@@ -1632,7 +1524,7 @@ fn resolve_ai(settings: &Settings, task_model: Option<String>) -> Result<Resolve
 /// is what the user typed so far.
 #[tauri::command]
 async fn ai_generate_commit_message(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     scope: String,
     draft: String,
@@ -1689,7 +1581,7 @@ async fn ai_generate_commit_message(
 
 #[tauri::command]
 async fn ai_explain_changes(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     // `staged` | `unstaged` | `commit:<oid>` (same targets as repo_diff)
     target: String,
@@ -1729,7 +1621,7 @@ async fn ai_explain_changes(
 /// frontend offers it as an amend candidate.
 #[tauri::command]
 async fn ai_recompose_commit_message(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     oid: String,
 ) -> Result<String, String> {
@@ -1805,7 +1697,7 @@ fn provider_name(p: gud_integrations::Provider) -> &'static str {
 /// configured self-hosted server with its derived API base);
 /// None when the origin matches neither.
 async fn hosting_origin_repo(
-    state: &State<'_, AppInner>,
+    state: &State<'_, Core>,
     path: &str,
 ) -> Result<Option<gud_integrations::ResolvedHosting>, String> {
     let remotes =
@@ -1824,7 +1716,7 @@ async fn hosting_origin_repo(
 /// inside each Client. `Box<dyn HostingAdapter>` keeps the repo commands
 /// provider-agnostic. Self-hosted matches use the derived API base.
 async fn hosting_adapter_for(
-    state: &State<'_, AppInner>,
+    state: &State<'_, Core>,
     path: &str,
 ) -> Result<(Box<dyn HostingAdapter>, gud_integrations::RepoRef), String> {
     let resolved = hosting_origin_repo(state, path)
@@ -1889,7 +1781,7 @@ fn pr_state_filter(s: &str) -> PrState {
 }
 
 #[tauri::command]
-async fn integrations_status(state: State<'_, AppInner>, path: String) -> Result<IntegrationsStatus, String> {
+async fn integrations_status(state: State<'_, Core>, path: String) -> Result<IntegrationsStatus, String> {
     let found = hosting_origin_repo(&state, &path).await?;
     let provider = found.as_ref().map(|r| provider_key(r.provider).to_string());
     let has_token = found
@@ -1924,7 +1816,7 @@ async fn integrations_status(state: State<'_, AppInner>, path: String) -> Result
 /// default otherwise. Shared by both connect commands so validation
 /// always hits the same API the repo commands will.
 fn hosting_connect_adapter(
-    state: &State<'_, AppInner>,
+    state: &State<'_, Core>,
     p: gud_integrations::Provider,
     token: &str,
 ) -> Result<Box<dyn HostingAdapter>, String> {
@@ -1953,7 +1845,7 @@ fn hosting_connect_adapter(
 /// the UI never keeps a dead token. Returns the account login. With a
 /// self-hosted server configured, validation hits that server.
 #[tauri::command]
-async fn github_connect(state: State<'_, AppInner>, token: String) -> Result<String, String> {
+async fn github_connect(state: State<'_, Core>, token: String) -> Result<String, String> {
     let token = token.trim().to_string();
     let adapter = hosting_connect_adapter(&state, gud_integrations::Provider::GitHub, &token)?;
     let vault = state.vault()?;
@@ -1963,14 +1855,14 @@ async fn github_connect(state: State<'_, AppInner>, token: String) -> Result<Str
 }
 
 #[tauri::command]
-fn github_disconnect(state: State<'_, AppInner>) -> Result<(), String> {
+fn github_disconnect(state: State<'_, Core>) -> Result<(), String> {
     state.vault()?.delete_token("github").map_err(|e| e.to_string())
 }
 
 /// Local-only: whether a GitHub token is stored (Settings → Integrations
 /// status line; no repo path needed, no network).
 #[tauri::command]
-fn github_token_status(state: State<'_, AppInner>) -> bool {
+fn github_token_status(state: State<'_, Core>) -> bool {
     state.vault().is_ok_and(|vault| vault.token("github").is_some())
 }
 
@@ -1978,7 +1870,7 @@ fn github_token_status(state: State<'_, AppInner>) -> bool {
 /// contract, `whoami()` is GitLab's `GET /user`; self-hosted servers validate
 /// against the configured root.
 #[tauri::command]
-async fn gitlab_connect(state: State<'_, AppInner>, token: String) -> Result<String, String> {
+async fn gitlab_connect(state: State<'_, Core>, token: String) -> Result<String, String> {
     let token = token.trim().to_string();
     let adapter = hosting_connect_adapter(&state, gud_integrations::Provider::GitLab, &token)?;
     let vault = state.vault()?;
@@ -1988,20 +1880,20 @@ async fn gitlab_connect(state: State<'_, AppInner>, token: String) -> Result<Str
 }
 
 #[tauri::command]
-fn gitlab_disconnect(state: State<'_, AppInner>) -> Result<(), String> {
+fn gitlab_disconnect(state: State<'_, Core>) -> Result<(), String> {
     state.vault()?.delete_token("gitlab").map_err(|e| e.to_string())
 }
 
 /// Local-only: whether a GitLab token is stored.
 #[tauri::command]
-fn gitlab_token_status(state: State<'_, AppInner>) -> bool {
+fn gitlab_token_status(state: State<'_, Core>) -> bool {
     state.vault().is_ok_and(|vault| vault.token("gitlab").is_some())
 }
 
 /// Bitbucket mirror of `github_connect`: same
 /// validate-then-store contract; the token is an API token.
 #[tauri::command]
-async fn bitbucket_connect(state: State<'_, AppInner>, token: String) -> Result<String, String> {
+async fn bitbucket_connect(state: State<'_, Core>, token: String) -> Result<String, String> {
     let token = token.trim().to_string();
     let adapter = hosting_connect_adapter(&state, gud_integrations::Provider::Bitbucket, &token)?;
     let vault = state.vault()?;
@@ -2011,13 +1903,13 @@ async fn bitbucket_connect(state: State<'_, AppInner>, token: String) -> Result<
 }
 
 #[tauri::command]
-fn bitbucket_disconnect(state: State<'_, AppInner>) -> Result<(), String> {
+fn bitbucket_disconnect(state: State<'_, Core>) -> Result<(), String> {
     state.vault()?.delete_token("bitbucket").map_err(|e| e.to_string())
 }
 
 /// Local-only: whether a Bitbucket token is stored.
 #[tauri::command]
-fn bitbucket_token_status(state: State<'_, AppInner>) -> bool {
+fn bitbucket_token_status(state: State<'_, Core>) -> bool {
     state.vault().is_ok_and(|vault| vault.token("bitbucket").is_some())
 }
 
@@ -2027,7 +1919,7 @@ fn bitbucket_token_status(state: State<'_, AppInner>) -> bool {
 /// organization it was made for.
 #[tauri::command]
 async fn azure_connect(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     organization: String,
     token: String,
 ) -> Result<String, String> {
@@ -2043,7 +1935,7 @@ async fn azure_connect(
 }
 
 fn remember_azure_organization(
-    state: &AppInner,
+    state: &Core,
     vault: &gud_store::Vault,
     adapter: &gud_integrations::AzureDevOpsAdapter,
 ) -> Result<(), String> {
@@ -2054,13 +1946,13 @@ fn remember_azure_organization(
 /// The organization the stored token belongs to. Unknown when it was
 /// connected before GitGud 0.1.3.
 #[tauri::command]
-fn azure_organization(state: State<'_, AppInner>) -> Result<Option<String>, String> {
+fn azure_organization(state: State<'_, Core>) -> Result<Option<String>, String> {
     Ok(state.settings.lock().map_err(|e| e.to_string())?.hosting.azure_organization.clone())
 }
 
 /// Names the organization of a token that is stored already.
 #[tauri::command]
-async fn azure_set_organization(state: State<'_, AppInner>, organization: String) -> Result<(), String> {
+async fn azure_set_organization(state: State<'_, Core>, organization: String) -> Result<(), String> {
     let vault = state.vault()?;
     let token = vault.token("azure-devops").ok_or("Azure DevOps is not connected")?;
     let adapter = gud_integrations::AzureDevOpsAdapter::new(&token)
@@ -2071,20 +1963,20 @@ async fn azure_set_organization(state: State<'_, AppInner>, organization: String
 }
 
 #[tauri::command]
-fn azure_disconnect(state: State<'_, AppInner>) -> Result<(), String> {
+fn azure_disconnect(state: State<'_, Core>) -> Result<(), String> {
     state.vault()?.delete_token("azure-devops").map_err(|e| e.to_string())
 }
 
 /// Local-only: whether an Azure DevOps PAT is stored.
 #[tauri::command]
-fn azure_token_status(state: State<'_, AppInner>) -> bool {
+fn azure_token_status(state: State<'_, Core>) -> bool {
     state.vault().is_ok_and(|vault| vault.token("azure-devops").is_some())
 }
 
 /// Codeberg mirror of `github_connect`; the token is an access token from
 /// the account's application settings.
 #[tauri::command]
-async fn codeberg_connect(state: State<'_, AppInner>, token: String) -> Result<String, String> {
+async fn codeberg_connect(state: State<'_, Core>, token: String) -> Result<String, String> {
     let token = token.trim().to_string();
     let adapter = hosting_connect_adapter(&state, gud_integrations::Provider::Codeberg, &token)?;
     let vault = state.vault()?;
@@ -2094,13 +1986,13 @@ async fn codeberg_connect(state: State<'_, AppInner>, token: String) -> Result<S
 }
 
 #[tauri::command]
-fn codeberg_disconnect(state: State<'_, AppInner>) -> Result<(), String> {
+fn codeberg_disconnect(state: State<'_, Core>) -> Result<(), String> {
     state.vault()?.delete_token("codeberg").map_err(|e| e.to_string())
 }
 
 /// Local-only: whether a Codeberg token is stored.
 #[tauri::command]
-fn codeberg_token_status(state: State<'_, AppInner>) -> bool {
+fn codeberg_token_status(state: State<'_, Core>) -> bool {
     state.vault().is_ok_and(|vault| vault.token("codeberg").is_some())
 }
 
@@ -2131,7 +2023,7 @@ fn normalize_jira_site(site: &str) -> String {
 /// Build the adapter from stored settings + token. `Err` when Jira is
 /// not connected (missing token or site URL) — every data command
 /// starts here.
-fn jira_adapter(state: &State<'_, AppInner>) -> Result<gud_integrations::JiraAdapter, String> {
+fn jira_adapter(state: &State<'_, Core>) -> Result<gud_integrations::JiraAdapter, String> {
     let (site, email) = {
         let s = state.settings.lock().map_err(|e| e.to_string())?;
         (s.jira.site_url.clone(), s.jira.email.clone())
@@ -2155,7 +2047,7 @@ fn jira_state_filter(s: Option<&str>) -> Option<IssueState> {
 }
 
 #[tauri::command]
-fn jira_status(state: State<'_, AppInner>) -> JiraStatus {
+fn jira_status(state: State<'_, Core>) -> JiraStatus {
     let s = state.settings.lock().expect("settings mutex poisoned");
     JiraStatus {
         connected: s.vault().token("jira").is_some(),
@@ -2170,7 +2062,7 @@ fn jira_status(state: State<'_, AppInner>) -> JiraStatus {
 /// Server/DC sites ignore it.
 #[tauri::command]
 async fn jira_connect(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     site_url: String,
     email: String,
     token: String,
@@ -2192,7 +2084,7 @@ async fn jira_connect(
 }
 
 #[tauri::command]
-fn jira_disconnect(state: State<'_, AppInner>) -> Result<(), String> {
+fn jira_disconnect(state: State<'_, Core>) -> Result<(), String> {
     // Best-effort keyring removal: a missing entry is not a failure —
     // disconnect must always clear the stored config (unlike the
     // hosting disconnects, Jira also owns non-secret settings).
@@ -2205,7 +2097,7 @@ fn jira_disconnect(state: State<'_, AppInner>) -> Result<(), String> {
 
 /// Local-only: whether a Jira token is stored.
 #[tauri::command]
-fn jira_token_status(state: State<'_, AppInner>) -> bool {
+fn jira_token_status(state: State<'_, Core>) -> bool {
     state.vault().is_ok_and(|vault| vault.token("jira").is_some())
 }
 
@@ -2213,7 +2105,7 @@ fn jira_token_status(state: State<'_, AppInner>) -> bool {
 /// `limit` clamps to the provider's page cap inside the adapter.
 #[tauri::command]
 async fn jira_list(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     mine: bool,
     state_filter: Option<String>,
     project: Option<String>,
@@ -2235,17 +2127,14 @@ async fn jira_list(
 /// One issue with transitions expanded (the detail pane reads them off
 /// this value).
 #[tauri::command]
-async fn jira_issue(
-    state: State<'_, AppInner>,
-    key: String,
-) -> Result<gud_integrations::TrackerIssue, String> {
+async fn jira_issue(state: State<'_, Core>, key: String) -> Result<gud_integrations::TrackerIssue, String> {
     let adapter = jira_adapter(&state)?;
     adapter.get_issue(&key).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 async fn jira_transitions(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     key: String,
 ) -> Result<Vec<gud_integrations::StatusTransition>, String> {
     let adapter = jira_adapter(&state)?;
@@ -2255,18 +2144,14 @@ async fn jira_transitions(
 /// Move an issue to a transition's target state; Ok(()) = the workflow
 /// accepted it (fire-and-confirm, the Azure merge precedent).
 #[tauri::command]
-async fn jira_transition(
-    state: State<'_, AppInner>,
-    key: String,
-    transition_id: String,
-) -> Result<(), String> {
+async fn jira_transition(state: State<'_, Core>, key: String, transition_id: String) -> Result<(), String> {
     let adapter = jira_adapter(&state)?;
     adapter.transition_issue(&key, &transition_id).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 async fn jira_list_comments(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     key: String,
 ) -> Result<Vec<gud_integrations::Comment>, String> {
     let adapter = jira_adapter(&state)?;
@@ -2275,7 +2160,7 @@ async fn jira_list_comments(
 
 #[tauri::command]
 async fn jira_add_comment(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     key: String,
     body: String,
 ) -> Result<gud_integrations::Comment, String> {
@@ -2301,7 +2186,7 @@ struct TrelloStatus {
 /// Build the adapter from stored settings + token. `Err` when Trello
 /// is not connected (missing token or API key) — every data command
 /// starts here.
-fn trello_adapter(state: &State<'_, AppInner>) -> Result<gud_integrations::TrelloAdapter, String> {
+fn trello_adapter(state: &State<'_, Core>) -> Result<gud_integrations::TrelloAdapter, String> {
     let api_key = {
         let s = state.settings.lock().map_err(|e| e.to_string())?;
         s.trello.api_key.clone()
@@ -2315,7 +2200,7 @@ fn trello_adapter(state: &State<'_, AppInner>) -> Result<gud_integrations::Trell
 }
 
 #[tauri::command]
-fn trello_status(state: State<'_, AppInner>) -> TrelloStatus {
+fn trello_status(state: State<'_, Core>) -> TrelloStatus {
     let s = state.settings.lock().expect("settings mutex poisoned");
     TrelloStatus { connected: s.vault().token("trello").is_some(), api_key: s.trello.api_key.clone() }
 }
@@ -2324,11 +2209,7 @@ fn trello_status(state: State<'_, AppInner>) -> TrelloStatus {
 /// /members/me`), so the UI never keeps a dead token — the connect
 /// contract every provider follows.
 #[tauri::command]
-async fn trello_connect(
-    state: State<'_, AppInner>,
-    api_key: String,
-    token: String,
-) -> Result<String, String> {
+async fn trello_connect(state: State<'_, Core>, api_key: String, token: String) -> Result<String, String> {
     let api_key = api_key.trim().to_string();
     let token = token.trim().to_string();
     let adapter =
@@ -2343,7 +2224,7 @@ async fn trello_connect(
 }
 
 #[tauri::command]
-fn trello_disconnect(state: State<'_, AppInner>) -> Result<(), String> {
+fn trello_disconnect(state: State<'_, Core>) -> Result<(), String> {
     // Best-effort keyring removal: a missing entry is not a failure —
     // disconnect must always clear the stored config (Trello also
     // owns the non-secret API key).
@@ -2355,13 +2236,13 @@ fn trello_disconnect(state: State<'_, AppInner>) -> Result<(), String> {
 
 /// Local-only: whether a Trello token is stored.
 #[tauri::command]
-fn trello_token_status(state: State<'_, AppInner>) -> bool {
+fn trello_token_status(state: State<'_, Core>) -> bool {
     state.vault().is_ok_and(|vault| vault.token("trello").is_some())
 }
 
 /// The member's open boards — the Trello tab's scope picker.
 #[tauri::command]
-async fn trello_boards(state: State<'_, AppInner>) -> Result<Vec<gud_integrations::TrelloBoard>, String> {
+async fn trello_boards(state: State<'_, Core>) -> Result<Vec<gud_integrations::TrelloBoard>, String> {
     let adapter = trello_adapter(&state)?;
     adapter.boards().await.map_err(|e| e.to_string())
 }
@@ -2371,7 +2252,7 @@ async fn trello_boards(state: State<'_, AppInner>) -> Result<Vec<gud_integration
 /// `state_filter` None/"all" = open + closed merged.
 #[tauri::command]
 async fn trello_list(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     board: Option<String>,
     state_filter: Option<String>,
     text: Option<String>,
@@ -2396,10 +2277,7 @@ async fn trello_list(
 /// One card with transitions expanded (the detail pane's move-to
 /// dropdown reads them off this value).
 #[tauri::command]
-async fn trello_issue(
-    state: State<'_, AppInner>,
-    key: String,
-) -> Result<gud_integrations::TrackerIssue, String> {
+async fn trello_issue(state: State<'_, Core>, key: String) -> Result<gud_integrations::TrackerIssue, String> {
     let adapter = trello_adapter(&state)?;
     adapter.get_issue(&key).await.map_err(|e| e.to_string())
 }
@@ -2408,7 +2286,7 @@ async fn trello_issue(
 /// the same list is a no-op).
 #[tauri::command]
 async fn trello_lists(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     key: String,
 ) -> Result<Vec<gud_integrations::StatusTransition>, String> {
     let adapter = trello_adapter(&state)?;
@@ -2418,14 +2296,14 @@ async fn trello_lists(
 /// Move a card to another list; Ok(()) = Trello confirmed the move
 /// (fire-and-confirm, the Azure/Jira precedent).
 #[tauri::command]
-async fn trello_move(state: State<'_, AppInner>, key: String, list_id: String) -> Result<(), String> {
+async fn trello_move(state: State<'_, Core>, key: String, list_id: String) -> Result<(), String> {
     let adapter = trello_adapter(&state)?;
     adapter.transition_issue(&key, &list_id).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 async fn trello_list_comments(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     key: String,
 ) -> Result<Vec<gud_integrations::Comment>, String> {
     let adapter = trello_adapter(&state)?;
@@ -2434,7 +2312,7 @@ async fn trello_list_comments(
 
 #[tauri::command]
 async fn trello_add_comment(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     key: String,
     body: String,
 ) -> Result<gud_integrations::Comment, String> {
@@ -2458,14 +2336,14 @@ struct OAuthClientIds {
 }
 
 #[tauri::command]
-fn oauth_client_ids(state: State<'_, AppInner>) -> OAuthClientIds {
+fn oauth_client_ids(state: State<'_, Core>) -> OAuthClientIds {
     let s = state.settings.lock().expect("settings mutex poisoned");
     OAuthClientIds { github: s.oauth.github_client_id.clone(), gitlab: s.oauth.gitlab_client_id.clone() }
 }
 
 /// Store (or clear, with an empty string) a provider's OAuth client ID.
 #[tauri::command]
-fn oauth_set_client_id(state: State<'_, AppInner>, provider: String, id: String) -> Result<(), String> {
+fn oauth_set_client_id(state: State<'_, Core>, provider: String, id: String) -> Result<(), String> {
     let id = id.trim().to_string();
     let cleaned = if id.is_empty() { None } else { Some(id) };
     let mut s = state.settings.lock().map_err(|e| e.to_string())?;
@@ -2481,7 +2359,7 @@ fn oauth_set_client_id(state: State<'_, AppInner>, provider: String, id: String)
 /// cancelled. What the user has to do meanwhile arrives as a `gud://sign-in`
 /// event: the page to open and, for GitHub, the code to type there.
 #[tauri::command]
-async fn oauth_login(state: State<'_, AppInner>, provider: String) -> Result<Option<String>, String> {
+async fn oauth_login(state: State<'_, Core>, provider: String) -> Result<Option<String>, String> {
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     *state.sign_in.lock().map_err(|e| e.to_string())? = Some(stop);
     tokio::select! {
@@ -2491,12 +2369,12 @@ async fn oauth_login(state: State<'_, AppInner>, provider: String) -> Result<Opt
 }
 
 #[tauri::command]
-fn oauth_cancel(state: State<'_, AppInner>) -> Result<(), String> {
+fn oauth_cancel(state: State<'_, Core>) -> Result<(), String> {
     state.sign_in.lock().map_err(|e| e.to_string())?.take();
     Ok(())
 }
 
-async fn sign_in(state: &AppInner, provider: &str) -> Result<String, String> {
+async fn sign_in(state: &Core, provider: &str) -> Result<String, String> {
     use gud_integrations::{oauth, Provider};
     let (p, client_id) = {
         let s = state.settings.lock().map_err(|e| e.to_string())?;
@@ -2562,7 +2440,7 @@ struct HostingServers {
 }
 
 #[tauri::command]
-fn hosting_servers(state: State<'_, AppInner>) -> HostingServers {
+fn hosting_servers(state: State<'_, Core>) -> HostingServers {
     let s = state.settings.lock().expect("settings mutex poisoned");
     HostingServers { github: s.hosting.github_base_url.clone(), gitlab: s.hosting.gitlab_base_url.clone() }
 }
@@ -2572,7 +2450,7 @@ fn hosting_servers(state: State<'_, AppInner>) -> HostingServers {
 /// (scheme required, trailing `/` stripped); the URL is config, not a
 /// credential, so tokens are untouched.
 #[tauri::command]
-fn hosting_set_server(state: State<'_, AppInner>, provider: String, url: String) -> Result<(), String> {
+fn hosting_set_server(state: State<'_, Core>, provider: String, url: String) -> Result<(), String> {
     let normalized = gud_integrations::normalize_server_root(&url).map_err(|e| e.to_string())?;
     let mut s = state.settings.lock().map_err(|e| e.to_string())?;
     match provider.as_str() {
@@ -2587,7 +2465,7 @@ fn hosting_set_server(state: State<'_, AppInner>, provider: String, url: String)
 /// servers are used when configured.
 #[tauri::command]
 async fn list_account_repos(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     provider: String,
 ) -> Result<Vec<gud_integrations::AccountRepo>, String> {
     let p = match provider.as_str() {
@@ -2615,7 +2493,7 @@ async fn list_account_repos(
 
 #[tauri::command]
 async fn repo_pulls(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     // `open` | `merged` | `closed`
     state_filter: String,
@@ -2630,7 +2508,7 @@ async fn repo_pulls(
 
 #[tauri::command]
 async fn repo_pr_merge(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     number: u64,
     // `merge` | `squash` | `rebase`
@@ -2647,7 +2525,7 @@ async fn repo_pr_merge(
 
 #[tauri::command]
 async fn repo_pr_comments(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     number: u64,
 ) -> Result<Vec<gud_integrations::Comment>, String> {
@@ -2657,7 +2535,7 @@ async fn repo_pr_comments(
 
 #[tauri::command]
 async fn repo_pr_comment(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     number: u64,
     body: String,
@@ -2671,7 +2549,7 @@ async fn repo_pr_comment(
 
 #[tauri::command]
 async fn repo_pr_reviews(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     number: u64,
 ) -> Result<Vec<gud_integrations::Review>, String> {
@@ -2681,7 +2559,7 @@ async fn repo_pr_reviews(
 
 #[tauri::command]
 async fn repo_pr_review(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     number: u64,
     // `approve` | `request_changes` | `comment`
@@ -2706,7 +2584,7 @@ async fn repo_pr_review(
 /// branch topology. Read-only, no guards.
 #[tauri::command]
 async fn repo_pr_stack(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     number: u64,
 ) -> Result<gud_integrations::PrStack, String> {
@@ -2797,7 +2675,7 @@ fn merge_focus(parts: Vec<Result<FocusPart, String>>) -> FocusFeed {
 /// spawned). Per-repo failures become notes. Read-only.
 #[tauri::command]
 async fn focus_prs(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     paths: Vec<String>,
     // `open` | `merged` | `closed`
     state_filter: String,
@@ -2855,7 +2733,7 @@ async fn focus_prs(
 
 #[tauri::command]
 async fn repo_issues(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     // `open` | `closed`
     state_filter: String,
@@ -2868,7 +2746,7 @@ async fn repo_issues(
 
 #[tauri::command]
 async fn repo_issue_comments(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     number: u64,
 ) -> Result<Vec<gud_integrations::Comment>, String> {
@@ -2878,7 +2756,7 @@ async fn repo_issue_comments(
 
 #[tauri::command]
 async fn repo_issue_comment(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     number: u64,
     body: String,
@@ -2891,7 +2769,7 @@ async fn repo_issue_comment(
 
 #[tauri::command]
 async fn repo_worktree_list(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
 ) -> Result<Vec<ops::worktree::WorktreeInfo>, String> {
     ops::worktree::worktree_list(&state.executor, std::path::Path::new(&path))
@@ -2907,7 +2785,7 @@ fn norm_path(p: &str) -> String {
 
 #[tauri::command]
 async fn repo_worktree_add(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     dir: String,
     branch: Option<String>,
@@ -2937,7 +2815,7 @@ async fn repo_worktree_add(
 
 #[tauri::command]
 async fn repo_worktree_remove(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     dir: String,
     force: bool,
@@ -2952,7 +2830,7 @@ async fn repo_worktree_remove(
 }
 
 #[tauri::command]
-async fn repo_worktree_prune(state: State<'_, AppInner>, path: String) -> Result<RemoteOpOutput, String> {
+async fn repo_worktree_prune(state: State<'_, Core>, path: String) -> Result<RemoteOpOutput, String> {
     let run = ops::worktree::worktree_prune(&state.executor, std::path::Path::new(&path))
         .await
         .map_err(|e| e.to_string())?;
@@ -2962,13 +2840,13 @@ async fn repo_worktree_prune(state: State<'_, AppInner>, path: String) -> Result
 // ---- tags (Phase 3 part 7) ----
 
 #[tauri::command]
-async fn repo_tags(state: State<'_, AppInner>, path: String) -> Result<Vec<ops::tag::TagInfo>, String> {
+async fn repo_tags(state: State<'_, Core>, path: String) -> Result<Vec<ops::tag::TagInfo>, String> {
     ops::tag::tags(&state.executor, std::path::Path::new(&path)).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 async fn repo_tag_create(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     name: String,
     target: Option<String>,
@@ -2994,7 +2872,7 @@ async fn repo_tag_create(
 
 #[tauri::command]
 async fn repo_tag_delete(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     name: String,
 ) -> Result<RemoteOpOutput, String> {
@@ -3010,7 +2888,7 @@ async fn repo_tag_delete(
 
 #[tauri::command]
 async fn repo_push_tags(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     remote: Option<String>,
 ) -> Result<RemoteOpOutput, String> {
@@ -3026,7 +2904,7 @@ async fn repo_push_tags(
 
 #[tauri::command]
 async fn repo_reflog(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     target: Option<String>,
 ) -> Result<Vec<ops::reflog::ReflogEntry>, String> {
@@ -3039,7 +2917,7 @@ async fn repo_reflog(
 
 #[tauri::command]
 async fn repo_submodules(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
 ) -> Result<Vec<ops::submodule::SubmoduleInfo>, String> {
     ops::submodule::submodules(&state.executor, std::path::Path::new(&path)).await.map_err(|e| e.to_string())
@@ -3047,7 +2925,7 @@ async fn repo_submodules(
 
 #[tauri::command]
 async fn repo_submodule_update(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     path: String,
     submodule: Option<String>,
     init: bool,
@@ -3070,14 +2948,14 @@ async fn repo_submodule_update(
 // ---------------------------------------------------------------------------
 // Embedded terminal (Phase 4 part 2).
 //
-// Sessions live in `AppInner::terms`, keyed by an app-assigned id. Each open
+// Sessions live in `Core::terms`, keyed by an app-assigned id. Each open
 // also spawns an emitter thread that pumps PTY output to the frontend until
 // the shell exits.
 // ---------------------------------------------------------------------------
 
 static NEXT_TERM_ID: AtomicU64 = AtomicU64::new(1);
 
-fn lookup_term(state: &State<'_, AppInner>, id: &str) -> Result<Arc<PtySession>, String> {
+fn lookup_term(state: &State<'_, Core>, id: &str) -> Result<Arc<PtySession>, String> {
     let terms = state.terms.lock().map_err(|e| e.to_string())?;
     terms.get(id).map(|(_, session)| Arc::clone(session)).ok_or_else(|| format!("unknown terminal: {id}"))
 }
@@ -3095,7 +2973,7 @@ fn spawn_terminal_emitter(app: AppHandle, events: Arc<dyn EventSink>, id: String
             }
         }
         events.send(Event::TerminalExit { id: id.clone() });
-        if let Some(state) = app.try_state::<AppInner>() {
+        if let Some(state) = app.try_state::<Core>() {
             if let Ok(mut terms) = state.terms.lock() {
                 terms.remove(&id);
             }
@@ -3105,7 +2983,7 @@ fn spawn_terminal_emitter(app: AppHandle, events: Arc<dyn EventSink>, id: String
 
 #[tauri::command]
 fn terminal_open(
-    state: State<'_, AppInner>,
+    state: State<'_, Core>,
     app: AppHandle,
     path: Option<String>,
     repo: Option<String>,
@@ -3145,20 +3023,20 @@ fn terminal_open(
 }
 
 #[tauri::command]
-fn terminal_write(state: State<'_, AppInner>, id: String, data: String) -> Result<(), String> {
+fn terminal_write(state: State<'_, Core>, id: String, data: String) -> Result<(), String> {
     // Lock dropped before the (potentially blocking) pipe write.
     let session = lookup_term(&state, &id)?;
     session.send(data.as_bytes()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn terminal_resize(state: State<'_, AppInner>, id: String, cols: u16, rows: u16) -> Result<(), String> {
+fn terminal_resize(state: State<'_, Core>, id: String, cols: u16, rows: u16) -> Result<(), String> {
     let session = lookup_term(&state, &id)?;
     session.resize(cols.max(2), rows.max(2)).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn terminal_close(state: State<'_, AppInner>, id: String) -> Result<(), String> {
+fn terminal_close(state: State<'_, Core>, id: String) -> Result<(), String> {
     let session = {
         let mut terms = state.terms.lock().map_err(|e| e.to_string())?;
         terms.remove(&id).map(|(_, session)| session)
@@ -3211,43 +3089,15 @@ fn register_protocol() {}
 
 fn main() {
     problems::note_panics();
-    let hub = Arc::new(PromptHub::new());
-    let rebase_hub = Arc::new(RebaseHub::new());
-    let editor_hub = Arc::new(EditorHub::new());
-    let executor = match resolve_askpass_bin() {
-        Some(bin) => {
-            // Port resolved lazily by the helper via the port file (the app
-            // writes it in setup, before any git command can run).
-            gud_git::GitExecutor::system().with_askpass(gud_git::AskpassConfig { bin, socket_port: None })
-        }
-        None => {
-            eprintln!("GitGud: gud-askpass not found next to the executable; credential prompts disabled");
-            gud_git::GitExecutor::system()
-        }
-    };
-    let executor = match resolve_seqeditor_bin() {
-        Some(bin) => executor.with_sequence_editor(gud_git::SequenceEditorConfig { bin, socket_port: None }),
-        None => {
-            eprintln!("GitGud: gud-seqeditor not found next to the executable; interactive rebase todo editing disabled");
-            executor
-        }
-    };
-    let executor = match resolve_editor_bin() {
-        Some(bin) => executor.with_editor(gud_git::EditorConfig { bin, socket_port: None }),
-        None => {
-            eprintln!("GitGud: gud-editor not found next to the executable; commit-message editing disabled");
-            executor
-        }
-    };
-    // Startup diagnostics: which git binary the resolution chain picked - the
-    // only "which git" surface until a diagnostics UI exists.
-    eprintln!("GitGud: using git: {}", executor.bin().display());
-
-    let profiles = Profiles::load();
-    executor.set_scope(profile_commands::scope(&profiles));
-
     let sink = Arc::new(TauriSink::default());
     let events: Arc<dyn EventSink> = sink.clone();
+    let folder = std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from));
+    let core = Core::new(CoreOptions {
+        events: events.clone(),
+        runtime: tauri::async_runtime::handle().inner().clone(),
+        helpers: folder.unwrap_or_default(),
+        version: env!("CARGO_PKG_VERSION"),
+    });
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -3270,22 +3120,7 @@ fn main() {
                 let _ = win.set_focus();
             }
         }))
-        .manage(AppInner {
-            events: sink.clone(),
-            settings: Mutex::new(Settings::load_profile(&profiles.active)),
-            profiles: Mutex::new(profiles),
-            clones: Mutex::new(HashMap::new()),
-            sign_in: Mutex::new(None),
-            remote_turns: Mutex::default(),
-            executor,
-            ipc: Mutex::new(None),
-            hub: hub.clone(),
-            rebase_hub: rebase_hub.clone(),
-            editor_hub: editor_hub.clone(),
-            watcher: Mutex::new(HashMap::new()),
-            terms: Mutex::new(HashMap::new()),
-            pending_open: Mutex::new(None),
-        })
+        .manage(core)
         .invoke_handler(tauri::generate_handler![
             profile_commands::list_profiles,
             profile_commands::create_profile,
@@ -3505,23 +3340,23 @@ fn main() {
                 eprintln!("GitGud: launch argument opens repo {path}");
             }
             {
-                let state = app.state::<AppInner>();
+                let state = app.state::<Core>();
                 *state.pending_open.lock().map_err(|e| e.to_string())? = pending;
             }
 
             // Helper socket service: announce the ephemeral port
             // so the `gud` CLI and askpass/seqeditor/editor helpers can find
             // a running instance.
+            let state = app.state::<Core>();
             let svc = tauri::async_runtime::block_on(SocketService::start(AppHandler {
                 cli: CliHandler { events: sink.clone() },
-                askpass: prompts::AskPassHandler::new(sink.clone(), hub),
-                seqeditor: rebase::SeqEditorHandler::new(sink.clone(), rebase_hub),
-                editor: editor::EditorHandler::new(sink, editor_hub),
+                askpass: prompts::AskPassHandler::new(sink.clone(), state.hub.clone()),
+                seqeditor: rebase::SeqEditorHandler::new(sink.clone(), state.rebase_hub.clone()),
+                editor: editor::EditorHandler::new(sink, state.editor_hub.clone()),
             }))
             .map_err(|e| e.to_string())?;
             let port = svc.port();
             gud_ipc::portfile::write(port).map_err(|e| e.to_string())?;
-            let state = app.state::<AppInner>();
             let mut ipc = state.ipc.lock().map_err(|e| e.to_string())?;
             *ipc = Some(svc);
             eprintln!("GitGud socket service listening on 127.0.0.1:{port}");
@@ -3540,7 +3375,7 @@ fn main() {
             eprintln!("GitGud: event loop exiting; clearing port file");
             gud_ipc::portfile::clear();
             // Kill live terminals so no shell process outlives the app.
-            if let Some(state) = handle.try_state::<AppInner>() {
+            if let Some(state) = handle.try_state::<Core>() {
                 if let Ok(mut terms) = state.terms.lock() {
                     for (_, session) in terms.values() {
                         let _ = session.kill();
