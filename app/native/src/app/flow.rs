@@ -126,11 +126,10 @@ impl Flow {
     where
         Fut: Future<Output = Result<T, String>> + Send + 'static,
     {
-        self.run_in(None, operation, work).await
+        self.run_steps(None, operation, async |flow| Some(flow.ask_core(work).await)).await
     }
 
-    /// The same for a command that depends on what the index was like during a
-    /// [turn](RepoState::index_turn): nothing comes in between.
+    /// The same in a turn that was taken before.
     pub async fn run_in<T: Output, Fut>(
         &mut self,
         turn: Option<OwnedMutexGuard<()>>,
@@ -140,15 +139,26 @@ impl Flow {
     where
         Fut: Future<Output = Result<T, String>> + Send + 'static,
     {
+        self.run_steps(turn, operation, async |flow| Some(flow.ask_core(work).await)).await
+    }
+
+    /// The same for a command of several steps, all in one
+    /// [turn](RepoState::index_turn), so that nothing comes in between: a new
+    /// one, or the one in which the user was not kept waiting. What the steps
+    /// answer is how the command went; None when it was given up and there is
+    /// nothing to say about it.
+    pub async fn run_steps<T: Output>(
+        &mut self,
+        turn: Option<OwnedMutexGuard<()>>,
+        operation: Operation,
+        steps: impl AsyncFnOnce(&mut Flow) -> Option<Result<T, String>>,
+    ) -> Ended {
         if !self.profile.holds() {
             return Ended::Told;
         }
         let (repo, profile) = (self.repo.clone(), self.profile.clone());
-        let (core, path, number) = self.with(|cx| {
-            repo.update(cx, |repo, cx| {
-                let number = repo.start(operation.clone(), cx);
-                (repo.bridge().core().clone(), repo.path().to_owned(), number)
-            })
+        let (path, number) = self.with(|cx| {
+            repo.update(cx, |repo, cx| (repo.path().to_owned(), repo.start(operation.clone(), cx)))
         });
         let turn = match turn {
             None if takes_turns(&operation) => Some(self.read(RepoState::index_turn).await),
@@ -158,9 +168,9 @@ impl Flow {
             self.with(|cx| repo.update(cx, |repo, cx| repo.end(number, cx)));
             return Ended::Told;
         }
-        let result = core.run(|core| work(core, path.clone())).await;
+        let result = steps(self).await;
         // Whoever has the next turn may have counted on this.
-        let failure = turn.as_ref().and_then(|_| {
+        let failure = turn.as_ref().zip(result.as_ref()).and_then(|(_, result)| {
             let result = result.as_ref().map(Output::parts).map_err(String::as_str);
             self.with(|cx| judge(&operation, result, 0, &texts(cx)).failure)
         });
@@ -169,8 +179,10 @@ impl Flow {
             self.with(|cx| repo.update(cx, |repo, _| repo.failed(failure)));
         }
         drop(turn);
-        let scope = operation.changes();
-        self.with(|cx| repo.update(cx, |repo, cx| repo.refresh(scope, cx))).await;
+        // Given up before it did anything, or because the profile is gone.
+        if result.is_some() || !profile.holds() {
+            self.refresh(operation.changes()).await;
+        }
         self.with(|cx| {
             repo.update(cx, |repo, cx| {
                 repo.end(number, cx);
@@ -178,9 +190,7 @@ impl Flow {
                     repo.knows_failure();
                 }
             });
-            if !profile.holds() {
-                return Ended::Told;
-            }
+            let Some(result) = result.filter(|_| profile.holds()) else { return Ended::Told };
             let texts = texts(cx);
             let conflicts = repo.read(cx).data().conflicts.len();
             let result = result.as_ref().map(Output::parts).map_err(String::as_str);
@@ -202,6 +212,18 @@ impl Flow {
                 (Some(failure), None) => Ended::Failed(failure),
             }
         })
+    }
+
+    /// Asks the core within a command, whose answer tells of a failure.
+    pub async fn ask_core<T: Send + 'static, Fut>(
+        &mut self,
+        work: impl FnOnce(Core, String) -> Fut,
+    ) -> Result<T, String>
+    where
+        Fut: Future<Output = Result<T, String>> + Send + 'static,
+    {
+        let (core, path) = self.read(|repo| (repo.bridge().core().clone(), repo.path().to_owned()));
+        core.run(|core| work(core, path)).await
     }
 
     /// Says how it ended, and whether it worked.
@@ -230,8 +252,7 @@ impl Flow {
         if !self.profile.holds() {
             return None;
         }
-        let (core, path) = self.read(|repo| (repo.bridge().core().clone(), repo.path().to_owned()));
-        match core.run(|core| work(core, path)).await {
+        match self.ask_core(work).await {
             Ok(answer) => self.profile.holds().then_some(answer),
             Err(error) => {
                 self.fail(&error);

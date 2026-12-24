@@ -106,11 +106,6 @@ impl Core {
         }
     }
 
-    /// The branch that is checked out, or None for a commit without one.
-    pub async fn head_branch(&self, path: String) -> Result<Option<String>, String> {
-        gud_git::head_branch(self.executor(), std::path::Path::new(&path)).await.map_err(|e| e.to_string())
-    }
-
     /// Files a commit touched, using first-parent semantics for merges.
     pub async fn commit_files(&self, path: String, oid: String) -> Result<Vec<String>, String> {
         let repo = std::path::Path::new(&path);

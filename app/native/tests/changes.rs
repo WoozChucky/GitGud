@@ -671,6 +671,32 @@ fn amending_does_not_replace_another_commit(cx: &mut TestAppContext) {
     assert_eq!(text(&mut ui, SUMMARY), "Better");
 }
 
+/// Nobody knows which commit was meant.
+#[gpui_kit::test]
+fn nothing_is_amended_without_knowing_what(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    let head = git(&path, &["rev-parse", "HEAD"]);
+    ui.with(|_, cx| {
+        app::drafts(cx).update(cx, |drafts, cx| {
+            drafts.edit(
+                &path,
+                |draft| (draft.amend, draft.head, draft.summary) = (true, None, "Better".into()),
+                cx,
+            );
+        });
+    });
+    ui.click(SUMMARY);
+    ui.press("ctrl-enter");
+    assert!(ui.is_open(), "it asks first");
+    ui.press("enter");
+    fails(&mut ui, &repo, "There is a newer commit by now, so nothing was amended.");
+    assert_eq!(git(&path, &["rev-parse", "HEAD"]), head);
+    assert_eq!(text(&mut ui, SUMMARY), "Better");
+}
+
 /// Asks first, so that a no leaves everything as it was, and stages only what
 /// the button has said.
 #[gpui_kit::test]
@@ -1022,6 +1048,63 @@ fn a_commit_goes_only_to_the_branch_that_was_shown(cx: &mut TestAppContext) {
     ui.press("ctrl-enter");
     until(ui.cx, "it is committed", |_| git(&path, &["log", "-1", "--format=%s", "other"]) == "Second");
     is_quiet(&mut ui, &repo);
+}
+
+/// Without a branch there is no name that tells one place from another.
+#[gpui_kit::test]
+fn a_commit_without_a_branch_goes_only_on_the_commit_that_was_shown(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let first = git(&path, &["rev-parse", "HEAD"]);
+    commit(&path, "a.txt", "two\n", "Second");
+    git(&path, &["checkout", "-q", "--detach"]);
+    stages_slowly(&path);
+    write(&path, "b.slow", "new\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    ui.click(SUMMARY);
+    ui.write("Third");
+    ui.press("ctrl-enter");
+    ui.press("enter"); // the question whether it may be without a branch
+    has_begun(&mut ui, &path);
+    git(&path, &["update-ref", "--no-deref", "HEAD", &first]);
+    let_on(&path);
+    fails(&mut ui, &repo, "Nothing was committed, because something else has been checked out meanwhile.");
+    assert_eq!(git(&path, &["rev-parse", "HEAD"]), first);
+    assert_eq!(text(&mut ui, SUMMARY), "Third");
+
+    // That one is shown now.
+    ui.click(SUMMARY);
+    ui.press("ctrl-enter");
+    ui.press("enter");
+    until(ui.cx, "it is committed", |_| git(&path, &["log", "-1", "--format=%s"]) == "Third");
+    is_quiet(&mut ui, &repo);
+    assert_eq!(git(&path, &["rev-parse", "HEAD~1"]), first);
+}
+
+/// The button has said which files it takes. One that is staged while it does
+/// so has to wait.
+#[gpui_kit::test]
+fn nothing_comes_between_staging_everything_and_the_commit(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    stages_slowly(&path);
+    write(&path, "b.slow", "new\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    ui.click(SUMMARY);
+    ui.write("Only b");
+    ui.press("ctrl-enter");
+    has_begun(&mut ui, &path);
+    write(&path, "d.txt", "new\n");
+    refresh(&mut ui, &repo);
+    sees(&mut ui, "+ d.txt");
+    ui.click("+ d.txt");
+    ui.press("space");
+    let_on(&path);
+    committed(&mut ui, &repo, &path, "Only b");
+    assert_eq!(committed_files(&path), "b.slow");
+    are(&mut ui, &[], &["A d.txt"]);
 }
 
 /// What the status bar says that is going on.

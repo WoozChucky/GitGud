@@ -228,12 +228,12 @@ Tests are in `changes.rs`.
 | `changes.waits` | While a command waits for its turn, such as behind a hook that does not end, the status line and the tab say what it waits for, also in a tab that was closed and opened again | `what_is_waited_for_can_be_seen` |
 | `composer.look` | The box empty, with text, with too long a first line and while amending | by eye, next to the web interface |
 | `composer.commit` | What is staged is committed, or everything when nothing is, as the button says; Ctrl+Enter in both fields | `a_commit_is_written_and_made` |
-| `composer.settle` | A commit waits for files that are still being staged or unstaged. It never stages a file that the button did not count, and says so when nothing is left to commit | `a_commit_waits_for_what_is_being_staged`, `a_question_does_not_make_old_lists_count`, `a_no_stages_nothing` |
+| `composer.settle` | A commit waits for files that are still being staged or unstaged. Staging everything and the commit are one command, and nothing comes in between. It never stages a file that the button did not count, and says so when nothing is left to commit | `a_commit_waits_for_what_is_being_staged`, `a_question_does_not_make_old_lists_count`, `a_no_stages_nothing`, `nothing_comes_between_staging_everything_and_the_commit` |
 | `composer.failed` | When something a commit waits for fails, such as staging a file, nothing is staged or committed, the message stays and the reason is told, also when it fails while a question is open; a fetch does not count | `nothing_is_committed_when_staging_before_it_fails`, `a_failure_during_a_question_counts`, `a_commit_does_not_wait_for_a_fetch` |
 | `composer.once` | One commit is under way in a repository at a time, whatever is looked at meanwhile, also when its tab was closed and opened again | `a_second_press_makes_no_second_commit` |
 | `composer.every` | Every command it waited for has to have worked, not only the last | `a_failure_counts_although_the_next_file_was_staged` |
 | `composer.profile` | A commit is made only in the name of the profile it was asked for in; when another one was chosen before Git began, nothing is committed, the message stays, and that is told with the name of the repository. A switch that fails stops nothing | `a_commit_is_not_made_in_the_name_of_another_profile`, `a_commit_waits_until_the_profile_is_known`; `gud-app`: `a_commit_has_the_name_of_the_profile_that_asked` |
-| `composer.branch` | Nothing is committed when another branch is checked out by the time Git is asked than the one that was shown; that is told | `a_commit_goes_only_to_the_branch_that_was_shown` |
+| `composer.branch` | Nothing is committed when another branch is checked out by the time Git is asked than the one that was shown; without a branch, when another commit is. That is told | `a_commit_goes_only_to_the_branch_that_was_shown`, `a_commit_without_a_branch_goes_only_on_the_commit_that_was_shown` |
 | `composer.compose` | Ctrl+Enter does nothing while half a character is typed, in both fields | `nothing_is_committed_while_something_is_composed` |
 | `composer.grow` | The description grows with its text up to 10 lines, and shrinks again | `the_description_grows_with_its_text` |
 | `composer.head` | In a narrow pane the label breaks and the button stays at the right | `the_button_of_the_commit_box_keeps_its_place` |
@@ -241,7 +241,7 @@ Tests are in `changes.rs`.
 | `composer.signoff` | "Sign off" adds the line and stays ticked | `a_commit_is_written_and_made` |
 | `composer.draft` | Each repository keeps its message, whatever is typed, undone or answers late | `a_message_stays_with_its_repository` |
 | `composer.amend` | Amending brings the message of the last commit into an empty box; when another commit came meanwhile it is off again, and the message is gone unless it was changed | `the_last_commit_is_amended`; `core/drafts.rs` |
-| `composer.replaced` | Amending never replaces a commit that was made elsewhere and not noticed yet | `amending_does_not_replace_another_commit` |
+| `composer.replaced` | Amending never replaces a commit that was made elsewhere and not noticed yet, and nothing when it is not known which one was meant | `amending_does_not_replace_another_commit`, `nothing_is_amended_without_knowing_what` |
 | `composer.ask` | The questions before a commit; a no leaves everything as it was | `a_no_stages_nothing` |
 | `composer.refused` | When a hook refuses, the message stays | `a_hook_that_refuses_keeps_the_message` |
 | `composer.outlives` | A commit is finished while its tab closes or the profile changes, and its message is gone then | `a_commit_is_made_while_its_tab_closes_or_the_profile_changes` |

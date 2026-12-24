@@ -7,7 +7,7 @@
 //! draft of another one.
 
 use std::collections::HashSet;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use gpui::{div, prelude::*, px, App, Context, Entity, Subscription, Window};
 use gpui_base::input::InputEvent;
@@ -16,11 +16,10 @@ use gud_git::StatusReport;
 use gud_ui_core::changes::{split, to_stage, Change};
 use gud_ui_core::composer::{self, Files};
 use gud_ui_core::drafts::CommitDraft;
-use gud_ui_core::repo::{head, Operation, Scope};
+use gud_ui_core::repo::{head, Failure, Operation};
 use gud_ui_core::t;
-use tokio::sync::OwnedMutexGuard;
 
-use crate::app::flow::{self, Ended};
+use crate::app::flow;
 use crate::app::{drafts, settings, tell_error, RepoState};
 use crate::changes::{says, Compact};
 use crate::texts::{texts, Translate as _};
@@ -212,12 +211,8 @@ impl Composer {
         // changes meanwhile.
         let said = to_stage_first(&draft, &status).unwrap_or_default();
         let questions = composer::questions(&draft, Some(&status), Some(&settings(cx).confirm));
-        let pressed = Pressed {
-            draft,
-            branch: status.branch.clone(),
-            said,
-            known: self.repo.read(cx).known_failures(),
-        };
+        let pressed =
+            Pressed { draft, head: Head::of(&status), said, known: self.repo.read(cx).known_failures() };
         self.repo.update(cx, |repo, cx| repo.set_committing(true, cx));
         flow::start(&self.repo, window, cx, async move |flow| {
             commit(flow, pressed, questions).await;
@@ -237,50 +232,96 @@ fn to_stage_first(draft: &CommitDraft, status: &StatusReport) -> Option<Vec<Stri
 /// What the user has decided with the button.
 struct Pressed {
     draft: CommitDraft,
-    /// Which one was checked out.
-    branch: Option<String>,
+    /// What was checked out.
+    head: Head,
     /// All that the button may stage by itself.
     said: Vec<String>,
     /// How many failures the user knew of.
     known: usize,
 }
 
-/// What to do for a commit.
-struct Plan {
-    /// Held when the plan depends on it.
-    turn: Option<OwnedMutexGuard<()>>,
-    /// What to stage before.
-    first: Option<Vec<String>>,
+/// Where a commit goes: to a branch, whichever its last commit is, or on a
+/// commit without one.
+#[derive(PartialEq)]
+enum Head {
+    Branch(String),
+    Commit(Option<String>),
 }
 
-/// Something that the user counted on has failed, which is told. Only during a
-/// turn, or something could still be on its way.
-async fn has_failed(flow: &mut flow::Flow, known: usize) -> bool {
-    let Some(failure) = flow.read(|repo| repo.failed_since(known).cloned()) else { return false };
-    // Only one message shows at a time, and the other one comes first.
-    flow.refresh(Scope::Files).await;
-    let text = flow.with(|cx| texts(cx).with("toasts.notCommitted", &[("reason", &failure.reason())]));
-    flow.fail(&text);
-    true
-}
-
-/// The button was pressed when the lists were as it said, but a file may be on
-/// its way from one to the other: Space does not wait for Git. So this waits
-/// for what runs, and takes what is staged then. None when there is nothing
-/// left to commit, no way to know, or when something of what it waited for has
-/// failed.
-async fn plan(flow: &mut flow::Flow, pressed: &Pressed) -> Option<Plan> {
-    let is_busy = flow.read(|repo| repo.operations().is_any());
-    let turn = if is_busy { Some(flow.read(RepoState::index_turn).await) } else { None };
-    if has_failed(flow, pressed.known).await {
-        return None;
+impl Head {
+    fn of(status: &StatusReport) -> Self {
+        match &status.branch {
+            Some(branch) => Self::Branch(branch.clone()),
+            None => Self::Commit(status.head_oid.clone()),
+        }
     }
-    // Not from the repository when it is being changed, or when its tab was
-    // closed: it is read again only as long as that is open.
-    let status = match flow.read(|repo| repo.data().status.clone()).filter(|_| !is_busy) {
-        Some(status) => status,
-        None => Arc::new(flow.get(|core, path| async move { core.repo_status(path).await }).await?),
-    };
+}
+
+async fn commit(flow: &mut flow::Flow, pressed: Pressed, questions: Vec<gud_ui_core::Question>) {
+    // Before anything is staged: a no leaves everything as it was.
+    let mut is_wanted = true;
+    for question in questions {
+        is_wanted = is_wanted && flow.ask(question).await;
+    }
+    // What Git has said, if it was asked for the commit.
+    let mut made = None;
+    if is_wanted {
+        let steps = async |flow: &mut flow::Flow| match prepare(flow, &pressed).await {
+            Err(why) => why.map(Err),
+            Ok(()) => {
+                let sent = pressed.draft.clone();
+                let work = |core: gud_app::Core, path| {
+                    let (message, CommitDraft { amend, sign_off, head, .. }) = (sent.message(), sent);
+                    // Without knowing it another one could be there by now.
+                    let head = amend.then(|| head.unwrap_or_default());
+                    core.commit(path, message, Some(amend), Some(sign_off), None, head)
+                };
+                let done = flow.ask_core(work).await;
+                made = Some(done.clone());
+                Some(done)
+            }
+        };
+        // One turn for all of it, so that nothing is staged in between.
+        let ended = flow.run_steps(None, Operation::Commit, steps).await;
+        flow.say(ended, None);
+    }
+    let (path, name) = flow.read(|repo| (repo.path().to_owned(), repo.name().to_owned()));
+    if let Some(Ok(())) = made {
+        // Also when another profile was chosen meanwhile: the draft of what was
+        // committed must not wait there for a second time.
+        flow.with(|cx| {
+            drafts(cx).update(cx, |drafts, cx| {
+                drafts.change(cx, |drafts| (drafts.committed(&path, &pressed.draft), ()));
+            });
+        });
+        return flow.tell(t("toasts.committed"));
+    }
+    // The user looks at something else by now and would count on the commit.
+    if !flow.holds() {
+        flow.with(|cx| {
+            let text = match made {
+                Some(Err(error)) => says(cx).not_committed_in(&name, Failure::new(&error).reason()),
+                _ => texts(cx).with("toasts.commitDropped", &[("name", &name)]),
+            };
+            tell_error(text, cx);
+        });
+    }
+}
+
+/// The button was pressed when the lists were as it said, but a file may have
+/// been on its way from one to the other: Space does not wait for Git. So this
+/// takes what is staged by the time of its turn. The error is why there can be
+/// no commit; None when another profile was chosen.
+async fn prepare(flow: &mut flow::Flow, pressed: &Pressed) -> Result<(), Option<String>> {
+    if let Some(failure) = flow.read(|repo| repo.failed_since(pressed.known).cloned()) {
+        let reason = failure.reason();
+        return Err(Some(flow.with(|cx| texts(cx).with("toasts.notCommitted", &[("reason", &reason)]))));
+    }
+    if pressed.draft.amend && pressed.draft.head.is_none() {
+        return Err(Some(flow.with(|cx| cx.t("toasts.amendOutdated").into())));
+    }
+    let read = |core: gud_app::Core, path| async move { core.repo_status(path).await };
+    let mut status = flow.ask_core(read).await?;
     let first = to_stage_first(&pressed.draft, &status).map(|mut paths| {
         let said: HashSet<&String> = pressed.said.iter().collect();
         paths.retain(|path| said.contains(path));
@@ -288,105 +329,24 @@ async fn plan(flow: &mut flow::Flow, pressed: &Pressed) -> Option<Plan> {
     });
     let is_ready = composer::ready(&pressed.draft, &Files::from(&split(&status)), false).is_ok();
     if !is_ready || first.as_ref().is_some_and(Vec::is_empty) {
-        // The lists and the button show it when it is said.
-        flow.refresh(Scope::Files).await;
-        flow.tell(t("toasts.stagedChanged"));
-        return None;
+        return Err(Some(flow.with(|cx| cx.t("toasts.stagedChanged").into())));
     }
-    Some(Plan { turn, first })
-}
-
-/// How far a commit came.
-enum Made {
-    /// Git was not asked for it. The reason is told, unless it is that another
-    /// profile was chosen.
-    Not,
-    Refused(String),
-    Yes,
-}
-
-async fn commit(flow: &mut flow::Flow, pressed: Pressed, questions: Vec<gud_ui_core::Question>) {
-    let made = try_commit(flow, &pressed, questions).await;
-    let (path, name) = flow.read(|repo| (repo.path().to_owned(), repo.name().to_owned()));
-    let refusal = match &made {
-        Made::Yes => {
-            // Also when another profile was chosen meanwhile: the draft of what
-            // was committed must not wait there for a second time.
-            flow.with(|cx| {
-                drafts(cx).update(cx, |drafts, cx| {
-                    drafts.change(cx, |drafts| (drafts.committed(&path, &pressed.draft), ()));
-                });
-            });
-            return flow.tell(t("toasts.committed"));
-        }
-        Made::Refused(reason) => Some(reason.as_str()),
-        Made::Not => None,
-    };
-    // The user looks at something else by now and would count on the commit.
-    if !flow.holds() {
-        flow.with(|cx| {
-            let text = match refusal {
-                Some(reason) => says(cx).not_committed_in(&name, reason),
-                None => texts(cx).with("toasts.commitDropped", &[("name", &name)]),
-            };
-            tell_error(text, cx);
-        });
-    }
-}
-
-async fn try_commit(flow: &mut flow::Flow, pressed: &Pressed, questions: Vec<gud_ui_core::Question>) -> Made {
-    // Before anything is staged: a no leaves everything as it was.
-    for question in questions {
-        if !flow.ask(question).await {
-            return Made::Not;
-        }
-    }
-    let Some(Plan { mut turn, first }) = plan(flow, pressed).await else { return Made::Not };
     if let Some(paths) = first {
-        let work = |core: gud_app::Core, path| async move { core.stage_files(path, paths).await };
-        let ended = flow.run_in(turn.take(), Operation::Stage, work).await;
-        if !flow.say(ended, None) {
-            return Made::Not;
+        if !flow.settled().await {
+            return Err(None);
         }
+        flow.ask_core(|core, path| async move { core.stage_files(path, paths).await }).await?;
+        status = flow.ask_core(read).await?;
     }
-    // Whatever was done until now took its time, and nobody comes in between
-    // from here on.
-    let turn = match turn {
-        Some(turn) => turn,
-        None => flow.read(RepoState::index_turn).await,
-    };
-    if has_failed(flow, pressed.known).await {
-        return Made::Not;
+    // Git holds no lock until here, and staging can take long.
+    if Head::of(&status) != pressed.head {
+        return Err(Some(flow.with(|cx| cx.t("toasts.otherCheckedOut").into())));
     }
-    let branch = flow.get(|core, path| async move { core.head_branch(path).await }).await;
-    let Some(branch) = branch else { return Made::Not };
-    if branch != pressed.branch {
-        flow.refresh(Scope::All).await;
-        let text = flow.with(|cx| cx.t("toasts.otherCheckedOut"));
-        flow.fail(&text);
-        return Made::Not;
-    }
-    let made = Arc::new(OnceLock::new());
-    let (result, sent) = (made.clone(), pressed.draft.clone());
-    let work = |core: gud_app::Core, path| {
-        let (message, CommitDraft { amend, sign_off, head, .. }) = (sent.message(), sent);
-        let done = core.commit(path, message, Some(amend), Some(sign_off), None, head);
-        async move {
-            let done = done.await;
-            let _ = result.set(done.clone());
-            done
-        }
-    };
-    let ended = flow.run_in(Some(turn), Operation::Commit, work).await;
-    let failure = match &ended {
-        Ended::Failed(failure) => Some(failure.reason().to_owned()),
-        _ => None,
-    };
-    flow.say(ended, None);
-    match made.get() {
-        Some(Ok(())) => Made::Yes,
-        Some(Err(error)) => Made::Refused(failure.unwrap_or_else(|| error.clone())),
-        None => Made::Not,
+    // Under the name of the profile that the user saw, or not at all.
+    if flow.settled().await {
+        Ok(())
+    } else {
+        Err(None)
     }
 }
 
