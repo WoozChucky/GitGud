@@ -1580,7 +1580,6 @@ dependencies = [
  "gud-repos",
  "gud-store",
  "gud-update",
- "reqwest",
  "serde",
  "serde_json",
  "syn 3.0.10",

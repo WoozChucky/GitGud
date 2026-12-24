@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use gud_git::ops::log::{commits_between, count_between, log, CommitText};
 use gud_git::{
     apply_patch_file, branches, checkout, commit, commit_file_sides, commit_file_statuses, commit_message,
     create_branch, delete_branch, diff_text, fetch, fetch_quietly, graph, head_branch, head_commit_oid, pull,
@@ -656,6 +657,36 @@ async fn names_in_the_graph_are_readable_whatever_encoding_git_prints() {
     }
 }
 
+#[tokio::test]
+async fn one_badly_encoded_commit_does_not_hide_the_log() {
+    let (_tmp, repo) = unmerged_branches().await;
+    let oid = badly_encoded_commit(&repo).await;
+    git(&repo, &["update-ref", "refs/heads/main", &oid]).await;
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "after it"]).await;
+    let shown = |subjects: Vec<&str>| {
+        assert_eq!(subjects[0], "after it");
+        assert!(subjects[1].contains('\u{FFFD}'), "{subjects:?}");
+    };
+    let entries = log(&exec(), &repo, None).await.unwrap();
+    assert_eq!((entries.len(), entries[2].subject.as_str()), (3, "on main"));
+    shown(entries.iter().map(|entry| entry.subject.as_str()).collect());
+    let texts = commits_between(&exec(), &repo, "main~2", "main", 10).await.unwrap();
+    assert_eq!(texts.len(), 2);
+    shown(texts.iter().map(|text| text.subject.as_str()).collect());
+}
+
+#[tokio::test]
+async fn the_log_is_readable_whatever_encoding_git_prints() {
+    let (_tmp, repo) = unmerged_branches().await;
+    git(&repo, &["config", "user.name", "Zoë Čapek"]).await;
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "café", "-m", "crème"]).await;
+    git(&repo, &["config", "i18n.logOutputEncoding", "ISO-8859-2"]).await;
+    let entry = log(&exec(), &repo, Some(1)).await.unwrap().remove(0);
+    assert_eq!((entry.author_name.as_str(), entry.subject.as_str()), ("Zoë Čapek", "café"));
+    let texts = commits_between(&exec(), &repo, "main~1", "main", 10).await.unwrap();
+    assert_eq!(texts, [CommitText { subject: "café".into(), body: "crème".into() }]);
+}
+
 /// What Git printed before it gave up is not a history.
 #[tokio::test]
 async fn a_history_that_cannot_be_read_is_an_error() {
@@ -765,7 +796,6 @@ async fn commit_file_sides_covers_all_four_shapes() {
 
 #[tokio::test]
 async fn commits_between_are_those_only_the_branch_has() {
-    use gud_git::ops::log::{commits_between, count_between};
     let tmp = TempDir::new().unwrap();
     let repo = tmp.path().to_path_buf();
     git(&repo, &["init", "-q", "-b", "main"]).await;

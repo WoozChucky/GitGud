@@ -14,6 +14,10 @@ use crate::executor::{GitError, GitExecutor};
 /// record, which would corrupt the first field of each record but one.
 const FORMAT: &str = "--pretty=format:%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1e";
 
+/// What this app reads, whatever the user set for Git. What Git cannot turn
+/// into it is read lossily: one such commit must not hide the rest.
+const UTF8: &str = "--encoding=UTF-8";
+
 #[derive(Debug, Clone, Serialize)]
 pub struct LogEntry {
     pub oid: String,
@@ -48,11 +52,11 @@ pub fn parse_log(output: &str) -> Vec<LogEntry> {
 
 pub async fn log(exec: &GitExecutor, repo: &Path, limit: Option<usize>) -> Result<Vec<LogEntry>, GitError> {
     let max_count = limit.map(|n| format!("--max-count={n}"));
-    let mut args: Vec<&str> = vec!["log", FORMAT];
+    let mut args: Vec<&str> = vec!["log", UTF8, FORMAT];
     if let Some(m) = max_count.as_deref() {
         args.push(m);
     }
-    let run = exec.run_ok(repo, &args).await?;
+    let run = exec.run_ok_lossy(repo, &args).await?;
     Ok(parse_log(&run.stdout))
 }
 
@@ -76,7 +80,7 @@ pub async fn commits_between(
     }
     let (max, range) = (format!("--max-count={limit}"), format!("{base}..{head}"));
     let run = exec
-        .run_ok(repo, &["log", "--no-merges", "--pretty=format:%s%x1f%b%x1e", &max, &range, "--"])
+        .run_ok_lossy(repo, &["log", UTF8, "--no-merges", "--pretty=format:%s%x1f%b%x1e", &max, &range, "--"])
         .await?;
     Ok(run
         .stdout
