@@ -18,7 +18,9 @@ use crate::app::{actions, AppModel};
 use crate::overlay::{self, Menu, MenuItem};
 use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
-use crate::ui::{is_ringed, steady, tooltip, Anchor, Icon, IconButton, IconName, Press, Spinner, Tool};
+use crate::ui::{
+    is_ringed, lit_when, steady, tooltip, Anchor, Icon, IconButton, IconName, Press, Spinner, Tool,
+};
 
 pub struct TopBar {
     model: Entity<AppModel>,
@@ -259,10 +261,8 @@ impl TopBar {
             .cursor_pointer()
             .text_color(if is_active { tokens.fg } else { tokens.fg_dim })
             .when(is_under, |this| this.bg(tokens.bg_alt))
-            .map(|this| match is_active {
-                true => this.bg(tokens.bg),
-                false => this.hover(|style| style.bg(tokens.wash_white).text_color(tokens.fg)),
-            })
+            .when(is_active, |this| this.bg(tokens.bg))
+            .hover(lit_when(!is_active, |style| style.bg(tokens.wash_white).text_color(tokens.fg)))
             .when(is_missing, |this| this.opacity(0.55))
             .tooltip(tooltip(title))
             .on_click(cx.listener(move |this, _, _, cx| {

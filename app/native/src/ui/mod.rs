@@ -34,7 +34,9 @@ pub use icon::{Assets, Icon, IconName};
 pub use live::Live;
 pub use order::Order;
 pub use placed::{fit, placed, Placed};
-pub use press::{focus_of, is_by_keyboard, is_ringed, outline, ring, steady, tooltip, Paint, Press, Shown};
+pub use press::{
+    focus_of, is_by_keyboard, is_ringed, lit_when, outline, ring, steady, tooltip, Paint, Press, Shown,
+};
 pub(crate) use press::{hush, tooltips_only_in, watch_mouse};
 pub use select::{Select, SelectEvent, SelectOption};
 pub use splitter::{PaneSize, PaneSizeEvent, Side, Splitter};

@@ -20,7 +20,7 @@ use super::{is_same_path, MenuAt, SidebarView};
 use crate::app::{actions, DraggedRef, Grip, RepoState};
 use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
-use crate::ui::{caps, is_ringed, steady, tooltip, Anchor, EmptyState, Icon, IconName, Press};
+use crate::ui::{caps, is_ringed, lit_when, steady, tooltip, Anchor, EmptyState, Icon, IconName, Press};
 
 const ROW: f32 = 26.;
 const HEAD: f32 = 30.;
@@ -53,7 +53,7 @@ pub(super) fn small_button(
         .justify_center()
         .rounded(tokens.radius_sm)
         .text_color(tokens.fg_dim)
-        .when(!disabled, |this| this.hover(|style| style.bg(tokens.wash_white_strong).text_color(tokens.fg)))
+        .hover(lit_when(!disabled, |style| style.bg(tokens.wash_white_strong).text_color(tokens.fg)))
         .child(Icon::new(icon).size(px(15.)))
         .a11y_disabled(disabled)
 }

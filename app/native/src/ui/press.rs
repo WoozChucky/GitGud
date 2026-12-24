@@ -9,7 +9,7 @@ use std::time::Duration;
 use gpui::{
     canvas, div, prelude::*, px, AnyView, App, Bounds, ClickEvent, DispatchPhase, Div, ElementId,
     FocusHandle, Global, Hsla, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point,
-    Role, SharedString, Task, Toggled, Window,
+    Role, SharedString, StyleRefinement, Task, Toggled, Window,
 };
 use gpui_base::{A11yDisabledExt, TestSupportExt as _};
 
@@ -76,6 +76,17 @@ pub(super) fn init(cx: &mut App) {
 /// after any key, until the mouse is pressed somewhere.
 pub fn is_by_keyboard(cx: &App) -> bool {
     cx.global::<ByKeyboard>().0
+}
+
+/// For `.hover(…)` of what sometimes looks the same under the mouse, because it
+/// is disabled or in front. It must not go without `.hover` then: GPUI keeps the
+/// colour of a text from the last time it was under the mouse, and would not
+/// hear that the mouse has left.
+pub fn lit_when(
+    on: bool,
+    style: impl FnOnce(StyleRefinement) -> StyleRefinement,
+) -> impl FnOnce(StyleRefinement) -> StyleRefinement {
+    move |before| if on { style(before) } else { before }
 }
 
 /// Whether to draw a ring around what has this focus.

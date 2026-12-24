@@ -395,6 +395,25 @@ fn a_select_is_used_with_both(cx: &mut TestAppContext) {
     assert_eq!(log(&mut ui, &page), ["three"]);
 }
 
+/// Otherwise it is still lit when it can be pressed again, wherever the mouse is.
+#[gpui_kit::test]
+fn a_button_hears_that_the_mouse_leaves_while_it_is_disabled(cx: &mut TestAppContext) {
+    let (mut ui, page) = open(
+        cx,
+        |_, _| (false, Vec::new()),
+        |disabled, _, _| Button::new("push", "Push").disabled(*disabled).into_any_element(),
+    );
+    let drawn = Rc::new(std::cell::Cell::new(0));
+    let of = drawn.clone();
+    let _watching = ui.cx.update(|cx| cx.observe(&page, move |_, _| of.set(of.get() + 1)));
+    let at = ui.find("Push").bounds().center();
+    ui.move_to(at);
+    assert_eq!(drawn.take(), 1);
+    ui.with(|_, cx| page.update(cx, |page, _| page.thing = true));
+    ui.move_to(at + point(px(300.), px(300.)));
+    assert_eq!(drawn.take(), 1);
+}
+
 #[gpui_kit::test]
 fn a_box_is_ticked(cx: &mut TestAppContext) {
     let (mut ui, _) = open(

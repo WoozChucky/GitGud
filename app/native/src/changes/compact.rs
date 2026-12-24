@@ -5,7 +5,7 @@ use gpui::{prelude::*, px, App, ClickEvent, ElementId, Hsla, Pixels, SharedStrin
 use gpui_base::A11yDisabledExt as _;
 
 use crate::theme::tokens;
-use crate::ui::{Icon, IconName, Press};
+use crate::ui::{lit_when, Icon, IconName, Press};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -131,10 +131,8 @@ impl RenderOnce for Compact {
             .whitespace_nowrap()
             .when(self.wide, |this| this.w_full())
             .when(self.kind == Kind::Success, |this| this.font_weight(tokens.medium))
-            .when(!disabled, |this| {
-                this.hover(|style| style.bg(bg[1]).border_color(border[1]).text_color(text[1]))
-                    .active(|style| style.bg(bg[2]))
-            })
+            .hover(lit_when(!disabled, |style| style.bg(bg[1]).border_color(border[1]).text_color(text[1])))
+            .when(!disabled, |this| this.active(|style| style.bg(bg[2])))
             .children(icon)
             .child(label)
             .a11y_disabled(disabled)

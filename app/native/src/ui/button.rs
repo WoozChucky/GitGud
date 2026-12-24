@@ -4,7 +4,7 @@ use gpui::{
 };
 use gpui_base::A11yDisabledExt as _;
 
-use super::press::{Paint, Press, Shown, DISABLED};
+use super::press::{lit_when, Paint, Press, Shown, DISABLED};
 use super::{Icon, IconName};
 use crate::theme::{tokens, Tokens};
 
@@ -155,10 +155,10 @@ impl RenderOnce for Button {
             .text_size(tokens.text_md)
             .whitespace_nowrap()
             .when(kind == ButtonKind::Primary, |this| this.font_weight(tokens.semibold))
-            .when(!disabled, |this| {
-                this.hover(|style| style.bg(hovered.bg).border_color(hovered.border).text_color(hovered.text))
-                    .active(|style| style.bg(pressed.bg).border_color(pressed.border))
-            })
+            .hover(lit_when(!disabled, |style| {
+                style.bg(hovered.bg).border_color(hovered.border).text_color(hovered.text)
+            }))
+            .when(!disabled, |this| this.active(|style| style.bg(pressed.bg).border_color(pressed.border)))
             .children(self.icon.map(|icon| Icon::new(icon).size(px(15.))))
             .child(label)
             .a11y_disabled(disabled)
@@ -242,9 +242,7 @@ impl RenderOnce for IconButton {
             .rounded(tokens.radius_sm)
             .text_color(colour)
             .when(lit, |this| this.bg(tokens.wash_white_strong))
-            .when(!disabled, |this| {
-                this.hover(|style| style.bg(tokens.wash_white_strong).text_color(tokens.fg))
-            })
+            .hover(lit_when(!disabled, |style| style.bg(tokens.wash_white_strong).text_color(tokens.fg)))
             .child(icon)
             .a11y_disabled(disabled)
     }
@@ -555,9 +553,7 @@ impl RenderOnce for Segment {
                     .when(at == 0, |this| this.rounded_l(corner))
                     .when(at == last, |this| this.rounded_r(corner))
                     .when(at > 0, |this| this.border_l_1().border_color(tokens.border))
-                    .when(!disabled, |this| {
-                        this.hover(|style| style.bg(tokens.wash_white).text_color(tokens.fg))
-                    })
+                    .hover(lit_when(!disabled, |style| style.bg(tokens.wash_white).text_color(tokens.fg)))
                     .child(label)
                     .a11y_disabled(disabled)
             }))
