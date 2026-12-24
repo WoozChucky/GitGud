@@ -44,7 +44,7 @@ updates, repositories of an account when cloning, and everything of the AI.
 ## Terminal
 
 - **Ctrl+C in the terminal** copies when something is selected and interrupts otherwise; Ctrl+V pastes. Both went to the shell. A right click opens a menu with Copy, Paste and Select all instead of the browser's.
-- **Pasting several lines** shows them, or the first 5,000 characters, and asks first when the shell would run each at once.
+- **Pasting several lines** shows them, or the first 5,000 characters, and asks first when the shell would run each at once. Characters that change the direction of writing are shown there by their number, such as `<U+202E>`, and in the address of a link too.
 - **The terminal remembers** 10,000 lines instead of 1,000.
 - **Ctrl and the key left of the 1** also closes the terminal from inside on keyboards such as the Portuguese, where it was sent to the shell.
 - **Alt+F4 and Alt+Space in the terminal** are left to Windows.

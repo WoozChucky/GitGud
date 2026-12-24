@@ -159,22 +159,24 @@ What `gud-screen` keeps and sends is compared with xterm.js by its own tests
 | Id | Behaviour | Checked by |
 |---|---|---|
 | `terminal.shell` | Each repository has a shell of its own, in its folder, started when the panel is first opened; it has the focus then and when the tab comes back, but takes it from no dialog | `terminal.rs`: `a_shell_runs_what_is_typed`, `every_repository_has_a_shell_of_its_own`; `src/terminal/tests.rs`: `the_keyboard_stays_in_an_open_dialog` |
-| `terminal.size` | Programs are told how many columns and rows there are, also after the panel was made higher | `terminal.rs`: `programs_are_told_the_size` |
+| `terminal.size` | Programs are told how many columns and rows there are, also after the panel was made higher and when that happened while the shell was starting | `terminal.rs`: `programs_are_told_the_size`; `src/terminal/tests.rs`: `a_new_shell_has_the_size_of_the_panel` |
 | `terminal.tab` | Closing the tab ends its shell | `terminal.rs`: `closing_the_tab_ends_its_shell` |
 | `terminal.focus` | Programs that ask hear whether the terminal has the focus; the cursor blinks only then, and is an outline otherwise | `terminal.rs`: `a_program_hears_whether_it_has_the_focus`; `src/terminal/tests.rs`: `the_cursor_blinks_only_where_one_types`, `the_cursor_shows_at_once_that_the_focus_is_back` |
 | `terminal.quiet` | A hidden terminal goes on without waking the interface | `src/terminal/tests.rs`: `a_hidden_terminal_wakes_nobody` |
-| `terminal.hide` | Hiding keeps the shell, the cross ends it and forgets what it printed | `terminal.rs`: `hiding_keeps_the_shell_and_closing_ends_it` |
+| `terminal.hide` | Hiding keeps the shell, the cross ends it, also one that is still starting, and forgets what it printed | `terminal.rs`: `hiding_keeps_the_shell_and_closing_ends_it`; `src/terminal/tests.rs`: `a_shell_closed_while_it_starts_does_not_come_back` |
 | `terminal.end` | A shell that ended says so; the next one begins when the panel is opened again, below what is there | `terminal.rs`: `a_shell_that_ended_says_so_and_is_followed_by_another`; `src/terminal/tests.rs`: `keys_are_kept_until_the_next_shell` |
 | `terminal.fail` | A shell that cannot start says why | `terminal.rs`: `a_shell_that_cannot_start_says_why`; `src/terminal/tests.rs`: `an_error_cannot_command_the_terminal` |
 | `terminal.keys` | Every key reaches the shell as xterm.js sends it, also Tab, Ctrl+O and Ctrl+Tab | `src/terminal/tests.rs`: `every_key_reaches_the_shell`, with the keys of the whole program |
 | `terminal.toggle` | Ctrl+` opens and closes the panel, also from inside | `terminal.rs`: `hiding_keeps_the_shell_and_closing_ends_it` |
-| `terminal.text` | Text of dead keys, AltGr and input methods; what is composed stands at the cursor and is sent once | `src/terminal/tests.rs`: `text_reaches_the_shell_as_it_is`, `what_an_input_method_composes_is_sent_once`; a real input method by hand |
+| `terminal.text` | Text of dead keys, AltGr and input methods; what is composed stands at the cursor and is sent once | `src/terminal/tests.rs`: `text_reaches_the_shell_as_it_is`, `a_key_that_types_with_altgr_is_no_shortcut`, `what_an_input_method_composes_is_sent_once`, `what_an_input_method_composes_is_drawn`; `src/terminal/paint.rs`: `what_is_composed_stands_at_the_cursor`; dead keys, AltGr on a real keyboard and a real input method by hand |
+| `terminal.number` | Alt and digits of the numeric pad write a character by its number, and only that arrives; with the digits above the letters Alt sends ESC and the digit | `src/terminal/tests.rs`: `a_character_is_typed_by_its_number`, `every_key_reaches_the_shell` |
 | `terminal.select` | One, two and three clicks, Shift, Alt for a block; beyond the edge it scrolls; a click with Alt moves the cursor of the shell | `terminal.rs`: `what_is_selected_is_copied`, `selecting_beyond_the_edge_scrolls`, `alt_selects_a_block_and_moves_the_cursor` |
-| `terminal.paste` | Several lines are shown and pasted only when wanted, and only into the shell they were meant for | `terminal.rs`: `several_lines_are_pasted_only_when_wanted`; `src/terminal/tests.rs`: `a_question_shows_what_will_run`, `an_answer_to_a_paste_is_only_for_its_shell` |
+| `terminal.copy` | Copying ends the selection. When only blanks are selected Ctrl+C interrupts; when another program keeps the clipboard GitGud says so and the text stays selected | `terminal.rs`: `what_is_selected_is_copied`; `src/terminal/tests.rs`: `a_copy_that_does_not_work_is_told` |
+| `terminal.paste` | Several lines are shown and pasted only when wanted, and only into the shell they were meant for; long text scrolls with the keyboard. Files are not pasted | `terminal.rs`: `several_lines_are_pasted_only_when_wanted`; `src/terminal/tests.rs`: `a_question_shows_what_will_run`, `an_answer_to_a_paste_is_only_for_its_shell`, `long_text_in_a_question_scrolls`, `files_are_not_pasted` |
 | `terminal.scroll` | Wheel, scrollbar and Shift+PageUp; typing leads back to the end | `terminal.rs`: `the_wheel_and_the_scrollbar_show_what_was_before` |
-| `terminal.mouse` | A program that asks for the mouse gets it, except with Shift; it hears of each button that goes up, also beside the text | `terminal.rs`: `a_program_can_use_the_mouse`, `a_program_hears_of_a_button_that_goes_up_beside_the_text`, `a_program_hears_of_two_buttons` |
+| `terminal.mouse` | A program that asks for the mouse gets it, except with Shift; it hears of each button that goes up, also beside the text, outside of the window and when the panel is hidden, and where the wheel turned | `terminal.rs`: `a_program_can_use_the_mouse`, `a_program_hears_of_a_button_that_goes_up_beside_the_text`, `a_program_hears_of_a_button_nobody_saw_going_up`, `a_program_hears_of_two_buttons`, `a_program_hears_where_the_wheel_turned` |
 | `terminal.links` | A link shows itself under the mouse, and a click asks with the address before it opens | `terminal.rs`: `a_link_is_opened_only_when_wanted`, `a_link_that_is_selected_is_not_opened` |
-| `terminal.height` | The height is changed with mouse and keyboard, limited and remembered; with the mouse the keyboard stays with the shell | `terminal.rs`: `the_height_is_remembered`, `changing_the_height_leaves_the_keyboard_with_the_shell` |
+| `terminal.height` | The height is changed with mouse and keyboard, limited and remembered; a smaller window limits it at once and a larger one brings it back; with the mouse the keyboard stays with the shell | `terminal.rs`: `the_height_is_remembered`, `a_smaller_window_limits_the_height_and_a_larger_one_brings_it_back`, `changing_the_height_leaves_the_keyboard_with_the_shell` |
 | `terminal.look` | Font, lines, colours, underlines, box characters, selection, cursor, scrollbar | what is drawn where: `src/terminal/paint.rs`, `src/terminal/tests.rs`: `what_is_on_the_screen_is_painted`; how it looks: by hand, next to the web interface at 125 percent |
 
 Speed, in a release build at 125 percent and 60 Hz, with GitGud's own setting for
@@ -182,7 +184,8 @@ windows without the focus, while up to 15 other compilers ran. 300 x 60 characte
 in eight colours a line, all of them new in each frame, from a program that prints
 without end, 12 seconds a run. The terminal was alone in its window in 7 runs, and
 in GitGud's whole window in 9, where the graph, the changes and the sidebar were
-still empty:
+still empty. 10 of the 16 were made before the last changes to the view, which do not
+touch what a run draws; the 6 after the first of these agree with them:
 
 | | Budget | Measured |
 |---|---|---|
