@@ -42,6 +42,28 @@ updates, repositories of an account when cloning, and everything of the AI.
 
 ## Code
 
+- **Ctrl+F also searches** hunks and blame, and between the lines of a diff also the removed ones.
+- **Find, go to line and the bars of hidden lines** are in the language of the settings and look like GitGud.
+- **The search stays open** when another file is chosen, and looks for the same there. "Go to line" closes.
+- **The menu of the code** has what works in a file that is only read: copy, copy removed lines, select all, open the web address at the caret, find, go to line.
+- **F7 goes to the next change** in place, without Monaco's list of changes.
+- **The old file wraps too** when both sides stand next to each other, instead of being cut.
+- **Two sides need 600 pixels** instead of 900; in less, the tooltip of the button says why there is one.
+- **The old line numbers** stay right when hidden lines above are shown.
+- **The head of a hunk stays in view** when long lines are scrolled sideways.
+- **Characters without a width** that nobody sees, such as U+200B or U+FEFF within a line, are shown as their code on red instead of in a frame, also in comments, in hunks and in blame. Those that make up a picture (emoji) or are part of a word of another script stay as they are.
+- **Letters that look like ASCII, and blanks that are none**, have Monaco's frame also in hunks and blame, and however many there are. Monaco stops at 1,000. There is no text that says which letter it is.
+- **A new file of a commit** begins with its first line, without an empty one above it.
+- **A mark at the start of a file** (U+FEFF) is shown in hunks only when it was added or removed.
+- **Brackets of removed lines** have their colours in a diff with one side too.
+- **The path of the open file** is copied with the menu of the right button instead of being selected.
+- **After a hunk was staged with the keyboard** the focus goes to the hunk that takes its place.
+- **Up and Down on the button of a bar** show 20 more lines, and the line between two sides can be moved with Left and Right.
+- **Files with little in common** are compared for a second instead of five; a line above says when the result is less exact.
+- **Blame** has colours for files with Windows line ends and more than 5,000 lines.
+- **A file whose line ends changed**, and nothing else, says so.
+- **What Git says about a file with conflicts** is cut after 100,000 bytes, and then says so.
+
 ## Terminal
 
 - **Ctrl+C in the terminal** copies when something is selected and interrupts otherwise; Ctrl+V pastes. Both went to the shell. A right click opens a menu with Copy, Paste and Select all instead of the browser's.

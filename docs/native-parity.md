@@ -152,6 +152,38 @@ Rules that are there already, for the views that will use them.
 
 ## Code
 
+| Id | Behaviour | Checked by |
+|---|---|---|
+| `code.open` | Opening a file leaves the focus in the list; the one chosen last is shown, and work for the others ends, Git included | `code.rs`: `opening_a_file_leaves_the_focus_in_the_list`, `the_file_chosen_last_is_shown`, `work_for_a_file_ends_when_another_is_chosen`; `gud-git`: `a_read_ends_when_nobody_waits_for_it_and_all_else_goes_on` |
+| `code.header` | Back, path, where the change is, and one button for the whole file; in a commit the layout and the three views, of which only Blame is explained. The path has a menu to copy it | look; `code.rs`: `messages_and_the_path_can_be_copied`, `only_blame_is_explained` |
+| `code.hunks` | Each hunk has its head, both numbers, signs and the colours of its language | look; `src/code/sheet.rs`: `hunks_have_the_numbers_of_their_heads`, `src/code/colours.rs`: `hunks_are_coloured_as_part_of_their_file` |
+| `code.hunks.stage` | A hunk is staged and taken back alone, with the line ends of the file. Its button cannot be pressed again until the hunks were read again, also when Git refused it | `code.rs`: `one_hunk_of_a_file_with_windows_line_ends_is_staged`, `each_staged_hunk_goes_although_the_state_of_the_file_stays_the_same`, `a_refused_hunk_is_read_again`, `a_hunk_that_git_could_not_stage_can_be_pressed_again` |
+| `code.hunks.keys` | Tab goes to every hunk, also those out of sight, and brings it into view; after Enter the next hunk has the focus | `code.rs`: `the_keyboard_reaches_every_hunk`, `staging_with_the_keyboard_goes_on_with_the_next_hunk` |
+| `code.hunks.follow` | Changes on the disk and a refresh are shown at the same place, also those that come while the hunks are being read; what is selected stays when the hunks are the same | `code.rs`: `changes_on_the_disk_are_followed`, `what_changes_while_the_hunks_are_read_is_shown_too`, `a_refresh_reads_the_hunks_and_keeps_the_place` |
+| `code.hunks.none` | New files, folders, files that are not text and those without changes say so | `code.rs`: `files_without_hunks_say_why` |
+| `code.conflict` | A file with conflicts shows what Git says about it, without an editor; it and every error can be selected and copied | `code.rs`: `a_file_with_conflicts_shows_what_git_says`, `messages_and_the_path_can_be_copied`; `src/code/load.rs`: `a_message_without_end_is_cut_between_characters` |
+| `code.notes` | A line above the code says when only the line ends differ, and when a comparison is less exact | `code.rs`: `what_is_not_seen_in_the_lines_is_said_above_them` |
+| `code.characters` | Characters that nobody sees or that look like others are marked, by the lists of Monaco | `src/code/unicode.rs`, `src/code/line.rs`: `what_nobody_sees_has_its_number`; look |
+| `code.links` | Ctrl+click opens a web address, also one that goes on in the next row | `src/code/pane.rs`: `ctrl_and_a_click_open_a_web_address`, `src/code/surface.rs`: `web_addresses_end_where_they_end`; the browser itself was not opened |
+| `code.diff.colours` | Changed lines and the changed parts in them, signs, guides, brackets | look; `src/code/sheet.rs`: `a_change_is_marked_where_it_is`, `src/code/colours.rs`: `brackets_are_coloured_by_how_deep_they_are` |
+| `code.diff.wrap` | Long lines go on below, where Monaco breaks them | `src/code/line.rs`: `a_line_continues_where_monaco_continues_it` |
+| `code.diff.bars` | Equal lines are behind bars. The button or a double click shows them, an edge 20 more or as many as it is pulled; they can be hidden again. With the keyboard Up and Down show 20 more | `code.rs`: `a_diff_hides_what_is_equal_and_copies_what_is_selected`, `the_mouse_selects_and_pulls`, `the_keyboard_and_screen_readers_have_the_edges_of_a_bar` |
+| `code.diff.split` | Two sides next to each other, with stripes where one has nothing; the choice is remembered, less than 600 pixels show one side, and the line between them can be moved | `code.rs`: `two_sides_stand_next_to_each_other`, `the_choice_of_two_sides_is_remembered_and_needs_room`, `the_line_between_the_sides_is_moved`; look |
+| `code.select` | Mouse (characters, words, lines, numbers) and keys select, and the text comes to a mouse held outside | `code.rs`: `the_mouse_selects_and_pulls`, `clicks_select_words_and_lines_and_the_text_comes_to_the_mouse`; `src/code/motion.rs` |
+| `code.wheel` | A notch is 50 pixels, with Alt five times as much, with Shift sideways | `code.rs`: `the_wheel_scrolls_as_on_the_web` |
+| `code.copy` | Hidden lines are copied, removed ones only when nothing else is selected; without a selection the line | `code.rs`: `a_diff_hides_what_is_equal_and_copies_what_is_selected`, `src/code/sheet.rs`: `removed_lines_are_copied_only_alone` |
+| `code.find` | Ctrl+F, F3, Enter, Escape, and Alt with C, W, R and L; what is hidden is found and shown. Escape closes the box from the text too | `code.rs`: `text_is_found_also_where_it_is_hidden`, `keys_in_the_text_go_to_matches_and_changes`, `boxes_above_the_text_close`; Alt with C, R and L not checked |
+| `code.goto` | Ctrl+G goes to a line, F7 to the next change, Shift+F7 to the one before | `code.rs`: `text_is_found_also_where_it_is_hidden`, `a_diff_hides_what_is_equal_and_copies_what_is_selected`, `keys_in_the_text_go_to_matches_and_changes` |
+| `code.file` | The whole file of a commit | `code.rs`: `a_file_is_shown_whole_and_with_its_commits`; look |
+| `code.blame` | The commit of each line; pressing it goes there, or says that it is not loaded | `code.rs`: `a_file_is_shown_whole_and_with_its_commits`, `a_commit_that_is_not_loaded_is_said`; look |
+| `code.speed` | A file of 50,000 lines is there within 0.3 s and scrolls at the speed of the screen; one with nothing in common after about a second | measured in a release build on 24 December 2026: shown 67 to 93 ms after Git answered; at most 5 ms of work for a frame while scrolling, 11 ms when every line changed |
+
+Not there yet: the editor for conflicts; the functions and classes around the
+hidden lines in their bars; the marks in the scrollbar; the frame around the
+matching bracket; the brighter guide of the block with the caret; folding and
+the line of the surrounding block in a whole file; columns selected with Alt; and
+the text that says which letter a marked character looks like.
+
 ## Terminal
 
 What `gud-screen` keeps and sends is compared with xterm.js by its own tests
