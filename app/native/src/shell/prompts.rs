@@ -521,8 +521,13 @@ impl Render for Unsent {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let copy = cx.t(if self.is_copied { "toasts.copied" } else { "menu.copy" });
         let copy = Button::new("copy", copy).on_click(cx.listener(|this, _, _, cx| {
-            this.is_copied = clipboard::write(&this.text.read(cx).text(cx));
-            cx.notify();
+            let (text, this) = (this.text.read(cx).text(cx), cx.weak_entity());
+            clipboard::copy(text, cx, move |cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.is_copied = true;
+                    cx.notify();
+                });
+            });
         }));
         let close =
             Button::new("close", cx.t("common.close")).on_click(cx.listener(|this, _, window, cx| {

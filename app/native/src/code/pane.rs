@@ -827,7 +827,7 @@ impl Pane {
 
     pub fn copy(&self, removed: bool, cx: &mut Context<Self>) {
         if let Some(text) = self.copied(removed).filter(|text| !text.is_empty()) {
-            super::copy(&text, cx);
+            crate::clipboard::copy(text, cx, |_| ());
         }
     }
 

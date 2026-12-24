@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use futures::channel::mpsc::{unbounded, UnboundedSender};
 use futures::StreamExt as _;
 use gpui::{
-    div, prelude::*, px, App, Bounds, ClipboardEntry, ClipboardItem, Context, CursorStyle, DispatchPhase,
-    Entity, EntityInputHandler, FocusHandle, Focusable, Hitbox, KeyDownEvent, MouseButton, MouseDownEvent,
+    div, prelude::*, px, App, Bounds, ClipboardEntry, Context, CursorStyle, DispatchPhase, Entity,
+    EntityInputHandler, FocusHandle, Focusable, Hitbox, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Role, ScrollDelta, ScrollEvent, SharedString, Subscription,
     Task, UTF16Selection, Window,
 };
@@ -28,6 +28,7 @@ use super::place::{Bar, Place};
 use super::question::Question;
 use super::texts::own;
 use crate::app::{actions, settings, tell_error};
+use crate::clipboard;
 use crate::overlay::{self, Menu, MenuItem};
 use crate::shell::opens_terminal;
 use crate::texts::{texts, Translate as _};
@@ -45,9 +46,6 @@ const BAR_STAYS: Duration = Duration::from_millis(500);
 const DRAG_STEP: Duration = Duration::from_millis(50);
 /// A click with Alt that takes longer moves nothing.
 const CLICK: Duration = Duration::from_millis(500);
-/// Another program can have the clipboard open for a moment.
-const COPY_TRIES: usize = 5;
-const COPY_AGAIN: Duration = Duration::from_millis(20);
 /// Keys kept for a shell that is still starting.
 const EARLY: usize = 4096;
 
@@ -517,35 +515,17 @@ impl ScreenView {
 
     /// Whether there was something to copy. The selection goes when it is on the
     /// clipboard.
-    fn copy(&mut self, cx: &mut Context<Self>) -> bool {
-        self.copy_with(put_on_clipboard, cx)
-    }
-
-    pub(super) fn copy_with(&mut self, put: fn(&str, &mut App) -> bool, cx: &mut Context<Self>) -> bool {
+    pub(super) fn copy(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(text) = self.running().and_then(|screen| screen.copy()) else { return false };
-        if put(&text, cx) {
-            self.clear_selection(cx);
-            return true;
-        }
-        let shell = self.shells;
-        cx.spawn(async move |this, cx| {
-            for _ in 0..COPY_TRIES {
-                cx.background_executor().timer(COPY_AGAIN).await;
-                let again = this.update(cx, |this, cx| {
-                    let is_there = put(&text, cx);
-                    if is_there && this.shells == shell {
-                        this.clear_selection(cx);
-                    }
-                    is_there
-                });
-                if again.unwrap_or(true) {
-                    return;
+        let (this, shell) = (cx.weak_entity(), self.shells);
+        // Until then it is still selected, for another try.
+        clipboard::copy(text, cx, move |cx| {
+            let _ = this.update(cx, |this, cx| {
+                if this.shells == shell {
+                    this.clear_selection(cx);
                 }
-            }
-            // It is still selected, for another try.
-            cx.update(|cx| tell_error(cx.t("toasts.copyRefused"), cx));
-        })
-        .detach();
+            });
+        });
         true
     }
 
@@ -872,14 +852,6 @@ pub(super) fn how_it_ended(ended: Ended, cx: &App) -> SharedString {
     } else {
         cx.t("terminal.exited")
     }
-}
-
-/// GPUI gives up without saying so, therefore this looks whether it is there.
-fn put_on_clipboard(text: &str, cx: &mut App) -> bool {
-    // GPUI writes the line ends of Windows and reads them like this.
-    let text = text.replace("\r\n", "\n");
-    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-    cx.read_from_clipboard().and_then(|item| item.text()) == Some(text)
 }
 
 fn button(button: MouseButton) -> Option<Button> {

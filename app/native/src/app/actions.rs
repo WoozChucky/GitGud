@@ -94,17 +94,9 @@ pub fn open_menu_below(
 
 // ---- small things ----
 
+/// And says so.
 pub fn copy(text: impl Into<String>, cx: &mut App) {
-    copy_with(clipboard::write, &text.into(), cx);
-}
-
-/// `put` says whether the text got there.
-fn copy_with(put: fn(&str) -> bool, text: &str, cx: &mut App) {
-    if put(text) {
-        tell(cx.t("toasts.copied"), cx);
-    } else {
-        tell_error(cx.t("toasts.copyRefused"), cx);
-    }
+    clipboard::copy(text, cx, |cx| tell(cx.t("toasts.copied"), cx));
 }
 
 /// Opens a page in the browser. None when there is none GitGud knows about.
@@ -1039,54 +1031,4 @@ pub fn apply_patch(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) 
         let ended = flow.run(Operation::ApplyPatch, work).await;
         flow.say(ended, t("toasts.patchApplied"));
     });
-}
-
-#[cfg(test)]
-mod tests {
-    use gpui::{div, prelude::*, Context, FocusHandle, Focusable};
-    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
-    use gpui_kit::TestAppContext;
-
-    use super::*;
-    use crate::frame::Frame;
-    use crate::{texts, ui};
-
-    struct Nothing(FocusHandle);
-
-    impl Render for Nothing {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div()
-        }
-    }
-
-    impl Focusable for Nothing {
-        fn focus_handle(&self, _: &App) -> FocusHandle {
-            self.0.clone()
-        }
-    }
-
-    /// Without the clipboard of whoever runs the tests.
-    #[gpui_kit::test]
-    fn copying_says_whether_it_worked(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            ui::init(cx);
-            texts::init(Some("en"), cx);
-        });
-        let window = cx.open_window(gpui::size(px(800.), px(600.)), |window, cx| {
-            let content = cx.new(|cx| Nothing(cx.focus_handle()));
-            Frame::root(content, window, cx)
-        });
-        let refused = "Nothing was copied, because another program is using the clipboard. Try it again.";
-        let mut says = |put| {
-            cx.update(|cx| copy_with(put, "text", cx));
-            cx.run_until_parked();
-            let find = |_, window: &mut Window, cx: &mut App| {
-                window.render_frame(cx);
-                ["Copied.", refused].map(|text| !window.find_all_by_label(text).is_empty())
-            };
-            cx.update_window(window.into(), find).unwrap()
-        };
-        assert_eq!(says(|text| text == "text"), [true, false]);
-        assert_eq!(says(|_| false), [false, true]);
-    }
 }

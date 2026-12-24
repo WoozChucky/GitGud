@@ -21,6 +21,7 @@ use super::paint::colour;
 use super::question::{Question, QuestionView};
 use super::screen_view::{how_it_ended, preview, Early, ScreenView};
 use super::texts::ENGLISH;
+use crate::clipboard::Busy;
 use crate::frame::Frame;
 use crate::{overlay, shell, texts, ui};
 
@@ -358,7 +359,8 @@ fn a_copy_that_does_not_work_is_told(cx: &mut TestAppContext) {
         typed.cx.update_window(typed.window, find).unwrap()
     };
     // Somebody else has the clipboard, for longer than it is tried.
-    assert!(typed.with(|view, _, cx| view.copy_with(|_, _| false, cx)));
+    typed.cx.set_global(Busy(usize::MAX));
+    assert!(typed.with(|view, _, cx| view.copy(cx)));
     assert!(!refused(&mut typed), "it is tried again first");
     for _ in 0..5 {
         typed.cx.executor().advance_clock(Duration::from_millis(20));
