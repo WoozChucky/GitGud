@@ -452,7 +452,7 @@ async fn nothing_is_committed_for_an_unknown_profile() {
     let _turn = turn().await;
     let (tmp, (core, _)) = (TempDir::new().unwrap(), common::core());
     let repo = init_repo(&tmp);
-    let _ = note_ids(&repo);
+    let id = note_ids(&repo);
     let home = core.list_profiles().unwrap().active;
     let work = work_as_ann(&core);
     let (known, new, later) =
@@ -493,6 +493,7 @@ async fn nothing_is_committed_for_an_unknown_profile() {
     // the time the user answers.
     core.open_repo(path(), None).await.unwrap();
     assert_eq!(ask_user(&core, &repo, known, || ()).await.as_deref(), Some("typed"));
+    assert!(id().starts_with("Unknown/"), "a shell changed the id to {}", id());
 
     // The list is enough to go on.
     drop(list);

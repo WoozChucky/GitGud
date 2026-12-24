@@ -10,7 +10,7 @@ pub mod profiles;
 mod shared;
 
 pub use credentials::Vault;
-pub use profiles::{Profile, ProfileDraft, Profiles, DEFAULT_PROFILE};
+pub use profiles::{is_valid_id, Profile, ProfileDraft, Profiles, DEFAULT_PROFILE};
 
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};

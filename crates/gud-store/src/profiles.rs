@@ -66,7 +66,7 @@ fn default_profile() -> Profile {
 
 /// Ids become file names and credential names, so nothing else is accepted,
 /// not even from a hand-edited `profiles.toml`.
-fn is_valid_id(id: &str) -> bool {
+pub fn is_valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')

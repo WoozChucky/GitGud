@@ -133,10 +133,12 @@ of a repository or the id of a profile where it is about one.
 
 - A failed git command shows its full output in a panel, not only a toast.
 - Git prompts are answered from the profile that started the command: command
-  ids are `<profile>/<uuid>`. `remembered` in the settings lists credentials the
-  user asked to keep, so deleting a profile can delete them too. A credential is
-  stored when its git command ends with code 0 without git reporting that a
-  sign-in with it failed, and deleted when git does report that.
+  ids are `<profile>/<uuid>`, and `Unknown/<uuid>` while no list of profiles can
+  be read. For any id but a profile's, the user is asked. `remembered` in the
+  settings lists credentials the user asked to keep, so deleting a profile can
+  delete them too. A credential is stored when its git command ends with code 0
+  without git reporting that a sign-in with it failed, and deleted when git does
+  report that.
 - A prompt nobody waits for any more (its time ran out, git ended, or the helper
   hung up) is closed by `gud://prompt-gone` with a notice.
 - The file watcher counts HEAD, index, refs and operation markers in `.git`, so

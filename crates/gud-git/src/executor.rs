@@ -106,6 +106,11 @@ pub trait CommandWatcher: std::fmt::Debug + Send + Sync {
     fn ended(&self, command_id: &str, code: Option<i32>, stderr: &str);
 }
 
+/// In front of the id of a command that runs for nobody. No profile can have
+/// this name, as theirs are lowercase. Without anything in front of its slash,
+/// the shell of Git for Windows would make a path of the id.
+const UNKNOWN: &str = "Unknown";
+
 /// Who git runs for: the active profile. Shared by every clone of an
 /// executor, so switching profile applies to all of them at once.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -113,7 +118,7 @@ pub struct GitScope {
     /// Prefixes the command id (`<profile>/<uuid>`), so a credential prompt
     /// is answered for the profile the command started in even when another
     /// one became active meanwhile. Empty while it is not known which profile
-    /// is the active one.
+    /// is the active one; then the prefix is one no profile has.
     pub profile: String,
     /// Commit identity; empty = git's own configuration.
     pub user_name: String,
@@ -289,6 +294,7 @@ impl GitExecutor {
     fn command_id(&self) -> String {
         let id = uuid::Uuid::new_v4();
         match self.scope() {
+            Some(scope) if scope.profile.is_empty() => format!("{UNKNOWN}/{id}"),
             Some(scope) => format!("{}/{id}", scope.profile),
             None => id.to_string(),
         }

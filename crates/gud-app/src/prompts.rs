@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use gud_git::CommandWatcher;
 use gud_ipc::protocol::{AskPassRequest, PromptKind, Response, DOMAIN_ASK_PASS};
-use gud_store::{Vault, DEFAULT_PROFILE};
+use gud_store::{is_valid_id, Vault};
 use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
@@ -68,11 +68,11 @@ impl std::fmt::Debug for Outcome {
 /// The profile a git command was started in: the executor puts it in front
 /// of the command id. Switching profile while a fetch runs must not hand it
 /// the other profile's password. None when it was not known which one is
-/// active: then only the user can answer, and nothing is remembered.
+/// active, and for an id GitGud does not give: then only the user can answer,
+/// and nothing is remembered.
 fn vault_of(command_id: Option<&str>) -> Option<Vault> {
-    let profile =
-        command_id.and_then(|id| id.split_once('/')).map_or(DEFAULT_PROFILE, |(profile, _)| profile);
-    (!profile.is_empty()).then(|| Vault::new(profile))
+    let (profile, _) = command_id?.split_once('/')?;
+    is_valid_id(profile).then(|| Vault::new(profile))
 }
 
 /// An answer git was given. Not to be printed.
@@ -204,9 +204,7 @@ impl PromptHub {
     /// typed the first time.
     fn known(&self, req: &AskPassRequest) -> Option<String> {
         let (kind, target) = (req.kind.as_str(), req.url_or_key.as_deref()?);
-        let Some(command) = req.command_id.as_deref() else {
-            return vault_of(None)?.get(kind, target);
-        };
+        let command = req.command_id.as_deref()?;
         let same = |answer: &&Answer| (answer.kind, &*answer.target) == (kind, target);
         let typed = self.given().get(command).and_then(|given| given.typed.iter().find(same).cloned());
         if let Some(answer) = typed {
@@ -392,6 +390,8 @@ fn about(kind: &str, target: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use gud_store::DEFAULT_PROFILE;
+
     use super::*;
     use crate::waiting::tests::Sent;
 
@@ -480,7 +480,11 @@ mod tests {
         let target = format!("https://hub-fastpath-{}.invalid", std::process::id());
         Vault::new(DEFAULT_PROFILE).set("pw", &target, "stored-secret").unwrap();
         let hub = PromptHub::new();
-        let outcome = request(&hub, req("s-fast", PromptKind::Password, Some(&target))).await;
+        let question = AskPassRequest {
+            command_id: Some(format!("{DEFAULT_PROFILE}/cmd-1")),
+            ..req("s-fast", PromptKind::Password, Some(&target))
+        };
+        let outcome = request(&hub, question).await;
         let _ = Vault::new(DEFAULT_PROFILE).delete("pw", &target);
         assert!(matches!(outcome, Outcome::Answered(v) if v == "stored-secret"));
     }
@@ -542,8 +546,10 @@ mod tests {
     #[test]
     fn prompts_belong_to_the_profile_that_started_git() {
         assert_eq!(vault_of(Some("work/1b4e28ba")), Some(Vault::new("work")));
-        assert_eq!(vault_of(Some("1b4e28ba")), Some(Vault::new(DEFAULT_PROFILE)));
-        assert_eq!(vault_of(None), Some(Vault::new(DEFAULT_PROFILE)));
-        assert_eq!(vault_of(Some("/1b4e28ba")), None);
+        // The third is what a shell of Git for Windows made of the one before.
+        for unknown in ["Unknown/1b4e28ba", "/1b4e28ba", "C:/Program Files/Git/1b4e28ba", "1b4e28ba"] {
+            assert_eq!(vault_of(Some(unknown)), None, "{unknown}");
+        }
+        assert_eq!(vault_of(None), None);
     }
 }

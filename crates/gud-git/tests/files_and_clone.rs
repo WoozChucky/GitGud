@@ -216,6 +216,21 @@ async fn the_profile_identity_signs_commits_and_can_change() {
     assert_eq!(git(&repo, &["log", "-1", "--format=%an <%ae>"]).await, "Repo Author <repo@test.invalid>");
 }
 
+/// The shell of Git for Windows turns what looks like a path into one before it
+/// starts another program, such as the one that asks for a password.
+#[cfg(windows)]
+#[tokio::test]
+async fn no_shell_changes_the_id_of_a_command() {
+    let (_tmp, repo, exec) = repo().await;
+    for (profile, prefix) in [("work", "work/"), ("", "Unknown/")] {
+        exec.set_scope(GitScope { profile: profile.into(), ..Default::default() });
+        let alias = "alias.id=!cmd.exe //c set GUD_COMMAND_ID";
+        let run = exec.run_ok(&repo, &["-c", alias, "id"]).await.unwrap();
+        assert_eq!(run.stdout.trim(), format!("GUD_COMMAND_ID={}", run.command_id));
+        assert!(run.command_id.starts_with(prefix), "{}", run.command_id);
+    }
+}
+
 #[tokio::test]
 async fn remotes_can_be_added_changed_and_removed() {
     let (_tmp, repo, exec) = repo().await;
