@@ -29,7 +29,7 @@ pub enum IntegrationsError {
     #[error("bad response: {0}")]
     BadResponse(String),
     #[error("network error: {0}")]
-    Network(#[from] reqwest::Error),
+    Network(#[source] reqwest::Error),
     /// Misconfiguration (empty token/base_url etc.) — user-fixable.
     #[error("{0}")]
     Config(String),
@@ -37,6 +37,14 @@ pub enum IntegrationsError {
     /// adapter methods) — not a user error, a capability gap.
     #[error("{0} is not supported for this provider")]
     Unsupported(String),
+}
+
+/// Drops the address, which reqwest would print: Trello's carries the key and
+/// the token.
+impl From<reqwest::Error> for IntegrationsError {
+    fn from(error: reqwest::Error) -> Self {
+        Self::Network(error.without_url())
+    }
 }
 
 /// A provider's error body for display: its own message where one can be
