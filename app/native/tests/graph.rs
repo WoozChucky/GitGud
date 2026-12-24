@@ -20,6 +20,7 @@ use gpui_kit::{
     point, px, AccessibleAction, App, Entity, Image, ImageFormat, Modifiers, MouseButton, MouseDownEvent,
     MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, Task, TestAppContext, VisualTestContext,
 };
+use gud_ui_core::changes::{OpenFile, Side};
 use gud_ui_core::repo::Scope;
 
 fn open(model: &Entity<AppModel>, path: &str, cx: &mut TestAppContext) -> Entity<RepoState> {
@@ -463,6 +464,26 @@ fn what_is_read_stays_in_place_when_very_many_commits_come(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn the_space_bar_scrolls_by_a_page(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.empty_repo("a");
+    many_commits(&path, 300);
+    git(&path, &["reset", "-q", "--hard", "main"]);
+    let mut graph = Graph::open(&place, &path, cx);
+    graph.click(Row::Commit(2));
+    let selected = graph.selected();
+    let page = graph.frame().extent.height - ROW;
+    for (key, top) in [("space", page), ("space", 2. * page), ("shift-space", page), ("ctrl-space", page)] {
+        graph.ui.press(key);
+        for _ in 0..60 {
+            graph.ui.wait(8);
+        }
+        assert!((graph.frame().top - top).abs() < 1., "{key}: {}", graph.frame().top);
+    }
+    assert_eq!(graph.selected(), selected, "that selects nothing");
+}
+
+#[gpui_kit::test]
 fn a_very_long_history_goes_on_at_its_end(cx: &mut TestAppContext) {
     let place = Place::new(cx);
     let path = place.empty_repo("a");
@@ -780,6 +801,20 @@ fn rows_and_labels_have_their_menus(cx: &mut TestAppContext) {
     assert!(graph.ui.has("Cherry pick commit"));
 }
 
+#[gpui_kit::test]
+fn a_remote_branch_has_its_menu(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    git(&path, &["remote", "add", "origin", "https://example.invalid/a.git"]);
+    git(&path, &["update-ref", "refs/remotes/origin/topic/one", "main"]);
+    commit(&path, "a.txt", "2", "Second");
+    let mut graph = Graph::open(&place, &path, cx);
+    let at = graph.label("origin/topic/one");
+    graph.press_at(at, MouseButton::Right);
+    assert!(graph.ui.has("Check out topic/one"));
+    assert!(!graph.ui.has("Cherry pick commit"), "that is the menu of a commit");
+}
+
 fn double_click(graph: &mut Graph, at: Point<Pixels>) {
     graph.ui.with(|window, cx| {
         for count in [1, 2] {
@@ -954,6 +989,61 @@ fn commits_are_found(cx: &mut TestAppContext) {
     assert!(!graph.ui.has("2/12"));
     graph.ui.press("home");
     assert_eq!(graph.selected(), id(0), "the keyboard is in the list again");
+}
+
+#[gpui_kit::test]
+fn a_file_above_the_graph_is_searched_itself(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    write(&path, "a.txt", "changed");
+    let mut graph = Graph::open(&place, &path, cx);
+    let box_name = "Message, author, branch or SHA";
+    let file = OpenFile { path: "a.txt".into(), side: Side::Unstaged };
+    for (file, is_open) in [(Some(file), false), (None, true)] {
+        graph.repo.update(graph.ui.cx, |repo, cx| repo.open_changed_file(file, cx));
+        graph.repo.update(graph.ui.cx, |_, cx| cx.emit(RepoEvent::Find));
+        assert_eq!(graph.ui.has(box_name), is_open);
+    }
+}
+
+#[gpui_kit::test]
+fn times_are_those_of_the_settings_and_of_now(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    git(&path, &["commit", "-q", "--allow-empty", "--date", "2001-09-10T12:00:00Z", "-m", "Old"]);
+    let mut graph = Graph::open(&place, &path, cx);
+    let model = graph.ui.cx.read(AppModel::get);
+    let time = |graph: &mut Graph, row: usize| {
+        let text = graph.frame().rows[row].1.meta.as_ref().unwrap().1.text.to_string();
+        text.strip_prefix("Test · ").unwrap().to_owned()
+    };
+    let (old, new) = (time(&mut graph, 0), time(&mut graph, 1));
+    assert!(old.contains("2001") || old.contains("01"), "{old}");
+    assert!(["just now", "1m ago"].contains(&new.as_str()), "{new}");
+
+    // They get old while nobody does anything.
+    let drawn = Rc::new(Cell::new(0));
+    let of = drawn.clone();
+    let _watching = graph.ui.cx.update(|cx| cx.observe(&graph.view, move |_, _| of.set(of.get() + 1)));
+    graph.ui.wait(59_000);
+    assert_eq!(drawn.get(), 0);
+    graph.ui.wait(1500);
+    assert_eq!(drawn.get(), 1);
+    graph.ui.wait(60_500);
+    assert_eq!(drawn.get(), 2);
+
+    let set = |graph: &mut Graph, to: &str| {
+        let to = to.to_owned();
+        model.update(graph.ui.cx, |model, cx| model.change_settings(|ui| ui.display.author_date = to, cx));
+    };
+    set(&mut graph, "absolute");
+    let whole = time(&mut graph, 0);
+    assert!(whole.starts_with(&old) && whole.contains(':'), "{whole}");
+    drawn.set(0);
+    graph.ui.wait(200_000);
+    assert_eq!(drawn.get(), 0, "a date does not get old");
+    set(&mut graph, "relative");
+    assert_eq!(time(&mut graph, 0), old);
 }
 
 #[gpui_kit::test]

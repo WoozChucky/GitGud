@@ -308,6 +308,13 @@ impl GraphView {
             (None, None) => 0,
             (None, Some(_)) => i64::from(self.shown.offset()) - 1,
         };
+        if key.key == "space" {
+            // As in a browser: it only looks further.
+            let page = (extent.height - ROW_HEIGHT).max(0.);
+            self.scroll_by(if key.modifiers.shift { -page } else { page }, false, cx);
+            cx.stop_propagation();
+            return;
+        }
         let page = ((extent.height / ROW_HEIGHT).floor() as i64 - 1).max(1);
         let target = match key.key.as_str() {
             "up" => current - 1,
@@ -337,6 +344,11 @@ impl GraphView {
             }
             return;
         }
+        self.scroll_by(down, is_exact, cx);
+    }
+
+    /// Smoothly, unless something has to follow a finger.
+    fn scroll_by(&mut self, down: f64, is_exact: bool, cx: &mut Context<Self>) {
         let before = (self.scroll.top(), self.scroll.target());
         if is_exact || cx.reduce_motion() {
             self.scroll.jump(self.scroll.target() + down, self.frame.extent);

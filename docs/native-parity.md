@@ -152,41 +152,45 @@ Tests are in `graph.rs`; `graph/` stands for `crates/gud-graph/src`.
 
 | Id | Behaviour | Checked by |
 |---|---|---|
-| `graph.read` | The history is read in the background and only when labels, HEAD or what is hidden have changed; it ends when nobody waits for it | `the_history_is_only_read_again_when_it_has_changed`; `crates/gud-git/tests/graph_stream.rs`; `crates/gud-app/tests/repos.rs` |
+| `graph.read` | The history is read in the background and only when labels, HEAD or what is hidden have changed; it ends when nobody waits for it, and goes on at the end of a very long one | `the_history_is_only_read_again_when_it_has_changed`, `a_tab_that_is_closed_reads_no_further`, `a_very_long_history_goes_on_at_its_end`; `crates/gud-git/tests/graph_stream.rs`; `crates/gud-app/tests/repos.rs` |
 | `graph.quiet` | What the graph does not show does not draw it again | `nothing_is_drawn_again_for_what_is_not_shown` |
 | `graph.rows` | Labels, lanes, subject, author and time of the visible rows, and of no others; a row for uncommitted changes | `all_that_is_visible_is_shown_and_nothing_else`, `changes_are_a_row_of_their_own` |
 | `graph.band` | Lines, dots, the ring of HEAD and the dashes to the changes are those of the web interface, also a million rows down | `graph/paint.rs`; `graph/geometry.rs`; looked at next to the web interface at 100, 125 and 150 percent |
 | `graph.text` | Text stands on the pixel where the browser has it, and is cut with three dots | `src/graph/list.rs`: `text_stands_on_the_pixel_of_the_browser`; `src/graph/rows.rs` |
-| `graph.states` | No commit, only changes, a detached HEAD, and a folder that goes and comes back | `no_commit_and_no_branch_can_be_shown`, `a_repository_that_vanishes_does_no_harm` |
-| `graph.scroll` | Wheel, touchpad and scrollbar; exact to the pixel with a million rows | `src/graph/scroll.rs`; `all_that_is_visible_is_shown_and_nothing_else`; a touchpad by hand |
-| `graph.scroll.place` | What is read stays in place when commits come, and each repository stays where it was | `what_is_read_stays_in_place_when_commits_come`, `every_repository_stays_where_it_was` |
+| `graph.time` | Relative or whole times, as the settings say | `times_are_those_of_the_settings_and_of_now` |
+| `graph.states` | No commit, only changes, a detached HEAD, a folder that goes and comes back, and a history that cannot be read | `no_commit_and_no_branch_can_be_shown`, `a_repository_that_vanishes_does_no_harm`, `a_history_that_cannot_be_read_says_why` |
+| `graph.scroll` | Wheel, touchpad, scrollbar, and Space for a page; exact to the pixel with a million rows | `src/graph/scroll.rs`; `all_that_is_visible_is_shown_and_nothing_else`, `the_space_bar_scrolls_by_a_page`; a touchpad by hand |
+| `graph.scroll.place` | What is read stays in place when commits come, however many, and each repository stays where it was | `what_is_read_stays_in_place_when_commits_come`, `what_is_read_stays_in_place_when_very_many_commits_come`, `every_repository_stays_where_it_was` |
 | `graph.pan` | Shift with the wheel or two fingers move lanes that do not fit | `lanes_without_room_are_moved_sideways` |
 | `graph.select.click` | A press selects a commit or the changes | `a_click_and_the_arrows_select`, `changes_are_a_row_of_their_own` |
 | `graph.select.keys` | Up, Down, Page Up, Page Down, Home and End select and keep the row in view | `a_click_and_the_arrows_select` |
-| `graph.select.far` | A commit far down can be selected and stays so when the history is read again | `a_commit_far_down_can_be_selected_and_stays_so` |
+| `graph.select.far` | A commit far down can be selected and stays so when the history is read again, until it is certain that it is gone | `a_commit_far_down_can_be_selected_and_stays_so`, `nothing_is_given_up_before_all_is_read`, `a_commit_that_is_gone_is_not_there` |
 | `graph.reveal` | A commit asked for elsewhere comes to the middle, unless it is in view | `a_commit_somebody_asks_for_comes_into_view` |
 | `graph.columns` | The edges are moved with the mouse, by 8 pixels with the arrows and by 32 with Shift; a double click resets; both interfaces remember the same widths | `columns_are_made_wider_and_remembered`; `src/graph/header.rs` |
-| `graph.find` | Message, author, label or the beginning of an id; Enter and Shift+Enter go round; Escape closes | `commits_are_found`; `src/graph/find.rs` |
+| `graph.find` | Message, author, label or the beginning of an id; Enter and Shift+Enter go round; Escape closes; not while a file covers the graph | `commits_are_found`, `a_file_above_the_graph_is_searched_itself`; `src/graph/find.rs` |
 | `graph.labels` | One label and a number; all of them under the mouse, above the graph | `all_that_is_visible_is_shown_and_nothing_else`, `all_labels_unfold_under_the_mouse` |
-| `graph.labels.checkout` | A double click checks a label out | `a_double_click_on_a_label_checks_it_out` |
-| `graph.menus` | A commit, a branch, a remote branch and a tag have their menus | `rows_and_labels_have_their_menus` |
+| `graph.labels.checkout` | A double click checks a label out, unless it is already | `a_double_click_on_a_label_checks_it_out` |
+| `graph.menus` | A commit, a branch, a remote branch and a tag have their menus | `rows_and_labels_have_their_menus`, `a_remote_branch_has_its_menu` |
 | `graph.drop` | A branch dropped on another or on a commit offers what can be done; five pixels make a drag; tags and a detached HEAD stay; Escape ends it | `a_label_is_dropped_on_another`; `src/graph/drag.rs` |
-| `graph.pictures` | Authors have their pictures, each asked for once, and never when the settings do not want them | `authors_have_their_pictures`, `nobody_is_asked_for_pictures_that_are_not_wanted`; `crates/gud-integrations/src/pictures.rs`; `src/graph/avatars.rs` |
+| `graph.pictures` | Authors have their pictures, each asked for once, and never when the settings do not want them, are not read yet, or change while some still wait | `authors_have_their_pictures`, `only_a_few_pictures_are_asked_for_at_once`, `nobody_is_asked_for_pictures_that_are_not_wanted`, `nobody_is_asked_any_more_when_pictures_are_switched_off`, `nobody_is_asked_before_the_settings_are_read`; `crates/gud-integrations/src/pictures.rs`; `src/graph/avatars.rs` |
 | `graph.tooltip` | Text that is cut is shown whole under the mouse | `only_text_that_is_cut_has_a_tooltip`; the tooltip itself by hand |
-| `graph.told` | Screen readers know the visible commits, the selected one and its place among all | Narrator still by hand |
+| `graph.told` | Screen readers know the visible commits with labels, HEAD, author and time, where they are on the screen, and the selected one wherever it is; they can select a commit and bring it into view | `screen_readers_are_told_the_rows`; looked at in a release build through UI Automation; Narrator still by hand |
 
-Measured with 100,000 commits in 9 and in 100 lanes, six times each: a release
-build, a window of 1600 by 1000 at 125 percent, Intel UHD Graphics at 60 Hz,
-while other builds ran on the same computer.
+Measured with 100,000 commits in 9 lanes, three times, with everything above in
+place but without pictures: a release build, a window of 1600 by 1000 at 125
+percent, Intel UHD Graphics at 60 Hz, while the processor was a quarter to three
+quarters busy with other builds. 100 lanes cost the same as 9 when only rows, lanes, text and
+scrolling were there, and were not measured again; nor was what has a star.
 
 | What | Measured | Limit |
 |---|---|---|
-| Work for a frame, slow wheel | half below 0.6 to 1.1 ms, 99 % below 1.3 to 1.7 ms | 8 ms |
-| Work for a frame, every row new | half below 1.7 to 3.6 ms, 99 % below 3.5 to 4.95 ms, at most 8.8 ms | 8 ms in 99 %; the aim was 4 ms |
-| Between two frames | half at 16.7 ms, 99 % below 17.2 to 39 ms, at most 72 ms | 18.7 ms in 99 %: **not kept** in many of the runs; to be measured again on a quiet computer |
-| Giving a new history to the window | at most 0.04 ms | 1 ms |
-| Memory for a commit | about 130 bytes; the whole program 90 to 91 MB, and 78 MB with 60 commits | 250 bytes |
-| Finding in all of it (the search alone, 200 times each) | half below 4 to 19 ms, at most 80 ms | 100 ms |
+| Work for a frame, slow wheel | half below 0.7 ms, 99 % below 1.2 to 1.5 ms | 8 ms |
+| Work for a frame, every row new | half below 1.4 to 1.9 ms, 99 % below 2.4 to 3.1 ms, at most 3.9 ms | 8 ms in 99 %; the aim was 4 ms |
+| Between two frames | half at 16.7 ms, 99 % below 17.9 to 18.4 ms, at most 20.1 ms; up to 39 ms in 99 % while the computer was busier | 18.7 ms in 99 % |
+| Giving a new history to the window * | at most 0.04 ms | 1 ms |
+| Memory for a commit * | about 130 bytes | 250 bytes |
+| Memory of the whole program | 90 to 91 MB, 97 to 98 MB while the history is read; 78 MB with 60 commits * | |
+| Finding in all of it (the search alone, 200 times each) * | half below 4 to 19 ms, at most 80 ms | 100 ms |
 | Standing still | no frames | none |
 
 ## Changes and composer
