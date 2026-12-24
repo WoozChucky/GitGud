@@ -834,6 +834,8 @@
     "close": "Close",
     "commitEmpty": "Commit message is empty.",
     "amendOutdated": "There is a newer commit by now, so nothing was amended.",
+    "notCommitted": "Nothing was committed, because the step before it failed: {reason}",
+    "stagedChanged": "Nothing was committed: the staged files have just changed.",
     "confirmAmend": "Amend the last commit?\nIts message and content will be replaced.",
     "confirmDefaultBranch": "Commit directly to {branch}?",
     "confirmDeleteBranch": "Delete branch {name}?",

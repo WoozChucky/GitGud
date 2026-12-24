@@ -17,7 +17,7 @@ function Harness({ start }: { start: CommitDraft }) {
 beforeEach(() => {
   host = createHost();
   props = {
-    t, staged: 1, unstaged: 0, onCommit: vi.fn(async () => true), onStageAll: vi.fn(async () => true),
+    t, staged: 1, unstaged: 0, onCommit: vi.fn(async () => true),
     ai: 'openai', writing: false, canUndo: false, onWrite: vi.fn(), onStopWriting: vi.fn(), onUndoWriting: vi.fn(), onSetUpAi: vi.fn(),
     onLoadHead: vi.fn(async () => 'Previous subject\n\nPrevious body'),
   };
@@ -49,14 +49,12 @@ describe('commit composer', () => {
     expect(summary().value).toBe('Keep this');
   });
 
-  it('stages everything first when nothing is staged, and stops if that fails', async () => {
-    props = { ...props, staged: 0, unstaged: 3, onStageAll: vi.fn(async () => false) };
+  it('says that it stages everything when nothing is staged', async () => {
+    props = { ...props, staged: 0, unstaged: 3 };
     render({ ...EMPTY_DRAFT, summary: 'All of it' });
     expect(commit().textContent).toBe('tabs.changes.stageAndCommit {"n":3}');
     await click(commit());
-    expect(props.onStageAll).toHaveBeenCalledOnce();
-    expect(props.onCommit).not.toHaveBeenCalled();
-    expect(summary().value).toBe('All of it');
+    expect(props.onCommit).toHaveBeenCalledOnce();
   });
 
   it('cannot commit nothing, but can amend only the message', async () => {

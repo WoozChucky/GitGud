@@ -6,11 +6,11 @@ import { confirmDialog, openCreatePull, openExplanation, openForm, promptDialog 
 import type { PullRequest } from '../shared/hosting';
 import type { ConfirmOptions, Shell, Translate } from '../shared/shell';
 import type { Backend } from './backend';
-import { isStaged, isUnstaged } from './changes';
+import { isStaged, isUnstaged, splitChanges } from './changes';
 import { copyText } from './clipboard';
 import { joinMessage, type Drafts } from './drafts';
 import { branchUrl, commitUrl, pullRequestUrl, splitRemoteRef } from './links';
-import type { Branch, ConflictFile, GraphRow, OpOutput, Remote, RemoteBranch, StashEntry, Submodule, Tag, UiSettings, Worktree } from './types';
+import type { Branch, ConflictFile, GraphRow, OpOutput, Remote, RemoteBranch, StashEntry, Status, Submodule, Tag, UiSettings, Worktree } from './types';
 import { failureReason, type Notify, type OperationOptions, type Workspace } from './workspace';
 
 /** A branch name as it is typed: git allows no spaces. */
@@ -478,7 +478,7 @@ export class Commands {
     title,
     fields: [{ name: 'message', label: this.t('modal.message'), type: 'multiline', value: message, required: true }],
     confirmLabel: this.t('modal.amend'),
-    submit: values => this.inForm(options => this.operate(path, title, 'commit', { message: values.message, amend: true, messageOnly: true, expectedHead: oid }, options)),
+    submit: values => this.inForm(options => this.operate(path, title, 'commit', { message: values.message, amend: true, messageOnly: true, expectedHead: oid }, { ...options, index: true })),
   }, this.context.t());
 
   private async editMessage(path: string, oid: string): Promise<void> {
@@ -692,11 +692,11 @@ export class Commands {
 
   // ---- working changes ----
 
-  stage = (path: string, paths: string[]) => this.operate(path, this.t('tabs.changes.stage'), 'stage_files', { paths }, { changes: 'files' });
-  unstage = (path: string, paths: string[]) => this.operate(path, this.t('tabs.changes.unstage'), 'unstage_files', { paths }, { changes: 'files' });
+  stage = (path: string, paths: string[]) => this.operate(path, this.t('tabs.changes.stage'), 'stage_files', { paths }, { changes: 'files', index: true });
+  unstage = (path: string, paths: string[]) => this.operate(path, this.t('tabs.changes.unstage'), 'unstage_files', { paths }, { changes: 'files', index: true });
   applyHunk = (path: string, file: { path: string; side: ChangeSide }, index: number, hunk: DiffHunk) =>
     this.operate(path, this.t(file.side === 'staged' ? 'tabs.changes.unstageHunk' : 'tabs.changes.stageHunk'), file.side === 'staged' ? 'unstage_hunk' : 'stage_hunk',
-      { file: file.path, hunkIndex: index, expectedHeader: hunk.header, expectedLines: hunk.lines }, { changes: 'files' });
+      { file: file.path, hunkIndex: index, expectedHeader: hunk.header, expectedLines: hunk.lines }, { changes: 'files', index: true });
 
   discard = async (path: string, entries: ChangeEntry[]): Promise<void> => {
     if (!entries.length) return;
@@ -705,7 +705,7 @@ export class Commands {
     await this.operate(path, this.t('modal.discard'), 'discard_files', {
       tracked: entries.filter(entry => entry.kind !== 'untracked').map(entry => entry.path),
       untracked: entries.filter(entry => entry.kind === 'untracked').map(entry => entry.path),
-    }, { done: this.t('toasts.discarded'), changes: 'files' });
+    }, { done: this.t('toasts.discarded'), changes: 'files', index: true });
   };
 
   changeMenu = (path: string, entry: ChangeEntry, side: ChangeSide): MenuItem[] => {
@@ -735,9 +735,12 @@ export class Commands {
     } catch (error) { this.fail(error); }
   };
 
-  commit = async (path: string): Promise<boolean> => {
+  /** Commits what is staged once the files on their way to or from there have
+   * arrived. `all` is what the button said it stages when nothing is. */
+  commit = async (path: string, all: string[] = []): Promise<boolean> => {
     const { drafts } = this.context;
     const { draft } = drafts.get(path);
+    const before = this.workspace.indexChanges(path);
     if (!draft.summary.trim()) {
       this.notify(this.t('toasts.commitEmpty'), true);
       return false;
@@ -756,11 +759,21 @@ export class Commands {
       this.notify(this.t('toasts.amendOutdated'), true);
       return false;
     }
-    const committed = await this.operate(path, this.t('tabs.changes.commit'), 'commit', {
-      message: joinMessage(draft), amend: draft.amend, signOff: draft.signOff,
-      // Git has the last word: one nobody has told GitGud about yet stays too.
-      ...(draft.amend && { expectedHead: draft.head ?? '' }),
-    }, { done: this.t('toasts.committed') });
+    const committed = await this.workspace.operate(path, this.t('tabs.changes.commit'), async () => {
+      const failed = before.find(change => change.failure !== null);
+      if (failed) throw this.t('toasts.notCommitted', { reason: failureReason(failed.failure!) });
+      if (!draft.amend) {
+        const { staged, unstaged } = splitChanges(!before.length && this.repo(path)?.status || await this.invoke<Status>('repo_status', { path }));
+        const paths = staged.length ? [] : unstaged.map(entry => entry.path).filter(file => all.includes(file));
+        if (!staged.length && !paths.length) throw this.t('toasts.stagedChanged');
+        if (paths.length) await this.invoke('stage_files', { path, paths });
+      }
+      return this.invoke('commit', {
+        path, message: joinMessage(draft), amend: draft.amend, signOff: draft.signOff,
+        // Git has the last word: one nobody has told GitGud about yet stays too.
+        ...(draft.amend && { expectedHead: draft.head ?? '' }),
+      });
+    }, { done: this.t('toasts.committed'), index: true });
     if (committed) drafts.clear(path);
     return committed;
   };
@@ -769,7 +782,14 @@ export class Commands {
   writeMessage = async (path: string, scope: CommitScope): Promise<void> => {
     const { drafts } = this.context;
     const request = drafts.startWriting(path);
+    const before = this.workspace.indexChanges(path);
     try {
+      if (before.length) {
+        // About the files that a commit would take by then.
+        if (!await this.workspace.waitFor(before)) drafts.finishWriting(path, request, null);
+        else if (scope === 'all' && splitChanges(await this.invoke<Status>('repo_status', { path })).staged.length) scope = 'staged';
+        if (drafts.get(path).writing !== request) return;
+      }
       const message = await this.invoke<string>('ai_generate_commit_message', { path, scope, draft: joinMessage(drafts.get(path).draft) });
       drafts.finishWriting(path, request, message);
     } catch (error) {
@@ -782,7 +802,7 @@ export class Commands {
   };
 
   resolveConflict = (path: string, file: ConflictFile, strategy: string, content?: string) =>
-    this.operate(path, this.t('tabs.changes.conflicts'), 'repo_resolve_conflict', { file: file.path, strategy, content: content ?? null });
+    this.operate(path, this.t('tabs.changes.conflicts'), 'repo_resolve_conflict', { file: file.path, strategy, content: content ?? null }, { index: true });
   openInMergeTool = async (path: string, file: ConflictFile): Promise<void> => {
     try {
       this.notify(this.t('tabs.changes.toolLaunched', { tool: await this.invoke<string>('open_in_merge_tool', { path, file: file.path }) }));

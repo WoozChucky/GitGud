@@ -74,9 +74,15 @@ export type OperationOptions = {
   conflict?: string;
   /** What the operation can have changed; everything unless told otherwise. */
   changes?: Scope;
+  /** It changes the index, so it waits for others that do. */
+  index?: boolean;
   /** Handles the failure text instead of announcing it. */
   onError?: (text: string) => void;
 };
+
+/** A command that changes the index of a repository or waits to do so. It is
+ * one until the user has been told how it ended. */
+export type IndexChange = { path: string; failure: string | null; over: Promise<void>; end: () => void };
 
 export const GRAPH_WINDOW = 500;
 const HIDDEN_KEY = 'gg.hiddenBranches.', VIEW_KEY = 'gg.rpView.';
@@ -111,6 +117,8 @@ export class Workspace {
   readonly store = new Store<WorkspaceState>({ tabs: [], active: null, repos: {}, log: null });
   private refreshing = new Map<string, { again: Scope | null; done: Promise<void> }>();
   private activation = 0;
+  private indexing: IndexChange[] = [];
+  private departures = 0;
   /** For each repository that is opening, what was closed since it began. */
   private opening = new Set<{ closed: Set<string>; all: boolean }>();
 
@@ -345,10 +353,43 @@ export class Workspace {
 
   // ---- operations ----
 
+  indexChanges = (path: string): IndexChange[] => this.indexing.filter(change => change.path === path);
+
+  private beginIndexChange(path: string): IndexChange {
+    let end!: () => void;
+    const over = new Promise<void>(resolve => { end = resolve; });
+    const change = { path, failure: null, over, end };
+    this.indexing.push(change);
+    return change;
+  }
+
+  /** False when the profile was left meanwhile: what waited belonged to it. */
+  async waitFor(changes: IndexChange[]): Promise<boolean> {
+    const { departures } = this;
+    await Promise.all(changes.map(change => change.over));
+    return departures === this.departures;
+  }
+
+  /** Nothing that still waits for its turn is done in another profile. */
+  leaveProfile(): void { this.departures++; }
+
   /** Runs one git operation, then refreshes. Git's words go to the output
-   * panel; a failure is also announced. Resolves to whether it succeeded. */
+   * panel; a failure is also announced. Resolves to whether it succeeded.
+   * Git locks the index while it changes it, and a second command would fail,
+   * so those of one repository run in the order they were asked for. */
   async operate(path: string, title: string, run: () => Promise<unknown>, options: OperationOptions = {}): Promise<boolean> {
+    const before = options.index ? this.indexChanges(path) : [];
+    const change = options.index ? this.beginIndexChange(path) : null;
     this.update(path, repo => ({ busy: [...repo.busy, title] }));
+    const settle = () => {
+      this.indexing = this.indexing.filter(other => other !== change);
+      this.update(path, ({ busy }) => ({ busy: busy.filter((_, index) => index !== busy.indexOf(title)) }));
+    };
+    if (before.length && !await this.waitFor(before)) {
+      change?.end();
+      settle();
+      return false;
+    }
     let failure: string | null = null;
     let output = '';
     try {
@@ -360,12 +401,12 @@ export class Workspace {
     } catch (error) {
       failure = output = String(error);
     }
+    if (change) {
+      change.failure = failure;
+      change.end();
+    }
     await this.refresh(path, options.changes);
-    this.update(path, repo => {
-      const busy = [...repo.busy];
-      busy.splice(busy.indexOf(title), 1);
-      return { busy };
-    });
+    settle();
     if (output || failure !== null) this.store.set({ log: { title: `${this.label(path)} — ${title}`, output, failed: failure !== null } });
     if (failure !== null) {
       const stopped = options.conflict && this.repo(path)?.conflicts.length;

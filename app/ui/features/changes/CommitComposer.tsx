@@ -17,8 +17,8 @@ export type CommitComposerProps = {
   writing: boolean;
   canUndo: boolean;
   onDraft: (change: Partial<CommitDraft>) => void;
+  /** Stages everything first when the button says so. */
   onCommit: () => Promise<boolean>;
-  onStageAll: () => Promise<unknown>;
   onWrite: (scope: CommitScope) => void;
   onStopWriting: () => void;
   onUndoWriting: () => void;
@@ -39,10 +39,8 @@ export function CommitComposer(props: CommitComposerProps) {
   async function submit() {
     if (!ready) return;
     setBusy(true);
-    try {
-      if (stageFirst && await props.onStageAll() === false) return;
-      await props.onCommit();
-    } finally { setBusy(false); }
+    try { await props.onCommit(); }
+    finally { setBusy(false); }
   }
   async function toggleAmend(amend: boolean) {
     onDraft({ amend });

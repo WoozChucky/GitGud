@@ -834,6 +834,8 @@
     "close": "Fechar",
     "commitEmpty": "A mensagem do commit está vazia.",
     "amendOutdated": "Entretanto apareceu um commit mais recente, por isso nada foi emendado.",
+    "notCommitted": "Nenhum commit foi feito, porque o passo anterior falhou: {reason}",
+    "stagedChanged": "Nenhum commit foi feito: os ficheiros preparados acabaram de mudar.",
     "confirmAmend": "Emendar o último commit?\nA mensagem e o conteúdo serão substituídos.",
     "confirmDefaultBranch": "Fazer commit diretamente em {branch}?",
     "confirmDeleteBranch": "Eliminar a branch {name}?",

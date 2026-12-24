@@ -858,6 +858,8 @@
     "close": "Cerrar",
     "commitEmpty": "El mensaje del commit está vacío.",
     "amendOutdated": "Mientras tanto ha llegado un commit más nuevo, así que no se ha enmendado nada.",
+    "notCommitted": "No se ha creado ningún commit, porque falló el paso anterior: {reason}",
+    "stagedChanged": "No se ha creado ningún commit: los archivos preparados acaban de cambiar.",
     "confirmAmend": "¿Enmendar el último commit?\nSu mensaje y contenido serán reemplazados.",
     "confirmDefaultBranch": "¿Hacer commit directamente en {branch}?",
     "confirmDeleteBranch": "¿Eliminar la rama {name}?",

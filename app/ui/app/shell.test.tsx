@@ -1117,6 +1117,228 @@ describe('commits and shortcuts', () => {
   });
 });
 
+describe('committing while the index changes', () => {
+  type Running = { command: string; path: string; args: Record<string, any>; end: (failure?: string) => Promise<void> };
+  /** Commands that have begun and end when a test says so, and what each commit took. */
+  let running: Running[], commits: Array<{ files: string[]; message: string }>;
+  const tree = (files: Record<string, string>) => {
+    fake.state.entries = Object.entries(files).map(([path, xy]) => xy === '??' ? { Untracked: { path } } : { Modified: { path, xy } });
+  };
+  const files = (): Record<string, string> => Object.fromEntries(fake.state.entries.map(({ Untracked, Modified }) => Untracked ? [Untracked.path, '??'] : [Modified.path, Modified.xy]));
+  const move = (paths: string[], xy: string) => tree({ ...files(), ...Object.fromEntries(paths.filter(path => files()[path]).map(path => [path, xy])) });
+  const waits = (command: string, effect: (args: Record<string, any>) => void) => {
+    fake.handlers[command] = args => new Promise<void>((resolve, reject) => {
+      const entry: Running = { command, path: args.path, args, end: async failure => {
+        running.splice(running.indexOf(entry), 1);
+        await act(async () => {
+          const missing = args.paths?.find((path: string) => !files()[path]);
+          if (missing) failure ??= `fatal: pathspec '${missing}' did not match any files`;
+          if (failure) reject(failure); else { effect(args); resolve(); }
+        });
+        await settle();
+      } };
+      running.push(entry);
+    });
+  };
+  const start = async (given: Record<string, string>) => {
+    tree(given);
+    await boot();
+    await open('/src/alpha');
+  };
+  const summary = () => $<HTMLInputElement>('#commit-summary');
+  const fileRow = (path: string, side = 'unstaged') => $(`.change-row[data-side="${side}"][title="${path}"]`);
+  const space = (path: string, side?: string) => press(fileRow(path, side), ' ');
+  const commit = async (message: string) => { await type(summary(), message); await press(summary(), 'Enter', { ctrlKey: true }); };
+  const names = () => running.map(({ command }) => command);
+  const HELD = 'error: open("b.txt"): Permission denied\nfatal: adding files failed';
+
+  beforeEach(() => {
+    [running, commits] = [[], []];
+    waits('stage_files', ({ paths }) => move(paths, 'A.'));
+    waits('unstage_files', ({ paths }) => move(paths, '??'));
+    waits('discard_files', ({ untracked }) => tree(Object.fromEntries(Object.entries(files()).filter(([path]) => !untracked.includes(path)))));
+    waits('stage_hunk', () => {});
+    fake.handlers.commit = ({ message }) => {
+      const staged = Object.entries(files()).filter(([, xy]) => xy === 'A.');
+      commits.push({ files: staged.map(([path]) => path), message });
+      tree(Object.fromEntries(Object.entries(files()).filter(([, xy]) => xy !== 'A.')));
+    };
+  });
+
+  it('takes only the file that is on its way, not everything', async () => {
+    await start({ 'b.txt': '??', 'c.txt': '??', 'd.txt': '??' });
+    await space('b.txt');
+    await commit('Add b');
+    expect(commits).toEqual([]);
+    while (running.length) await running[0].end();
+    expect(commits).toEqual([{ files: ['b.txt'], message: 'Add b' }]);
+    expect(files()).toEqual({ 'c.txt': '??', 'd.txt': '??' });
+    expect([summary().value, $('#toast').textContent]).toEqual(['', 'Committed.']);
+  });
+
+  it('takes the file that is on its way as well as those staged before', async () => {
+    await start({ 'b.txt': '??', 'c.txt': '??', 'd.txt': 'A.' });
+    await space('b.txt');
+    await commit('Add b and d');
+    while (running.length) await running[0].end();
+    expect(commits).toEqual([{ files: ['b.txt', 'd.txt'], message: 'Add b and d' }]);
+  });
+
+  it('amends with the file that is on its way', async () => {
+    await start({ 'b.txt': '??', 'c.txt': '??' });
+    await click($('#commit-options input'));
+    await settle();
+    act(() => app.store.set(({ ui }) => ({ ui: ui && { ...ui, confirm: { ...ui.confirm, amend: false } } })));
+    await space('b.txt');
+    await commit('Better');
+    while (running.length) await running[0].end();
+    expect(commits).toEqual([{ files: ['b.txt'], message: 'Better\n\nBody' }]);
+  });
+
+  it.each([['nothing else', '??'], ['another file', 'A.']])('makes none when staging fails and %s is staged, and keeps the message', async (_, xy) => {
+    await start({ 'b.txt': '??', 'd.txt': xy });
+    await space('b.txt');
+    await commit('Add b');
+    await running[0].end(HELD);
+    while (running.length) await running[0].end();
+    expect(commits).toEqual([]);
+    expect(files()).toEqual({ 'b.txt': '??', 'd.txt': xy });
+    expect(summary().value).toBe('Add b');
+    expect($('#toast.error').textContent).toBe('Nothing was committed, because the step before it failed: error: open("b.txt"): Permission denied');
+    // Now that this was said, the next one is about what is there.
+    await press(summary(), 'Enter', { ctrlKey: true });
+    while (running.length) await running[0].end();
+    expect(commits).toEqual([{ files: xy === 'A.' ? ['d.txt'] : ['b.txt', 'd.txt'], message: 'Add b' }]);
+  });
+
+  it('makes none when staging has failed, but nobody was told yet', async () => {
+    await start({ 'b.txt': '??', 'd.txt': 'A.' });
+    await space('b.txt');
+    const status = deferred<void>(), answer = fake.handlers.repo_status;
+    fake.handlers.repo_status = async args => { await status.promise; return answer(args); };
+    await running[0].end(HELD);
+    await commit('Add b and d');
+    await act(async () => status.resolve());
+    await settle();
+    expect(commits).toEqual([]);
+    expect(summary().value).toBe('Add b and d');
+  });
+
+  it('does not take other files when the only staged one goes', async () => {
+    await start({ 'c.txt': '??', 'd.txt': 'A.' });
+    await space('d.txt', 'staged');
+    await commit('Add d');
+    while (running.length) await running[0].end();
+    expect(commits).toEqual([]);
+    expect(files()).toEqual({ 'c.txt': '??', 'd.txt': '??' });
+    expect([summary().value, $('#toast.error').textContent]).toEqual(['Add d', 'Nothing was committed: the staged files have just changed.']);
+  });
+
+  it('stages everything first when nothing is staged, but nothing that came later', async () => {
+    await start({ 'b.txt': '??', 'c.txt': '??', 'd.txt': '??' });
+    await click(labelled('Discard changes…', fileRow('c.txt')));
+    await click($('.gg-modal-card .btn-danger'));
+    expect($('#btn-commit').textContent).toBe('Stage all and commit (3)');
+    await commit('Add all');
+    tree({ ...files(), 'e.txt': '??' });
+    while (running.length) await running[0].end();
+    expect(commits).toEqual([{ files: ['b.txt', 'd.txt'], message: 'Add all' }]);
+    expect(files()).toEqual({ 'e.txt': '??' });
+  });
+
+  it('keeps the message when staging everything first fails', async () => {
+    await start({ 'b.txt': '??' });
+    await commit('Add b');
+    expect(names()).toEqual(['stage_files']);
+    await running[0].end(HELD);
+    expect(commits).toEqual([]);
+    expect([summary().value, $('#toast.error').textContent]).toEqual(['Add b', 'error: open("b.txt"): Permission denied']);
+  });
+
+  it('asks before it stages anything', async () => {
+    await start({ 'b.txt': '??' });
+    act(() => app.store.set(({ ui }) => ({ ui: ui && { ...ui, confirm: { ...ui.confirm, default_branch_commit: true } } })));
+    await commit('Add b');
+    expect($('.gg-modal-card')?.textContent).toContain('main');
+    await press($('.gg-modal-card'), 'Escape');
+    await settle();
+    expect([names(), files(), summary().value]).toEqual([[], { 'b.txt': '??' }, 'Add b']);
+  });
+
+  it('runs one command after the other, and does not hold up other repositories', async () => {
+    await start({ 'b.txt': '??', 'c.txt': '??', 'd.txt': 'A.', 'e.txt': '??' });
+    waits('commit', () => {});
+    const { commands } = app;
+    const hunk = { header: '@@ -1 +1 @@', lines: [] };
+    await act(async () => {
+      void commands.stage('/src/alpha', ['b.txt']);
+      void commands.unstage('/src/alpha', ['d.txt']);
+      void commands.applyHunk('/src/alpha', { path: 'c.txt', side: 'unstaged' }, 0, hunk);
+      void commands.discard('/src/alpha', [{ path: 'c.txt', kind: 'untracked', label: '+', xy: '??' }]);
+    });
+    await click($('.gg-modal-card .btn-danger'));
+    await commit('Add b');
+    await act(async () => { void commands.stage('/src/alpha', ['e.txt']); void commands.stage('/src/beta', ['e.txt']); });
+    await settle();
+    expect(running.map(({ command, path }) => [command, path])).toEqual([['stage_files', '/src/alpha'], ['stage_files', '/src/beta']]);
+    await running[1].end();
+    const order: string[][] = [];
+    while (running.length) {
+      order.push(names());
+      await running[0].end();
+    }
+    expect(order).toEqual([['stage_files'], ['unstage_files'], ['stage_hunk'], ['discard_files'], ['commit'], ['stage_files']]);
+  });
+
+  it('lets conflicts and the message of a commit wait for it too', async () => {
+    await start({ 'b.txt': '??' });
+    waits('repo_resolve_conflict', () => {});
+    waits('commit', () => {});
+    await space('b.txt');
+    await act(async () => { void app.commands.resolveConflict('/src/alpha', { path: 'c.txt' } as never, 'ours'); });
+    await menu($(`[data-oid="${oid(1)}"]`));
+    await pick('Edit commit message…');
+    await click($('.gg-modal-card .btn-primary'));
+    const order: string[][] = [];
+    while (running.length) {
+      order.push(names());
+      await running[0].end();
+    }
+    expect(order).toEqual([['stage_files'], ['repo_resolve_conflict'], ['commit']]);
+  });
+
+  it('is not made for another profile', async () => {
+    await start({ 'b.txt': '??' });
+    await space('b.txt');
+    await commit('Add b');
+    const [staging] = running;
+    await act(() => app.switchProfile('work'));
+    await staging.end();
+    while (running.length) await running[0].end();
+    expect(commits).toEqual([]);
+    expect(app.drafts.get('/src/alpha').draft.summary).toBe('Add b');
+  });
+
+  it('has the AI describe the files it would take', async () => {
+    const settings = fake.handlers.get_settings({}) as object;
+    fake.handlers.get_settings = () => ({ ...settings, ai: { active: 'openai' } });
+    fake.handlers.ai_generate_commit_message = () => 'Add b';
+    const write = () => click($('#commit-head button:last-child'));
+    await start({ 'b.txt': '??', 'c.txt': '??' });
+    await space('b.txt');
+    await write();
+    await running[0].end();
+    expect(fake.calls('ai_generate_commit_message')).toEqual([{ path: '/src/alpha', scope: 'staged', draft: '' }]);
+    expect(summary().value).toBe('Add b');
+    // Stopped before it was asked.
+    await space('c.txt');
+    await write();
+    await write();
+    await running[0].end();
+    expect(fake.calls('ai_generate_commit_message')).toHaveLength(1);
+  });
+});
+
 describe('commit messages by AI', () => {
   const write = () => $<HTMLButtonElement>('#commit-head button:last-child');
   const summary = () => $<HTMLInputElement>('#commit-summary');

@@ -82,6 +82,7 @@ async function write(workspace: Workspace, items: MenuItem[] | null, indent = ''
     else {
       const { status } = workspace.repo(PATH)!;
       did.length = 0;
+      workspace['indexing'] = []; // git never answers here, so the next one would wait for ever
       item.onPick!();
       for (let turn = 0; turn < 50; turn++) await null; // a question is asked at once, its answer takes a few turns
       lines.push(line + ' => ' + did.join('; '));
