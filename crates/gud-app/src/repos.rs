@@ -1,9 +1,11 @@
 //! Finding, opening, cloning and closing repositories; status and graph.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gud_git::ops;
 use gud_repos::RepoInfo;
+use gud_watch::FsWatcher;
 use serde::Serialize;
 
 use crate::run::RunningKind;
@@ -53,7 +55,85 @@ async fn repo_root(core: &Core, path: &Path) -> Result<PathBuf, String> {
     Err(run.stderr.trim().to_string())
 }
 
+/// The watchers of open repositories. Dropping one stops it.
+#[derive(Default)]
+pub(crate) struct Watchers {
+    running: HashMap<PathBuf, FsWatcher>,
+    /// How many repositories are being opened right now.
+    opening: usize,
+    /// What was closed since the first of them began. `None` is everything.
+    closed: Vec<Option<PathBuf>>,
+}
+
+/// A repository on its way to become a tab. Nobody would stop a watcher that
+/// starts after the tab was closed.
+struct Opening<'a> {
+    core: &'a Core,
+    /// The folder as it was asked for.
+    asked: PathBuf,
+    /// How much had been closed before.
+    closed: usize,
+}
+
+impl<'a> Opening<'a> {
+    fn begin(core: &'a Core, asked: PathBuf) -> Self {
+        let mut watchers = core.watchers();
+        watchers.opening += 1;
+        Self { core, asked, closed: watchers.closed.len() }
+    }
+
+    /// Phase 4 part 1: live status. Watch the working tree; once
+    /// quiet, emit gud://fs-changed so the frontend refreshes. Best-effort:
+    /// a watch failure only disables live refresh, never fails opening.
+    /// Part 3: one watcher per open repo, keyed by path.
+    fn watch(&self, root: &Path) {
+        let mut watchers = self.core.watchers();
+        let gone = |closed: &Option<PathBuf>| match closed {
+            Some(path) => path == root || *path == self.asked,
+            None => true,
+        };
+        if watchers.closed[self.closed..].iter().any(gone) || watchers.running.contains_key(root) {
+            return;
+        }
+        let (events, path) = (self.core.events().clone(), root.display().to_string());
+        let watcher = gud_watch::spawn(root.to_path_buf(), gud_watch::DEFAULT_QUIET, move || {
+            events.send(Event::FsChanged { path: path.clone() });
+        });
+        match watcher {
+            Ok(watcher) => {
+                watchers.running.insert(root.to_path_buf(), watcher);
+            }
+            Err(e) => {
+                eprintln!("GitGud: FS watch failed for {}; live refresh disabled: {e}", root.display())
+            }
+        }
+    }
+}
+
+impl Drop for Opening<'_> {
+    fn drop(&mut self) {
+        let mut watchers = self.core.watchers();
+        watchers.opening -= 1;
+        if watchers.opening == 0 {
+            watchers.closed.clear();
+        }
+    }
+}
+
 impl Core {
+    /// Stops watching one repository, or all of them. Those still opening are
+    /// not watched either.
+    pub(crate) fn stop_watching(&self, path: Option<&Path>) {
+        let mut watchers = self.watchers();
+        match path {
+            Some(path) => drop(watchers.running.remove(path)),
+            None => watchers.running.clear(),
+        }
+        if watchers.opening > 0 {
+            watchers.closed.push(path.map(Path::to_path_buf));
+        }
+    }
+
     /// Recently opened repos, most recent first (repo management view, part 3).
     pub fn list_recent(&self) -> Result<Vec<String>, String> {
         let s = self.settings().lock().map_err(|e| e.to_string())?;
@@ -100,45 +180,34 @@ impl Core {
         // `false` when restoring tabs: that must not reorder the recent list.
         remember: Option<bool>,
     ) -> Result<RepoSummary, String> {
-        let p = repo_root(self, &normalize(&path)).await?;
-        let path = p.display().to_string();
-        let report = ops::status::status(self.executor(), &p).await.map_err(|e| e.to_string())?;
+        let asked = normalize(&path);
+        // Git may take its time, and the profile be switched meanwhile. Both at
+        // once, so that a switch comes either before or after them.
+        let (opening, profile) = {
+            let settings = self.settings().lock().map_err(|e| e.to_string())?;
+            (Opening::begin(self, asked.clone()), settings.profile.clone())
+        };
+        let root = repo_root(self, &asked).await?;
+        let report = ops::status::status(self.executor(), &root).await.map_err(|e| e.to_string())?;
         if remember.unwrap_or(true) {
-            let mut s = self.settings().lock().map_err(|e| e.to_string())?;
-            if s.change(|s| s.add_recent(p.clone())).is_err() {
-                s.add_recent(p.clone()); // at least until GitGud ends
-            }
-        }
-        // Phase 4 part 1: live status. Watch the working tree; once
-        // quiet, emit gud://fs-changed so the frontend refreshes. Best-effort:
-        // a watch failure only disables live refresh, never fails opening.
-        // Part 3: one watcher per open repo, keyed by path.
-        {
-            let mut w = self.watcher().lock().map_err(|e| e.to_string())?;
-            if !w.contains_key(&p) {
-                let (events, emit_path) = (self.events().clone(), path.clone());
-                match gud_watch::spawn(p.clone(), gud_watch::DEFAULT_QUIET, move || {
-                    events.send(Event::FsChanged { path: emit_path.clone() });
-                }) {
-                    Ok(watcher) => {
-                        w.insert(p.clone(), watcher);
-                    }
-                    Err(e) => eprintln!("GitGud: FS watch failed for {path}; live refresh disabled: {e}"),
+            // A convenience only.
+            if self.update_settings(&profile, |s| s.add_recent(root.clone())).is_err() {
+                let mut settings = self.settings().lock().map_err(|e| e.to_string())?;
+                if settings.profile == profile {
+                    settings.add_recent(root.clone()); // at least until GitGud ends
                 }
             }
         }
-        Ok(RepoSummary { path, report })
+        opening.watch(&root);
+        Ok(RepoSummary { path: root.display().to_string(), report })
     }
 
     /// Close a repo tab (Phase 4 part 3): stop its FS watcher and kill
     /// any terminal sessions opened for it. Idempotent — closing an unwatched /
     /// terminal-less path is a no-op.
     pub fn close_repo(&self, path: String) -> Result<(), String> {
-        let p = PathBuf::from(&path);
-        {
-            let mut w = self.watcher().lock().map_err(|e| e.to_string())?;
-            w.remove(&p); // dropping the entry stops the watcher
-        }
+        let p = normalize(&path);
+        self.stop_watching(Some(&p));
         {
             let mut terms = self.terms().lock().map_err(|e| e.to_string())?;
             let doomed: Vec<String> =
@@ -214,7 +283,12 @@ impl Core {
                 clones.remove(&id);
             }
             let path = result.map_err(|e| e.to_string())?.ok_or("clone cancelled")?;
-            let _ = core.update_settings(&profile, |s| s.clone_dir = Some(parent)); // a convenience only
+            // Both a convenience only. The interface opens it, but not in
+            // another profile.
+            let _ = core.update_settings(&profile, |s| {
+                s.clone_dir = Some(parent);
+                s.add_recent(path.clone());
+            });
             Ok(path.display().to_string())
         })
         .await

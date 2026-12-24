@@ -111,6 +111,8 @@ export class Workspace {
   readonly store = new Store<WorkspaceState>({ tabs: [], active: null, repos: {}, log: null });
   private refreshing = new Map<string, { again: Scope | null; done: Promise<void> }>();
   private activation = 0;
+  /** For each repository that is opening, what was closed since it began. */
+  private opening = new Set<{ closed: Set<string>; all: boolean }>();
 
   constructor(private backend: Backend, private notify: Notify) {}
 
@@ -126,19 +128,26 @@ export class Workspace {
 
   // ---- tabs ----
 
-  /** The newest request wins: opening is slow enough to pick another one. */
-  /** Resolves once everything is loaded; `onShown` runs as soon as the tab shows. */
+  /** The newest request wins: opening is slow enough to pick another one, to
+   * close the tab again or to switch the profile. Then there is no tab, and the
+   * backend does not watch the repository either.
+   * Resolves once everything is loaded; `onShown` runs as soon as the tab shows. */
   async open(path: string, parent: string | null = null, onShown?: () => void): Promise<boolean> {
     const activation = ++this.activation;
     if (!this.repo(path)) {
       let root: string;
+      const meanwhile = { closed: new Set<string>(), all: false };
+      this.opening.add(meanwhile);
       try {
         // A submodule is reached through its repository, not the recent list.
         root = (await this.backend.invoke<{ path: string }>('open_repo', parent ? { path, remember: false } : { path })).path;
       } catch (error) {
-        this.notify(String(error), true);
+        if (!meanwhile.all) this.notify(String(error), true);
         return false;
+      } finally {
+        this.opening.delete(meanwhile);
       }
+      if (meanwhile.all || meanwhile.closed.has(root) && !this.repo(root)) return false;
       this.addTab({ path: root, alias: null, ...(parent && { parent }) });
       path = root;
     }
@@ -179,6 +188,7 @@ export class Workspace {
     const { tabs, active, repos } = this.store.get();
     const closing = new Set(paths.filter(path => repos[path]));
     if (!closing.size) return;
+    for (const { closed } of this.opening) closing.forEach(path => closed.add(path));
     const rest = tabs.filter(tab => !closing.has(tab.path));
     let next = active;
     if (active !== null && closing.has(active)) {
@@ -212,6 +222,7 @@ export class Workspace {
   async reset(): Promise<void> {
     const { tabs } = this.store.get();
     this.activation++;
+    for (const meanwhile of this.opening) meanwhile.all = true;
     this.store.set({ tabs: [], active: null, repos: {}, log: null });
     await Promise.all(tabs.map(({ path }) => this.backend.invoke('close_repo', { path }).catch(() => {})));
   }

@@ -250,6 +250,24 @@ describe('repositories GitGud is started with', () => {
   });
 });
 
+describe('closing a repository', () => {
+  it('also counts for one that is still opening by another name', async () => {
+    await boot();
+    await open('/src/alpha');
+    await open('/src/beta');
+    const slow = deferred<unknown>(), answer = fake.handlers.open_repo;
+    fake.handlers.open_repo = () => slow.promise;
+    let opening!: Promise<boolean>;
+    await act(async () => { opening = app.openRepo('/src/alpha/sub'); });
+    await act(() => app.workspace.close('/src/alpha'));
+    await act(async () => { slow.resolve({ path: '/src/alpha', report: null }); expect(await opening).toBe(false); });
+    expect([tabs(), activeTab()]).toEqual([['beta'], 'beta']);
+    fake.handlers.open_repo = answer;
+    await open('/src/alpha/sub');
+    expect([tabs(), activeTab()]).toEqual([['beta', 'alpha'], 'alpha']);
+  });
+});
+
 describe('left panel sections', () => {
   const isOpen = (id: string) => $('#section-' + id).classList.contains('open');
   const toggle = (id: string) => click($(`#section-${id} .side-toggle`));
@@ -517,6 +535,27 @@ describe('profiles', () => {
     await act(async () => slow.resolve([{ path: '/home/secret', name: 'secret' }]));
     await settle();
     expect(texts('.repo-item-name')).not.toContain('secret');
+  });
+
+  it('leaves a repository that opens too late to the previous profile', async () => {
+    await boot();
+    const answers: Record<string, ReturnType<typeof deferred<unknown>>> = { '/src/alpha': deferred(), '/src/gone': deferred() };
+    const answer = fake.handlers.open_repo;
+    fake.handlers.open_repo = args => answers[args.path]?.promise ?? answer(args);
+    let opening!: Promise<boolean[]>;
+    await act(async () => { opening = Promise.all([app.openRepo('/src/alpha'), app.openRepo('/src/gone')]); });
+    await act(() => app.switchProfile('work'));
+    await open('/office/api');
+    await act(async () => {
+      answers['/src/alpha'].resolve({ path: '/src/alpha', report: null });
+      answers['/src/gone'].reject('folder not found: /src/gone');
+      expect(await opening).toEqual([false, false]);
+    });
+    await settle();
+    expect([tabs(), activeTab()]).toEqual([['api'], 'api']);
+    expect(app.notices.store.get().items).toEqual([]); // nor its error
+    await act(() => app.switchProfile('default'));
+    expect(fake.state.sessions.work.tabs.map((tab: { path: string }) => tab.path)).toEqual(['/office/api']);
   });
 
   it('creates a profile and moves into it', async () => {
@@ -974,6 +1013,21 @@ describe('cloning', () => {
     await settle();
     expect(activeTab()).toBe('tool');
     expect($('#repo-dialog')).toBeNull();
+  });
+
+  it('does not open the result in another profile', async () => {
+    const job = deferred<string>();
+    fake.handlers.clone_repo = () => job.promise;
+    await boot();
+    await act(async () => app.store.set({ repoDialog: 'clone' }));
+    await settle();
+    await type($<HTMLInputElement>('#clone-panel input'), 'git@github.com:owner/tool.git');
+    await act(async () => { $('#clone-panel').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+    await act(() => app.switchProfile('work'));
+    await act(async () => job.resolve('/src/tool'));
+    await settle();
+    expect(tabs()).toEqual([]);
+    expect($('#toast').textContent).toContain('tool');
   });
 
   const from = async (host: string) => { await click([...document.querySelectorAll('.clone-sources button')].find(item => item.textContent === host)!); await settle(); };

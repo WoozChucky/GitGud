@@ -51,11 +51,19 @@ impl Core {
         Ok(list)
     }
 
+    /// Repositories that were open are no longer watched: the interface closes
+    /// them, and opens those of the new profile.
     pub fn switch_profile(&self, id: String) -> Result<Profiles, String> {
         let mut profiles = self.profiles().lock().map_err(|e| e.to_string())?;
         profiles.change(|list| list.activate(&id)).map_err(|e| e.to_string())?;
-        // Every change is saved as it is made, so nothing is lost here.
-        *self.settings().lock().map_err(|e| e.to_string())? = Settings::load_profile(&id);
+        {
+            // Every change is saved as it is made, so nothing is lost here.
+            let mut settings = self.settings().lock().map_err(|e| e.to_string())?;
+            *settings = Settings::load_profile(&id);
+            // The open repositories were those of the other profile. Still
+            // under the lock, so that none is of the new one yet.
+            self.stop_watching(None);
+        }
         self.executor().set_scope(scope(&profiles));
         Ok(profiles.clone())
     }

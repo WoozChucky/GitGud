@@ -1,18 +1,17 @@
 //! The state of a running GitGud and the few rules for using it.
 //!
-//! Lock order: `profiles` before `settings`; nothing else is held together,
-//! and no lock is held across an `.await`.
+//! Lock order: `profiles`, then `settings`, then `watchers`; nothing else is
+//! held together, and no lock is held across an `.await`.
 
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use gud_git::{GitExecutor, GitScope};
 use gud_ipc::SocketService;
 use gud_store::{Profiles, Settings, Vault};
 use gud_terminal::PtySession;
-use gud_watch::FsWatcher;
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
@@ -20,6 +19,7 @@ use crate::editor::EditorHub;
 use crate::events::EventSink;
 use crate::prompts::PromptHub;
 use crate::rebase::RebaseHub;
+use crate::repos::Watchers;
 use crate::run::{Queue, RunningList};
 use crate::start::Opening;
 use crate::ui_state::Store;
@@ -65,9 +65,8 @@ struct Inner {
     editor_hub: Arc<EditorHub>,
     /// FS watchers, one per open repo (Phase 4 part 1; multi-repo since
     /// part 3). `open_repo` inserts (skipping a live watcher for
-    /// the same path); `close_repo` removes — dropping the entry stops the
-    /// watcher, same mechanism as the old single-slot replace.
-    watcher: Mutex<HashMap<PathBuf, FsWatcher>>,
+    /// the same path); `close_repo` removes.
+    watchers: Mutex<Watchers>,
     /// Live PTY terminal sessions keyed by frontend-assigned id
     /// (Phase 4 part 2), each paired with the repo path it was
     /// opened for (part 3) so `close_repo` can kill a repo's shells. The
@@ -154,8 +153,8 @@ impl Core {
         &self.0.editor_hub
     }
 
-    pub(crate) fn watcher(&self) -> &Mutex<HashMap<PathBuf, FsWatcher>> {
-        &self.0.watcher
+    pub(crate) fn watchers(&self) -> MutexGuard<'_, Watchers> {
+        self.0.watchers.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn terms(&self) -> &Mutex<HashMap<String, (PathBuf, Arc<PtySession>)>> {
@@ -204,7 +203,7 @@ impl Core {
             hub: Arc::new(PromptHub::new()),
             rebase_hub: Arc::new(RebaseHub::new()),
             editor_hub: Arc::new(EditorHub::new()),
-            watcher: Mutex::new(HashMap::new()),
+            watchers: Mutex::default(),
             terms: Mutex::new(HashMap::new()),
             queue: Queue::default(),
             running: Arc::default(),

@@ -1,0 +1,134 @@
+//! What is still on its way when the profile is switched, and what a profile
+//! brings with it.
+
+mod common;
+
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::task::Poll;
+
+use common::{init_repo, text, Events};
+use gud_app::{Core, Event};
+use gud_store::{ProfileDraft, Settings};
+use tempfile::TempDir;
+use tokio::sync::{Mutex, MutexGuard};
+
+/// The settings belong to the whole process, so the tests here take turns,
+/// and each starts without any.
+async fn turn() -> MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::const_new(());
+    let turn = TURN.lock().await;
+    let folder = common::config();
+    std::fs::remove_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    turn
+}
+
+/// The id of a new profile. It does not become the active one.
+fn add_profile(core: &Core, name: &str) -> String {
+    let draft = ProfileDraft { name: name.into(), ..ProfileDraft::default() };
+    core.create_profile(draft).unwrap().profiles.pop().unwrap().id
+}
+
+/// Begins a command: afterwards it waits for Git.
+async fn begin<F: Future>(command: F) -> Pin<Box<F>> {
+    let mut command = Box::pin(command);
+    std::future::poll_fn(|cx| {
+        assert!(command.as_mut().poll(cx).is_pending(), "it did not ask Git");
+        Poll::Ready(())
+    })
+    .await;
+    command
+}
+
+fn recent(profile: &str) -> Vec<PathBuf> {
+    Settings::load_profile(profile).recent_repos
+}
+
+/// How often a change to `repo` is told about.
+async fn told(events: &Events, repo: &Path) -> usize {
+    events.0.lock().unwrap().clear();
+    std::fs::write(repo.join("src/a.txt"), format!("{:?}", std::time::Instant::now())).unwrap();
+    tokio::time::sleep(gud_watch::DEFAULT_QUIET * 3).await;
+    let events = events.0.lock().unwrap();
+    assert!(events.iter().all(|event| matches!(event, Event::FsChanged { path } if *path == text(repo))));
+    events.len()
+}
+
+#[tokio::test]
+async fn an_opened_repository_belongs_to_the_profile_that_asked() {
+    let _turn = turn().await;
+    let (tmp, (core, events)) = (TempDir::new().unwrap(), common::core());
+    let repo = init_repo(&tmp);
+    let home = core.list_profiles().unwrap().active;
+    let work = add_profile(&core, "Work");
+
+    let opening = begin(core.open_repo(text(&repo), None)).await;
+    core.switch_profile(work.clone()).unwrap();
+    assert_eq!(opening.await.unwrap().path, text(&repo));
+    assert_eq!((recent(&home), recent(&work)), (vec![repo.clone()], vec![]));
+    assert_eq!(core.list_recent(), Ok(vec![]));
+    // The interface shows no tab for it either, so nobody would stop a watcher.
+    assert_eq!(told(&events, &repo).await, 0);
+
+    // Not even when that profile is back by then.
+    let opening = begin(core.open_repo(text(&repo), Some(false))).await;
+    core.switch_profile(home.clone()).unwrap();
+    core.switch_profile(work.clone()).unwrap();
+    opening.await.unwrap();
+    assert_eq!(told(&events, &repo).await, 0);
+
+    // One that was opened before the switch is no longer watched after it.
+    core.open_repo(text(&repo), Some(false)).await.unwrap();
+    assert_eq!(told(&events, &repo).await, 1);
+    core.switch_profile(home).unwrap();
+    assert_eq!(told(&events, &repo).await, 0);
+    core.open_repo(text(&repo), Some(false)).await.unwrap();
+    assert_eq!(told(&events, &repo).await, 1);
+}
+
+#[tokio::test]
+async fn a_tab_closed_while_its_repository_opens_is_not_watched() {
+    let _turn = turn().await;
+    let (tmp, (core, events)) = (TempDir::new().unwrap(), common::core());
+    let repo = init_repo(&tmp);
+    let inside = text(&repo.join("src"));
+
+    // Closed by the name it was opened with, or by the one Git gives it.
+    for (opened, closed) in
+        [(text(&repo), text(&repo)), (inside.clone(), text(&repo)), (inside.clone(), inside)]
+    {
+        let opening = begin(core.open_repo(opened.clone(), None)).await;
+        core.close_repo(closed.clone()).unwrap();
+        opening.await.unwrap();
+        assert_eq!(told(&events, &repo).await, 0, "opened as {opened}, closed as {closed}");
+    }
+
+    // Closing another one does not count, and opening it once more does.
+    let first = begin(core.open_repo(text(&repo), None)).await;
+    core.close_repo(text(tmp.path())).unwrap();
+    core.close_repo(text(&repo)).unwrap();
+    let second = begin(core.open_repo(text(&repo), None)).await;
+    first.await.unwrap();
+    assert_eq!(told(&events, &repo).await, 0);
+    second.await.unwrap();
+    assert_eq!(told(&events, &repo).await, 1);
+}
+
+#[tokio::test]
+async fn a_clone_belongs_to_the_profile_that_asked() {
+    let _turn = turn().await;
+    let (tmp, (core, _)) = (TempDir::new().unwrap(), common::core());
+    let source = init_repo(&tmp);
+    let home = core.list_profiles().unwrap().active;
+    let work = add_profile(&core, "Work");
+
+    let parent = source.parent().unwrap().to_path_buf();
+    let clone = begin(core.clone_repo("one".into(), text(&source), text(&parent), "copy".into())).await;
+    core.switch_profile(work.clone()).unwrap();
+    assert_eq!(clone.await, Ok(text(&parent.join("copy"))));
+    assert_eq!((recent(&home), recent(&work)), (vec![parent.join("copy")], vec![]));
+    assert_eq!(Settings::load_profile(&home).clone_dir, Some(parent));
+    assert_eq!(Settings::load_profile(&work).clone_dir, None);
+}

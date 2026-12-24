@@ -43,7 +43,7 @@ export function ClonePanel() {
   async function clone(event: FormEvent) {
     event.preventDefault();
     if (running || !url.trim() || !parent.trim() || !folder.trim()) return;
-    const id = crypto.randomUUID();
+    const id = crypto.randomUUID(), { profile } = app.store.get();
     job.current = id;
     setRunning(id);
     setProgress(null);
@@ -51,8 +51,9 @@ export function ClonePanel() {
     try {
       const path = await invoke<string>('clone_repo', { id, url: url.trim(), parent: parent.trim(), name: folder.trim() });
       app.notify(t('repoDialog.cloned', { name: folder }));
-      // Closed meanwhile: the repository opens as a tab all the same.
-      await app.openRepo(path);
+      // Closed meanwhile: the repository opens as a tab all the same. In
+      // another profile it does not, but waits among the recent ones of its own.
+      if (app.store.get().profile === profile) await app.openRepo(path);
     } catch (reason) {
       if (job.current === id) setError(String(reason));
     } finally {
