@@ -647,7 +647,6 @@ fn screen_readers_are_told_the_rows(cx: &mut TestAppContext) {
     git(&path, &["branch", "a-topic"]);
     write(&path, "new.txt", "new");
     let mut graph = Graph::open(&place, &path, cx);
-    graph.ui.be_heard();
     let date = graph.ui.cx.read(|cx| dates::when(1_700_000_299, cx));
     let rows = told(&mut graph);
     assert_eq!(rows.len(), graph.frame().rows.len());

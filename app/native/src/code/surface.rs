@@ -1103,6 +1103,8 @@ impl Element for Surface {
                 let mut from = y;
                 if let Some(flat) = own {
                     let said = brush.line(lane, front, text, flat, row, &mut links);
+                    // What did not change is on both sides, and read once.
+                    let said = said.filter(|_| lane.side != Some(Side::Old) || new != own);
                     prepared.spoken.extend(said.map(|said| (flat, said)));
                     if lane.side.is_none() {
                         continue;

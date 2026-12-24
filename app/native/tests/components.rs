@@ -86,6 +86,19 @@ fn what_is_in_a_row_is_not_what_is_in_the_others(cx: &mut TestAppContext) {
     assert_eq!(log(&mut ui, &page), ["one", "two", "three"]);
 }
 
+/// Every test looks for this: see `Ui::open`.
+#[gpui_kit::test]
+#[should_panic(expected = "Duplicate a11y node id")]
+fn two_things_with_one_name_are_found(cx: &mut TestAppContext) {
+    let same = || Button::new("same", "Same");
+    let (mut ui, _) = open(
+        cx,
+        |_, _| (same, Vec::new()),
+        |same, _, _| div().child(same()).child(same()).into_any_element(),
+    );
+    ui.press("tab");
+}
+
 #[gpui_kit::test]
 fn buttons_are_pressed_with_both_and_not_while_disabled(cx: &mut TestAppContext) {
     let (mut ui, page) = open(

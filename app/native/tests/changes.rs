@@ -2509,7 +2509,6 @@ fn the_history_and_the_right_pane_show_the_same(cx: &mut TestAppContext) {
     write(&path, "c.txt", "new\n");
     let (mut ui, model) = start(&place, &[&path], cx);
     let repo = front(&mut ui, &model);
-    ui.be_heard();
     let row = |text: &str, selected: bool| (text.to_owned(), selected);
     const CHANGES: &str = "Uncommitted changes (1)";
     let before = [row(CHANGES, true), row("Second, HEAD: main", false), row("First", false)];

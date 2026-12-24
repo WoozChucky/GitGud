@@ -20,7 +20,9 @@ pub struct Ui<'a> {
 }
 
 impl<'a> Ui<'a> {
-    /// A window of 1000 by 700 pixels with this content.
+    /// A window of 1000 by 700 pixels with this content. A screen reader
+    /// listens, so that every picture any test comes to also makes the tree for
+    /// it: GPUI panics when something has a name twice, or two have the focus.
     pub fn open<V: Render + Focusable>(
         cx: &'a mut TestAppContext,
         content: impl FnOnce(&mut Window, &mut Context<V>) -> V,
@@ -36,6 +38,7 @@ impl<'a> Ui<'a> {
             Frame::root(content, window, cx)
         });
         let mut ui = Self { cx, window: window.into() };
+        ui.be_heard();
         ui.with(|window, _| window.activate_window());
         (ui, view.unwrap())
     }
@@ -129,7 +132,7 @@ impl<'a> Ui<'a> {
     }
 
     /// From now on a screen reader listens.
-    pub fn be_heard(&mut self) {
+    fn be_heard(&mut self) {
         let window = self.window;
         VisualTestContext::from_window(window, self.cx).simulate_accessibility_activation();
     }
