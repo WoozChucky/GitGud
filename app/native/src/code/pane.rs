@@ -7,9 +7,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
-    div, point, prelude::*, px, size, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable,
-    KeyDownEvent, Modifiers, MouseDownEvent, Pixels, Point, Role, ScrollDelta, ScrollEvent, SharedString,
-    Size, Subscription, Window,
+    div, point, prelude::*, px, size, Bounds, Context, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
+    Modifiers, MouseDownEvent, Pixels, Point, Role, ScrollDelta, ScrollEvent, SharedString, Size,
+    Subscription, Window,
 };
 use gpui_base::{Scrollbar, ScrollbarHandle, TestSupportExt as _};
 use gud_diff::{Edge, Layout, Side};
@@ -827,7 +827,7 @@ impl Pane {
 
     pub fn copy(&self, removed: bool, cx: &mut Context<Self>) {
         if let Some(text) = self.copied(removed).filter(|text| !text.is_empty()) {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            super::copy(&text, cx);
         }
     }
 

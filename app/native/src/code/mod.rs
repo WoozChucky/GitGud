@@ -38,7 +38,7 @@ use self::load::{Job, Part, Wanted};
 use self::pane::{Pane, PaneEvent};
 use self::sheet::{Kind as Lines, Sheet};
 use self::words::{say, Word};
-use crate::app::{actions, flow, tell, RepoEvent, RepoState};
+use crate::app::{actions, flow, tell, tell_error, RepoEvent, RepoState};
 use crate::memory;
 use crate::overlay::{open_menu, Menu, MenuItem};
 use crate::texts::Translate as _;
@@ -470,8 +470,9 @@ impl CodeView {
                 move |event, window, cx| {
                     let path = path.clone();
                     let copy = MenuItem::new(cx.t("menu.copyPath"), move |_, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(path.to_string()));
-                        tell(cx.t("toasts.copied"), cx);
+                        if copy(&path, cx) {
+                            tell(cx.t("toasts.copied"), cx);
+                        }
                     });
                     let menu = Menu::new(event.position, vec![copy]);
                     // It takes the focus, which cannot happen while this is being changed.
@@ -572,6 +573,35 @@ impl CodeView {
     }
 }
 
+/// Puts text on the clipboard, or says that it did not get there.
+fn copy(text: &str, cx: &mut App) -> bool {
+    copy_with(put_on_clipboard, text, cx)
+}
+
+fn copy_with(put: fn(&str, &mut App) -> bool, text: &str, cx: &mut App) -> bool {
+    for n in 0..5 {
+        if n > 0 {
+            // Others have it open for a moment only.
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if put(text, cx) {
+            return true;
+        }
+    }
+    tell_error(cx.t("toasts.copyRefused"), cx);
+    false
+}
+
+/// GPUI gives up without saying so, therefore this looks whether it is there.
+fn put_on_clipboard(text: &str, cx: &mut App) -> bool {
+    // GPUI writes the line ends of Windows and reads them like this.
+    let text = text.replace("\r\n", "\n");
+    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+    let there = cx.read_from_clipboard().and_then(|item| item.text());
+    // Windows ends a text at its first zero.
+    there.is_some_and(|there| there.split('\0').next() == text.split('\0').next())
+}
+
 /// What Git said, and that there is more of it.
 fn message(text: String, is_cut: bool, cx: &App) -> SharedString {
     if is_cut {
@@ -585,7 +615,10 @@ fn message(text: String, is_cut: bool, cx: &App) -> SharedString {
 fn same_hunks(old: &Sheet, new: &Sheet) -> bool {
     let (Lines::Hunks(old), Lines::Hunks(new)) = (&old.kind, &new.kind) else { return false };
     let is_same = |(old, new): (&HunkView, &HunkView)| old.header == new.header && old.lines == new.lines;
-    old.all.len() == new.all.len() && old.all.iter().zip(&new.all).all(is_same)
+    // A new file that Git was told about has a button for the same lines.
+    old.can_stage == new.can_stage
+        && old.all.len() == new.all.len()
+        && old.all.iter().zip(&new.all).all(is_same)
 }
 
 impl Render for CodeView {
@@ -646,5 +679,44 @@ mod tests {
             let cut = message("diff --cc a".into(), true, cx);
             assert_eq!(cut, "diff --cc a\n\nThe rest is too long to be shown.");
         });
+    }
+
+    #[test]
+    fn hunks_with_other_buttons_are_not_the_same() {
+        let hunk = |line: &str| HunkView { header: "@@ -0,0 +1 @@".into(), lines: vec![line.into()] };
+        let is_same = |old, new| same_hunks(&old, &new);
+        assert!(is_same(Sheet::hunks(vec![hunk("+a")], true), Sheet::hunks(vec![hunk("+a")], true)));
+        assert!(!is_same(Sheet::hunks(vec![hunk("+a")], true), Sheet::hunks(vec![hunk("+b")], true)));
+        assert!(!is_same(Sheet::hunks(vec![hunk("+a")], false), Sheet::hunks(vec![hunk("+a")], true)));
+    }
+
+    #[gpui_kit::test]
+    fn a_copy_that_got_nowhere_is_told(cx: &mut gpui::TestAppContext) {
+        use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+        cx.update(|cx| {
+            crate::ui::init(cx);
+            crate::texts::init(Some("en"), cx);
+        });
+        let window = cx.open_window(gpui::size(px(800.), px(600.)), |window, cx| {
+            let content = cx.new(|cx| Pane::new(window, cx));
+            crate::frame::Frame::root(content, window, cx)
+        });
+        let refused = "Nothing was copied, because another program is using the clipboard. Try it again.";
+        let mut says = |put| {
+            let is_there = cx.update(|cx| copy_with(put, "text", cx));
+            cx.run_until_parked();
+            let is_told = cx.update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                !window.find_all_by_label(refused).is_empty()
+            });
+            (is_there, is_told.unwrap())
+        };
+        assert_eq!(says(|text, _| text == "text"), (true, false));
+        assert_eq!(says(|_, _| false), (false, true));
+        let there = cx.update(|cx| {
+            assert!(put_on_clipboard("a\0b", cx) && put_on_clipboard("a\r\nb", cx));
+            cx.read_from_clipboard().and_then(|item| item.text())
+        });
+        assert_eq!(there.as_deref(), Some("a\nb"));
     }
 }
