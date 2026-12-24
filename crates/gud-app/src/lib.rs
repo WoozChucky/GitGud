@@ -11,7 +11,6 @@ pub mod diffs;
 pub mod editor;
 pub mod events;
 pub mod external;
-mod files;
 pub mod hosting;
 pub mod lifecycle;
 pub mod links;

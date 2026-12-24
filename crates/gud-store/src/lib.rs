@@ -515,7 +515,7 @@ fn write_toml<T: Serialize>(path: &Path, value: &T) -> Result<(), StoreError> {
 }
 
 /// Writes through a temporary file, so that neither a crash nor a power cut
-/// leaves half a file.
+/// leaves half a file, and another GitGud that reads meanwhile never meets one.
 pub fn replace_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -811,6 +811,29 @@ mod tests {
         assert!(!text2.contains("apiKEY123"));
         let back2: Settings = toml::from_str(&text2).unwrap();
         assert_eq!(back2.trello.api_key, None);
+    }
+
+    #[test]
+    fn a_file_is_replaced_as_a_whole_or_not_at_all() {
+        let folder = tempfile::tempdir().unwrap();
+        let names = || -> Vec<_> {
+            std::fs::read_dir(folder.path().join("new"))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect()
+        };
+        let file = folder.path().join("new/state.json");
+        replace_file(&file, b"a long first text").unwrap();
+        replace_file(&file, b"second").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"second");
+        assert_eq!(names(), ["state.json"]);
+
+        // A folder in its place cannot be replaced. What was to be written may
+        // be private.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("x")).unwrap();
+        assert!(replace_file(&file, b"third").is_err());
+        assert_eq!(names(), ["state.json"], "something is left behind");
     }
 
     /// 7f: `GUD_CONFIG_DIR` redirects the config dir; unset or

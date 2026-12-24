@@ -84,7 +84,7 @@ impl Placement {
         if !changed(*saved, state) {
             return;
         }
-        let write = || crate::files::replace(&self.file, &serde_json::to_vec_pretty(&state)?);
+        let write = || gud_store::replace_file(&self.file, &serde_json::to_vec_pretty(&state)?);
         match write() {
             Ok(()) => *saved = Some(state),
             // Losing it is harmless; the next change tries again.

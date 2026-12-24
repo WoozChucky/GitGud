@@ -11,8 +11,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::files;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Interface {
@@ -197,14 +195,14 @@ impl Files {
     }
 
     fn save_runs(&self, runs: &NativeRuns) -> std::io::Result<()> {
-        files::replace(&self.0.join(RUNS), &serde_json::to_vec_pretty(runs)?)
+        gud_store::replace_file(&self.0.join(RUNS), &serde_json::to_vec_pretty(runs)?)
     }
 
     fn choose(&self, interface: Interface) -> std::io::Result<()> {
         // First, so that a choice that was saved is also followed.
         self.save_runs(&NativeRuns::default())?;
         let choice = json!({ "interface": interface }).to_string();
-        files::replace(&self.0.join(CHOICE), choice.as_bytes())
+        gud_store::replace_file(&self.0.join(CHOICE), choice.as_bytes())
     }
 
     /// See `decide_now`.
