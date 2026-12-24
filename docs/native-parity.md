@@ -179,13 +179,18 @@ Tests are in `graph.rs`; `graph/` stands for `crates/gud-graph/src`.
 Measured with 100,000 commits in 9 lanes, three times, with everything above in
 place but without pictures: a release build, a window of 1600 by 1000 at 125
 percent, Intel UHD Graphics at 60 Hz, while the processor was a quarter to three
-quarters busy with other builds. 100 lanes cost the same as 9 when only rows, lanes, text and
+quarters busy with other builds. The animations of Windows were off, so the wheel
+moved the list at once; the lines with "smoothly" are from three later runs with
+them on. 100 lanes cost the same as 9 when only rows, lanes, text and
 scrolling were there, and were not measured again; nor was what has a star.
 
 | What | Measured | Limit |
 |---|---|---|
 | Work for a frame, slow wheel | half below 0.7 ms, 99 % below 1.2 to 1.5 ms | 8 ms |
 | Work for a frame, every row new | half below 1.4 to 1.9 ms, 99 % below 2.4 to 3.1 ms, at most 3.9 ms | 8 ms in 99 %; the aim was 4 ms |
+| Work for a frame, slow wheel, smoothly | half below 0.55 to 0.71 ms, 99 % below 0.93 to 1.15 ms | 8 ms |
+| Work for a frame, fast wheel, smoothly | 99 % below 1.97 to 2.27 ms | 8 ms in 99 % |
+| Between two frames, smoothly | 99 % below 17.9 to 18.1 ms with the slow wheel, 17.8 to 18.2 ms with the fast one | 18.7 ms in 99 % |
 | Between two frames | half at 16.7 ms, 99 % below 17.9 to 18.4 ms, at most 20.1 ms; up to 39 ms in 99 % while the computer was busier | 18.7 ms in 99 % |
 | Giving a new history to the window * | at most 0.04 ms | 1 ms |
 | Memory for a commit * | about 130 bytes | 250 bytes |
