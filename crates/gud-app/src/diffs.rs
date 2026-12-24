@@ -3,6 +3,7 @@
 use gud_git::ops;
 use serde::Serialize;
 
+use crate::run::RunningKind;
 use crate::Core;
 
 /// Structured diff for the Changes tab (Phase 6 part 6a):
@@ -104,6 +105,7 @@ impl Core {
         expected_header: Option<String>,
         expected_lines: Option<Vec<String>>,
     ) -> Result<(), String> {
+        let _running = self.runs(RunningKind::Change, &path);
         let repo = std::path::Path::new(&path);
         // Re-fetch so the index addresses the CURRENT diff (same
         // model as `git add -p` re-running after each answer).
@@ -124,6 +126,7 @@ impl Core {
         expected_header: Option<String>,
         expected_lines: Option<Vec<String>>,
     ) -> Result<(), String> {
+        let _running = self.runs(RunningKind::Change, &path);
         let repo = std::path::Path::new(&path);
         let text = gud_git::diff_text(self.executor(), repo, gud_git::DiffTarget::Staged, Some(&file))
             .await

@@ -20,7 +20,7 @@ use crate::editor::EditorHub;
 use crate::events::EventSink;
 use crate::prompts::PromptHub;
 use crate::rebase::RebaseHub;
-use crate::run::Queue;
+use crate::run::{Queue, RunningList};
 
 /// What a program has to say about itself before there is a [`Core`].
 pub struct CoreOptions {
@@ -86,6 +86,7 @@ struct Inner {
     remote_turns: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
     /// For what has to happen one after the other.
     queue: Queue,
+    running: Arc<RunningList>,
 }
 
 /// The state, for the commands in this crate.
@@ -126,6 +127,10 @@ impl Core {
 
     pub(crate) fn queue(&self) -> &Queue {
         &self.0.queue
+    }
+
+    pub(crate) fn running(&self) -> &Arc<RunningList> {
+        &self.0.running
     }
 
     pub(crate) fn ipc(&self) -> &Mutex<Option<SocketService>> {
@@ -197,6 +202,7 @@ impl Core {
             terms: Mutex::new(HashMap::new()),
             pending_open: Mutex::new(None),
             queue: Queue::default(),
+            running: Arc::default(),
         }))
     }
 

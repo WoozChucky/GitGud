@@ -7,6 +7,7 @@ use std::sync::Arc;
 use gud_ipc::{protocol, DomainHandler, Response, SocketService};
 use serde_json::{json, Value};
 
+use crate::run::{RunningKind, RunningList};
 use crate::{editor, prompts, rebase, uri, Core, Event, EventSink};
 
 /// Composite socket handler: routes by domain (the service takes a single
@@ -17,10 +18,13 @@ struct AppHandler {
     askpass: prompts::AskPassHandler,
     seqeditor: rebase::SeqEditorHandler,
     editor: editor::EditorHandler,
+    running: Arc<RunningList>,
 }
 
 impl DomainHandler for AppHandler {
     async fn handle(&self, domain: &str, request: Value) -> Response {
+        // From here on Git waits for the user.
+        let _running = (domain != protocol::DOMAIN_CLI).then(|| self.running.add(RunningKind::Prompt, None));
         match domain {
             protocol::DOMAIN_CLI => self.cli.handle(domain, request).await,
             protocol::DOMAIN_ASK_PASS => self.askpass.handle(domain, request).await,
@@ -99,6 +103,7 @@ impl Core {
             askpass: prompts::AskPassHandler::new(self.events().clone(), self.hub().clone()),
             seqeditor: rebase::SeqEditorHandler::new(self.events().clone(), self.rebase_hub().clone()),
             editor: editor::EditorHandler::new(self.events().clone(), self.editor_hub().clone()),
+            running: self.running().clone(),
         }
     }
 

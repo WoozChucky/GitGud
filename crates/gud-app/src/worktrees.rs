@@ -3,6 +3,7 @@
 use gud_git::ops;
 
 use crate::remotes::{remote_out, RemoteOpOutput};
+use crate::run::RunningKind;
 use crate::Core;
 
 /// Normalize a Windows path for comparison (git reports forward slashes;
@@ -26,6 +27,7 @@ impl Core {
         base: Option<String>,
         detach: bool,
     ) -> Result<RemoteOpOutput, String> {
+        let _running = self.runs(RunningKind::Change, &path);
         let dir = dir.trim().to_string();
         if dir.is_empty() {
             return Err("worktree needs a target directory".into());
@@ -53,6 +55,7 @@ impl Core {
         dir: String,
         force: bool,
     ) -> Result<RemoteOpOutput, String> {
+        let _running = self.runs(RunningKind::Change, &path);
         if norm_path(dir.trim()) == norm_path(&path) {
             return Err("cannot remove the repository's own worktree".into());
         }
@@ -64,6 +67,7 @@ impl Core {
     }
 
     pub async fn repo_worktree_prune(&self, path: String) -> Result<RemoteOpOutput, String> {
+        let _running = self.runs(RunningKind::Change, &path);
         let run = ops::worktree::worktree_prune(self.executor(), std::path::Path::new(&path))
             .await
             .map_err(|e| e.to_string())?;
@@ -82,6 +86,7 @@ impl Core {
         message: Option<String>,
         force: bool,
     ) -> Result<RemoteOpOutput, String> {
+        let _running = self.runs(RunningKind::Change, &path);
         let name = name.trim().to_string();
         if name.is_empty() {
             return Err("tag needs a name".into());
@@ -100,6 +105,7 @@ impl Core {
     }
 
     pub async fn repo_tag_delete(&self, path: String, name: String) -> Result<RemoteOpOutput, String> {
+        let _running = self.runs(RunningKind::Change, &path);
         let name = name.trim().to_string();
         if name.is_empty() {
             return Err("tag needs a name".into());
@@ -117,6 +123,7 @@ impl Core {
     ) -> Result<RemoteOpOutput, String> {
         let core = self.clone();
         self.to_the_end(async move {
+            let _running = core.runs(RunningKind::Remote, &path);
             let _turn = core.remote_turn(&path).await;
             let run = ops::tag::push_tags(
                 core.executor(),
@@ -154,6 +161,7 @@ impl Core {
         remote: bool,
         force: bool,
     ) -> Result<RemoteOpOutput, String> {
+        let _running = self.runs(RunningKind::Remote, &path);
         let run = ops::submodule::submodule_update(
             self.executor(),
             std::path::Path::new(&path),

@@ -13,10 +13,11 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{sleep, Thread};
 use std::time::{Duration, Instant};
 
-use common::{git, init_repo, text, SlowPush};
-use gud_app::{Core, TerminalEvent, TerminalOptions};
-use gud_ipc::{portfile, SocketClient};
+use common::{git, init_repo, text, Events, SlowPush};
+use gud_app::{Core, RunningKind, TerminalEvent, TerminalOptions};
+use gud_ipc::{portfile, SocketClient, DOMAIN_ASK_PASS};
 use gud_store::UiSettings;
+use serde_json::json;
 use tempfile::TempDir;
 use tokio::runtime::{Handle, Runtime};
 
@@ -26,6 +27,7 @@ const LIMIT: Duration = Duration::from_secs(20);
 /// take turns.
 struct Program {
     core: Core,
+    events: Arc<Events>,
     runtime: Option<Runtime>,
     _turn: MutexGuard<'static, ()>,
 }
@@ -39,9 +41,9 @@ impl Program {
         static TURN: Mutex<()> = Mutex::new(());
         let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
         let runtime = Runtime::new().unwrap();
-        let (core, _) = common::core_on(runtime.handle().clone(), folder);
+        let (core, events) = common::core_on(runtime.handle().clone(), folder);
         assert!(Handle::try_current().is_err(), "this thread has a runtime");
-        Self { core, runtime: Some(runtime), _turn: turn }
+        Self { core, events, runtime: Some(runtime), _turn: turn }
     }
 
     fn started(self) -> Self {
@@ -298,4 +300,78 @@ fn helpers_get_the_port_from_the_environment() {
         .run(move |core| async move { core.commit(text(&repo), "c2".into(), None, None, None, None).await });
     wait(commit).unwrap();
     assert_eq!(std::fs::read_to_string(folder.path().join("port")).unwrap().trim(), port.to_string());
+}
+
+// ---- what runs ----
+
+#[test]
+fn busy_names_a_running_clone_and_a_waiting_prompt() {
+    let folder = TempDir::new().unwrap();
+    let program = Program::new().started();
+    assert_eq!(program.core.busy(), []);
+    // A server that never answers.
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let (url, parent) = (format!("git://{}/app", server.local_addr().unwrap()), text(folder.path()));
+    let clone = program
+        .core
+        .run(move |core| async move { core.clone_repo("one".into(), url, parent, "app".into()).await });
+    let _connection = server.accept().unwrap();
+
+    let port = portfile::read().expect("no port file");
+    let helper = program.runtime.as_ref().unwrap().spawn(async move {
+        let mut helper = SocketClient::connect(port, DOMAIN_ASK_PASS).await.unwrap();
+        let request = json!({ "s": "one", "p": 0, "f": "pw" });
+        helper.request(&request).await.unwrap()
+    });
+    until("no prompt came", || !program.events.0.lock().unwrap().is_empty());
+
+    let busy = program.core.busy();
+    let named: Vec<_> = busy.iter().map(|running| (running.kind, running.repository.as_deref())).collect();
+    let destination = text(&folder.path().join("app"));
+    assert_eq!(named, [(RunningKind::Clone, Some(&*destination)), (RunningKind::Prompt, None)]);
+    assert!(busy[0].since <= busy[1].since && busy[1].since <= Instant::now());
+
+    program.block_on(program.core.prompt_cancel("one".into())).unwrap();
+    until("the prompt still counts", || program.core.busy().len() == 1);
+    assert_eq!(program.block_on(helper).unwrap()["e"], json!("credential prompt cancelled"));
+    program.core.cancel_clone("one".into()).unwrap();
+    assert_eq!(wait(clone), Err("clone cancelled".into()));
+    assert_eq!(program.core.busy(), []);
+}
+
+#[test]
+fn busy_names_what_git_does_to_a_repository() {
+    let repo = SlowPush::new();
+    let program = Program::new();
+    let path = || repo.path.clone();
+    let named = || -> Vec<_> {
+        program.core.busy().into_iter().map(|running| (running.kind, running.repository)).collect()
+    };
+    let hooks = repo.tmp.path().join("hooks");
+    std::fs::copy(hooks.join("pre-push"), hooks.join("pre-commit")).unwrap();
+    std::fs::write(repo.tmp.path().join("repo/src/a.txt"), "changed").unwrap();
+    git(&repo.tmp.path().join("repo"), &["add", "-A"]);
+
+    let commit = program.core.run({
+        let path = path();
+        move |core| async move { core.commit(path, "c2".into(), None, None, None, None).await }
+    });
+    until("no commit started", || repo.log().len() == 1);
+    let push = program.core.run({
+        let path = path();
+        move |core| async move { core.push_repo(path, Some("origin".into()), Some("main".into()), None).await }
+    });
+    until("no push started", || repo.log().len() == 2);
+    // Looking at a repository does not count.
+    wait(program.core.run({
+        let path = path();
+        move |core| async move { core.repo_status(path).await }
+    }))
+    .unwrap();
+    assert_eq!(named(), [(RunningKind::Change, Some(path())), (RunningKind::Remote, Some(path()))]);
+
+    repo.let_go();
+    wait(commit).unwrap();
+    assert_eq!(wait(push).unwrap().code, Some(0));
+    assert_eq!(named(), []);
 }

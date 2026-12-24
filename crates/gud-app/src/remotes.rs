@@ -3,6 +3,7 @@
 use gud_git::ops;
 use serde::Serialize;
 
+use crate::run::RunningKind;
 use crate::Core;
 
 /// fetch/pull/push return git's combined output so the UI can show it
@@ -29,6 +30,7 @@ impl Core {
     }
 
     pub async fn add_remote(&self, path: String, name: String, url: String) -> Result<(), String> {
+        let _running = self.runs(RunningKind::Change, &path);
         ops::branch::add_remote(self.executor(), std::path::Path::new(&path), &name, &url)
             .await
             .map(drop)
@@ -36,6 +38,7 @@ impl Core {
     }
 
     pub async fn set_remote_url(&self, path: String, name: String, url: String) -> Result<(), String> {
+        let _running = self.runs(RunningKind::Change, &path);
         ops::branch::set_remote_url(self.executor(), std::path::Path::new(&path), &name, &url)
             .await
             .map(drop)
@@ -43,6 +46,7 @@ impl Core {
     }
 
     pub async fn remove_remote(&self, path: String, name: String) -> Result<(), String> {
+        let _running = self.runs(RunningKind::Change, &path);
         ops::branch::remove_remote(self.executor(), std::path::Path::new(&path), &name)
             .await
             .map(drop)
@@ -52,6 +56,7 @@ impl Core {
     pub async fn fetch_remote(&self, path: String, remote: Option<String>) -> Result<RemoteOpOutput, String> {
         let core = self.clone();
         self.to_the_end(async move {
+            let _running = core.runs(RunningKind::Remote, &path);
             let _turn = core.remote_turn(&path).await;
             let run = ops::branch::fetch(
                 core.executor(),
@@ -73,6 +78,7 @@ impl Core {
             let Ok(_turn) = core.remote_turns(&path).try_lock_owned() else {
                 return Ok(false);
             };
+            let _running = core.runs(RunningKind::BackgroundFetch, &path);
             ops::branch::fetch_quietly(core.executor(), std::path::Path::new(&path), BACKGROUND_FETCH_LIMIT)
                 .await
                 .map_err(|e| e.to_string())?;
@@ -84,6 +90,7 @@ impl Core {
     pub async fn pull_repo(&self, path: String) -> Result<RemoteOpOutput, String> {
         let core = self.clone();
         self.to_the_end(async move {
+            let _running = core.runs(RunningKind::Remote, &path);
             let _turn = core.remote_turn(&path).await;
             let run = ops::branch::pull(core.executor(), std::path::Path::new(&path))
                 .await
@@ -102,6 +109,7 @@ impl Core {
     ) -> Result<RemoteOpOutput, String> {
         let core = self.clone();
         self.to_the_end(async move {
+            let _running = core.runs(RunningKind::Remote, &path);
             let _turn = core.remote_turn(&path).await;
             let run = ops::branch::push(
                 core.executor(),
@@ -128,6 +136,7 @@ impl Core {
     ) -> Result<RemoteOpOutput, String> {
         let core = self.clone();
         self.to_the_end(async move {
+            let _running = core.runs(RunningKind::Remote, &path);
             let _turn = core.remote_turn(&path).await;
             let run =
                 ops::branch::push_head_to(core.executor(), std::path::Path::new(&path), &remote, &branch)

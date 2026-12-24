@@ -7,6 +7,7 @@ use gud_store::Vault;
 use serde::Serialize;
 
 use crate::hosting::{provider_key, provider_name};
+use crate::run::RunningKind;
 use crate::{Core, Event};
 
 // ---- OAuth browser sign-in ----
@@ -65,6 +66,7 @@ impl Core {
         let vault = self.vault()?;
         let core = self.clone();
         self.to_the_end(async move {
+            let _running = core.running().add(RunningKind::SignIn, None);
             tokio::select! {
                 result = core.sign_in(&provider, p, client_id, vault) => result.map(Some),
                 _ = stopped => Ok(None),

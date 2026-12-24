@@ -6,6 +6,7 @@ use gud_git::ops;
 use gud_repos::RepoInfo;
 use serde::Serialize;
 
+use crate::run::RunningKind;
 use crate::{Core, Event};
 
 #[derive(Serialize)]
@@ -208,7 +209,9 @@ impl Core {
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         self.clones().lock().map_err(|e| e.to_string())?.insert(id.clone(), stop);
         let core = self.clone();
+        let running = self.runs(RunningKind::Clone, &parent.join(name.trim()).display().to_string());
         self.to_the_end(async move {
+            let _running = running;
             let progress = |p: ops::CloneProgress| {
                 core.events().send(Event::CloneProgress { id: id.clone(), line: p.line, percent: p.percent });
             };

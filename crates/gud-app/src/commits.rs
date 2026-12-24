@@ -4,6 +4,7 @@ use gud_git::ops;
 use md5::{Digest as _, Md5};
 
 use crate::remotes::{remote_out, RemoteOpOutput};
+use crate::run::RunningKind;
 use crate::Core;
 
 /// Gravatar URL for a commit author (Phase 7d): MD5 of the
@@ -26,6 +27,7 @@ pub fn gravatar_url(email: String) -> String {
 
 impl Core {
     pub async fn stage_files(&self, path: String, paths: Vec<String>) -> Result<(), String> {
+        let _running = self.runs(RunningKind::Change, &path);
         ops::staging::stage(self.executor(), std::path::Path::new(&path), &paths)
             .await
             .map_err(|e| e.to_string())?;
@@ -33,6 +35,7 @@ impl Core {
     }
 
     pub async fn unstage_files(&self, path: String, paths: Vec<String>) -> Result<(), String> {
+        let _running = self.runs(RunningKind::Change, &path);
         ops::staging::unstage(self.executor(), std::path::Path::new(&path), &paths)
             .await
             .map_err(|e| e.to_string())?;
@@ -47,6 +50,7 @@ impl Core {
         tracked: Vec<String>,
         untracked: Vec<String>,
     ) -> Result<(), String> {
+        let _running = self.runs(RunningKind::Change, &path);
         ops::staging::discard(self.executor(), std::path::Path::new(&path), &tracked, &untracked)
             .await
             .map_err(|e| e.to_string())
@@ -55,6 +59,7 @@ impl Core {
     /// `git apply <file>` onto the working tree (sidebar branch menu's
     /// "Apply patch…"); git's combined output goes to the UI.
     pub async fn apply_patch(&self, path: String, patch_path: String) -> Result<RemoteOpOutput, String> {
+        let _running = self.runs(RunningKind::Change, &path);
         let run = ops::staging::apply_patch_file(self.executor(), std::path::Path::new(&path), &patch_path)
             .await
             .map_err(|e| e.to_string())?;
@@ -70,6 +75,7 @@ impl Core {
         message_only: Option<bool>,
         expected_head: Option<String>,
     ) -> Result<(), String> {
+        let _running = self.runs(RunningKind::Change, &path);
         let opts = ops::CommitOptions {
             amend: amend.unwrap_or(false),
             sign_off: sign_off.unwrap_or(false),

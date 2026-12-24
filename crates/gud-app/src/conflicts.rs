@@ -2,6 +2,7 @@
 
 use gud_git::ops;
 
+use crate::run::RunningKind;
 use crate::Core;
 
 impl Core {
@@ -23,6 +24,7 @@ impl Core {
         strategy: String,
         content: Option<String>,
     ) -> Result<(), String> {
+        let _running = self.runs(RunningKind::Change, &path);
         let strategy = match strategy.as_str() {
             "ours" => ops::ResolveStrategy::Ours,
             "theirs" => ops::ResolveStrategy::Theirs,

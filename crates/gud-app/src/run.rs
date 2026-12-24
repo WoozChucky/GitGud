@@ -1,11 +1,14 @@
-//! Running commands for an interface that is not on tokio.
+//! Running commands for an interface that is not on tokio, and knowing what
+//! runs.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::pin::Pin;
-use std::sync::{mpsc, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::{Context, Poll};
 use std::thread;
+use std::time::Instant;
 
 use tokio::sync::oneshot;
 
@@ -86,5 +89,70 @@ impl Core {
             let _ = sender.send(work(&core));
         }));
         CoreTask(answer)
+    }
+
+    /// What would be cut off if GitGud ended now, or would go on without it;
+    /// the oldest first. Requests to a hosting service or a tracker do not
+    /// count, nor do shells.
+    pub fn busy(&self) -> Vec<Running> {
+        self.running().list().1.values().cloned().collect()
+    }
+
+    /// Counts as running until the result is dropped.
+    pub(crate) fn runs(&self, kind: RunningKind, repository: &str) -> RunningGuard {
+        self.running().add(kind, Some(repository.to_string()))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunningKind {
+    /// Git changes files, commits, branches or settings of a repository.
+    Change,
+    /// Git talks to a remote for the user.
+    Remote,
+    /// The same, but nobody asked for it.
+    BackgroundFetch,
+    Clone,
+    /// Somebody is asked to sign in through the browser.
+    SignIn,
+    /// Git waits for a password, the list of a rebase or a commit message.
+    Prompt,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Running {
+    pub kind: RunningKind,
+    /// As it was given to the command; for a clone the new folder. Unknown
+    /// for a sign-in and a prompt.
+    pub repository: Option<String>,
+    pub since: Instant,
+}
+
+/// Everything that runs, by a number that only grows.
+#[derive(Default)]
+pub(crate) struct RunningList(Mutex<(u64, BTreeMap<u64, Running>)>);
+
+impl RunningList {
+    fn list(&self) -> MutexGuard<'_, (u64, BTreeMap<u64, Running>)> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn add(self: &Arc<Self>, kind: RunningKind, repository: Option<String>) -> RunningGuard {
+        let mut list = self.list();
+        list.0 += 1;
+        let number = list.0;
+        list.1.insert(number, Running { kind, repository, since: Instant::now() });
+        RunningGuard { list: self.clone(), number }
+    }
+}
+
+pub(crate) struct RunningGuard {
+    list: Arc<RunningList>,
+    number: u64,
+}
+
+impl Drop for RunningGuard {
+    fn drop(&mut self) {
+        self.list.list().1.remove(&self.number);
     }
 }

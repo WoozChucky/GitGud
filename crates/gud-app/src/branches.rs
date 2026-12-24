@@ -3,6 +3,7 @@
 use gud_git::ops;
 
 use crate::remotes::{remote_out, RemoteOpOutput};
+use crate::run::RunningKind;
 use crate::Core;
 
 impl Core {
@@ -23,6 +24,7 @@ impl Core {
         name: String,
         start_point: Option<String>,
     ) -> Result<(), String> {
+        let _running = self.runs(RunningKind::Change, &path);
         ops::branch::create_branch(
             self.executor(),
             std::path::Path::new(&path),
@@ -35,6 +37,7 @@ impl Core {
     }
 
     pub async fn delete_branch(&self, path: String, name: String, force: Option<bool>) -> Result<(), String> {
+        let _running = self.runs(RunningKind::Change, &path);
         ops::branch::delete_branch(
             self.executor(),
             std::path::Path::new(&path),
@@ -71,6 +74,7 @@ impl Core {
     ) -> Result<RemoteOpOutput, String> {
         let core = self.clone();
         self.to_the_end(async move {
+            let _running = core.runs(RunningKind::Remote, &path);
             let _turn = core.remote_turn(&path).await;
             ops::branch::delete_remote_branch(core.executor(), std::path::Path::new(&path), &remote, &name)
                 .await
@@ -81,6 +85,7 @@ impl Core {
     }
 
     pub async fn checkout_branch(&self, path: String, target: String) -> Result<(), String> {
+        let _running = self.runs(RunningKind::Change, &path);
         ops::branch::checkout(self.executor(), std::path::Path::new(&path), &target)
             .await
             .map_err(|e| e.to_string())?;
@@ -89,6 +94,7 @@ impl Core {
 
     /// Rename a branch (`git branch -m`), sidebar branch menu.
     pub async fn rename_branch(&self, path: String, old: String, new: String) -> Result<(), String> {
+        let _running = self.runs(RunningKind::Change, &path);
         ops::branch::rename_branch(self.executor(), std::path::Path::new(&path), &old, &new)
             .await
             .map_err(|e| e.to_string())?;
@@ -98,6 +104,7 @@ impl Core {
     /// Point a branch at an upstream without pushing (`git branch
     /// --set-upstream-to=`), sidebar branch menu.
     pub async fn set_upstream(&self, path: String, name: String, upstream: String) -> Result<(), String> {
+        let _running = self.runs(RunningKind::Change, &path);
         ops::branch::set_upstream(self.executor(), std::path::Path::new(&path), &name, &upstream)
             .await
             .map_err(|e| e.to_string())?;
