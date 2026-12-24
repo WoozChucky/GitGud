@@ -54,6 +54,7 @@ impl WeakCore {
         self.0.upgrade().map(Core)
     }
 }
+
 struct Inner {
     /// Tells the interface what it did not ask for.
     events: Arc<dyn EventSink>,

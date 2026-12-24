@@ -69,7 +69,8 @@ Restoring does not reorder the recent list.
   folder: a test copy runs beside the installed one and gets none of its links.
 - What a start, a `gitgud://` link or the `gud` command asks to open waits in
   the core until the page takes it (`take_pending_open`); after that it comes as
-  the event `cli://open-repo`. A page that loads again is waited for too.
+  the event `cli://open-repo`. A page that loads again is waited for too. A folder
+  that has not answered after ten seconds no longer holds up the next one.
 - A GitGud that runs as administrator takes nothing from other programs, on
   purpose: git would run what a repository's configuration names with an
   administrator's rights. A second start says so. When the running one does not
