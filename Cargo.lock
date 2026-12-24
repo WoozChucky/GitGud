@@ -1698,6 +1698,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gud-diff"
+version = "0.1.4"
+dependencies = [
+ "regex-syntax",
+ "serde_json",
+]
+
+[[package]]
 name = "gud-editor"
 version = "0.1.4"
 dependencies = [

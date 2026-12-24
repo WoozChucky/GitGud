@@ -5,7 +5,7 @@ import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 const ALLOWED = new Set(['MIT', 'MIT-0', 'Apache-2.0', 'Apache-2.0 WITH LLVM-exception', 'BSD-1-Clause', 'BSD-2-Clause', 'BSD-3-Clause',
-  'ISC', 'Zlib', '0BSD', 'BSL-1.0', 'CC0-1.0', 'Unlicense', 'Unicode-3.0', 'Unicode-DFS-2016', 'MPL-2.0', 'CDLA-Permissive-2.0', 'bzip2-1.0.6']);
+  'ISC', 'Zlib', '0BSD', 'BSL-1.0', 'CC0-1.0', 'Unlicense', 'Unicode-3.0', 'Unicode-DFS-2016', 'MPL-2.0', 'CDLA-Permissive-2.0', 'bzip2-1.0.6', 'SunPro']);
 
 /** SPDX expressions, as far as crates use them: AND binds tighter than OR. */
 function allowed(expression) {
@@ -47,7 +47,10 @@ const vendor = 'app/frontend/vendor';
 const read = (...files) => files.map(file => readFileSync(join(vendor, file), 'utf8').replaceAll('\r', '').trim());
 packages.push({ name: 'monaco-editor', version: '0.58.0', license: 'MIT', texts: read('monaco/LICENSE', 'monaco/ThirdPartyNotices.txt') },
   { name: '@xterm/xterm', version: '6.0.0', license: 'MIT', texts: read('LICENSE-xterm.txt') },
-  { name: '@xterm/addon-fit', version: '0.11.0', license: 'MIT', texts: read('LICENSE-addon-fit.txt') });
+  { name: '@xterm/addon-fit', version: '0.11.0', license: 'MIT', texts: read('LICENSE-addon-fit.txt') },
+  // Parts of these are translated to Rust.
+  { name: 'monaco-editor in gud-diff', version: '0.58.0', license: 'MIT', texts: read('../../../crates/gud-diff/LICENSE-monaco.txt') },
+  { name: 'fdlibm in gud-diff', version: '5.3', license: 'SunPro', texts: read('../../../crates/gud-diff/LICENSE-fdlibm.txt') });
 
 const refused = packages.filter(({ license }) => !license || !allowed(license));
 if (refused.length) {

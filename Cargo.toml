@@ -5,6 +5,7 @@ members = [
   "crates/gud-repos",
   "crates/gud-git",
   "crates/gud-graph",
+  "crates/gud-diff",
   "crates/gud-ipc",
   "crates/gud-askpass",
   "crates/gud-seqeditor",
