@@ -144,8 +144,10 @@ impl<'a> CliGraphSource<'a> {
         exclude: &[String],
         head_oid: Option<&str>,
     ) -> Result<Vec<LogEntry>, GitError> {
-        // The encoding is what this app reads, whatever the user set for Git.
-        let mut args: Vec<String> = ["log", "--topo-order", "--encoding=UTF-8"].map(String::from).to_vec();
+        // The encoding is what this app reads, and signatures would stand between
+        // the commits, whatever the user set for Git.
+        let mut args: Vec<String> =
+            ["log", "--topo-order", "--encoding=UTF-8", "--no-show-signature"].map(String::from).to_vec();
         let mut starts = None;
         if exclude.is_empty() {
             // Not `--all`: it also walks stashes and the backup refs of other

@@ -379,6 +379,30 @@ async fn graph_excludes_hidden_branch() {
     );
 }
 
+/// Git can be set to print what it thinks of a signature before each commit.
+#[tokio::test]
+async fn graph_reads_signed_commits_when_git_prints_signatures() {
+    let (_tmp, repo) = fixture().await;
+    git(&repo, &["config", "log.showSignature", "true"]).await;
+    let tree = git_with_input(&repo, &["rev-parse", "HEAD^{tree}"], b"").await;
+    let head = git_with_input(&repo, &["rev-parse", "HEAD"], b"").await;
+    let signed = format!(
+        "tree {tree}\nparent {head}\nauthor S <s@test.invalid> 1800000000 +0000\n\
+         committer S <s@test.invalid> 1800000000 +0000\n\
+         gpgsig -----BEGIN SSH SIGNATURE-----\n AAAA\n -----END SSH SIGNATURE-----\n\nsigned\n"
+    );
+    let args = ["hash-object", "-t", "commit", "-w", "--stdin"];
+    let signed = git_with_input(&repo, &args, signed.as_bytes()).await;
+    git(&repo, &["update-ref", "refs/heads/main", &signed]).await;
+
+    for hidden in [vec![], vec!["feature".to_string()]] {
+        let feed = graph(&exec(), &repo, None, &hidden).await.unwrap();
+        assert_eq!((feed.rows.len(), &feed.rows[0].oid), (8, &signed));
+        assert!(feed.rows[0].is_head);
+        assert_eq!((feed.rows[0].lane, feed.rows[1].lane), (0, 0));
+    }
+}
+
 /// `main` with one commit, and the unmerged branches `other` and `solo` with
 /// one more each.
 async fn unmerged_branches() -> (TempDir, PathBuf) {
