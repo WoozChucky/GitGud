@@ -20,6 +20,7 @@ members = [
   "crates/gud-update",
   "crates/gud-app",
   "crates/gud-i18n",
+  "crates/gud-markdown",
   "app/src-tauri",
 ]
 

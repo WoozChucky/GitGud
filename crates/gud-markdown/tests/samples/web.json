@@ -1,0 +1,896 @@
+{
+  "breaks": {
+    "kept": [["paragraph",["a",["break"],"b"]]],
+    "joined": [["paragraph",["a b"]]]
+  },
+  "hardbreak": {
+    "kept": [["paragraph",["a",["break"],"b",["break"],"c"]]]
+  },
+  "bold_only": {
+    "kept": [["heading",["Head"]]]
+  },
+  "bold_colon": {
+    "kept": [["heading",["Head:"]]]
+  },
+  "bold_colon2": {
+    "kept": [["heading",["Head"]]]
+  },
+  "bold_then": {
+    "kept": [["paragraph",[["strong",["Note"]]," text"]]]
+  },
+  "headings": {
+    "kept": [["heading",["One"]],["heading",["Setext"]],["heading",["six"]]]
+  },
+  "codespan": {
+    "kept": [["paragraph",[["code","a<b>"]," ",["code","x`y"]]]]
+  },
+  "fence": {
+    "kept": [["code","let a = \"**x**\";"]]
+  },
+  "fence_md": {
+    "kept": [["heading",["T"]],["paragraph",["text"]]]
+  },
+  "indented": {
+    "kept": [["paragraph",["para"]],["code","code here"]]
+  },
+  "html_block": {
+    "kept": [["heading",["x"]]]
+  },
+  "html_inline": {
+    "kept": [["paragraph",["one two <foo> K"]]]
+  },
+  "details": {
+    "kept": [["heading",["Log"]],["paragraph",[["code","x"]]]]
+  },
+  "comment": {
+    "kept": [["paragraph",["after"]],["paragraph",["text"]]]
+  },
+  "comment_open": {
+    "kept": [["paragraph",["text <!-- unclosed"]],["paragraph",["more"]]]
+  },
+  "img_html": {
+    "kept": [["paragraph",[["link","https://x.test/a.png",["shot"]]]]]
+  },
+  "img_js": {
+    "kept": [["paragraph",["<img src=x onerror=alert(1)>"]]]
+  },
+  "script": {
+    "kept": [["paragraph",["<script>alert(1)</script>"]]]
+  },
+  "script_inline": {
+    "kept": [["paragraph",["a <script>alert(1)</script> b"]]]
+  },
+  "style": {
+    "kept": [["paragraph",["<style>p{}</style>"]]]
+  },
+  "a_html": {
+    "kept": [["paragraph",["go bad"]]]
+  },
+  "a_html_bold": {
+    "kept": [["paragraph",["go"]]]
+  },
+  "iframe": {
+    "kept": [["paragraph",["<iframe src=\"https://x.test\"></iframe>"]]]
+  },
+  "image": {
+    "kept": [["paragraph",[["link","https://x.test/a.png",["diagram"]]," ",["link","https://x.test/b.png",["https://x.test/b.png"]]," rel data"]]]
+  },
+  "badge": {
+    "kept": [["paragraph",[["link","https://x.test/ci",["badge"]]]]]
+  },
+  "links": {
+    "kept": [["paragraph",["bad ",["link","https://x.test/",["good"]]," f rel mail anchor empty"]]]
+  },
+  "ref": {
+    "kept": [["paragraph",[["link","https://x.test/r",["a"]]," ",["link","https://x.test/r",["i"]]]]]
+  },
+  "autolink": {
+    "kept": [["paragraph",[["link","https://x.test/a",["https://x.test/a"]]," ",["link","https://x.test/b",["https://x.test/b"]],", ",["link","http://www.x.test",["www.x.test"]]," and a@b.test"]]]
+  },
+  "autolink_paren": {
+    "kept": [["paragraph",["(",["link","https://x.test/a_(b)",["https://x.test/a_(b)"]],") end."]]]
+  },
+  "entity": {
+    "kept": [["paragraph",["a & b <c> © *x*"]]]
+  },
+  "mention": {
+    "kept": [["paragraph",["@ann see #12 and abc1234 :tada:"]]]
+  },
+  "task": {
+    "kept": [["list",null,"tight",[[["paragraph",["☑ done"]]],[["paragraph",["☐ todo"]]],[["paragraph",["plain"]]]]]]
+  },
+  "task_loose": {
+    "kept": [["list",null,"loose",[[["paragraph",["☑ done"]]],[["paragraph",["☐ todo"]]]]]]
+  },
+  "nested": {
+    "kept": [["list",null,"tight",[[["paragraph",["a"]],["list",null,"tight",[[["paragraph",["b"]],["list",1,"tight",[[["paragraph",["c"]]]]]]]]],[["paragraph",["d"]]]]]]
+  },
+  "ol3": {
+    "kept": [["list",3,"tight",[[["paragraph",["third"]]],[["paragraph",["fourth"]]]]]]
+  },
+  "ol0": {
+    "kept": [["list",1,"tight",[[["paragraph",["zero"]]]]]]
+  },
+  "loose": {
+    "kept": [["list",null,"loose",[[["paragraph",["a"]]],[["paragraph",["b"]]]]]]
+  },
+  "table": {
+    "kept": [["table",[["a"],["b"]],[[["1"],[["code","2"]]],[[["strong",["x"]]],[]]]]]
+  },
+  "quote": {
+    "kept": [["quote",[["paragraph",["a",["break"],"b"]],["quote",[["paragraph",["c"]]]]]]],
+    "joined": [["quote",[["paragraph",["a b"]],["quote",[["paragraph",["c"]]]]]]]
+  },
+  "alert": {
+    "kept": [["quote",[["paragraph",["[!NOTE]",["break"],"hello"]]]]],
+    "joined": [["quote",[["paragraph",["[!NOTE] hello"]]]]]
+  },
+  "hr": {
+    "kept": [["paragraph",["a"]],["rule"],["paragraph",["b"]]]
+  },
+  "del": {
+    "kept": [["paragraph",[["strike",["x"]]," ",["strike",["y"]]]]]
+  },
+  "math": {
+    "kept": [["paragraph",["cost $5 and $10, $$x$$"]],["paragraph",["$$",["break"],"y",["break"],"$$"]]],
+    "joined": [["paragraph",["cost $5 and $10, $$x$$"]],["paragraph",["$$ y $$"]]]
+  },
+  "footnote": {
+    "kept": [["paragraph",["a^1"]]]
+  },
+  "br_tag": {
+    "kept": [["paragraph",["a",["break"],"b",["break"],"c"]]]
+  },
+  "br_block": {
+    "kept": [["paragraph",["x"]]]
+  },
+  "nested_em": {
+    "kept": [["paragraph",[["emphasis",[["strong",["bi"]]]]," ",["emphasis",["a"]]," snake_case_word"]]]
+  },
+  "table_br": {
+    "kept": [["table",[["a"]],[[["x",["break"],"y"]]]]]
+  },
+  "p_center": {
+    "kept": [["paragraph",[["link","https://x.test/a.png",["shot"]]]]]
+  },
+  "crlf": {
+    "kept": [["paragraph",["a",["break"],"b"]],["list",null,"tight",[[["paragraph",["c"]]],[["paragraph",["d"]]]]]],
+    "joined": [["paragraph",["a b"]],["list",null,"tight",[[["paragraph",["c"]]],[["paragraph",["d"]]]]]]
+  },
+  "empty": {
+    "kept": []
+  },
+  "emoji": {
+    "kept": [["paragraph",["é 😀 ",["strong",["日本"]],"語"]]]
+  },
+  "hr_html": {
+    "kept": []
+  },
+  "html_in_link": {
+    "kept": [["paragraph",[["link","https://x.test",["x"]]]]]
+  },
+  "gen": {
+    "kept": [["paragraph",["Vec<String> and Map<K, V>"]]]
+  },
+  "gen2": {
+    "kept": [["paragraph",["Option<Vec<u8>>"]]]
+  },
+  "video": {
+    "kept": [["paragraph",["<video src=\"https://x.test/v.mp4\"></video>"]]]
+  },
+  "summary_b": {
+    "kept": [["paragraph",["More"]],["paragraph",["body"]]]
+  },
+  "sub": {
+    "kept": [["paragraph",["H2O"]]]
+  },
+  "picture": {
+    "kept": [["paragraph",[["link","https://x.test/l.png",["image"]]]]]
+  },
+  "link_title": {
+    "kept": [["paragraph",[["link","https://x.test",["t"]]]]]
+  },
+  "upper": {
+    "kept": [["paragraph",[["link","HTTPS://X.test",["t"]]]]]
+  },
+  "panic": {
+    "kept": [["heading",["a"]],["rule"],["heading",["b"]]]
+  },
+  "html_table": {
+    "kept": [["paragraph",["12"]]]
+  },
+  "test_structure": {
+    "kept": [["heading",["What it does"]],["paragraph",["Adds ",["emphasis",["one"]]," ",["code","window_state"]," module."]],["heading",["Risks"]],["list",null,"tight",[[["paragraph",[["strong",["DPI"]]," is not handled"]]],[["paragraph",["second"]],["list",null,"tight",[[["paragraph",["nested ",["code","Mutex<Option<State>>"]]]]]]]]],["list",3,"tight",[[["paragraph",["third"]]]]]]
+  },
+  "test_bold_sentence": {
+    "kept": [["paragraph",[["strong",["Note"]]," this is a sentence."]]]
+  },
+  "test_code_and_table": {
+    "kept": [["code","let a = \"**x**\";"],["table",[["a"],["b"]],[[["1"],[["code","2"]]]]]]
+  },
+  "test_fenced_answer": {
+    "kept": [["heading",["Title"]],["paragraph",["text"]]]
+  },
+  "test_html": {
+    "kept": [["heading",["Log"]],["paragraph",[["code","x"]]],["paragraph",[["link","https://x.test/a.png",["shot"]]]],["paragraph",["one two <foo>"]],["paragraph",[["link","https://x.test/ci",["badge"]]]]]
+  },
+  "test_hostile": {
+    "kept": [["paragraph",["<img src=x onerror=alert(1)> <script>alert(1)</script>"]],["paragraph",[["link","https://x.test/a.png",["diagram"]]," bad ",["link","https://x.test/",["good"]]]]]
+  },
+  "entities_all": {
+    "kept": [["paragraph",["a & b <c> © AB & c, ",["code","&amp;"]," &amp; &lt; &notit; &nope; ; � \u0080 \u00a0x"]]]
+  },
+  "entity_links": {
+    "kept": [["paragraph",[["link","https://x.test/?a=1&b=2",["R&D"]]," ",["link","https://x.test/c",["x > y"]]," ",["link","https://x.test/?a=1&b=2",["https://x.test/?a=1&b=2"]]," ",["link","https://x.test/?a&b",["https://x.test/?a&b"]]]]]
+  },
+  "entity_around_address": {
+    "kept": [["paragraph",["<",["link","https://x.test/a",["https://x.test/a"]],"> and (",["link","https://x.test/b",["https://x.test/b"]],"\")"]]]
+  },
+  "schemes": {
+    "kept": [["paragraph",["a b c d e f g h i j k ",["link","https://",["l"]]]]]
+  },
+  "schemes_hidden": {
+    "kept": [["paragraph",["a b c ",["link","https://x.test",["d"]]," ",["link","https://x.test",["e"]]," ",["link","https://x.test",["f"]]]]]
+  },
+  "schemes_html": {
+    "kept": [["paragraph",["a"]],["paragraph",["b ",["link","HTTPS://x.test",["c"]]," d <img src=\"\\\\server\\share\\x.png\"> <img src=\"data:image/png;base64,AA\">"]]]
+  },
+  "html_attributes": {
+    "kept": [["paragraph",[["link","https://x.test/a",["one"]]," ",["link","https://x.test/b",["two"]]," ",["link","https://x.test/c",["image"]]," ",["link","https://x.test/d",[["emphasis",["e"]]]]]]]
+  },
+  "html_in_list": {
+    "kept": [["list",null,"loose",[[["paragraph",["one two"]]],[["heading",["More"]],["paragraph",["text"]]],[["paragraph",["x",["break"],"y"]]]]]]
+  },
+  "html_in_quote": {
+    "kept": [["quote",[["paragraph",["x"]],["paragraph",["text"]]]]]
+  },
+  "html_lines": {
+    "kept": [["paragraph",["one",["break"],"two"]],["paragraph",["three"]]],
+    "joined": [["paragraph",["one two"]],["paragraph",["three"]]]
+  },
+  "html_unknown": {
+    "kept": [["paragraph",["<section>"]],["paragraph",["text"]],["paragraph",["</section>"]]]
+  },
+  "html_comment_inline": {
+    "kept": [["paragraph",["a c"]]]
+  },
+  "html_only_comment": {
+    "kept": []
+  },
+  "html_nested": {
+    "kept": [["paragraph",["x"]]]
+  },
+  "html_beside": {
+    "kept": [["paragraph",["<script>a</script><foo> b<bar>"]],["paragraph",["text"]]]
+  },
+  "html_after_item_text": {
+    "kept": [["list",null,"tight",[[["paragraph",["a<script>b</script>"]]],[["paragraph",["<foo> c"]]]]]]
+  },
+  "html_hr_inline": {
+    "kept": [["paragraph",["a b"]]]
+  },
+  "html_picture_lines": {
+    "kept": [["paragraph",["a <img",["break"],"alt=\"b"]],["list",null,"tight",[[["paragraph",["c\"",["break"],"src=\"",["link","https://x.test/i\">",["https://x.test/i\">"]]," d"]]]]]],
+    "joined": [["paragraph",["a <img alt=\"b"]],["list",null,"tight",[[["paragraph",["c\" src=\"",["link","https://x.test/i\">",["https://x.test/i\">"]]," d"]]]]]]
+  },
+  "html_in_tight_list": {
+    "kept": [["list",null,"loose",[[["paragraph",["a"]]],[["paragraph",["b"]]]]]]
+  },
+  "html_summary_in_list": {
+    "kept": [["list",1,"tight",[[["heading",["s"]]],[["heading",["a"]]]]]]
+  },
+  "html_code": {
+    "kept": [["paragraph",["press ",["strong",["a"]]," <b> now"]]]
+  },
+  "template": {
+    "kept": [["heading",["Describe the bug"]],["paragraph",["The window is ",["strong",["black"]]," after a restart."]],["heading",["Steps"]],["list",1,"tight",[[["paragraph",["Open it"]]],[["paragraph",["Change the size"]],["list",null,"tight",[[["paragraph",["to full screen"]]],[["paragraph",["and back"]]]]]],[["paragraph",["See ",["code","error"]]]]]],["heading",["Expected"]],["quote",[["paragraph",["It works"]]]],["list",null,"tight",[[["paragraph",["☑ I searched"]]],[["paragraph",["☐ I can help"]]]]],["heading",["Log"]],["code","thread 'main' panicked at src/main.rs:3:5\n\n  at foo"],["paragraph",["See #12, @ann and ",["link","https://github.com/x/y/issues/3",["https://github.com/x/y/issues/3"]],"."]]]
+  },
+  "release_notes": {
+    "kept": [["heading",["What's Changed"]],["list",null,"tight",[[["paragraph",["Fix ",["emphasis",["it"]]," by @ann in ",["link","https://github.com/x/y/pull/1",["https://github.com/x/y/pull/1"]]]]],[["paragraph",["Bump ",["code","a"]," from 1.0 to 1.1 by @bot[bot] in ",["link","https://github.com/x/y/pull/2",["https://github.com/x/y/pull/2"]]]]]]],["paragraph",[["strong",["Full Changelog"]],": ",["link","https://github.com/x/y/compare/v1...v2",["https://github.com/x/y/compare/v1...v2"]]]]]
+  },
+  "dependency_bot": {
+    "kept": [["paragraph",["Bumps ",["link","https://github.com/markedjs/marked",["marked"]]," from 1 to 2."]],["heading",["Release notes"]],["paragraph",["Sourced from ",["link","https://github.com/markedjs/marked/releases",["marked's releases"]],"."]],["paragraph",["v2.0.0"]],["paragraph",["fix a thing (",["link","https://redirect.github.com/markedjs/marked/issues/1",["#1"]],")"]],["paragraph",[["link","https://x.test/about",["score"]]]],["paragraph",["You can trigger:"]],["list",null,"tight",[[["paragraph",[["code","@bot rebase"]," will rebase"]]],[["paragraph",[["code","@bot merge"]," will merge"]]]]]]
+  },
+  "fence_open": {
+    "kept": [["code","never closed\n\nx"]]
+  },
+  "fence_tilde": {
+    "kept": [["code","a\n```\nb"]]
+  },
+  "fence_in_list": {
+    "kept": [["list",1,"loose",[[["paragraph",["a"]],["code","npm ci\n  x"]],[["paragraph",["b"]]]]]]
+  },
+  "fence_tabs": {
+    "kept": [["code","\ta\n\t\tb"]]
+  },
+  "fence_empty": {
+    "kept": [["code",""]]
+  },
+  "fence_info": {
+    "kept": [["paragraph",["``` a`b"]]]
+  },
+  "fence_blank_lines": {
+    "kept": [["code","\na\n"]]
+  },
+  "indented_tab": {
+    "kept": [["code","a\n\tb"]]
+  },
+  "indented_blank": {
+    "kept": [["code","a\n\nb"],["paragraph",["c"]]]
+  },
+  "wrapped_md_text_after": {
+    "kept": [["code","a"],["paragraph",["b"]]]
+  },
+  "wrapped_two": {
+    "kept": [["paragraph",["a"]],["code",""],["paragraph",["b"]]]
+  },
+  "wrapped_crlf": {
+    "kept": [["code","### T\n\ntext"]]
+  },
+  "wrapped_empty": {
+    "kept": [["code",""]]
+  },
+  "heading_closed": {
+    "kept": [["heading",["a"]],["heading",["b #c"]],["paragraph",["#d",["break"],"####### e"]]],
+    "joined": [["heading",["a"]],["heading",["b #c"]],["paragraph",["#d ####### e"]]]
+  },
+  "heading_empty": {
+    "kept": [["paragraph",["x"]]]
+  },
+  "heading_inline": {
+    "kept": [["heading",[["code","a"]," ",["strong",["b"]]," ",["link","https://x.test",["c"]]]]]
+  },
+  "bold_underscore": {
+    "kept": [["heading",["Head"]]]
+  },
+  "bold_with_link": {
+    "kept": [["heading",[["link","https://x.test",["a"]]]]]
+  },
+  "bold_colon_blank": {
+    "kept": [["heading",["Head"]]]
+  },
+  "bold_in_loose_list": {
+    "kept": [["list",null,"loose",[[["heading",["a"]]],[["paragraph",[["strong",["b"]],": c"]]]]]]
+  },
+  "bold_in_quote": {
+    "kept": [["quote",[["heading",["a"]]]]]
+  },
+  "bold_blank_after": {
+    "kept": [["paragraph",[["strong",["a"]]]],["paragraph",["b"]],["list",null,"loose",[[["paragraph",[["strong",["c"]]]]],[["paragraph",["d"]]]]],["quote",[["paragraph",[["strong",["e"]]]]]]]
+  },
+  "bold_blank_before": {
+    "kept": [["heading",["a"]],["paragraph",["b"]]]
+  },
+  "bold_colon_blank_after": {
+    "kept": [["heading",["a"]],["heading",["b"]]]
+  },
+  "bold_lines_after": {
+    "kept": [["paragraph",[["strong",["a"]]]]]
+  },
+  "bold_crlf": {
+    "kept": [["heading",["a"]],["paragraph",["b"]]]
+  },
+  "bold_html": {
+    "kept": [["paragraph",[["strong",["a"]]]]]
+  },
+  "bold_two": {
+    "kept": [["paragraph",[["strong",["a"]]," ",["strong",["b"]]]]]
+  },
+  "bold_break": {
+    "kept": [["paragraph",[["strong",["a"]],["break"],"b"]]],
+    "joined": [["paragraph",[["strong",["a"]]," b"]]]
+  },
+  "list_starts": {
+    "kept": [["list",1,"tight",[[["paragraph",["a"]]],[["paragraph",["b"]]]]],["list",null,"tight",[[["paragraph",["c"]]]]],["list",null,"tight",[[["paragraph",["d"]]]]],["list",null,"tight",[[["paragraph",["e"]]]]]]
+  },
+  "list_after_text": {
+    "kept": [["paragraph",["text"]],["list",null,"tight",[[["paragraph",["a"]]],[["paragraph",["b",["break"],"text"]]]]]],
+    "joined": [["paragraph",["text"]],["list",null,"tight",[[["paragraph",["a"]]],[["paragraph",["b text"]]]]]]
+  },
+  "list_ordered_after_text": {
+    "kept": [["paragraph",["text",["break"],"2. a"]],["paragraph",["text"]],["list",1,"tight",[[["paragraph",["b"]]]]]],
+    "joined": [["paragraph",["text 2. a"]],["paragraph",["text"]],["list",1,"tight",[[["paragraph",["b"]]]]]]
+  },
+  "list_paragraphs": {
+    "kept": [["list",null,"loose",[[["paragraph",["a"]],["paragraph",["b"]]],[["paragraph",["c"]]]]]]
+  },
+  "list_lazy": {
+    "kept": [["list",null,"tight",[[["paragraph",["a",["break"],"b",["break"],"c"]]]]]],
+    "joined": [["list",null,"tight",[[["paragraph",["a b c"]]]]]]
+  },
+  "list_empty_item": {
+    "kept": [["list",null,"tight",[[["paragraph",["a"]]],[],[["paragraph",["c"]]]]]]
+  },
+  "list_code": {
+    "kept": [["list",null,"loose",[[["paragraph",["a"]],["code","code"]]]]]
+  },
+  "list_quote": {
+    "kept": [["list",null,"tight",[[["quote",[["paragraph",["a"]]]]],[["paragraph",["b"]]]]]]
+  },
+  "list_heading": {
+    "kept": [["list",null,"tight",[[["heading",["a"]]],[["paragraph",["b"]]]]]]
+  },
+  "list_deep": {
+    "kept": [["list",null,"tight",[[["paragraph",["a"]],["list",null,"tight",[[["paragraph",["b"]],["list",null,"tight",[[["paragraph",["c"]],["list",null,"tight",[[["paragraph",["d"]],["list",null,"tight",[[["paragraph",["e"]]]]]]]]]]]]]]]]]]
+  },
+  "list_two_spaces": {
+    "kept": [["list",null,"tight",[[["paragraph",["a"]]],[["paragraph",["b"]]],[["paragraph",["c"]]]]]]
+  },
+  "list_big": {
+    "kept": [["list",999999999,"tight",[[["paragraph",["a"]]]]]]
+  },
+  "list_rule": {
+    "kept": [["list",null,"tight",[[["paragraph",["a"]]]]],["rule"],["list",null,"tight",[[["paragraph",["b"]]]]]]
+  },
+  "list_table": {
+    "kept": [["list",null,"loose",[[["paragraph",["a"]],["table",[["b"]],[[["c"]]]]]]]]
+  },
+  "task_upper": {
+    "kept": [["list",null,"tight",[[["paragraph",["☑ a"]]],[["paragraph",["[ ]b"]]],[["paragraph",["[ ]"]]],[["paragraph",["☑ ",["strong",["c"]]]]]]]]
+  },
+  "task_ordered": {
+    "kept": [["list",1,"tight",[[["paragraph",["☐ a"]]],[["paragraph",["☑ b"]]]]]]
+  },
+  "task_nested": {
+    "kept": [["list",null,"tight",[[["paragraph",["☐ a"]],["list",null,"tight",[[["paragraph",["☑ b"]]]]]]]]]
+  },
+  "task_not_list": {
+    "kept": [["paragraph",["[x] a"]]]
+  },
+  "table_short": {
+    "kept": [["table",[["a"],["b"],["c"]],[[["1"],[],[]],[["1"],["2"],["3"]]]]]
+  },
+  "table_no_edges": {
+    "kept": [["table",[["a"],["b"]],[[["1"],["2"]]]]]
+  },
+  "table_escaped": {
+    "kept": [["table",[["a"]],[[["x | y ",["code","p | q"]]]]]]
+  },
+  "table_after_text": {
+    "kept": [["paragraph",["text"]],["table",[["a"]],[[["b"]]]]]
+  },
+  "table_text_after": {
+    "kept": [["table",[["a"]],[[["b"]],[["text"]]]],["paragraph",["x"]]]
+  },
+  "table_wrong": {
+    "kept": [["paragraph",["| a | b |",["break"],"|---|",["break"],"| c |"]]],
+    "joined": [["paragraph",["| a | b | |---| | c |"]]]
+  },
+  "table_links": {
+    "kept": [["table",[["a"]],[[[["link","https://x.test",["x"]]," ",["link","https://x.test/i.png",["image"]]]]]]]
+  },
+  "table_tag_after": {
+    "kept": [["table",[["a"]],[[["b"]],[[["break"]]],[["c"]]]]]
+  },
+  "table_empty": {
+    "kept": [["table",[["a"]],[]]]
+  },
+  "quote_lazy": {
+    "kept": [["quote",[["paragraph",["a",["break"],"b"]]]],["paragraph",["c"]]],
+    "joined": [["quote",[["paragraph",["a b"]]]],["paragraph",["c"]]]
+  },
+  "quote_code": {
+    "kept": [["quote",[["code","a"],["code","b"]]]]
+  },
+  "quote_list": {
+    "kept": [["quote",[["list",null,"tight",[[["paragraph",["a"]]],[["paragraph",["b"]]]]],["paragraph",["c"]]]]]
+  },
+  "quote_empty": {
+    "kept": [["quote",[]],["paragraph",["x"]]]
+  },
+  "rules": {
+    "kept": [["rule"],["rule"],["rule"]]
+  },
+  "setext": {
+    "kept": [["heading",["a",["break"],"b"]],["paragraph",["c"]]],
+    "joined": [["heading",["a b"]],["paragraph",["c"]]]
+  },
+  "setext_list": {
+    "kept": [["list",null,"tight",[[["paragraph",["a"]]]]],["rule"]]
+  },
+  "emphasis_edges": {
+    "kept": [["paragraph",["a",["emphasis",["b"]],"c a_b_c ",["strong",["a",["emphasis",["b"]],"c"]]," ",["emphasis",["a ",["strong",["b"]]]]," ",["emphasis",[["strong",["a"]]," b"]]," * a * ** b ** ",["emphasis",["(a)"]]," \"",["emphasis",["a"]],"\" *a*"]]]
+  },
+  "emphasis_in_words": {
+    "kept": [["paragraph",["**A framework for ",["emphasis",["ser"]],"ializing and ",["emphasis",["de"]],"serializing.**"]]]
+  },
+  "emphasis_words": {
+    "kept": [["paragraph",["2 * 3 * 4, ",["strong",["init"]],".py, snake_case_, *open"]]]
+  },
+  "emphasis_links": {
+    "kept": [["paragraph",[["emphasis",[["link","https://x.test",["a"]]]]," ",["strong",[["code","b"]]]]]]
+  },
+  "strike_edges": {
+    "kept": [["paragraph",["x ~~~x~~~ ~~a ~~ a",["strike",["b"]],"c ",["strike",["a~b"]]]]]
+  },
+  "strike_nested": {
+    "kept": [["paragraph",[["strike",[["strong",["a"]]," ",["code","b"]]]]]]
+  },
+  "link_forms": {
+    "kept": [["paragraph",[["link","https://x.test/a b",["a"]]," ",["link","https://x.test",["b"]]," ",["link","https://x.test/(d)",["c"]]," ",["link","https://x.test/e",["e"]]," ",["link","https://x.test/f",["f"]]," ",["link","https://x.test/e",["g"]]]]]
+  },
+  "link_broken": {
+    "kept": [["paragraph",["[a](",["link","https://x.test",["https://x.test"]]," b) [c]( [d] ](",["link","https://x.test",["https://x.test"]],")"]]]
+  },
+  "link_nested": {
+    "kept": [["paragraph",["[a ",["link","https://x.test/1",["b"]]," c](",["link","https://x.test/2",["https://x.test/2"]],")"]]]
+  },
+  "link_brackets": {
+    "kept": [["paragraph",["[new Node([line, column, source[, chunk[, name]]])](",["link","https://x.test",["https://x.test"]],")"]]]
+  },
+  "link_backtick": {
+    "kept": [["paragraph",["[a ` b](",["link","https://x.test",["https://x.test"]],")"]]]
+  },
+  "link_lines": {
+    "kept": [["paragraph",[["link","https://x.test",["a",["break"],"b"]]]]],
+    "joined": [["paragraph",[["link","https://x.test",["a b"]]]]]
+  },
+  "link_escapes": {
+    "kept": [["paragraph",[["link","https://x.test/*c",["a]b"]]]]]
+  },
+  "link_unicode": {
+    "kept": [["paragraph",[["link","https://x.test/é?ü=😀",["é"]]]]]
+  },
+  "link_rejected_keeps_marks": {
+    "kept": [["paragraph",[["strong",["a"]]," ",["code","b"]]]]
+  },
+  "link_in_code": {
+    "kept": [["paragraph",[["code","[a](https://x.test)"]]]]
+  },
+  "image_marks": {
+    "kept": [["paragraph",[["link","https://x.test/1.png",["a_b_c"]]," ",["link","https://x.test/2.png",["shot 2026-12-24 at 10.31"]]]]]
+  },
+  "image_raw_text": {
+    "kept": [["paragraph",[["link","https://x.test/1.png",["build\\_status `x` **b** a]c [d] &"]]," `a` ",["link","https://x.test/2",["a [b](c)"]]," ",["link","https://x.test/3",["*b*"]]]]]
+  },
+  "image_raw_code": {
+    "kept": [["paragraph",[["link","https://x.test/1",["`]` b"]]]]]
+  },
+  "image_raw_places": {
+    "kept": [["table",[["a"]],[[["x ",["link","https://x.test/1",["`b`"]]]]]],["quote",[["list",null,"tight",[[["paragraph",["é ",["link","https://x.test/2",["*c*"]],["break"],["link","https://x.test/3",["*d*"]]]]]]]]]],
+    "joined": [["table",[["a"]],[[["x ",["link","https://x.test/1",["`b`"]]]]]],["quote",[["list",null,"tight",[[["paragraph",["é ",["link","https://x.test/2",["*c*"]]," ",["link","https://x.test/3",["*d*"]]]]]]]]]]
+  },
+  "image_raw_lines": {
+    "kept": [["paragraph",[["link","https://x.test/1",["*a* *b*"]]]]]
+  },
+  "image_in_text_link": {
+    "kept": [["paragraph",[["link","https://x.test/2",["see a b"]]]]]
+  },
+  "image_reference_missing": {
+    "kept": [["paragraph",["![a][nope]"]]]
+  },
+  "addresses": {
+    "kept": [["paragraph",[["link","https://x.test/a",["https://x.test/a"]],". ",["link","https://x.test/b",["https://x.test/b"]],", ",["link","https://x.test/c",["https://x.test/c"]],"; ",["link","https://x.test/d",["https://x.test/d"]],"! (",["link","https://x.test/e",["https://x.test/e"]],") \"",["link","https://x.test/f",["https://x.test/f"]],"\" ",["link","https://x.test/g?h=1#i",["https://x.test/g?h=1#i"]]," ",["link","https://x.test/j_k_l",["https://x.test/j_k_l"]]," ",["link","https://x.test/*m",["https://x.test/*m"]],"*"]]]
+  },
+  "addresses_odd": {
+    "kept": [["paragraph",["xhttps://x.test ",["link","http://localhost:3000/a",["http://localhost:3000/a"]]," ",["link","https://127.0.0.1:80",["https://127.0.0.1:80"]]," https:// www. ",["link","http://www.x",["www.x"]]," ",["link","http://www.x.test/a?b",["www.x.test/a?b"]]," ftp://x.test ",["link","HTTP://X.TEST",["HTTP://X.TEST"]]]]]
+  },
+  "addresses_in_brackets": {
+    "kept": [["paragraph",["[",["link","https://x.test/303]",["https://x.test/303]"]]," [see ",["link","https://x.test/a",["https://x.test/a"]]," for more] (#3)[",["link","https://x.test/b?c=(d)]",["https://x.test/b?c=(d)]"]],". [x: ",["link","https://x.test/e",["https://x.test/e"]],", ",["link","http://www.x.test!]",["www.x.test!]"]]," [\\",["link","https://x.test",["https://x.test"]]," https://x.test"]]]
+  },
+  "addresses_after_tags": {
+    "kept": [["paragraph",[["link","http://www.x.test",["www.x.test"]]," ",["link","https://x.test/a",["https://x.test/a"]]," ",["link","https://x.test/b",["a"]],["link","http://www.x.test/c",["www.x.test/c"]]]]]
+  },
+  "addresses_in_anchor": {
+    "kept": [["paragraph",["https://x.test/a ",["link","https://x.test/b",["https://x.test/b"]]," www.x.test"]],["paragraph",["https://x.test/c ",["link","https://x.test/d",["https://x.test/d"]]]]]
+  },
+  "addresses_marked": {
+    "kept": [["paragraph",[["strong",[["link","https://x.test/a",["https://x.test/a"]]]]," ",["emphasis",[["link","https://x.test/b",["https://x.test/b"]]]]," ",["strike",[["link","https://x.test/c",["https://x.test/c"]]]]," ",["link","https://x.test/e",["https://x.test/d"]]]]]
+  },
+  "addresses_unicode": {
+    "kept": [["paragraph",["https://é.test/ü ",["link","https://x.test/日本。",["https://x.test/日本。"]]]]]
+  },
+  "emails": {
+    "kept": [["paragraph",["a@b.test, a@b.test, mailto:a@b.test, @a"]]]
+  },
+  "code_spans": {
+    "kept": [["paragraph",[["code","a`b"]," ",["code","c"]," ",["code","d e"]," ",["code","f g"]," ",["code","h"]," `i"]]]
+  },
+  "code_backslash": {
+    "kept": [["paragraph",[["code","a\\"]," b`"]]]
+  },
+  "escapes": {
+    "kept": [["paragraph",["# a - b [c](d) \\ \\a <b>"]]]
+  },
+  "breaks_blanks": {
+    "kept": [["paragraph",["a",["break"],"b",["break"],"c",["break"],"d"]]],
+    "joined": [["paragraph",["a",["break"],"b c",["break"],"d"]]]
+  },
+  "breaks_in_marks": {
+    "kept": [["paragraph",[["emphasis",["a",["break"],"b"]]]]],
+    "joined": [["paragraph",[["emphasis",["a b"]]]]]
+  },
+  "breaks_tabs": {
+    "kept": [["paragraph",["a",["break"],"b"]]],
+    "joined": [["paragraph",["a b"]]]
+  },
+  "blanks": {
+    "kept": [["paragraph",["a b c"]]]
+  },
+  "nonbreaking": {
+    "kept": [["paragraph",["a\u00a0\u00a0b"]]]
+  },
+  "nul": {
+    "kept": [["paragraph",["a\u0000b"]]]
+  },
+  "controls": {
+    "kept": [["paragraph",["a\u001b[31mb\u0007"]]]
+  },
+  "bom": {
+    "kept": [["paragraph",["\ufeff# a"]]]
+  },
+  "bidi": {
+    "kept": [["paragraph",["a\u202eb"]]]
+  },
+  "crlf_code": {
+    "kept": [["code","a\n\nb"],["paragraph",["c"]]]
+  },
+  "cr": {
+    "kept": [["paragraph",["a",["break"],"b"]]],
+    "joined": [["paragraph",["a b"]]]
+  },
+  "many_lines": {
+    "kept": [["paragraph",["a"]],["paragraph",["b"]]]
+  },
+  "only_blanks": {
+    "kept": []
+  },
+  "separators": {
+    "kept": [["paragraph",["a\u2028b\u0085c"]]]
+  },
+  "tag_line_numbers": {
+    "kept": [["list",1,"tight",[[["paragraph",["Open the app",["break"],["link","https://github.com/user-attachments/assets/1",["Image"]]]]],[["paragraph",["Click on ",["emphasis",["Save"]],["break"],["link","https://github.com/user-attachments/assets/1",["Image"]]]]],[["paragraph",["See error"]]]]]],
+    "joined": [["list",1,"tight",[[["paragraph",["Open the app ",["link","https://github.com/user-attachments/assets/1",["Image"]]]]],[["paragraph",["Click on ",["emphasis",["Save"]]," ",["link","https://github.com/user-attachments/assets/1",["Image"]]]]],[["paragraph",["See error"]]]]]]
+  },
+  "tag_line_bullets": {
+    "kept": [["list",null,"tight",[[["paragraph",["a",["break"],["link","https://github.com/user-attachments/assets/1",["Image"]]]]],[["paragraph",["b"]]],[["paragraph",["c"]]]]]],
+    "joined": [["list",null,"tight",[[["paragraph",["a ",["link","https://github.com/user-attachments/assets/1",["Image"]]]]],[["paragraph",["b"]]],[["paragraph",["c"]]]]]]
+  },
+  "tag_line_quote": {
+    "kept": [["quote",[["paragraph",["quoted",["break"],["link","https://github.com/user-attachments/assets/1",["Image"]]]]]],["paragraph",["reply"]]],
+    "joined": [["quote",[["paragraph",["quoted ",["link","https://github.com/user-attachments/assets/1",["Image"]]]]]],["paragraph",["reply"]]]
+  },
+  "tag_line_loose": {
+    "kept": [["list",1,"loose",[[["paragraph",["Open",["break"],["link","https://github.com/user-attachments/assets/1",["Image"]]]]],[["paragraph",["Next"]]],[["paragraph",["Last",["break"],["link","https://github.com/user-attachments/assets/1",["Image"]]]]]]]],
+    "joined": [["list",1,"loose",[[["paragraph",["Open ",["link","https://github.com/user-attachments/assets/1",["Image"]]]]],[["paragraph",["Next"]]],[["paragraph",["Last ",["link","https://github.com/user-attachments/assets/1",["Image"]]]]]]]]
+  },
+  "tag_line_br": {
+    "kept": [["list",null,"tight",[[["paragraph",["a",["break"],["break"]]]],[["paragraph",["b"]]]]],["list",1,"tight",[[["paragraph",["a",["break"],["break"]]]],[["paragraph",["b"]]]]],["quote",[["paragraph",["a",["break"],["break"],["break"],"b"]]]]],
+    "joined": [["list",null,"tight",[[["paragraph",["a",["break"]]]],[["paragraph",["b"]]]]],["list",1,"tight",[[["paragraph",["a",["break"]]]],[["paragraph",["b"]]]]],["quote",[["paragraph",["a",["break"],"b"]]]]]
+  },
+  "tag_line_span": {
+    "kept": [["list",null,"tight",[[["paragraph",["a",["break"]]]],[["paragraph",["b"]]]]],["list",1,"tight",[[["paragraph",["a",["break"]]]],[["paragraph",["b"]]]]],["quote",[["paragraph",["a",["break"],["break"],"b",["break"]]]]]],
+    "joined": [["list",null,"tight",[[["paragraph",["a"]]],[["paragraph",["b"]]]]],["list",1,"tight",[[["paragraph",["a"]]],[["paragraph",["b"]]]]],["quote",[["paragraph",["a b"]]]]]
+  },
+  "tag_line_unknown": {
+    "kept": [["list",null,"tight",[[["paragraph",["a",["break"],"<foo>"]]],[["paragraph",["b"]]]]],["list",1,"tight",[[["paragraph",["a",["break"],"<foo bar='1' />"]]],[["paragraph",["b"]]]]],["quote",[["paragraph",["a",["break"],"</foo>",["break"],"b"]]]]],
+    "joined": [["list",null,"tight",[[["paragraph",["a <foo>"]]],[["paragraph",["b"]]]]],["list",1,"tight",[[["paragraph",["a <foo bar='1' />"]]],[["paragraph",["b"]]]]],["quote",[["paragraph",["a </foo> b"]]]]]
+  },
+  "tag_line_several": {
+    "kept": [["list",1,"tight",[[["paragraph",["a",["break"],["link","https://github.com/user-attachments/assets/1",["Image"]],["break"],["break"],["break"],["link","https://github.com/user-attachments/assets/1",["Image"]]]]],[["paragraph",["b",["break"],"text",["break"],["break"]]]],[["paragraph",["c"]]]]]],
+    "joined": [["list",1,"tight",[[["paragraph",["a ",["link","https://github.com/user-attachments/assets/1",["Image"]],["break"],["link","https://github.com/user-attachments/assets/1",["Image"]]]]],[["paragraph",["b text",["break"]]]],[["paragraph",["c"]]]]]]
+  },
+  "tag_line_nested": {
+    "kept": [["list",null,"tight",[[["paragraph",["a"]],["list",null,"tight",[[["paragraph",["b",["break"],["break"]]]],[["paragraph",["c",["break"],["link","https://github.com/user-attachments/assets/1",["Image"]]]]]]]],[["paragraph",["d"]]]]],["quote",[["quote",[["paragraph",["a",["break"],["break"],["break"],"b"]]]]]],["quote",[["list",null,"tight",[[["paragraph",["a",["break"],["break"]]]],[["paragraph",["b"]]]]]]]],
+    "joined": [["list",null,"tight",[[["paragraph",["a"]],["list",null,"tight",[[["paragraph",["b",["break"]]]],[["paragraph",["c ",["link","https://github.com/user-attachments/assets/1",["Image"]]]]]]]],[["paragraph",["d"]]]]],["quote",[["quote",[["paragraph",["a",["break"],"b"]]]]]],["quote",[["list",null,"tight",[[["paragraph",["a",["break"]]]],[["paragraph",["b"]]]]]]]]
+  },
+  "tag_line_alone": {
+    "kept": [["heading",["a"]],["heading",["b"]],["list",null,"tight",[[["paragraph",["c"]]]]],["rule"],["paragraph",["<foo> *d*"]],["quote",[["paragraph",["e"]],["quote",[["paragraph",[["emphasis",["f"]]]]]]]],["code","- a\n<br>"],["paragraph",["g"]]]
+  },
+  "tag_line_layout": {
+    "kept": [["list",null,"tight",[[["paragraph",["a"]]]]],["paragraph",["b"]],["list",null,"tight",[[["paragraph",["c"]]]]],["quote",[["paragraph",["a"]]]],["paragraph",["b"]]]
+  },
+  "tag_line_in_code": {
+    "kept": [["code","- a\n<br>\n- <b>\nc\n~~a ~b~~"],["paragraph",[["code","a <br>"]," b"]]]
+  },
+  "tag_line_in_label": {
+    "kept": [["paragraph",[["link","https://x.test/1",["a <br>"]]," ",["link","https://x.test/2",["b",["break"],["break"],["break"],"c"]]]]],
+    "joined": [["paragraph",[["link","https://x.test/1",["a <br>"]]," ",["link","https://x.test/2",["b",["break"],"c"]]]]]
+  },
+  "tag_line_in_html": {
+    "kept": [["paragraph",["b"]],["list",null,"loose",[[["paragraph",["c"]]],[["paragraph",["d"]]]]]]
+  },
+  "tag_line_after_table": {
+    "kept": [["table",[["a"],["b"]],[[["c"],["d"]],[[["link","https://github.com/user-attachments/assets/1",["Image"]]],[]],[[["break"]],[]],[["e"],[]]]]]
+  },
+  "tag_item": {
+    "kept": [["list",1,"loose",[[["paragraph",[["link","https://github.com/user-attachments/assets/1",["Image"]],["break"],["link","https://github.com/user-attachments/assets/1",["Image"]]]]],[["paragraph",[["link","https://github.com/user-attachments/assets/1",["Image"]],["break"],"text"]]],[["paragraph",["c",["break"],["link","https://github.com/user-attachments/assets/1",["Image"]]]]],[["paragraph",["d"]]]]]],
+    "joined": [["list",1,"loose",[[["paragraph",[["link","https://github.com/user-attachments/assets/1",["Image"]]," ",["link","https://github.com/user-attachments/assets/1",["Image"]]]]],[["paragraph",[["link","https://github.com/user-attachments/assets/1",["Image"]]," text"]]],[["paragraph",["c ",["link","https://github.com/user-attachments/assets/1",["Image"]]]]],[["paragraph",["d"]]]]]]
+  },
+  "tag_item_quote": {
+    "kept": [["quote",[["list",null,"loose",[[["paragraph",[["link","https://github.com/user-attachments/assets/1",["Image"]],["break"],"text"]]],[["paragraph",["b"]]]]]]],["quote",[["list",null,"loose",[[["paragraph",["text"]]],[["paragraph",["b"]]]]]]],["list",null,"tight",[[["list",null,"loose",[[["paragraph",["text"]]]]]]]]],
+    "joined": [["quote",[["list",null,"loose",[[["paragraph",[["link","https://github.com/user-attachments/assets/1",["Image"]]," text"]]],[["paragraph",["b"]]]]]]],["quote",[["list",null,"loose",[[["paragraph",["text"]]],[["paragraph",["b"]]]]]]],["list",null,"tight",[[["list",null,"loose",[[["paragraph",["text"]]]]]]]]]
+  },
+  "tag_item_ends": {
+    "kept": [["list",null,"tight",[[]]],["heading",["a"]],["list",null,"loose",[[["paragraph",["b"]]],[]]],["quote",[["paragraph",["a"]]]],["list",null,"loose",[[["paragraph",["b"]]],[]]],["rule"],["list",null,"loose",[[["paragraph",["b"]]],[]]],["code","a"]]
+  },
+  "tag_in_attribute": {
+    "kept": [["paragraph",["text ",["link","https://x.test/i.png",["a b"]]," more"]]]
+  },
+  "tag_in_attribute_unknown": {
+    "kept": [["paragraph",["Use <Trans text=\"Hi you\"/> here"]]]
+  },
+  "tag_in_attribute_br": {
+    "kept": [["paragraph",["Set <Foo title=\"a b\">x</Foo>"]]]
+  },
+  "tag_in_attribute_layout": {
+    "kept": [["paragraph",["text <option label=\"\"> more"]]]
+  },
+  "tag_in_attribute_marks": {
+    "kept": [["paragraph",["a - ",["emphasis",["y"]]," ",["code","z"]," \">b 1. ",["link","http://www.x.test\">",["www.x.test\">"]],"c # d\"> e"]]]
+  },
+  "tag_in_attribute_twice": {
+    "kept": [["paragraph",["a <foo a=\" [c](https://x.test/i) d\"> e"]]]
+  },
+  "strike_tilde": {
+    "kept": [["paragraph",[["strike",["This takes ~10 minutes"]]]]]
+  },
+  "strike_tilde_sign": {
+    "kept": [["paragraph",[["strike",["costs ~$5"]]," now free"]]]
+  },
+  "strike_tilde_path": {
+    "kept": [["paragraph",[["strike",["drop support for ~/.gudrc"]]]]]
+  },
+  "strike_tilde_more": {
+    "kept": [["paragraph",[["strike",["a ~1 ",["emphasis",["b"]]," ~2",["break"],"c"]]," d ~3"]],["paragraph",[["strike",["a ~~b c"]]]],["paragraph",[["strike",["a ",["strike",["b"]]," ~c"]]," ~d ",["strike",["e"]]]],["paragraph",[["strong",[["strike",["a ~1"]]]]," ~~a ~1~~ ~~a ~1~~ ",["code","~~"]," ",["strike",["a ~1 ",["code","~"]," b"]]]]],
+    "joined": [["paragraph",[["strike",["a ~1 ",["emphasis",["b"]]," ~2 c"]]," d ~3"]],["paragraph",[["strike",["a ~~b c"]]]],["paragraph",[["strike",["a ",["strike",["b"]]," ~c"]]," ~d ",["strike",["e"]]]],["paragraph",[["strong",[["strike",["a ~1"]]]]," ~~a ~1~~ ~~a ~1~~ ",["code","~~"]," ",["strike",["a ~1 ",["code","~"]," b"]]]]]
+  },
+  "strike_tilde_table": {
+    "kept": [["table",[["a"],["b"]],[[[["strike",["x | ~10"]]],["~~~1~~ ~2"]]]]]
+  },
+  "strike_beside_marks": {
+    "kept": [["paragraph",[["strike",["5"]],["strong",["-4"]]," ",["strike",["a"]],["strong",["\"b\""]]," ",["strong",["c."]],["strike",["d"]]," **e.*",["emphasis",[["strike",["f"]]," ",["strike",["g"]]]],"(h)*",["strike",["i"]]]]]
+  },
+  "address_marks": {
+    "kept": [["paragraph",[["strong",[["link","https://x.test/a",["https://x.test/a"]]]],"(b)"]],["paragraph",[["emphasis",[["link","https://x.test/a",["https://x.test/a"]]]],"b"]],["paragraph",[["strike",[["link","https://x.test",["https://x.test"]]]],"x"]],["paragraph",[["emphasis",[["link","https://x.test/a",["https://x.test/a"]]]],"/b_c_"]],["paragraph",[["emphasis",[["strong",[["link","https://x.test/a",["https://x.test/a"]]]]]],".b"]]]
+  },
+  "address_marks_more": {
+    "kept": [["paragraph",[["strong",["see ",["link","https://x.test/a",["https://x.test/a"]],"."]],"(b) c**"]],["paragraph",[["strong",[["link","https://x.test/a",["https://x.test/a"]]]],"，b ",["emphasis",[["link","https://x.test/~a/b",["https://x.test/~a/b"]]]],"c*"]],["paragraph",[["strong",["a"]]," ",["link","https://x.test/b**c",["https://x.test/b**c"]]," ",["link","https://x.test/*d*e",["https://x.test/*d*e"]]," *",["link","https://x.test/a**b",["https://x.test/a**b"]]]]]
+  },
+  "definition_table": {
+    "kept": [["table",[["a"]],[[[["link","https://x.test",["a"]]]]]]]
+  },
+  "definition_table_places": {
+    "kept": [["quote",[["table",[[["link","https://x.test/1",["a"]]]],[]]]],["list",null,"tight",[[["table",[[["link","https://x.test/2",["b"]]],[["link","https://x.test/3",["c"]]]],[]]],[["paragraph",["d"]]]]],["paragraph",["text ",["link","https://x.test/4",["e"]]]],["table",[[["link","https://x.test/4",["e"]]]],[]]]
+  },
+  "definition_tag": {
+    "kept": [["paragraph",[["link","https://x.test",["Foo bar"]]," a"]]]
+  },
+  "fence_open_blank_lines": {
+    "kept": [["list",null,"tight",[[["code","a"]]]]]
+  },
+  "fence_open_blank_lines_quote": {
+    "kept": [["quote",[["code","a\n"]]],["paragraph",["b"]]]
+  },
+  "fence_open_blank_lines_items": {
+    "kept": [["list",null,"loose",[[["code","a\n"]],[["paragraph",["b"]],["list",null,"tight",[[["code","c"]]]]],[["paragraph",["d"]]]]]]
+  },
+  "fence_open_blank_lines_only": {
+    "kept": [["list",null,"loose",[[["paragraph",["x"]],["code",""]]]]]
+  },
+  "indented_blanks_after": {
+    "kept": [["list",null,"tight",[[["code","a  "]],[["code","b"]]]]]
+  },
+  "reference_blank_label": {
+    "kept": [["paragraph",[["link","https://x.test",["r"]],"[ ] ",["link","https://x.test",["r"]],"[ ] ",["link","https://x.test",["r"]]," ",["link","https://x.test",["r"]]," [ ] ",["link","https://x.test",["r"]]]]]
+  },
+  "link_ends_with_line": {
+    "kept": [["paragraph",[["link","https://x.test",["a "]],"b ",["link","https://x.test",["c "]],["link","https://x.test",["d",["break"]]]]]]
+  },
+  "image_nonbreaking": {
+    "kept": [["paragraph",[["link","https://x.test/1",["a\u00a0"]]," ",["link","https://x.test/2",["\u00a0"]]," ",["link","https://x.test/3",["\u00a0b"]]," x",["link","https://x.test/4",[" & c "]],"y"]]]
+  },
+  "address_after_entity": {
+    "kept": [["paragraph",["a \u00a0www.x.test &www.x.test (",["link","http://www.x.test",["www.x.test"]],")"]]]
+  },
+  "bold_blank_at_end": {
+    "kept": [["list",null,"loose",[[["paragraph",["a"]]],[["heading",["b"]]]]],["quote",[["list",null,"tight",[[["quote",[["heading",["c"]]]]]]]]]]
+  },
+  "definition_rule": {
+    "kept": [["rule"],["paragraph",[["link","https://x.test",["a"]]]],["quote",[["rule"],["paragraph",["c"]]]],["list",null,"tight",[[["rule"]],[["paragraph",["d"]]]]],["paragraph",["--"]]]
+  },
+  "definition_items": {
+    "kept": [["list",null,"tight",[[["paragraph",["b"]]]]],["paragraph",["text"]],["list",1,"tight",[[]]]]
+  },
+  "definition_break": {
+    "kept": [["paragraph",["[a]"]]]
+  },
+  "fence_open_last_blanks": {
+    "kept": [["code","a\n    "]]
+  },
+  "table_header_in_items": {
+    "kept": [["list",1,"tight",[[["paragraph",["a"]],["table",[["b"],["c"]],[]]],[["paragraph",["d"]]]]],["paragraph",["text"]],["list",1,"loose",[[["paragraph",["a"]],["table",[["b"]],[]]],[["paragraph",["d"]]]]]]
+  },
+  "strike_beside_more": {
+    "kept": [["paragraph",[["strike",[["code","a"]]],["emphasis",["b"]],["strike",["c"]]," ",["emphasis",["d"]],["strike",["e"]]]]]
+  },
+  "task_box_alone": {
+    "kept": [["list",null,"loose",[[["paragraph",["[x]"]],["paragraph",["a"]]]]],["quote",[["list",null,"tight",[[["paragraph",["[X]",["break"],["strong",["a"]]]]]]]]],["list",1,"tight",[[["paragraph",["[ ]"]]],[["paragraph",["☐ [a]"]],["list",null,"tight",[[["paragraph",["[x]"]],["heading",["b"]]]]]]]]],
+    "joined": [["list",null,"loose",[[["paragraph",["[x]"]],["paragraph",["a"]]]]],["quote",[["list",null,"tight",[[["paragraph",["[X] ",["strong",["a"]]]]]]]]],["list",1,"tight",[[["paragraph",["[ ]"]]],[["paragraph",["☐ [a]"]],["list",null,"tight",[[["paragraph",["[x]"]],["heading",["b"]]]]]]]]]
+  },
+  "emphasis_touching": {
+    "kept": [["paragraph",["**a.****b**c"]]]
+  },
+  "emphasis_two_stars": {
+    "kept": [["paragraph",["2*3 a ",["strong",["2*3 b"]]]]]
+  },
+  "emphasis_star_before_end": {
+    "kept": [["paragraph",["*",["emphasis",["a b ",["emphasis",[":"]]]],"[c]"]]]
+  },
+  "emphasis_before_email": {
+    "kept": [["paragraph",["a.__b@x.test c__"]]]
+  },
+  "link_broken_with_marks": {
+    "kept": [["paragraph",["[**a**](b c.md)"]]]
+  },
+  "table_empty_row": {
+    "kept": [["table",[["a"]],[[[]]]]]
+  },
+  "table_tag_after_list": {
+    "kept": [["list",null,"tight",[[["table",[["a"]],[[["b"]],[[["break"]]]]]]]]]
+  },
+  "tag_item_table": {
+    "kept": [["list",null,"tight",[[["table",[["a"]],[]]],[["paragraph",["b"]]]]]]
+  },
+  "task_blank_only": {
+    "kept": [["list",null,"tight",[[["paragraph",["[ ]",["break"],"a"]]]]]],
+    "joined": [["list",null,"tight",[[["paragraph",["[ ] a"]]]]]]
+  },
+  "tag_in_attribute_break": {
+    "kept": [["paragraph",[["link","https://x.test/i",["a",["break"],"b"]]]]]
+  },
+  "address_entity_in_brackets": {
+    "kept": [["paragraph",["[",["link","https://x.test/a<b]",["https://x.test/a<b]"]]]]]
+  },
+  "strike_over_marks": {
+    "kept": [["paragraph",[["strike",["2*3 ~10"]]," 2*3"]]]
+  },
+  "strike_after_sign": {
+    "kept": [["paragraph",["**a -**",["strike",["b"]]]]]
+  },
+  "address_after_sign": {
+    "kept": [["paragraph",["a)www.x.test"]]]
+  },
+  "address_with_picture": {
+    "kept": [["paragraph",[["link","http://www.x.test![a](https://x.test/i)",["www.x.test![a](https://x.test/i)"]]]]]
+  },
+  "address_own_marks": {
+    "kept": [["heading",[["link","https://github.com/a/b/blob/main/pkg/__init__.py",["https://github.com/a/b/blob/main/pkg/__init__.py"]]]],["paragraph",["See ",["strong",[["link","https://github.com/a/b/blob/main/pkg/__init__.py",["https://github.com/a/b/blob/main/pkg/__init__.py"]]]]]],["list",null,"tight",[[["paragraph",[["strong",[["link","https://github.com/a/b/blob/main/pkg/__init__.py",["https://github.com/a/b/blob/main/pkg/__init__.py"]]]]]]],[["paragraph",["See ",["strong",[["link","https://github.com/a/b/blob/main/pkg/__init__.py",["https://github.com/a/b/blob/main/pkg/__init__.py"]]]]]]]]],["quote",[["heading",[["link","https://github.com/a/b/blob/main/pkg/__init__.py",["https://github.com/a/b/blob/main/pkg/__init__.py"]]]]]]]
+  },
+  "address_own_marks_in_text": {
+    "kept": [["heading",["Note: moved to ",["link","https://github.com/a/b/blob/main/pkg/__init__.py",["https://github.com/a/b/blob/main/pkg/__init__.py"]]," yesterday"]],["list",null,"tight",[[["paragraph",["See ",["strong",["Note: moved to ",["link","https://github.com/a/b/blob/main/pkg/__init__.py",["https://github.com/a/b/blob/main/pkg/__init__.py"]]," yesterday"]]]]]]],["heading",[["link","https://github.com/a/b/blob/main/pkg/__init__.py",["https://github.com/a/b/blob/main/pkg/__init__.py"]]," and ",["link","https://github.com/a/b/blob/main/pkg/__init__.py",["https://github.com/a/b/blob/main/pkg/__init__.py"]]]]]
+  },
+  "address_own_marks_open": {
+    "kept": [["paragraph",["__init and ",["link","https://github.com/a/b/blob/main/pkg/__init__.py",["https://github.com/a/b/blob/main/pkg/__init__.py"]]]],["paragraph",["See __init and ",["link","https://github.com/a/b/blob/main/pkg/__init__.py",["https://github.com/a/b/blob/main/pkg/__init__.py"]]]],["list",null,"tight",[[["paragraph",["__init and ",["link","https://github.com/a/b/blob/main/pkg/__init__.py",["https://github.com/a/b/blob/main/pkg/__init__.py"]]]]]]],["paragraph",["*a ",["link","https://x.test/*b",["https://x.test/*b"]]," ",["link","https://x.test/c*d",["https://x.test/c*d"]]]]]
+  },
+  "address_own_marks_first": {
+    "kept": [["paragraph",[["emphasis",[["link","https://x.test/_next_/static",["https://x.test/_next_/static"]]]]]],["paragraph",["See ",["emphasis",[["link","https://x.test/_next_/static",["https://x.test/_next_/static"]]]]]],["list",null,"tight",[[["paragraph",[["emphasis",[["link","https://x.test/_next_/static",["https://x.test/_next_/static"]]]]]]],[["paragraph",["See ",["emphasis",[["link","https://x.test/_next_/static",["https://x.test/_next_/static"]]]]]]]]],["paragraph",[["strong",[["link","https://x.test/__a",["https://x.test/__a"]],"__"]],"(b) ",["emphasis",[["link","https://x.test/_a",["https://x.test/_a"]],"_"]],"(b)"]]]
+  },
+  "address_own_strokes": {
+    "kept": [["paragraph",[["link","https://x.test/__pycache__~u",["https://x.test/__pycache__~u"]]," ",["strike",[["link","http://x.test/a~b~_a_(d)~10",["http://x.test/a~b~_a_(d)~10"]],"."]]," ",["link","https://x.test/__a__~b",["https://x.test/__a__~b"]]]]]
+  },
+  "image_label_tag": {
+    "kept": [["paragraph",[["link","https://x.test/i",["Screenshot <br> "]],["link","https://x.test/i",["a <b> b"]]," ",["link","https://x.test/r",["a <foo> b"]]]],["paragraph",[["link","https://x.test",["a <img src=\"https://x.test/j\"> b"]]]]]
+  },
+  "image_label_tag_in_blocks": {
+    "kept": [["list",null,"tight",[[["paragraph",[["link","https://x.test/i",["a <foo> b"]]]]]]],["quote",[["paragraph",[["link","https://x.test/i",["a <br> **b**"]]]]]]]
+  },
+  "image_label_strike": {
+    "kept": [["paragraph",[["link","https://x.test/i",["~~about ~10 min~~"]]," ",["strike",[["link","https://x.test/i",["before ~10"]]," now ~5"]]]],["list",null,"tight",[[["paragraph",[["link","https://x.test/i",["~~about ~10 min~~ b"]]]]]]]]
+  },
+  "image_label_strike_beside": {
+    "kept": [["paragraph",[["link","https://x.test/i",["~a~**\"b\"**"]]," ",["strike",["a"]],["strong",["\"b\""]]," ",["link","https://x.test/r",["_\"b\"_~a~"]],"[ ]"]]]
+  },
+  "image_label_entity_at_end": {
+    "kept": [["paragraph",[["link","https://x.test/i",["a & "]],"b ",["link","https://x.test/i",["\u00a0 "]],"c"]]]
+  },
+  "strike_address_in_brackets": {
+    "kept": [["paragraph",[["strike",["see [",["link","https://x.test/~u]",["https://x.test/~u]"]]," ~5"]]," [",["link","https://x.test/b]",["https://x.test/b]"]]]]]
+  },
+  "address_mark_at_end": {
+    "kept": [["paragraph",["_see ",["link","https://x.test/_layouts/y",["https://x.test/_layouts/y"]],"_"]]]
+  },
+  "address_escaped_in_brackets": {
+    "kept": [["paragraph",["[",["link","https://x.test/a\\_b]",["https://x.test/a\\_b]"]]," [",["link","https://x.test/c]",["https://x.test/c]"]]]]]
+  }
+}
