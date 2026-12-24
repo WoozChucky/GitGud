@@ -39,7 +39,6 @@ const CALLERS: Record<string, { at: number; adds?: string[] }> = {
   optional: { at: 1, adds: ['path'] }, // workspace.ts
   mutateProfiles: { at: 0 }, changeSaved: { at: 0 }, // app.ts
   settle: { at: 0, adds: ['sessionId'] }, useSessionQueue: { at: 2 }, // git-prompts
-  send: { at: 0, adds: ['id'] }, // terminal/sessions.ts
   run: { at: 0 }, // AiSettings.tsx
 };
 const calls = nodes.flatMap(({ file, node }) => {
