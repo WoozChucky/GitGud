@@ -138,6 +138,7 @@ enum Drag {
     Edge {
         region: u32,
         above: bool,
+        /// Where the mouse was and what was shown when that began.
         from: Pixels,
         shown: u32,
         moved: bool,
@@ -308,8 +309,11 @@ impl Pane {
 
     /// What is shown now is what there is.
     pub fn settle_staging(&mut self, cx: &mut Context<Self>) {
+        let before = self.staging.len();
         self.staging.retain(|one| !one.is_done);
-        cx.notify();
+        if self.staging.len() < before {
+            cx.notify();
+        }
     }
 
     pub fn is_staging(&self, hunk: usize) -> bool {
@@ -590,15 +594,22 @@ impl Pane {
     /// Lines at an end of a region, `lines` in all. Those below a bar push up
     /// what is above them, so that the mouse stays on the bar.
     fn set_edge(&mut self, region: u32, above: bool, lines: u32, cx: &mut Context<Self>) {
-        let before = self.shown.as_ref().map_or(0., |shown| shown.rows.height());
-        self.reveal(cx, |rows| match above {
+        let Some(rows) = self.shown.as_mut().map(|shown| &mut shown.rows) else { return };
+        let shown = |rows: &Arranged| rows.reveal.regions().get(region as usize).map(|region| region.shown());
+        let (old, before) = (shown(rows), rows.height());
+        match above {
             true => rows.reveal.set_above(region, lines),
             false => rows.reveal.set_below(region, lines),
-        });
+        }
+        if shown(rows) == old {
+            return; // the mouse has not come to the next line yet
+        }
+        rows.arrange();
+        let grown = rows.height() - before;
+        cx.notify();
         if above {
             return;
         }
-        let grown = self.shown.as_ref().map_or(0., |shown| shown.rows.height()) - before;
         let (x, y) = self.scroll.at();
         let (width, height) = self.scroll.0.content.get();
         self.scroll.0.content.set((width, height + grown));
@@ -729,12 +740,6 @@ impl Pane {
                 let lines = (f32::from(way) / ROW).round() as i64 + i64::from(*shown);
                 let (region, above) = (*region, *above);
                 self.set_edge(region, above, lines.clamp(0, i64::from(u32::MAX)) as u32, cx);
-                if !above {
-                    // The lines moved up under it.
-                    if let Some(Drag::Edge { from, shown, .. }) = &mut self.drag {
-                        (*from, *shown) = (at.y, lines.max(0) as u32);
-                    }
-                }
             }
             Some(Drag::Divider) => {
                 let view = self.scroll.view();
@@ -1277,6 +1282,70 @@ mod tests {
             pane.next_match(true, window, cx);
         });
         assert_eq!(after(window, cx, |pane, _, _| found(pane)), (vec![0, 2], Some(1), 2));
+    }
+
+    #[gpui_kit::test]
+    fn an_edge_follows_the_mouse_however_slow_it_is(cx: &mut TestAppContext) {
+        let old = lines(0..200, &[], "");
+        let (window, pane) = open_as_wide(1000., compare(&old, &lines(0..200, &[100], "new")), cx);
+        for above in [true, false] {
+            let shown = |pane: &Pane| {
+                let (over, under) = pane.shown.as_ref().unwrap().rows.reveal.regions()[0].shown();
+                if above {
+                    over
+                } else {
+                    under
+                }
+            };
+            let start = px(200.);
+            after(window, cx, |pane, _, cx| pane.pull_edge(0, above, start, cx));
+            // To 160 pixels, back to where it began, and beyond that.
+            let steps = (1..=40).chain((-5..40).rev());
+            for step in steps {
+                let way = 4. * step as f32;
+                let at = point(px(300.), if above { start + px(way) } else { start - px(way) });
+                let shown = after(window, cx, |pane, window, cx| {
+                    pane.mouse_move(at, window, cx);
+                    shown(pane)
+                });
+                let lines = (way / ROW).round().max(0.) as u32;
+                assert_eq!(shown, lines, "after {way} pixels, above: {above}");
+            }
+            // Within a line there is nothing to draw.
+            let count = Rc::new(Cell::new(0));
+            let of = count.clone();
+            let _changes = cx.update(|cx| cx.observe(&pane, move |_, _| of.set(of.get() + 1)));
+            for (y, drawn) in [(-1., 0), (1., 0), (0., 0), (if above { 9. } else { -9. }, 1)] {
+                count.set(0);
+                after(window, cx, |pane, window, cx| {
+                    pane.mouse_move(point(px(300.), start + px(y)), window, cx);
+                });
+                assert_eq!(count.get(), drawn, "{y}");
+            }
+            after(window, cx, |pane, _, cx| pane.mouse_up(cx));
+            assert_eq!(after(window, cx, |pane, _, _| shown(pane)), 1, "it was no click");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn nothing_is_drawn_again_when_no_hunk_was_staged(cx: &mut TestAppContext) {
+        let hunk = gud_app::diffs::HunkView { header: "@@ -1 +1 @@".into(), lines: vec!["+a".into()] };
+        let (_window, pane) = open(Sheet::hunks(vec![hunk], true), cx);
+        let count = Rc::new(Cell::new(0));
+        let of = count.clone();
+        let _changes = cx.update(|cx| cx.observe(&pane, move |_, _| of.set(of.get() + 1)));
+        let mut told = |act: &mut dyn FnMut(&mut Pane, &mut Context<Pane>)| {
+            count.set(0);
+            pane.update(cx, |pane, cx| act(pane, cx));
+            cx.run_until_parked();
+            count.get()
+        };
+        assert_eq!(told(&mut |pane, cx| pane.settle_staging(cx)), 0);
+        let mut id = 0;
+        assert_eq!(told(&mut |pane, cx| id = pane.start_staging(0, cx)), 1);
+        assert_eq!(told(&mut |pane, cx| pane.settle_staging(cx)), 0, "it is not done yet");
+        assert_eq!(told(&mut |pane, _| pane.end_staging(id)), 0);
+        assert_eq!(told(&mut |pane, cx| pane.settle_staging(cx)), 1, "its button can be pressed again");
     }
 
     #[gpui_kit::test]
