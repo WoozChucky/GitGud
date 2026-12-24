@@ -204,8 +204,7 @@ fn folders_close_with_every_click(cx: &mut TestAppContext) {
     assert!(closed.contains(&"▾feat".into()), "that of the remote is another one");
     // The two clicks of a double click are two clicks.
     double_click(&mut ui, "folder::feat");
-    let after = shown(&mut ui);
-    assert!(after.contains(&"▸feat (2)".into()) || after.contains(&"a (local)".into()));
+    assert_eq!(shown(&mut ui), closed);
     click(&mut ui, "remote:origin");
     assert!(shown(&mut ui).contains(&"▸origin (3)".into()));
     assert!(!has(&mut ui, "remote-branch:origin/main"));
@@ -285,6 +284,18 @@ fn a_click_shows_where_it_is(cx: &mut TestAppContext) {
     }
     assert!(revealed.borrow().is_empty());
     assert_eq!(repo.read_with(ui.cx, |repo, _| current(repo).map(str::to_owned)).as_deref(), Some("main"));
+}
+
+#[gpui_kit::test]
+fn a_commit_that_is_not_loaded_is_told(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("shop");
+    let (mut ui, repo) = start(&place, &path, cx);
+    put(&mut ui, &repo, ["old".to_owned()].into_iter());
+    click(&mut ui, "branch:old");
+    let said = "That commit is further back than the graph has loaded. Scroll down to load more.";
+    assert!(ui.has(said));
+    assert_eq!(repo.read_with(ui.cx, |repo, _| repo.view().commit().map(str::to_owned)), None);
 }
 
 #[gpui_kit::test]
