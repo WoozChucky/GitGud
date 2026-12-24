@@ -26,7 +26,7 @@ export function StatusBar() {
   const active = useStore(app.workspace.store, state => state.active);
   const repo = useStore(app.workspace.store, state => state.active === null ? undefined : state.repos[state.active]);
   const [first, ...waiting] = repo?.queue ?? [];
-  const busy = waiting.length ? first : repo?.busy[0];
+  const busy = first ?? repo?.busy[0]; // the oldest may only be reading what it changed
   const log = useStore(app.workspace.store, state => state.log);
   const { outputOpen, about, update, downloading, settingsTab } = useAppState(state => state);
   return <>

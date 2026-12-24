@@ -1610,6 +1610,47 @@ describe('committing while the index changes', () => {
     expect(says()).toBeUndefined();
   });
 
+  it('does not name what is over, nor what nobody waits for, while others are at work', async () => {
+    await start({ 'b.txt': '??', 'c.txt': '??', 'd.txt': 'A.' });
+    waits('fetch_remote', () => {});
+    const says = () => $('#statusbar .status-busy').textContent;
+    await act(async () => { void app.commands.fetch('/src/alpha'); });
+    expect(says()).toBe('Fetch…');
+    await space('b.txt');
+    await space('d.txt', 'staged');
+    expect(says()).toBe('Stage…Waiting: Unstage');
+    fake.handlers.repo_status = () => new Promise(() => {}); // what was staged is not shown yet
+    await running[1].end();
+    expect([names(), says()]).toEqual([['fetch_remote', 'unstage_files'], 'Unstage…']);
+    await click(labelled('Discard changes…', fileRow('c.txt')));
+    expect($('#toast.error').textContent).toBe('Nothing was discarded, because this is not finished yet: Unstage.');
+  });
+
+  it('holds up no other repository, and stages both names of a file renamed in the folder', async () => {
+    await start({ 'b.txt': '??' });
+    fake.state.entries = [{ Renamed: { path: 'new.txt', orig_path: 'old.txt', xy: '.R' } }];
+    await act(() => app.workspace.refresh('/src/alpha'));
+    fake.handlers.stage_files = () => { tree({ 'new.txt': 'A.' }); };
+    waits('commit', () => tree({}));
+    await commit('Rename it');
+    expect(fake.calls('stage_files')).toEqual([{ path: '/src/alpha', paths: ['new.txt', 'old.txt'] }]);
+    expect(names()).toEqual(['commit']);
+    await act(async () => { void app.commands.stage('/src/beta', [entry('b.txt')]); });
+    expect(fake.calls('stage_files').at(-1)).toEqual({ path: '/src/beta', paths: ['b.txt'] });
+    await running[0].end();
+    expect($('#toast').textContent).toBe('Committed.');
+  });
+
+  it('is made on the same branch, also when that has a new commit', async () => {
+    await start({ 'b.txt': '??' });
+    await space('b.txt');
+    await commit('Add b');
+    const status = fake.handlers.repo_status;
+    fake.handlers.repo_status = args => ({ ...status(args) as object, head_oid: oid(2) });
+    await running[0].end();
+    expect(commits).toEqual([{ files: ['b.txt'], message: 'Add b' }]);
+  });
+
   it('has the AI describe the files it would take', async () => {
     const settings = fake.handlers.get_settings({}) as object;
     fake.handlers.get_settings = () => ({ ...settings, ai: { active: 'openai' } });
