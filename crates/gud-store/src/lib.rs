@@ -284,9 +284,10 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// Config directory: `GUD_CONFIG_DIR` when set to a non-empty value
-    /// (hermetic test/smoke runs and portable installs),
-    /// else the platform config dir + `GitGud`.
+    /// Config directory: `GUD_CONFIG_DIR` when set to a non-empty value, else
+    /// the platform config dir + `GitGud`. The variable is only for tests and
+    /// for copies to try things with: such a copy runs beside the user's GitGud
+    /// and has names of its own for its credentials.
     pub fn dir() -> PathBuf {
         match Self::own_dir() {
             Some(dir) => PathBuf::from(dir),
