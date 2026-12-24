@@ -4,6 +4,7 @@
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use gud_terminal::{launch, open_in_editor, open_terminal};
@@ -28,17 +29,33 @@ fn read_line(path: &Path) -> String {
     panic!("nothing was written to {}", path.display());
 }
 
+/// Names the file for `note_arguments`.
+const NOTE_IN: &str = "GITGUD_TEST_NOTE_ARGUMENTS_IN";
+
 /// Not a test of its own: a copy of this file is started as a program, with
 /// this name as its first argument, and notes the arguments it got.
 #[test]
 fn note_arguments() {
     let mut args = std::env::args().skip(1);
     if args.next().as_deref() == Some("note_arguments") {
-        if let Some(target) = args.next() {
+        if let Some(target) = std::env::var_os(NOTE_IN) {
             let noted = args.collect::<Vec<_>>().join("|");
             std::fs::write(target, format!("{noted}\n")).unwrap();
         }
     }
+}
+
+/// Run `start`, which starts a copy of this program, and return what that
+/// noted. Tests run at the same time, but share their environment.
+fn arguments_of(out: &Path, start: impl FnOnce()) -> String {
+    static ENVIRONMENT: Mutex<()> = Mutex::new(());
+    {
+        let _alone = ENVIRONMENT.lock().unwrap_or_else(PoisonError::into_inner);
+        std::env::set_var(NOTE_IN, out);
+        start();
+        std::env::remove_var(NOTE_IN);
+    }
+    read_line(out)
 }
 
 fn copy_of_this_program(to: &Path) {
@@ -77,9 +94,9 @@ fn a_program_with_spaces_in_its_path_starts() {
     let program = dir.path().join("my editor").join("editor.exe");
     copy_of_this_program(&program);
     let out = dir.path().join("out.txt");
-    let args = ["note_arguments", out.to_str().unwrap(), r"C:\r\a&b %PATH%.txt", r"C:\my dir\", "say \"hi\""];
-    launch(program.to_str().unwrap(), &args, None).unwrap();
-    assert_eq!(read_line(&out), r#"C:\r\a&b %PATH%.txt|C:\my dir\|say "hi""#);
+    let args = ["note_arguments", r"C:\r\a&b %PATH%.txt", r"C:\my dir\", "say \"hi\""];
+    let noted = arguments_of(&out, || launch(program.to_str().unwrap(), &args, None).unwrap());
+    assert_eq!(noted, r#"C:\r\a&b %PATH%.txt|C:\my dir\|say "hi""#);
 }
 
 #[test]
@@ -89,10 +106,9 @@ fn an_editor_may_have_arguments_of_its_own() {
     copy_of_this_program(&program);
     for (number, quote) in ["", "\""].into_iter().enumerate() {
         let out = dir.path().join(format!("out {number}.txt"));
-        let command =
-            format!("{quote}{}{quote} note_arguments \"{}\" --nocapture", program.display(), out.display());
-        open_in_editor(&command, Path::new(r"C:\r\a&b.txt")).unwrap();
-        assert_eq!(read_line(&out), r"--nocapture|C:\r\a&b.txt", "{command}");
+        let command = format!("{quote}{}{quote} note_arguments --nocapture \"a b\"", program.display());
+        let noted = arguments_of(&out, || open_in_editor(&command, Path::new(r"C:\r\a&b.txt")).unwrap());
+        assert_eq!(noted, r"--nocapture|a b|C:\r\a&b.txt", "{command}");
     }
 }
 
