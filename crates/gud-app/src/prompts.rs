@@ -81,9 +81,9 @@ struct Answer {
     kind: &'static str,
     target: String,
     secret: String,
-    /// The program that got it last.
-    asker: u32,
-    /// That program has asked again.
+    /// The programs that got it.
+    askers: Vec<u32>,
+    /// One of them has asked again.
     refused: bool,
 }
 
@@ -94,7 +94,7 @@ impl Answer {
     fn comes_back(&self, asker: u32) -> bool {
         match asker {
             0 => self.kind == PromptKind::Passphrase.as_str(),
-            _ => self.asker == asker,
+            _ => self.askers.contains(&asker),
         }
     }
 
@@ -150,7 +150,7 @@ impl Given {
                 answer.refused = true;
             }
             if !answer.refused {
-                answer.asker = asker;
+                answer.askers.push(asker);
                 return Some(answer.secret.clone());
             }
         }
@@ -233,9 +233,9 @@ impl PromptHub {
         // Before git hears it: the command can end right after.
         if let (true, Some(target), Some(command)) = (remember, prompt.url_or_key, &prompt.command_id) {
             if let Some(given) = self.given().get_mut(command) {
-                let asker = given.asking.remove(session_id).unwrap_or(0);
+                let askers = vec![given.asking.remove(session_id).unwrap_or(0)];
                 let (kind, secret) = (prompt.kind.as_str(), value.clone());
-                given.typed.push(Answer { kind, target, secret, asker, refused: false });
+                given.typed.push(Answer { kind, target, secret, askers, refused: false });
             }
         }
         git.send(Outcome::Answered(value)).map_err(|_| unknown(session_id))
@@ -262,8 +262,13 @@ impl PromptHub {
             if given.refused(kind, target, &secret) {
                 return None;
             }
-            let answer =
-                Answer { kind, target: target.into(), secret: secret.clone(), asker, refused: false };
+            let answer = Answer {
+                kind,
+                target: target.into(),
+                secret: secret.clone(),
+                askers: vec![asker],
+                refused: false,
+            };
             given.stored.push(answer);
         }
         Some(secret)
@@ -611,6 +616,13 @@ mod tests {
             vault.delete(kind.as_str(), "https://again.invalid").unwrap();
             assert!(hub.take_given("default/1").unwrap().stored[0].was_refused(""));
         }
+        // Two programs that take turns, as in a parallel fetch.
+        let hub = Arc::new(PromptHub::new());
+        hub.git_started("default/1");
+        assert_eq!(tell(&hub, Passphrase, 7, "typo").await, told("typo", true));
+        assert_eq!(tell(&hub, Passphrase, 8, "-").await, told("typo", false));
+        assert_eq!(tell(&hub, Passphrase, 7, "right").await, told("right", true));
+        assert_eq!(tell(&hub, Passphrase, 8, "-").await, told("right", false));
         // Nobody knows who asks: a typo is worse than being asked twice.
         let hub = Arc::new(PromptHub::new());
         hub.git_started("default/1");
@@ -624,7 +636,8 @@ mod tests {
     fn a_refused_answer_is_one_for_the_server_that_refused() {
         let refused = |kind, target: &str, stderr: &str| {
             let secret = String::new();
-            Answer { kind, target: target.into(), secret, asker: 0, refused: false }.was_refused(stderr)
+            Answer { kind, target: target.into(), secret, askers: vec![0], refused: false }
+                .was_refused(stderr)
         };
         let text = "remote: Denied\nfatal: Authentication failed for 'https://Git.test:8443/a/b.git/'\n";
         for target in
