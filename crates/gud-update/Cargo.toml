@@ -1,0 +1,41 @@
+[package]
+name = "gud-update"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Finds, verifies, downloads and starts updates of GitGud, whichever interface asks"
+
+[features]
+# Lets a feed on this computer stand in for the real one, without https, and
+# another key for the real key. Never part of a release; CI checks that.
+test-feed = []
+
+[dependencies]
+base64.workspace = true
+minisign-verify = "0.3"
+reqwest = "0.13"
+semver = "1"
+serde.workspace = true
+serde_json.workspace = true
+tempfile = "3"
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[build-dependencies]
+serde_json.workspace = true
+
+[dev-dependencies]
+gud-update = { path = ".", features = ["test-feed"] }
+tokio.workspace = true
+
+# Starts itself in place of an installer, so it needs its own `main`.
+[[test]]
+name = "start"
+harness = false
+
+[lints]
+workspace = true

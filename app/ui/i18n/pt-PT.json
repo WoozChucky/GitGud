@@ -854,7 +854,22 @@
     "pullCreated": "Pull request #{n} criado.",
     "movedTo": "{branch} está agora em {target}.",
     "aheadOf": "{branch} já tem tudo o que está em {target}.",
-    "updateBusy": "O Git ainda está a trabalhar. Instale a atualização quando terminar."
+    "updateBusy": "O Git ainda está a trabalhar. Instale a atualização quando terminar.",
+    "updateSignIn": "Há um início de sessão por concluir no browser. Conclua-o ou cancele-o e instale depois a atualização."
+  },
+  "updateError": {
+    "notPublished": "Ainda não foi publicada nenhuma versão do GitGud com atualizações.",
+    "unreachable": "Não foi possível contactar o servidor de atualizações: {reason}",
+    "unreadable": "O servidor de atualizações enviou algo que o GitGud não compreende: {reason}",
+    "noInstaller": "A versão mais recente não tem instalador para este computador.",
+    "insecure": "A atualização foi recusada, porque não chegaria por uma ligação segura.",
+    "stalled": "A transferência foi cancelada, porque já não chegava nada.",
+    "interrupted": "A transferência foi interrompida: {reason}",
+    "tooLarge": "A atualização foi recusada, porque é maior do que um instalador pode ser.",
+    "noProgram": "A atualização foi recusada, porque não é um programa.",
+    "refused": "A atualização foi recusada, porque a sua assinatura não é válida: {reason}",
+    "notSaved": "Não foi possível guardar o instalador: {reason}",
+    "notStarted": "Não foi possível iniciar o instalador: {reason}"
   },
   "tooltip": {
     "draft": "Rascunho",

@@ -14,6 +14,10 @@ path = "src/main.rs"
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+[features]
+# For trying updates, see gud-update. Never part of a release; CI checks that.
+test-feed = ["gud-update/test-feed"]
+
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
@@ -27,7 +31,7 @@ gud-store = { path = "../../crates/gud-store" }
 gud-repos = { path = "../../crates/gud-repos" }
 gud-git = { path = "../../crates/gud-git" }
 gud-integrations = { path = "../../crates/gud-integrations" }
-tauri-plugin-updater = "2"
+gud-update = { path = "../../crates/gud-update" }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"

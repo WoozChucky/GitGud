@@ -1,21 +1,28 @@
-//! Updates from GitHub Releases.
-//!
-//! The release workflow signs every installer; the public key is in
-//! `tauri.conf.json`, and nothing that fails that check is run.
+//! Updates, as the page asks for them. Finding, verifying and starting them is
+//! up to `gud-update`.
 
 use std::sync::Mutex;
-use std::time::Duration;
 
-use gud_app::{Event, EventSink};
+use gud_app::{Core, Event, EventSink, Running, RunningKind};
+use gud_update::{Ready, UpdateError, Updater};
 use serde::Serialize;
-use tauri::{AppHandle, Runtime};
-use tauri_plugin_updater::{Error, Update, UpdaterExt};
+use tauri::{AppHandle, Manager, Runtime};
 
 const RELEASES: &str = "https://github.com/WoozChucky/GitGud/releases";
 
-/// A downloaded and verified update that waits for the user's go.
-#[derive(Default)]
-pub struct Ready(Mutex<Option<(Update, Vec<u8>)>>);
+pub struct Updates {
+    updater: Updater,
+    /// Downloaded and verified; waits for the user's go.
+    ready: Mutex<Option<Ready>>,
+}
+
+impl Updates {
+    /// Also clears away the installers of earlier updates.
+    pub fn start() -> Self {
+        std::thread::spawn(gud_update::remove_leftovers);
+        Self { updater: Updater::new(env!("CARGO_PKG_VERSION")), ready: Mutex::default() }
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct UpdateInfo {
@@ -38,75 +45,135 @@ fn is_installed() -> bool {
     std::env::current_exe().is_ok_and(|exe| exe.with_file_name("uninstall.exe").is_file())
 }
 
-fn explain(error: Error) -> String {
-    match error {
-        Error::ReleaseNotFound => "No GitGud release with updates has been published yet.".into(),
-        Error::Minisign(_) | Error::SignedVersionMismatch { .. } | Error::MissingSignedVersion => {
-            format!("The update was refused, because its signature is not valid: {error}")
-        }
-        error => format!("The update server could not be reached: {error}"),
-    }
-}
-
-async fn find<R: Runtime>(app: &AppHandle<R>) -> Result<Option<Update>, String> {
-    let updater = app.updater_builder().timeout(Duration::from_secs(15)).build().map_err(explain)?;
-    updater.check().await.map_err(explain)
-}
-
-pub async fn check<R: Runtime>(app: &AppHandle<R>) -> Result<UpdateInfo, String> {
-    let update = find(app).await?;
+pub async fn check(updates: &Updates) -> Result<UpdateInfo, String> {
+    let offer = updates.updater.check().await.map_err(for_page)?;
     Ok(UpdateInfo {
         current: env!("CARGO_PKG_VERSION").to_string(),
-        url: update.as_ref().map(|update| release_page(&update.version)),
-        latest: update.map(|update| update.version),
+        url: offer.as_ref().map(|offer| release_page(&offer.version)),
+        latest: offer.map(|offer| offer.version),
         installable: is_installed(),
     })
 }
 
 /// Downloads the newest version and keeps it for [`install`]. Reports
 /// `update-progress` on the way and returns the version.
-pub async fn download<R: Runtime>(
-    app: &AppHandle<R>,
-    events: &dyn EventSink,
-    ready: &Ready,
-) -> Result<String, String> {
-    let mut update = find(app).await?.ok_or("GitGud is up to date already.")?;
-    // The time limit of the check would apply to the whole download.
-    update.timeout = None;
-    let (mut received, mut told) = (0u64, 0u64);
-    let bytes = update
-        .download(
-            |chunk, total| {
-                received += chunk as u64;
-                // A step of one percent is as fine as anybody sees.
-                if received - told >= total.unwrap_or(0) / 100 {
-                    told = received;
-                    events.send(Event::UpdateProgress { received, total });
-                }
-            },
-            || {},
-        )
-        .await
-        .map_err(explain)?;
-    let version = update.version.clone();
-    *ready.0.lock().map_err(|e| e.to_string())? = Some((update, bytes));
-    Ok(version)
+pub async fn download(updates: &Updates, events: &dyn EventSink) -> Result<String, String> {
+    let offer = updates.updater.check().await.map_err(for_page)?;
+    let offer = offer.ok_or("GitGud is up to date already.")?;
+    let mut told = 0;
+    let progress = |received, total: Option<u64>| {
+        // A step of one percent is as fine as anybody sees.
+        if received - told >= total.map_or(1 << 20, |total| total / 100) {
+            told = received;
+            events.send(Event::UpdateProgress { received, total });
+        }
+    };
+    let ready = updates.updater.download(&offer, progress).await.map_err(for_page)?;
+    *updates.ready.lock().map_err(|e| e.to_string())? = Some(ready);
+    Ok(offer.version)
 }
 
-/// Starts the installer, which closes this process and opens the new version.
-pub fn install(ready: &Ready) -> Result<(), String> {
-    let ready = ready.0.lock().map_err(|e| e.to_string())?;
-    let (update, bytes) = ready.as_ref().ok_or("The update has not been downloaded yet.")?;
-    update.install(bytes).map_err(|e| format!("The installer could not be started: {e}"))
+/// Starts the installer and ends GitGud. The installer opens the new version.
+pub fn install<R: Runtime>(app: &AppHandle<R>, core: &Core, updates: &Updates) -> Result<(), String> {
+    let mut ready = updates.ready.lock().map_err(|e| e.to_string())?;
+    let update = ready.as_ref().ok_or("The update has not been downloaded yet.")?;
+    let open: Vec<_> = std::env::args_os().skip(1).collect();
+    hand_over(&core.busy(), || update.start(&open).map_err(for_page), || core.shutdown())?;
+    *ready = None; // a second click must not start a second one
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.close(); // which saves where it was
+    }
+    app.exit(0);
+    Ok(())
+}
+
+/// What the page gets to hear: a name it has a text for in each language, under
+/// `updateError`, and the technical reason, if there is one.
+fn for_page(error: UpdateError) -> String {
+    use UpdateError::*;
+    let (name, reason) = match error {
+        NotPublished => ("notPublished", None),
+        Unreachable(reason) => ("unreachable", Some(reason)),
+        Unreadable(reason) => ("unreadable", Some(reason)),
+        NoInstaller => ("noInstaller", None),
+        Insecure => ("insecure", None),
+        Stalled => ("stalled", None),
+        Interrupted(reason) => ("interrupted", Some(reason)),
+        TooLarge => ("tooLarge", None),
+        NoProgram => ("noProgram", None),
+        Refused(reason) => ("refused", Some(reason.to_string())),
+        NotSaved(reason) => ("notSaved", Some(reason.to_string())),
+        NotStarted(reason) => ("notStarted", Some(reason)),
+    };
+    let reason = reason.map(|reason| format!(": {reason}")).unwrap_or_default();
+    format!("update: {name}{reason}")
+}
+
+/// Everything goes on as before unless the installer runs.
+fn hand_over(
+    busy: &[Running],
+    start: impl FnOnce() -> Result<(), String>,
+    shutdown: impl FnOnce(),
+) -> Result<(), String> {
+    if let Some(reason) = refusal(busy) {
+        return Err(reason.into());
+    }
+    start()?;
+    shutdown();
+    Ok(())
+}
+
+/// Why GitGud cannot end now. The page knows these words and has a text for
+/// them in each language.
+fn refusal(busy: &[Running]) -> Option<&'static str> {
+    if busy.iter().any(|running| running.kind != RunningKind::SignIn) {
+        return Some("busy: git");
+    }
+    (!busy.is_empty()).then_some("busy: sign-in")
 }
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::time::Instant;
+
     use super::*;
 
     #[test]
     fn release_pages_are_named_after_the_tag() {
         assert_eq!(release_page("1.2.3"), "https://github.com/WoozChucky/GitGud/releases/tag/v1.2.3");
+    }
+
+    /// The page has the texts, `gud-update` the same in English.
+    #[test]
+    fn the_page_has_a_text_for_everything_that_goes_wrong() {
+        use UpdateError::*;
+        let page: serde_json::Value = serde_json::from_str(include_str!("../../ui/i18n/en.json")).unwrap();
+        let texts = page["updateError"].as_object().unwrap();
+        let why = || "a: b".to_string();
+        let errors = [
+            NotPublished,
+            Unreachable(why()),
+            Unreadable(why()),
+            NoInstaller,
+            Insecure,
+            Stalled,
+            Interrupted(why()),
+            TooLarge,
+            NoProgram,
+            Refused(gud_update::Refused::Signature(why())),
+            NotSaved(std::io::Error::other(why())),
+            NotStarted(why()),
+        ];
+        assert_eq!(errors.len(), texts.len());
+        for error in errors {
+            let text = error.to_string();
+            let sent = for_page(error);
+            let sent = sent.strip_prefix("update: ").unwrap();
+            let (code, reason) = sent.split_once(": ").unwrap_or((sent, "none"));
+            let shown = texts[code].as_str().unwrap().replace("{reason}", reason);
+            assert_eq!(shown, text);
+        }
     }
 
     #[test]
@@ -121,9 +188,40 @@ mod tests {
         assert!(parts.len() == 3 && parts.iter().all(Result::is_ok));
     }
 
+    /// What happens to GitGud, in order, and the answer.
+    fn handing_over(
+        busy: &[RunningKind],
+        started: Result<(), String>,
+    ) -> (Vec<&'static str>, Result<(), String>) {
+        let running = |kind: &RunningKind| Running { kind: *kind, repository: None, since: Instant::now() };
+        let busy: Vec<_> = busy.iter().map(running).collect();
+        let steps = RefCell::default();
+        let step = |name| RefCell::<Vec<_>>::borrow_mut(&steps).push(name);
+        let start = || {
+            step("start");
+            started
+        };
+        let result = hand_over(&busy, start, || step("shutdown"));
+        (steps.take(), result)
+    }
+
     #[test]
-    fn a_refused_signature_is_not_called_a_network_problem() {
-        assert!(explain(Error::MissingSignedVersion).contains("signature"));
-        assert!(explain(Error::ReleaseNotFound).contains("published"));
+    fn the_installer_runs_before_anything_is_shut_down() {
+        assert_eq!(handing_over(&[], Ok(())), (vec!["start", "shutdown"], Ok(())));
+    }
+
+    #[test]
+    fn nothing_is_shut_down_when_the_installer_does_not_start() {
+        let blocked = Err("The installer could not be started: blocked".to_string());
+        assert_eq!(handing_over(&[], blocked.clone()), (vec!["start"], blocked));
+    }
+
+    #[test]
+    fn nothing_starts_while_something_would_be_cut_off() {
+        use RunningKind::*;
+        for kind in [Change, Remote, BackgroundFetch, Clone, Prompt] {
+            assert_eq!(handing_over(&[SignIn, kind], Ok(())), (vec![], Err("busy: git".into())));
+        }
+        assert_eq!(handing_over(&[SignIn], Ok(())), (vec![], Err("busy: sign-in".into())));
     }
 }

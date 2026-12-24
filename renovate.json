@@ -52,8 +52,8 @@
       ]
     },
     {
-      "description": "The updater: installed copies must still accept a release signed the way we sign it, so an update waits for approval on the dashboard",
-      "matchPackageNames": ["tauri-plugin-updater"],
+      "description": "What finds and verifies updates: installed copies must still accept a release signed the way we sign it, so an update waits for approval on the dashboard",
+      "matchPackageNames": ["minisign-verify"],
       "matchUpdateTypes": ["major", "minor", "patch"],
       "groupName": "updater",
       "dependencyDashboardApproval": true,

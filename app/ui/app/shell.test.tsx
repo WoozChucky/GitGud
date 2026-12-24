@@ -1050,6 +1050,48 @@ describe('updating', () => {
     expect([fake.calls('download_update').length, fake.calls('install_update').length]).toEqual([1, 1]);
   });
 
+  it('says in the language of the page what the backend still waits for', async () => {
+    available();
+    fake.handlers.download_update = () => '0.2.0';
+    await boot();
+    await act(() => app.checkForUpdates(false));
+    for (const [reason, text] of [
+      ['busy: git', 'Git is still working. Install the update when it is done.'],
+      ['busy: sign-in', 'A sign-in in the browser is not finished.'],
+      ['The installer could not be started: blocked', 'The installer could not be started: blocked'],
+    ]) {
+      fake.handlers.install_update = () => { throw reason; };
+      await click(button());
+      await settle();
+      await answer('Install and restart');
+      expect(document.body.textContent).toContain(text);
+      expect(document.body.textContent).not.toContain('busy:');
+    }
+    expect([fake.calls('download_update').length, fake.calls('install_update').length]).toEqual([1, 3]);
+  });
+
+  it('says in the language of the page what went wrong', async () => {
+    fake.handlers.check_for_updates = () => { throw 'update: unreachable: 503: busy'; };
+    await boot();
+    await act(() => app.checkForUpdates(true));
+    expect(document.body.textContent).toContain('The update server could not be reached: 503: busy');
+
+    available();
+    await act(() => app.checkForUpdates(false));
+    fake.handlers.download_update = () => { throw 'update: stalled'; };
+    await click(button());
+    await settle();
+    expect(document.body.textContent).toContain('The download was given up, because nothing arrived any more.');
+
+    fake.handlers.download_update = () => '0.2.0';
+    fake.handlers.install_update = () => { throw 'update: notStarted: blocked'; };
+    await click(button());
+    await settle();
+    await answer('Install and restart');
+    expect(document.body.textContent).toContain('The installer could not be started: blocked');
+    expect(document.body.textContent).not.toContain('update:');
+  });
+
   it('says why a download failed and can try again', async () => {
     available();
     fake.handlers.download_update = () => { throw 'The update was refused, because its signature is not valid'; };

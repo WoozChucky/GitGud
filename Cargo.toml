@@ -17,6 +17,7 @@ members = [
   "crates/gud-watch",
   "crates/gud-terminal",
   "crates/gud-integrations",
+  "crates/gud-update",
   "crates/gud-app",
   "app/src-tauri",
 ]

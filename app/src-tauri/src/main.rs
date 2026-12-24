@@ -1,7 +1,7 @@
 //! GitGud desktop app — Tauri 2 shell.
 //!
-//! Thin glue only: Tauri commands that pass their arguments on, dialogs, the
-//! updater, the window, single instance and `gitgud://` links. All real
+//! Thin glue only: Tauri commands that pass their arguments on, dialogs,
+//! installing updates, the window, single instance and `gitgud://` links. All real
 //! logic lives in the UI-agnostic `gud-*` crates, first of all `gud-app` (a
 //! native-UI frontend can replace this shell without touching the core).
 
@@ -140,22 +140,25 @@ async fn about(state: State<'_, Core>) -> Result<problems::About, String> {
 }
 
 #[tauri::command]
-async fn check_for_updates(app: AppHandle) -> Result<updating::UpdateInfo, String> {
-    updating::check(&app).await
+async fn check_for_updates(updates: State<'_, updating::Updates>) -> Result<updating::UpdateInfo, String> {
+    updating::check(&updates).await
 }
 
 #[tauri::command]
 async fn download_update(
     state: State<'_, Core>,
-    app: AppHandle,
-    ready: State<'_, updating::Ready>,
+    updates: State<'_, updating::Updates>,
 ) -> Result<String, String> {
-    updating::download(&app, &**state.events(), &ready).await
+    updating::download(&updates, &**state.events()).await
 }
 
 #[tauri::command]
-fn install_update(ready: State<'_, updating::Ready>) -> Result<(), String> {
-    updating::install(&ready)
+fn install_update(
+    app: AppHandle,
+    state: State<'_, Core>,
+    updates: State<'_, updating::Updates>,
+) -> Result<(), String> {
+    updating::install(&app, &state, &updates)
 }
 
 #[tauri::command]
@@ -1489,8 +1492,7 @@ fn main() {
     let (running, starting) = (core.clone(), core.clone());
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        .manage(updating::Ready::default())
+        .manage(updating::Updates::start())
         .plugin(tauri_plugin_single_instance::init(move |app, argv, _cwd| {
             // Second instance: forward its arguments to the running app.
             // argv[0] is the executable path — skip it.

@@ -60,6 +60,10 @@ export type AppState = {
 };
 
 const MINUTE = 60_000, UPDATE_WAIT = 4 * 60 * MINUTE;
+/** What `install_update` answers while GitGud cannot end. */
+const UPDATE_REFUSED: Record<string, string> = { 'busy: git': 'toasts.updateBusy', 'busy: sign-in': 'toasts.updateSignIn' };
+/** What the update commands answer when something went wrong: a name for it, and mostly a reason. */
+const UPDATE_ERROR = /^update: (\w+)(?:: ([^]*))?$/;
 /** The version last told about, so that it is told once. */
 const TOLD_KEY = 'gg.update.told';
 /** More than this at once become a single notice. */
@@ -384,10 +388,15 @@ export class App {
       if (announce && !info.latest) this.notify(this.t('settings.general.updateLatestToast', { version: info.current }));
       return true;
     } catch (error) {
-      if (announce) this.fail(error); // nobody asked for the others, so they stay quiet
+      if (announce) this.updateFailed(error); // nobody asked for the others, so they stay quiet
       return false;
     }
   };
+
+  private updateFailed(error: unknown): void {
+    const [, name, reason = ''] = UPDATE_ERROR.exec(String(error)) ?? [];
+    if (name) this.notify(this.t('updateError.' + name, { reason }), true); else this.fail(error);
+  }
 
   /** Downloads first and asks then: work goes on meanwhile, and the restart
    * comes when it suits. */
@@ -405,7 +414,7 @@ export class App {
         version = this.downloaded = await this.backend.invoke<string>('download_update');
       }
     } catch (error) {
-      this.fail(error);
+      this.updateFailed(error);
       return;
     } finally {
       stop();
@@ -414,6 +423,10 @@ export class App {
     if (!await this.commands.confirm({ title: this.t('modal.updateReady', { version }), message: this.t('modal.updateReadyHint'), confirmLabel: this.t('modal.updateInstall') })) return;
     // The installer closes the app, and must not cut a git command short.
     if (Object.values(this.workspace.store.get().repos).some(repo => repo.busy.length)) { this.notify(this.t('toasts.updateBusy')); return; }
-    await this.backend.invoke('install_update').catch(this.fail);
+    await this.backend.invoke('install_update').catch(error => {
+      // The backend also knows of clones, prompts and sign-ins.
+      const busy = UPDATE_REFUSED[String(error)];
+      if (busy) this.notify(this.t(busy)); else this.updateFailed(error);
+    });
   };
 }

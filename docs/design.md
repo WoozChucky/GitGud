@@ -127,12 +127,23 @@ Restoring does not reorder the recent list.
 
 ## Updates
 
-- `updating.rs` reads `latest.json` of the newest published release. An update is
+- `gud-update` reads `latest.json` of the newest published release. An update is
   only run when its signature matches the key in `tauri.conf.json`, and when it
   was signed for the version announced, so an old installer cannot be offered as
-  a new one.
-- The download runs in the background; installing closes the app, so it is asked
-  first and refused while git is working.
+  a new one. Nothing is fetched without https.
+- `build.rs` of `gud-update` takes the key and the address of the feed from
+  `tauri.conf.json`, because `tauri build` signs with what is there. The section
+  `plugins.updater` stays, although no plugin reads it any more.
+- The download runs in the background, and is given up when nothing arrives for
+  30 seconds. Installing closes the app, so it is asked first and refused while
+  git is working or somebody is signing in.
+- The installer is started first and GitGud ends after that. When a policy or a
+  virus scanner does not let it start, GitGud goes on and says why.
+- What can go wrong has a text in every language, under `updateError`. Only the
+  technical reason at its end is shown as it came, in English or in the language
+  of Windows.
+- To try an update, build with the feature `test-feed`. It accepts another key
+  and a feed at `http://127.0.0.1`, given to `tauri build` with `--config`.
 - A copy without `uninstall.exe` next to it was built from source. It opens the
   release page instead.
 - The installer never asks about the bundled Git during an update: it refreshes

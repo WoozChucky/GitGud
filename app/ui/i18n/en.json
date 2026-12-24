@@ -854,7 +854,22 @@
     "pullCreated": "Pull request #{n} created.",
     "movedTo": "{branch} is now at {target}.",
     "aheadOf": "{branch} already has everything from {target}.",
-    "updateBusy": "Git is still working. Install the update when it is done."
+    "updateBusy": "Git is still working. Install the update when it is done.",
+    "updateSignIn": "A sign-in in the browser is not finished. Finish or cancel it, then install the update."
+  },
+  "updateError": {
+    "notPublished": "No GitGud release with updates has been published yet.",
+    "unreachable": "The update server could not be reached: {reason}",
+    "unreadable": "The update server sent something GitGud does not understand: {reason}",
+    "noInstaller": "The newest release has no installer for this computer.",
+    "insecure": "The update was refused, because it would not come over a secure connection.",
+    "stalled": "The download was given up, because nothing arrived any more.",
+    "interrupted": "The download was interrupted: {reason}",
+    "tooLarge": "The update was refused, because it is larger than an installer can be.",
+    "noProgram": "The update was refused, because it is not a program.",
+    "refused": "The update was refused, because its signature is not valid: {reason}",
+    "notSaved": "The installer could not be saved: {reason}",
+    "notStarted": "The installer could not be started: {reason}"
   },
   "tooltip": {
     "draft": "Draft",
