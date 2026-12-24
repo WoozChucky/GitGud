@@ -52,9 +52,13 @@ export class Drafts {
     const { head, ...draft } = { ...this.get(path).draft, ...patch };
     this.update(path, { draft: draft.amend && head ? { ...draft, head } : draft });
   }
-  /** After a commit. Signing off is a habit, not part of one message. */
-  clear(path: string): void {
-    this.update(path, { ...EMPTY, draft: { ...EMPTY_DRAFT, signOff: this.get(path).draft.signOff } });
+  /** After a commit with the message `sent`. What was typed since then stays,
+   * and so does signing off: a habit, not part of one message. */
+  committed(path: string, sent: Message): void {
+    const { summary, description, signOff } = this.get(path).draft;
+    this.update(path, { ...EMPTY, draft: {
+      ...EMPTY_DRAFT, signOff, summary: summary === sent.summary ? '' : summary, description: description === sent.description ? '' : description,
+    } });
   }
 
   startWriting(path: string): symbol {

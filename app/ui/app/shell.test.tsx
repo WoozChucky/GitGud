@@ -1265,6 +1265,15 @@ describe('committing while the index changes', () => {
     expect([names(), files(), summary().value]).toEqual([[], { 'b.txt': '??' }, 'Add b']);
   });
 
+  it('keeps what is typed until the commit is made', async () => {
+    await start({ 'd.txt': 'A.' });
+    waits('commit', () => tree({}));
+    await commit('Add d');
+    await type($<HTMLTextAreaElement>('#commit-description'), 'For the next one');
+    await running[0].end();
+    expect([summary().value, $<HTMLTextAreaElement>('#commit-description').value]).toEqual(['', 'For the next one']);
+  });
+
   it('runs one command after the other, and does not hold up other repositories', async () => {
     await start({ 'b.txt': '??', 'c.txt': '??', 'd.txt': 'A.', 'e.txt': '??' });
     waits('commit', () => {});

@@ -774,7 +774,7 @@ export class Commands {
         ...(draft.amend && { expectedHead: draft.head ?? '' }),
       });
     }, { done: this.t('toasts.committed'), index: true });
-    if (committed) drafts.clear(path);
+    if (committed) drafts.committed(path, draft);
     return committed;
   };
 
