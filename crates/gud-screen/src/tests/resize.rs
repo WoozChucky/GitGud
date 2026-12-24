@@ -369,6 +369,122 @@ fn what_a_program_prints_is_no_half_typed_command() {
     }
 }
 
+/// 60 lines and a shell that waits with a command, on a screen that gets fewer
+/// rows.
+fn half_typed(rows: u16) -> Fed {
+    let mut fed = fed(80, 24, &(numbered(1..=60) + "\r\n$ typed"));
+    fed.emulator.ask(Size { columns: 80, rows }, Instant::now());
+    fed
+}
+
+/// An empty text is part of every line, but erasing is no drawing.
+#[test]
+fn erasing_is_no_half_typed_command() {
+    for erase in ["\x1b[K", "\x1b[J", "\x1b[2X", "\x1b[2C\x1b[K"] {
+        let output = format!("\x1b[?25l\x1b[5;1H{erase}");
+        let (mut fed, mut same) = (half_typed(10), super::fed(80, 24, &(numbered(1..=60) + "\r\n$ typed")));
+        fed.feed(&output);
+        fed.emulator.go_on(Instant::now() + LIMIT * 2);
+        same.feed(&output);
+        same.resize(80, 10);
+        assert_eq!(fed.all_rows(), same.all_rows(), "{erase:?}");
+        assert!(!same.all_rows().contains(&"line 42".into()));
+    }
+}
+
+/// With few rows, what a program printed has soon left the screen.
+#[test]
+fn output_that_scrolls_away_is_no_half_typed_command() {
+    for text in ["result", ""] {
+        let mut fed = fed(80, 24, &(numbered(1..=60) + "\r\n$ "));
+        fed.emulator.ask(Size { columns: 80, rows: 4 }, Instant::now());
+        fed.feed(&format!("\x1b[?25l\x1b[24;1H\r\n{text}\r\n\r\n\r\n\r\n$ "));
+        fed.feed(&drawn("\r\n\r\n\r\n$ "));
+        let expected = numbered(1..=60).replace("\r\n", "\n") + &format!("\n$\n{text}\n\n\n\n$");
+        assert_eq!((fed.rows().len(), fed.all_rows().join("\n")), (4, expected));
+    }
+}
+
+/// Neither is lost when the console draws, which shows no trace of them.
+#[test]
+fn modes_and_questions_are_no_half_typed_command() {
+    let screen = "\r\n".to_owned() + &drawn(&(numbered(52..=60) + "\r\n$ typed"));
+    let after = |sequence: &str| {
+        let mut fed = half_typed(10);
+        fed.emulator.parse(b"\x1b[?2004h\x1b[?1h");
+        fed.feed(&format!("\x1b[?25l\x1b[24;8Hd{sequence}{screen}"));
+        assert_eq!(fed.rows().len(), 10, "{sequence:?}");
+        fed
+    };
+    let modes = |sequence| {
+        let mode = after(sequence).snapshot().modes;
+        (mode.bracketed_paste, mode.application_cursor)
+    };
+    assert_eq!(modes("\x1b[K"), (true, true));
+    assert_eq!(modes("\x1b[?2004l"), (false, true));
+    assert_eq!(modes("\x1b[?1l"), (true, false));
+    assert_eq!(after("\x1b[6n").answers(), "\x1b[24;9R");
+    assert!(!after("\x1b[3J").all_rows().contains(&"line 1".into()));
+}
+
+/// The console draws what it drew before only if it draws at all. If not, what
+/// was taken for a command is shown, where the new size has it.
+#[test]
+fn a_half_typed_command_that_is_none_is_not_lost() {
+    for end in ["", "\x1b[8;10;80t\x1b[?25h", "\x1b[8;10;80t\x1b[?25l"] {
+        let mut fed = half_typed(10);
+        fed.feed(&format!("\x1b[?25l\x1b[5;3Hty{end}"));
+        fed.emulator.go_on(Instant::now() + LIMIT * 2);
+        let expected = numbered(1..=60).replace("\r\n", "\n").replace("line 56", "lity 56") + "\n$ typed";
+        assert_eq!((fed.rows().len(), fed.all_rows().join("\n")), (10, expected), "{end:?}");
+        assert_eq!(fed.emulator.term.grid().cursor.point.column.0, 4);
+    }
+}
+
+/// Without a prompt it starts in the first column, and with few rows its
+/// beginning is above the screen.
+#[test]
+fn a_half_typed_command_can_start_anywhere() {
+    let long = "0123456789".repeat(20);
+    for (command, rows, begin, screen) in [
+        ("typed", 10, "\x1b[10;1Htyped", numbered(52..=60) + "\r\ntyped"),
+        (&*long, 2, &*format!("\x1b[1;1H{long}"), long[80..].into()),
+    ] {
+        let mut fed = fed(80, 24, &(numbered(1..=60) + "\r\n" + command));
+        fed.emulator.ask(Size { columns: 80, rows }, Instant::now());
+        fed.feed(&format!("\x1b[?25l{begin}\r\n{}", drawn(&screen)));
+        assert_eq!(fed.rows().len(), usize::from(rows));
+        assert_eq!(fed.all_rows().concat(), numbered(1..=60).replace("\r\n", "") + command);
+    }
+}
+
+/// A row is also full with a wide character at its end, or with the blank
+/// where none fitted any more.
+#[test]
+fn a_half_typed_command_can_end_with_a_wide_character() {
+    for columns in [80, 81] {
+        let command = "$ ".to_owned() + &"漢".repeat(39);
+        let lines = |from: u32| numbered(from..=70) + "\r\n";
+        // The one that did not fit was deleted again.
+        let end = if columns == 80 { "\r\n" } else { "漢\x1b[1G\x1b[K" };
+        let mut fed = fed(columns, 40, &(lines(1) + &command + end));
+        fed.emulator.ask(Size { columns: 100, rows: 10 }, Instant::now());
+        fed.feed(&format!("\x1b[?25l\x1b[10;3H{}\r\n{}", &command[2..], drawn(&(lines(62) + &command))));
+        let expected = (lines(1) + &command).replace("\r\n", "\n");
+        assert_eq!((fed.rows().len(), fed.all_rows().join("\n").trim_end()), (10, &*expected), "{columns}");
+    }
+}
+
+/// A style behind what turned out to be output is in use when it draws.
+#[test]
+fn a_style_behind_other_output_stays() {
+    let mut fed = half_typed(10);
+    fed.feed("\x1b[?25l\x1b[24;1Hother\x1b[32m\r\n\x1b[Hline 51\x1b[?25h");
+    let first = fed.snapshot().rows[0].cells[0].clone();
+    assert_eq!((fed.rows().len(), first.character), (10, 'l'));
+    assert_ne!(first.foreground, crate::Theme::default().foreground);
+}
+
 /// The console tells of one line feed at most, however much it has printed
 /// since the last bytes it sent. What it draws tells the rest.
 #[test]

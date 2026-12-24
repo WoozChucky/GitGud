@@ -20,6 +20,7 @@
 //! nothing of the part above it and treats it as a line of its own, so that is
 //! what it is here while the size changes.
 
+use std::ops::RangeInclusive;
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::grid::{Dimensions, Grid};
@@ -126,7 +127,8 @@ impl Emulator {
 /// 6. the first lines, and behind each that is shorter than the row `ESC[K`
 ///
 /// With a command that is not finished cmd.exe can come first: it draws what is
-/// typed again, already in rows of the new size, between 1 and 2.
+/// typed again, already in rows of the new size, between 1 and 2. That is left
+/// out, because the console then draws it as well, see [`Again`].
 #[derive(Default)]
 struct Beginning {
     /// What could be it so far.
@@ -143,9 +145,17 @@ struct Beginning {
     style: Vec<u8>,
     /// What is held may be a command that is drawn again, and ends there.
     command: Option<usize>,
-    /// The rows of the new size in which one was, before all this.
-    drawn_again: Option<(i32, i32)>,
+    /// The one that was, before all this.
+    again: Option<Again>,
     lines: Option<Lines>,
+}
+
+/// A command that was drawn again and left out. A program can have printed the
+/// same, so it is kept until the console draws, and shown if it does not.
+struct Again {
+    held: Vec<u8>,
+    /// Its first and last row, of the new size.
+    rows: (i32, i32),
 }
 
 /// The first lines, as far as they have come.
@@ -176,7 +186,8 @@ struct Drawing {
     /// lead there.
     last_row: bool,
     feeds: usize,
-    drawn_again: Option<(i32, i32)>,
+    /// Where a command was drawn again before.
+    again: Option<(i32, i32)>,
     /// All with the first lines.
     begin: Vec<u8>,
 }
@@ -299,8 +310,10 @@ impl Beginning {
                     self.style.extend(self.held.iter().skip(start));
                     None
                 }
-                Some(b'h') => self.nothing(),
-                _ => self.command_so_far(),
+                // All that cmd.exe draws with, and it leaves no trace when
+                // the console draws over it. Modes and questions would.
+                Some(b'H' | b'K' | b'X' | b'C') => self.command_so_far(),
+                _ => self.nothing(),
             };
         }
         if announces {
@@ -396,6 +409,7 @@ impl Beginning {
             hidden: before.hidden,
             first_cell,
             announced: before.announced,
+            again: before.again,
             ..Beginning::default()
         };
         (!before.held.is_empty()).then_some(Found::Nothing(before.held))
@@ -403,19 +417,21 @@ impl Beginning {
 
     /// Starts afresh, and gives back what was held.
     fn nothing(&mut self) -> Option<Found> {
-        let Beginning { held, announced, .. } = std::mem::take(self);
-        if announced {
-            return Some(Found::Announced(held));
+        let Beginning { held, announced, again, .. } = std::mem::take(self);
+        if announced || again.is_some() {
+            let mut all = again.map_or_else(Vec::new, |again| again.held);
+            all.extend(held);
+            return Some(Found::Announced(all));
         }
         (!held.is_empty()).then_some(Found::Nothing(held))
     }
 
     fn drawing(&mut self) -> Found {
-        let Beginning { last_row, feeds, held, hidden, style, drawn_again, lines, .. } = std::mem::take(self);
+        let Beginning { last_row, feeds, held, hidden, style, again, lines, .. } = std::mem::take(self);
         let mut begin = if hidden { b"\x1b[?25l\x1b[H".to_vec() } else { b"\x1b[H".to_vec() };
         begin.extend(style);
         begin.extend(held.iter().skip(lines.map_or(0, |lines| lines.start)));
-        Found::Drawing(Drawing { last_row, feeds, drawn_again, begin })
+        Found::Drawing(Drawing { last_row, feeds, again: again.map(|again| again.rows), begin })
     }
 
     /// No more is coming, or nobody waits for it.
@@ -467,9 +483,9 @@ impl Emulator {
             Found::Nothing(held) => self.parse(&held),
             Found::Command(held, style) => {
                 // The console draws it once more with all the rest.
-                let rows = self.command_rows(&held, size);
-                self.own.sizing.beginning.drawn_again = rows;
-                self.parse(if rows.is_some() { &style } else { &held });
+                let Some(rows) = self.command_rows(&held, size) else { return self.parse(&held) };
+                self.own.sizing.beginning.again = Some(Again { held, rows });
+                self.parse(&style);
             }
             Found::Announced(held) => {
                 self.own.sizing.told = None;
@@ -489,16 +505,23 @@ impl Emulator {
     fn command_rows(&self, held: &[u8], size: Size) -> Option<(i32, i32)> {
         let mut drawn = Emulator::new(size, Default::default(), Default::default());
         drawn.feed(held);
-        let shown = lines(&drawn.term, drawn.term.grid().cursor.point.line.0);
+        // Also what went up. That can only be the command itself, when it has
+        // more rows than the screen.
+        let first = drawn.term.topmost_line().0;
+        let shown = lines(&drawn.term, first..=drawn.term.grid().cursor.point.line.0);
         let (command, above) = shown.split_last()?;
+        if command.text.is_empty() {
+            return None;
+        }
         // Also what is behind the cursor belongs to it.
         let mut last = command_row(&self.term);
         while last < self.term.bottommost_line().0 && is_wrapped(&self.term.grid()[Line(last)]) {
             last += 1;
         }
-        let ours = lines(&self.term, last).pop()?;
-        let again = above.iter().all(|line| line.text.is_empty()) && ours.text.contains(&command.text);
-        again.then_some((command.row, command.row + command.starts.len() as i32 - 1))
+        let ours = lines(&self.term, 0..=last).pop()?;
+        let nothing_above = above.iter().all(|line| line.text.is_empty() && line.row >= 0);
+        (nothing_above && ours.text.contains(&command.text))
+            .then_some((command.row, command.row + command.starts.len() as i32 - 1))
     }
 
     /// Does what the console did before it draws: changes the size, and moves
@@ -533,7 +556,7 @@ impl Emulator {
         let (cursor, bottom) = (self.term.grid().cursor.point.line.0, self.term.bottommost_line().0);
         let lead = |last: i32| if drawing.last_row { 0 } else { bottom - last };
         let fed = |last: i32| (drawing.feeds as i32 - lead(last)).max(0);
-        let guess = match drawing.drawn_again {
+        let guess = match drawing.again {
             // It is where the console drew it before the line feeds.
             Some((first, last)) => (command_start(&self.term) - first + fed(last)).max(0),
             None => fed(cursor) + uncounted,
@@ -596,13 +619,13 @@ struct Text {
     more: bool,
 }
 
-/// The lines down to row `last`.
-fn lines(term: &Term<Answers>, last: i32) -> Vec<Text> {
+/// The lines in `rows`.
+fn lines(term: &Term<Answers>, rows: RangeInclusive<i32>) -> Vec<Text> {
     let grid = term.grid();
     let cursor = grid.cursor.point.line.0;
     let mut lines = Vec::new();
     let mut goes_on = false;
-    for row in 0..=last {
+    for row in rows {
         if !goes_on {
             lines.push(Text { text: String::new(), row, starts: Vec::new(), more: false });
         }
@@ -662,7 +685,7 @@ fn start_in(line: &Text, first: &Text) -> Option<(bool, i32, usize)> {
 /// lines, and how many cells of that row are before it. Of several places
 /// that fit equally well it is the closest to `guess`.
 fn first_row(term: &Term<Answers>, drawn: &Term<Answers>, guess: i32) -> (i32, usize) {
-    let to_cursor = |term: &Term<Answers>| lines(term, term.grid().cursor.point.line.0);
+    let to_cursor = |term: &Term<Answers>| lines(term, 0..=term.grid().cursor.point.line.0);
     let (ours, drawn) = (to_cursor(term), to_cursor(drawn));
     let Some(first) = drawn.first() else { return (guess, 0) };
     let place = |at: usize| {
