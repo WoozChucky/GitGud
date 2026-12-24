@@ -3,50 +3,13 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use common::{git, init_repo, text, until, SlowPush};
 use gud_app::Event;
 use tempfile::TempDir;
 use tokio::io::AsyncReadExt;
 use tokio::time::timeout;
-
-/// Raw git for fixtures.
-fn git(dir: &Path, args: &[&str]) {
-    let out = std::process::Command::new("git").args(args).current_dir(dir).output().expect("spawn git");
-    assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
-}
-
-/// A repository with one commit, in a folder of its own inside `tmp`.
-fn init_repo(tmp: &TempDir) -> PathBuf {
-    let repo = tmp.path().join("repo");
-    std::fs::create_dir_all(repo.join("src")).unwrap();
-    git(&repo, &["init", "-q", "-b", "main"]);
-    git(&repo, &["config", "user.name", "Test Author"]);
-    git(&repo, &["config", "user.email", "author@test.invalid"]);
-    git(&repo, &["config", "commit.gpgsign", "false"]);
-    std::fs::write(repo.join("src/a.txt"), "base").unwrap();
-    git(&repo, &["add", "-A"]);
-    git(&repo, &["commit", "-q", "-m", "c1"]);
-    // Git reports long names; the temp folder may be given by its short one.
-    let long = repo.canonicalize().unwrap();
-    PathBuf::from(long.to_string_lossy().trim_start_matches(r"\\?\"))
-}
-
-fn text(path: &Path) -> String {
-    path.display().to_string()
-}
-
-/// Waits until `done`, but not for ever.
-async fn until(what: &str, done: impl Fn() -> bool) {
-    for _ in 0..1000 {
-        if done() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("{what}: still waiting after 20 seconds");
-}
 
 #[tokio::test]
 async fn opening_twice_keeps_one_watcher() {
@@ -74,45 +37,6 @@ async fn opening_twice_keeps_one_watcher() {
     std::fs::write(repo.join("src/a.txt"), "changed again").unwrap();
     tokio::time::sleep(gud_watch::DEFAULT_QUIET * 3).await;
     assert_eq!(changes(), 1);
-}
-
-/// A repository whose pushes to `origin` can be held up: Git notes "start"
-/// and "end" of each one, and waits in between until it is let go.
-struct SlowPush {
-    tmp: TempDir,
-    path: String,
-}
-
-impl SlowPush {
-    fn new() -> Self {
-        let tmp = TempDir::new().unwrap();
-        let repo = init_repo(&tmp);
-        git(tmp.path(), &["init", "-q", "--bare", "-b", "main", "origin.git"]);
-        git(&repo, &["remote", "add", "origin", "../origin.git"]);
-        let hooks = tmp.path().join("hooks");
-        std::fs::create_dir(&hooks).unwrap();
-        // Ends by itself, in case the test fails before it lets go.
-        let hook = "#!/bin/sh\n\
-            echo start >> ../log\n\
-            for i in $(seq 200); do [ -e ../go ] && break; sleep 0.1; done\n\
-            echo end >> ../log\n";
-        std::fs::write(hooks.join("pre-push"), hook).unwrap();
-        git(&repo, &["config", "core.hooksPath", &hooks.to_string_lossy()]);
-        Self { path: text(&repo), tmp }
-    }
-
-    fn log(&self) -> Vec<String> {
-        let log = std::fs::read_to_string(self.tmp.path().join("log")).unwrap_or_default();
-        log.lines().map(String::from).collect()
-    }
-
-    async fn started(&self) {
-        until("no push started", || !self.log().is_empty()).await;
-    }
-
-    fn let_go(&self) {
-        std::fs::write(self.tmp.path().join("go"), "").unwrap();
-    }
 }
 
 #[tokio::test]

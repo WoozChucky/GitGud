@@ -1,7 +1,8 @@
 //! GitGud desktop app — Tauri 2 shell.
 //!
-//! Thin glue only: Tauri commands + the helper socket service. All real
-//! logic lives in the UI-agnostic `gud-*` crates (a
+//! Thin glue only: Tauri commands that pass their arguments on, dialogs, the
+//! updater, the window, single instance and `gitgud://` links. All real
+//! logic lives in the UI-agnostic `gud-*` crates, first of all `gud-app` (a
 //! native-UI frontend can replace this shell without touching the core).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -12,75 +13,21 @@ mod webview;
 mod window_state;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::thread;
-use std::time::Duration;
 
 use gud_app::diffs::HunkDiffView;
 use gud_app::remotes::RemoteOpOutput;
 use gud_app::repos::RepoSummary;
+use gud_app::terminals::TerminalOptions;
 use gud_app::{
-    ai, commits, editor, external, hosting, problems, prompts, pulls, rebase, sign_in, trackers, uri, Core,
-    CoreOptions, Event, EventSink,
+    ai, commits, editor, external, hosting, problems, prompts, pulls, rebase, sign_in, trackers, Core,
+    CoreOptions,
 };
 use gud_git::ops;
-use gud_ipc::{protocol, DomainHandler, Response, SocketService};
 use gud_repos::RepoInfo;
 use gud_store::{ProfileDraft, Profiles, Session, Settings, UiSettings};
-use gud_terminal::{Output, PtySession, SpawnOpts};
-use serde_json::{json, Value};
 use sink::TauriSink;
 use tauri::{AppHandle, Manager, State};
-
-/// Composite socket handler: routes by domain (the service takes a single
-/// handler). `cli` = the `gud` CLI, `ask_pass` = credential prompts,
-/// `seq_editor` = rebase todo edits, `editor` = commit messages.
-struct AppHandler {
-    cli: CliHandler,
-    askpass: prompts::AskPassHandler,
-    seqeditor: rebase::SeqEditorHandler,
-    editor: editor::EditorHandler,
-}
-
-impl DomainHandler for AppHandler {
-    async fn handle(&self, domain: &str, request: Value) -> Response {
-        match domain {
-            protocol::DOMAIN_CLI => self.cli.handle(domain, request).await,
-            protocol::DOMAIN_ASK_PASS => self.askpass.handle(domain, request).await,
-            protocol::DOMAIN_SEQ_EDITOR => self.seqeditor.handle(domain, request).await,
-            protocol::DOMAIN_EDITOR => self.editor.handle(domain, request).await,
-            other => Response::err(format!("domain not allowed: {other}")),
-        }
-    }
-}
-
-/// Socket-service handler for the `cli` domain (the `gud` CLI talks to the
-/// app through it). Phase 0: ping + open_repo (forwarded to the frontend as
-/// an event). The full command surface grows in Phase 1+.
-struct CliHandler {
-    events: Arc<dyn EventSink>,
-}
-
-impl DomainHandler for CliHandler {
-    async fn handle(&self, domain: &str, request: Value) -> Response {
-        if domain != protocol::DOMAIN_CLI {
-            return Response::err(format!("domain not allowed: {domain}"));
-        }
-        match request.get("type").and_then(|t| t.as_str()) {
-            Some("ping") => Response::ok(json!({ "pong": true })),
-            Some("open_repo") => {
-                let path = request.get("path").and_then(|p| p.as_str()).unwrap_or_default();
-                if path.is_empty() {
-                    return Response::err("missing path");
-                }
-                self.events.send(Event::OpenRepo { path: path.into() });
-                Response::ok(json!({ "opened": path }))
-            }
-            other => Response::err(format!("unsupported request type: {other:?}")),
-        }
-    }
-}
 
 #[tauri::command]
 fn take_pending_open(state: State<'_, Core>) -> Option<String> {
@@ -203,7 +150,7 @@ async fn download_update(
     app: AppHandle,
     ready: State<'_, updating::Ready>,
 ) -> Result<String, String> {
-    updating::download(&app, &*state.events, &ready).await
+    updating::download(&app, &**state.events(), &ready).await
 }
 
 #[tauri::command]
@@ -1458,109 +1405,35 @@ async fn repo_submodule_update(
     state.repo_submodule_update(path, submodule, init, remote, force).await
 }
 
-// ---------------------------------------------------------------------------
-// Embedded terminal (Phase 4 part 2).
-//
-// Sessions live in `Core::terms`, keyed by an app-assigned id. Each open
-// also spawns an emitter thread that pumps PTY output to the frontend until
-// the shell exits.
-// ---------------------------------------------------------------------------
-
-static NEXT_TERM_ID: AtomicU64 = AtomicU64::new(1);
-
-fn lookup_term(state: &State<'_, Core>, id: &str) -> Result<Arc<PtySession>, String> {
-    let terms = state.terms.lock().map_err(|e| e.to_string())?;
-    terms.get(id).map(|(_, session)| Arc::clone(session)).ok_or_else(|| format!("unknown terminal: {id}"))
-}
-
-/// Pump one session's output to the frontend until the shell exits, then
-/// emit `gud://terminal-exit` and drop the session from the map. Runs on a
-/// plain std thread (blocking `recv`); a sink can be used from any thread.
-fn spawn_terminal_emitter(app: AppHandle, events: Arc<dyn EventSink>, id: String, session: Arc<PtySession>) {
-    thread::spawn(move || {
-        loop {
-            match session.recv(Duration::from_millis(100)) {
-                Some(Output::Data(data)) => events.send(Event::TerminalOutput { id: id.clone(), data }),
-                Some(Output::Eof) => break,
-                None => {} // timeout; keep polling until EOF
-            }
-        }
-        events.send(Event::TerminalExit { id: id.clone() });
-        if let Some(state) = app.try_state::<Core>() {
-            if let Ok(mut terms) = state.terms.lock() {
-                terms.remove(&id);
-            }
-        }
-    });
-}
+// ---- terminals ----
 
 #[tauri::command]
 fn terminal_open(
     state: State<'_, Core>,
-    app: AppHandle,
     path: Option<String>,
     repo: Option<String>,
     cols: u16,
     rows: u16,
 ) -> Result<String, String> {
-    // Missing/absent path (or one that no longer exists) → the shell
-    // inherits the app's cwd; a stale repo path must not brick the terminal.
-    let cwd = path.map(PathBuf::from).filter(|p| p.is_dir());
-    // The repo a session belongs to (part 3): explicit `repo`, else
-    // the cwd, else a sentinel for "no repo" so close_repo never matches.
-    let repo_path = repo.map(PathBuf::from).or_else(|| cwd.clone());
-    // User's shell choice from the settings UI (part 4); `None` =
-    // gud-terminal auto-detect (WT default profile → installed → ComSpec).
-    let shell = {
-        let s = state.settings.lock().map_err(|e| e.to_string())?;
-        s.ui.terminal_shell.clone()
-    };
-    let session = PtySession::spawn(SpawnOpts {
-        cols: cols.max(2),
-        rows: rows.max(2),
-        cwd,
-        shell,
-        ..Default::default()
-    })
-    .map_err(|e| e.to_string())?;
-    let session = Arc::new(session);
-    eprintln!("GitGud: terminal session spawned (pid={:?})", session.pid());
-    let id = {
-        let mut terms = state.terms.lock().map_err(|e| e.to_string())?;
-        let id = format!("term-{}", NEXT_TERM_ID.fetch_add(1, Ordering::Relaxed));
-        terms.insert(id.clone(), (repo_path.unwrap_or_default(), Arc::clone(&session)));
-        id
-    };
-    spawn_terminal_emitter(app, state.events.clone(), id.clone(), session);
-    Ok(id)
+    let events = state.events().clone();
+    let options = TerminalOptions { path, repo, cols, rows };
+    state.terminal_open(options, move |id, event| events.send(event.into_event(id)))
 }
 
+// Not `async`, like the two below: what is typed has to arrive in order.
 #[tauri::command]
 fn terminal_write(state: State<'_, Core>, id: String, data: String) -> Result<(), String> {
-    // Lock dropped before the (potentially blocking) pipe write.
-    let session = lookup_term(&state, &id)?;
-    session.send(data.as_bytes()).map_err(|e| e.to_string())
+    state.terminal_write(&id, data.as_bytes())
 }
 
 #[tauri::command]
 fn terminal_resize(state: State<'_, Core>, id: String, cols: u16, rows: u16) -> Result<(), String> {
-    let session = lookup_term(&state, &id)?;
-    session.resize(cols.max(2), rows.max(2)).map_err(|e| e.to_string())
+    state.terminal_resize(&id, cols, rows)
 }
 
 #[tauri::command]
 fn terminal_close(state: State<'_, Core>, id: String) -> Result<(), String> {
-    let session = {
-        let mut terms = state.terms.lock().map_err(|e| e.to_string())?;
-        terms.remove(&id).map(|(_, session)| session)
-    };
-    // Idempotent: unknown/already-gone ids are a no-op. A live session is
-    // killed here; its emitter thread then sees EOF, emits
-    // `gud://terminal-exit` and re-removes (no-op) from the map on its own.
-    if let Some(session) = session {
-        session.kill().map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    state.terminal_close(&id)
 }
 
 /// Register the `gitgud://` protocol handler for the current user. Mirrors
@@ -1602,30 +1475,26 @@ fn register_protocol() {}
 
 fn main() {
     problems::note_panics();
+    // One runtime for Tauri and the core, before Tauri makes its own.
+    let runtime = tokio::runtime::Runtime::new().expect("error while starting the runtime");
+    tauri::async_runtime::set(runtime.handle().clone());
     let sink = Arc::new(TauriSink::default());
-    let events: Arc<dyn EventSink> = sink.clone();
     let folder = std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from));
     let core = Core::new(CoreOptions {
-        events: events.clone(),
-        runtime: tauri::async_runtime::handle().inner().clone(),
+        events: sink.clone(),
+        runtime: runtime.handle().clone(),
         helpers: folder.unwrap_or_default(),
         version: env!("CARGO_PKG_VERSION"),
     });
+    let (running, starting) = (core.clone(), core.clone());
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(updating::Ready::default())
         .plugin(tauri_plugin_single_instance::init(move |app, argv, _cwd| {
             // Second instance: forward its arguments to the running app.
-            // argv[0] is the executable path — skip it. The
-            // frontend is loaded by now, so events reach its listeners
-            // (unlike the first-launch path, which uses `pending_open`).
-            for arg in argv.iter().skip(1) {
-                match uri::resolve_open_target(arg) {
-                    Ok(path) => events.send(Event::OpenRepo { path }),
-                    Err(reason) => eprintln!("GitGud: ignoring launch argument: {reason}"),
-                }
-            }
+            // argv[0] is the executable path — skip it.
+            running.open_for_second_start(argv.into_iter().skip(1));
             // Bring the running window to the front: a second
             // launch focuses the existing instance.
             if let Some(win) = app.get_webview_window("main") {
@@ -1633,7 +1502,7 @@ fn main() {
                 let _ = win.set_focus();
             }
         }))
-        .manage(core)
+        .manage(core.clone())
         .invoke_handler(tauri::generate_handler![
             list_profiles,
             create_profile,
@@ -1835,68 +1704,24 @@ fn main() {
             // moves/upgrades. Failures are logged, never fatal.
             register_protocol();
 
-            // First launch with a `gitgud://…` URI or plain repo path: the
-            // single-instance plugin only forwards
-            // *second*-instance argv, so resolve our own here and let the
-            // frontend pull it once at boot (no event-timing race).
-            let pending = std::env::args()
-                .skip(1)
-                .filter_map(|arg| match uri::resolve_open_target(&arg) {
-                    Ok(path) => Some(path),
-                    Err(reason) => {
-                        eprintln!("GitGud: ignoring launch argument: {reason}");
-                        None
-                    }
-                })
-                .next();
-            if let Some(path) = &pending {
-                eprintln!("GitGud: launch argument opens repo {path}");
-            }
-            {
-                let state = app.state::<Core>();
-                *state.pending_open.lock().map_err(|e| e.to_string())? = pending;
-            }
-
-            // Helper socket service: announce the ephemeral port
-            // so the `gud` CLI and askpass/seqeditor/editor helpers can find
-            // a running instance.
-            let state = app.state::<Core>();
-            let svc = tauri::async_runtime::block_on(SocketService::start(AppHandler {
-                cli: CliHandler { events: sink.clone() },
-                askpass: prompts::AskPassHandler::new(sink.clone(), state.hub.clone()),
-                seqeditor: rebase::SeqEditorHandler::new(sink.clone(), state.rebase_hub.clone()),
-                editor: editor::EditorHandler::new(sink, state.editor_hub.clone()),
-            }))
-            .map_err(|e| e.to_string())?;
-            let port = svc.port();
-            gud_ipc::portfile::write(port).map_err(|e| e.to_string())?;
-            let mut ipc = state.ipc.lock().map_err(|e| e.to_string())?;
-            *ipc = Some(svc);
-            eprintln!("GitGud socket service listening on 127.0.0.1:{port}");
+            starting.open_at_start(std::env::args().skip(1))?;
+            tauri::async_runtime::block_on(starting.start(starting.handler()))?;
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("error while building GitGud");
 
-    // Port-file cleanup on every exit path. `RunEvent::Exit` fires when the
+    // Cleanup on every exit path. `RunEvent::Exit` fires when the
     // event loop ends (window close / app exit); empirically the code after
     // `run` did NOT execute on window close, so the callback is primary and
-    // the trailing clear is belt-and-braces (removing a missing file is a
-    // no-op).
-    app.run(|handle, event| {
+    // the rest is belt-and-braces (a second time is a no-op).
+    let ending = core.clone();
+    app.run(move |_, event| {
         if let tauri::RunEvent::Exit = event {
             eprintln!("GitGud: event loop exiting; clearing port file");
-            gud_ipc::portfile::clear();
-            // Kill live terminals so no shell process outlives the app.
-            if let Some(state) = handle.try_state::<Core>() {
-                if let Ok(mut terms) = state.terms.lock() {
-                    for (_, session) in terms.values() {
-                        let _ = session.kill();
-                    }
-                    terms.clear();
-                }
-            }
+            ending.shutdown();
         }
     });
-    gud_ipc::portfile::clear();
+    core.shutdown();
+    runtime.shutdown_background(); // dropping it would wait for what still runs
 }

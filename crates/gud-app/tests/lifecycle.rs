@@ -1,24 +1,28 @@
 //! GitGud from start to end, as a native interface uses it: from threads that
-//! know nothing of tokio.
+//! know nothing of tokio, with real shells and a real socket.
 
 mod common;
 
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{sleep, Thread};
 use std::time::{Duration, Instant};
 
-use gud_app::Core;
+use common::{git, init_repo, text, SlowPush};
+use gud_app::{Core, TerminalEvent, TerminalOptions};
+use gud_ipc::{portfile, SocketClient};
+use gud_store::UiSettings;
+use tempfile::TempDir;
 use tokio::runtime::{Handle, Runtime};
 
 const LIMIT: Duration = Duration::from_secs(20);
 
-/// A program with GitGud in it. All in this file share the settings, so they
+/// A program with GitGud in it. All in this file share the port file, so they
 /// take turns.
 struct Program {
     core: Core,
@@ -28,17 +32,44 @@ struct Program {
 
 impl Program {
     fn new() -> Self {
+        Self::with_helpers(PathBuf::new())
+    }
+
+    fn with_helpers(folder: PathBuf) -> Self {
         static TURN: Mutex<()> = Mutex::new(());
         let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
         let runtime = Runtime::new().unwrap();
-        let (core, _) = common::core_on(runtime.handle().clone(), PathBuf::new());
+        let (core, _) = common::core_on(runtime.handle().clone(), folder);
         assert!(Handle::try_current().is_err(), "this thread has a runtime");
         Self { core, runtime: Some(runtime), _turn: turn }
+    }
+
+    fn started(self) -> Self {
+        self.block_on(self.core.start(self.core.handler())).unwrap();
+        self
+    }
+
+    fn block_on<T>(&self, work: impl Future<Output = T>) -> T {
+        self.runtime.as_ref().unwrap().block_on(work)
+    }
+
+    /// A shell that is the same everywhere, and what it says.
+    fn shell(&self, folder: &Path) -> (String, Receiver<(String, TerminalEvent)>) {
+        let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
+        let ui = UiSettings { terminal_shell: Some(shell.into()), ..UiSettings::default() };
+        self.core.set_ui_settings(ui).unwrap();
+        let (sender, said) = channel();
+        let options = TerminalOptions { path: Some(text(folder)), repo: None, cols: 80, rows: 24 };
+        let id = self.core.terminal_open(options, move |id, event| {
+            let _ = sender.send((id.to_string(), event));
+        });
+        (id.unwrap(), said)
     }
 }
 
 impl Drop for Program {
     fn drop(&mut self) {
+        self.core.shutdown();
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown_background();
         }
@@ -62,6 +93,27 @@ fn wait<T>(task: impl Future<Output = T>) -> T {
         }
         std::thread::park_timeout(LIMIT);
         assert!(start.elapsed() < LIMIT, "nothing happened");
+    }
+}
+
+fn until(what: &str, done: impl Fn() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < LIMIT, "{what}");
+        sleep(Duration::from_millis(10));
+    }
+}
+
+/// Everything a shell says until it ends.
+fn to_the_exit(id: &str, said: &Receiver<(String, TerminalEvent)>) -> Vec<u8> {
+    let mut output = Vec::new();
+    loop {
+        let (from, event) = said.recv_timeout(LIMIT).expect("the shell did not end");
+        assert_eq!(from, id);
+        match event {
+            TerminalEvent::Output(data) => output.extend(data),
+            TerminalEvent::Exit => return output,
+        }
     }
 }
 
@@ -137,4 +189,113 @@ fn ordered_work_goes_on_after_a_crash() {
     let next = program.core.run_ordered(|core| core.list_recent());
     assert!(wait(crash).unwrap_err().starts_with("GitGud ran into a problem"));
     wait(next).unwrap();
+}
+
+// ---- terminals ----
+
+#[test]
+fn typed_characters_arrive_in_order() {
+    let (program, folder) = (Program::new(), TempDir::new().unwrap());
+    let (id, said) = program.shell(folder.path());
+    let (start, end) = if cfg!(windows) {
+        ("copy con typed.txt\r", "\x1a\rexit\r")
+    } else {
+        ("cat > typed.txt\r", "\x04exit\r")
+    };
+    let typed: String = (0..200).map(|n| format!("{n:04}{}", if n % 10 == 9 { '\r' } else { ' ' })).collect();
+    assert_eq!(typed.len(), 1000);
+    program.core.terminal_write(&id, start.as_bytes()).unwrap();
+    for key in typed.bytes() {
+        let id = id.clone();
+        drop(program.core.run_ordered(move |core| core.terminal_write(&id, &[key])));
+    }
+    let id_of_end = id.clone();
+    wait(program.core.run_ordered(move |core| core.terminal_write(&id_of_end, end.as_bytes()))).unwrap();
+    to_the_exit(&id, &said);
+    let arrived = std::fs::read_to_string(folder.path().join("typed.txt")).unwrap();
+    assert_eq!(arrived.replace("\r\n", "\r").replace('\n', "\r"), typed);
+}
+
+#[test]
+fn the_first_output_of_a_shell_is_kept() {
+    let (program, folder) = (Program::new(), TempDir::new().unwrap());
+    let (id, said) = program.shell(folder.path());
+    // Nobody reads for a while. What the shell says first is still there, and
+    // under the id that only came back with `terminal_open`.
+    sleep(Duration::from_millis(500));
+    program.core.terminal_write(&id, b"exit\r").unwrap();
+    let output = String::from_utf8_lossy(&to_the_exit(&id, &said)).into_owned();
+    if cfg!(windows) {
+        // Windows itself speaks first and asks where the cursor is. The banner
+        // of the shell comes a few pieces later.
+        assert!(output.starts_with("\x1b[6n"), "{output:?}");
+        assert!(output.contains("Microsoft Windows"), "{output:?}");
+    }
+    let writing = |id: &str| program.core.terminal_write(id, b"x");
+    until("the shell is still known", || writing(&id) == Err(format!("unknown terminal: {id}")));
+}
+
+// ---- start and end ----
+
+#[test]
+fn shutdown_twice_ends_shells_and_leaves_no_port_file() {
+    let folder = TempDir::new().unwrap();
+    let program = Program::new().started();
+    let port = portfile::read().expect("no port file");
+    program.block_on(SocketClient::connect(port, "cli")).unwrap();
+    let (first, second) = (program.shell(folder.path()), program.shell(folder.path()));
+
+    for _ in 0..2 {
+        program.core.shutdown();
+        assert!(!portfile::port_file_path().exists());
+    }
+    to_the_exit(&first.0, &first.1);
+    to_the_exit(&second.0, &second.1);
+    until("it still listens", || program.block_on(SocketClient::connect(port, "cli")).is_err());
+}
+
+#[test]
+fn shutdown_does_not_wait_for_a_running_push() {
+    let repo = SlowPush::new();
+    let mut program = Program::new().started();
+    let path = repo.path.clone();
+    drop(program.core.run(move |core| async move {
+        core.push_repo(path, Some("origin".into()), Some("main".into()), None).await
+    }));
+    until("no push started", || !repo.log().is_empty());
+
+    let start = Instant::now();
+    program.core.shutdown();
+    program.runtime.take().unwrap().shutdown_background();
+    assert!(start.elapsed() < Duration::from_secs(2), "it took {:?}", start.elapsed());
+    assert_eq!(repo.log(), ["start"]);
+    assert!(!portfile::port_file_path().exists());
+    // Git is not cut off either.
+    repo.let_go();
+    until("Git did not go on", || repo.log() == ["start", "end"]);
+}
+
+/// The file may belong to a GitGud that was started since.
+#[test]
+fn helpers_get_the_port_from_the_environment() {
+    let (folder, helpers) = (TempDir::new().unwrap(), TempDir::new().unwrap());
+    for name in ["gud-askpass", "gud-seqeditor", "gud-editor"] {
+        let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+        std::fs::write(helpers.path().join(name), "").unwrap();
+    }
+    let repo = init_repo(&folder);
+    let hooks = folder.path().join("hooks");
+    std::fs::create_dir(&hooks).unwrap();
+    std::fs::write(hooks.join("pre-commit"), "#!/bin/sh\necho \"$GUD_SOCKET_PORT\" > ../port\n").unwrap();
+    git(&repo, &["config", "core.hooksPath", &hooks.to_string_lossy()]);
+    std::fs::write(repo.join("new.txt"), "new").unwrap();
+    git(&repo, &["add", "-A"]);
+
+    let program = Program::with_helpers(helpers.path().into()).started();
+    let port = portfile::read().expect("no port file");
+    let commit = program
+        .core
+        .run(move |core| async move { core.commit(text(&repo), "c2".into(), None, None, None, None).await });
+    wait(commit).unwrap();
+    assert_eq!(std::fs::read_to_string(folder.path().join("port")).unwrap().trim(), port.to_string());
 }

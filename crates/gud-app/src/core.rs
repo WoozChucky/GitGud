@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use gud_git::{GitExecutor, GitScope};
 use gud_ipc::SocketService;
@@ -39,66 +39,59 @@ pub struct CoreOptions {
 #[derive(Clone)]
 pub struct Core(Arc<Inner>);
 
-#[doc(hidden)]
-pub struct Inner {
+struct Inner {
     /// Tells the interface what it did not ask for.
-    pub events: Arc<dyn EventSink>,
+    events: Arc<dyn EventSink>,
     runtime: Handle,
     version: &'static str,
-    pub profiles: Mutex<Profiles>,
+    profiles: Mutex<Profiles>,
     /// Settings of the active profile.
-    pub settings: Mutex<Settings>,
-    pub executor: GitExecutor,
+    settings: Mutex<Settings>,
+    /// The folder of the program, where Git's helpers are.
+    helpers: PathBuf,
+    /// Git without its helpers. Shares its scope with the one below.
+    git: GitExecutor,
+    /// Git with its helpers, from `start` or the first use on.
+    executor: OnceLock<GitExecutor>,
     /// Kept alive for the process lifetime; the port file is cleared on exit.
-    pub ipc: Mutex<Option<SocketService>>,
+    ipc: Mutex<Option<SocketService>>,
     /// Credential-prompt bridge (ask_pass domain ↔ UI), Phase 2.
-    pub hub: Arc<PromptHub>,
+    hub: Arc<PromptHub>,
     /// Rebase todo-editor bridge (seq_editor domain ↔ UI), Phase 3.
-    pub rebase_hub: Arc<RebaseHub>,
+    rebase_hub: Arc<RebaseHub>,
     /// Commit-message editor bridge (editor domain ↔ UI), Phase 3 part 2.
-    pub editor_hub: Arc<EditorHub>,
+    editor_hub: Arc<EditorHub>,
     /// FS watchers, one per open repo (Phase 4 part 1; multi-repo since
     /// part 3). `open_repo` inserts (skipping a live watcher for
     /// the same path); `close_repo` removes — dropping the entry stops the
     /// watcher, same mechanism as the old single-slot replace.
-    pub watcher: Mutex<HashMap<PathBuf, FsWatcher>>,
+    watcher: Mutex<HashMap<PathBuf, FsWatcher>>,
     /// Live PTY terminal sessions keyed by frontend-assigned id
     /// (Phase 4 part 2), each paired with the repo path it was
     /// opened for (part 3) so `close_repo` can kill a repo's shells. The
     /// emitter thread for a session holds its own `Arc`, so a
     /// replaced/closed session is fully released once its emitter sees EOF.
-    pub terms: Mutex<HashMap<String, (PathBuf, Arc<PtySession>)>>,
+    terms: Mutex<HashMap<String, (PathBuf, Arc<PtySession>)>>,
     /// Repo path from a first-launch argument (`gitgud://…` URI or plain
     /// directory), resolved in `setup` and pulled once by the frontend at
     /// boot. Emitting an event during setup would race the
     /// webview's listener registration; the pull pattern has no race.
-    pub pending_open: Mutex<Option<String>>,
+    pending_open: Mutex<Option<String>>,
     /// Clones in progress, by the id the interface gave them.
-    pub clones: Mutex<HashMap<String, oneshot::Sender<()>>>,
+    clones: Mutex<HashMap<String, oneshot::Sender<()>>>,
     /// Stops the browser sign-in in progress, also by being replaced.
-    pub sign_in: Mutex<Option<oneshot::Sender<()>>>,
+    sign_in: Mutex<Option<oneshot::Sender<()>>>,
     /// One command at a time talks to a repository's remotes: two would
     /// fight over the same refs, and the one the user asked for could fail.
-    pub remote_turns: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
+    remote_turns: Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
     /// For what has to happen one after the other.
     queue: Queue,
 }
 
-/// Lets the commands that are still in the Tauri shell reach the state, as
-/// `core.settings` and so on. Goes away with the last of them; code in this
-/// crate uses the functions below instead.
-impl std::ops::Deref for Core {
-    type Target = Inner;
-
-    fn deref(&self) -> &Inner {
-        &self.0
-    }
-}
-
 /// The state, for the commands in this crate.
-#[allow(dead_code)] // until the commands have moved here
 impl Core {
-    pub(crate) fn events(&self) -> &Arc<dyn EventSink> {
+    /// For what an interface has to send itself, such as `UpdateProgress`.
+    pub fn events(&self) -> &Arc<dyn EventSink> {
         &self.0.events
     }
 
@@ -122,7 +115,13 @@ impl Core {
     }
 
     pub(crate) fn executor(&self) -> &GitExecutor {
-        &self.0.executor
+        self.0.executor.get_or_init(|| with_helpers(self.0.git.clone(), &self.0.helpers, None))
+    }
+
+    /// Tells the helpers of all git commands from now on where GitGud listens.
+    /// A command that ran before this left them to look into the port file.
+    pub(crate) fn listens_on(&self, port: u16) {
+        let _ = self.0.executor.set(with_helpers(self.0.git.clone(), &self.0.helpers, Some(port)));
     }
 
     pub(crate) fn queue(&self) -> &Queue {
@@ -170,43 +169,13 @@ impl Core {
 impl Core {
     /// Loads profiles and settings. Nothing runs yet.
     pub fn new(options: CoreOptions) -> Self {
-        let executor = match helper_bin(&options.helpers, "gud-askpass") {
-            Some(bin) => {
-                // Port resolved lazily by the helper via the port file (the app
-                // writes it in setup, before any git command can run).
-                GitExecutor::system().with_askpass(gud_git::AskpassConfig { bin, socket_port: None })
-            }
-            None => {
-                eprintln!(
-                    "GitGud: gud-askpass not found next to the executable; credential prompts disabled"
-                );
-                GitExecutor::system()
-            }
-        };
-        let executor = match helper_bin(&options.helpers, "gud-seqeditor") {
-            Some(bin) => {
-                executor.with_sequence_editor(gud_git::SequenceEditorConfig { bin, socket_port: None })
-            }
-            None => {
-                eprintln!("GitGud: gud-seqeditor not found next to the executable; interactive rebase todo editing disabled");
-                executor
-            }
-        };
-        let executor = match helper_bin(&options.helpers, "gud-editor") {
-            Some(bin) => executor.with_editor(gud_git::EditorConfig { bin, socket_port: None }),
-            None => {
-                eprintln!(
-                    "GitGud: gud-editor not found next to the executable; commit-message editing disabled"
-                );
-                executor
-            }
-        };
+        let git = GitExecutor::system();
         // Startup diagnostics: which git binary the resolution chain picked - the
         // only "which git" surface until a diagnostics UI exists.
-        eprintln!("GitGud: using git: {}", executor.bin().display());
+        eprintln!("GitGud: using git: {}", git.bin().display());
 
         let profiles = Profiles::load();
-        executor.set_scope(scope(&profiles));
+        git.set_scope(scope(&profiles));
 
         Self(Arc::new(Inner {
             events: options.events,
@@ -217,7 +186,9 @@ impl Core {
             clones: Mutex::new(HashMap::new()),
             sign_in: Mutex::new(None),
             remote_turns: Mutex::default(),
-            executor,
+            helpers: options.helpers,
+            git,
+            executor: OnceLock::new(),
             ipc: Mutex::new(None),
             hub: Arc::new(PromptHub::new()),
             rebase_hub: Arc::new(RebaseHub::new()),
@@ -295,6 +266,32 @@ pub fn scope(profiles: &Profiles) -> GitScope {
     let (user_name, user_email) =
         profiles.get(&profiles.active).map(|p| (p.git_name.clone(), p.git_email.clone())).unwrap_or_default();
     GitScope { profile: profiles.active.clone(), user_name, user_email }
+}
+
+/// The helpers Git asks through. Without a port they look it up in the port
+/// file.
+fn with_helpers(git: GitExecutor, helpers: &Path, socket_port: Option<u16>) -> GitExecutor {
+    let git = match helper_bin(helpers, "gud-askpass") {
+        Some(bin) => git.with_askpass(gud_git::AskpassConfig { bin, socket_port }),
+        None => {
+            eprintln!("GitGud: gud-askpass not found next to the executable; credential prompts disabled");
+            git
+        }
+    };
+    let git = match helper_bin(helpers, "gud-seqeditor") {
+        Some(bin) => git.with_sequence_editor(gud_git::SequenceEditorConfig { bin, socket_port }),
+        None => {
+            eprintln!("GitGud: gud-seqeditor not found next to the executable; interactive rebase todo editing disabled");
+            git
+        }
+    };
+    match helper_bin(helpers, "gud-editor") {
+        Some(bin) => git.with_editor(gud_git::EditorConfig { bin, socket_port }),
+        None => {
+            eprintln!("GitGud: gud-editor not found next to the executable; commit-message editing disabled");
+            git
+        }
+    }
 }
 
 /// Locate a helper binary in the program's folder (dev: workspace target

@@ -74,7 +74,8 @@ impl Core {
 
     /// Runs a command that is not `async`, from any thread and off the
     /// caller's: one at a time, in the order of the calls. It must not wait for
-    /// a [`run`](Self::run), which could be behind it.
+    /// a [`run`](Self::run), which could be behind it. Work that still waits
+    /// when the program ends is lost, see [`shutdown`](Self::shutdown).
     pub fn run_ordered<T: Send + 'static>(
         &self,
         work: impl FnOnce(&Core) -> Result<T, String> + Send + 'static,
