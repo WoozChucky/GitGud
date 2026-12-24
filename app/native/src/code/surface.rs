@@ -795,7 +795,11 @@ impl Brush<'_> {
             }
             let caret = selection.filter(|_| self.pane.has_caret()).map(|selection| selection.head);
             let caret = caret.filter(|head| head.flat == flat && pieces.find(head.byte as usize) == n);
-            if let (Some(_), Some(true)) = (caret, selection.map(|selection| selection.is_empty())) {
+            let is_current = match selection {
+                Some(selection) => caret.is_some() && selection.is_empty(),
+                None => n == 0 && self.is_first(lane, &one, number),
+            };
+            if is_current {
                 for y in [origin.y, origin.y + px(height - 2.)] {
                     let bounds = Bounds::new(point(start, y), size(px(lane.width - lane.text), px(2.)));
                     text.under.push((bounds, hsla(CURRENT_LINE).into()));
@@ -830,6 +834,12 @@ impl Brush<'_> {
         Some(speak(numbers, change, line))
     }
 
+    /// Whether this is where the caret is before anybody has put it elsewhere,
+    /// which only shows once the keyboard is there.
+    fn is_first(&self, lane: &Lane, one: &Line, number: u32) -> bool {
+        number == 0 && one.side == lane.side.unwrap_or(Side::New) && self.pane.has_caret()
+    }
+
     /// The numbers, which stand in the first row of a line.
     fn front(&self, lane: &Lane, one: &Line, front: &mut Layer, top: Pixels, number: u32) -> [u32; 2] {
         let sheet = &self.shown.rows.sheet;
@@ -845,9 +855,12 @@ impl Brush<'_> {
             Kind::Message => [NONE, NONE],
             Kind::File | Kind::Blame(_) => [NONE, number + 1],
         };
-        let is_current = one.selection.is_some_and(|selection| selection.head.flat == one.flat);
+        let is_current = match one.selection {
+            Some(selection) => selection.head.flat == one.flat,
+            None => self.is_first(lane, one, number),
+        };
         let colour = match self.pane.has_caret() {
-            true if is_current && self.is_focused => rgb(NUMBER_ACTIVE).into(),
+            true if is_current => rgb(NUMBER_ACTIVE).into(),
             true => rgb(NUMBER).into(),
             false => self.tokens.fg_faint,
         };
@@ -941,6 +954,8 @@ impl Brush<'_> {
             }
         }
         let selected = one.selection.map(|selection| selection.range());
+        // They lie on the selection, which is often one of them.
+        let mut words = Vec::new();
         if let Some((same, is_word)) = &self.same {
             let drawn = &part.piece.drawn;
             for (at, _) in drawn.text.match_indices(same.as_str()) {
@@ -951,8 +966,9 @@ impl Brush<'_> {
                 if (*is_word && motion::word_at(&drawn.text, at) != (at..end)) || is_own {
                     continue;
                 }
+                let marks = if *is_word { &mut words } else { &mut text.under };
                 let colour = hsla(if *is_word { SAME_WORD } else { SAME_TEXT });
-                text.under.push((part.between(at, end), colour.into()));
+                marks.push((part.between(at, end), colour.into()));
             }
         }
         // The end of a line that is selected too is as wide as a character.
@@ -980,6 +996,7 @@ impl Brush<'_> {
             };
             add(&range, colour);
         }
+        text.under.extend(words);
     }
 
     /// Whether a line was hidden at first.
@@ -1237,18 +1254,24 @@ fn listen(pane: &Entity<Pane>, hitbox: &Hitbox, window: &mut Window, cx: &App) {
     });
 }
 
-/// What is marked wherever it is seen: the selected text, or the word at the caret.
 fn same(pane: &Pane, is_focused: bool) -> Option<(String, bool)> {
     let (selection, sheet) = (pane.selection().filter(|_| pane.has_caret() && is_focused)?, pane.sheet()?);
-    let range = selection.range();
-    let line = sheet.at(range.start.flat, selection.side);
-    if selection.is_empty() {
-        let word = line.get(motion::word_at(line, range.start.byte as usize))?;
-        return motion::is_word(word).then(|| (word.to_owned(), true));
+    let Range { start, end } = selection.range();
+    let line = sheet.at(start.flat, selection.side);
+    (start.flat == end.flat).then(|| same_as(line, start.byte as usize..end.byte as usize))?
+}
+
+/// What is marked wherever it is seen: the word at the caret or around what is
+/// selected, which is said with it, or else the selected text.
+fn same_as(line: &str, selected: Range<usize>) -> Option<(String, bool)> {
+    let around = motion::word_at(line, selected.start);
+    let is_within = selected.end <= around.end;
+    let word = line.get(around).filter(|word| is_within && motion::is_word(word));
+    if word.is_some() || selected.is_empty() {
+        return word.map(|word| (word.to_owned(), true));
     }
-    let text = line.get(range.start.byte as usize..range.end.byte as usize)?;
-    let is_worth_it = range.start.flat == range.end.flat && text.len() <= 200 && !text.trim().is_empty();
-    is_worth_it.then(|| (text.to_owned(), false))
+    let text = line.get(selected)?;
+    (text.len() <= 200 && !text.trim().is_empty()).then(|| (text.to_owned(), false))
 }
 
 /// How high the bar in place of hidden lines is.
@@ -1272,6 +1295,17 @@ mod tests {
         let long = format!("{}https://a.b/{}", "x ".repeat(5000), "c".repeat(5000));
         assert!(links_in(&long, &(9_900..10_100)).is_empty(), "its end is too far away");
         assert!(links_in(&long, &(14_000..14_100)).is_empty());
+    }
+
+    #[test]
+    fn a_word_is_marked_as_one_also_when_it_is_selected() {
+        let marked = |selected| same_as("let price = a.price();", selected);
+        let (price, text) = (Some(("price".to_owned(), true)), |text: &str| Some((text.to_owned(), false)));
+        assert_eq!(marked(6..6), price, "at the caret");
+        assert_eq!((marked(4..9), marked(5..7)), (price.clone(), price));
+        assert_eq!(marked(4..11), text("price ="));
+        assert_eq!((marked(10..11), marked(10..10)), (text("="), None));
+        assert_eq!(marked(9..10), None, "nothing but a space");
     }
 
     #[test]
