@@ -198,6 +198,23 @@ fn hostile() -> Vec<(String, String)> {
         "[https://a&amp;b ",
         "~~[https://a/~b ~5~~ ",
         "_https://a/_b ",
+        "[https://a/_b_] ",
+        "[https://a/b][",
+        "[www.a[b][",
+        "[www.a [b] ",
+        "[a https://a/b][c](https://a) ",
+        "[https://a/>",
+        "[www.a/_b_",
+        "[www.a]",
+        "<b>www.a/_b ",
+        "*[https://a/*b ",
+        "[\\\"www.a",
+        "<!--- a --->",
+        "a <!--- b ",
+        "a <!-- b\n",
+        "- a\n   <!-- b -->\n   c\n",
+        "- a \n  <?b?>\n",
+        "<?b?>\n",
         "*https://a/_b*c_ ",
         "![a\n<b>\nb\n",
         "~a~**\"b\"**![~a~**\"b\"**](https://x.test/a)",
@@ -228,6 +245,13 @@ fn hostile() -> Vec<(String, String)> {
         ("tags within tags", nested("<div ", "", ">")),
         ("closed tags within tags", nested("<div>\n<b", "", ">")),
         ("brackets in an address", format!("https://x.test/{}{}", "(".repeat(half - 20), ")".repeat(half))),
+        ("marks around an address in brackets", format!("[{}", nested("*a ", "https://a/_b_*", "c* "))),
+        (
+            "an address that closes every bracket",
+            format!("{}https://a/{}", "[a ".repeat(LENGTH / 5 - 4), "]_".repeat(LENGTH / 5 - 4)),
+        ),
+        ("one address with many signs", format!("[https://a/{}", ">_".repeat(half - 20))),
+        ("a comment without an end", format!("a <!-- {}", "<!--- b ".repeat(LENGTH / 8 - 1))),
         ("one long address", format!("[https://x.test/{}", "&amp;".repeat(LENGTH / 5 - 4))),
         ("an address of entities", format!("https://x.test/{}", "&copy;a".repeat(LENGTH / 7 - 4))),
         ("code of every length", (1..700).map(|ticks| format!("a{}", "`".repeat(ticks))).collect()),
@@ -542,6 +566,10 @@ fn random_texts_keep_every_promise() {
         "~a~**\"b\"**",
         "](https://x.test/a)",
         "https://x.test/_a_",
+        "[https://x.test/_a_>b]",
+        "<b>www.x.test/_a_",
+        "<!--- a --->",
+        "\n   <!-- a -->\n   b",
     ];
     let mut next = numbers();
     // In these, one change made to read them right gets in the way of another.
@@ -563,7 +591,10 @@ fn random_texts_keep_every_promise() {
             let known = sign == r"\u{e000}" && text.contains('\u{e000}');
             assert!(known || !shown.contains(&sign), "{sign} of {text:?} in {shown}");
         }
-        assert!(text.contains("<!--") || !shown.contains("<!--"), "{text:?} gives {shown}");
+        for put in ["<!---->", "<z->"] {
+            let more = shown.matches(put).count() > text.matches(put).count();
+            assert!(!more, "{text:?} gives {shown}");
+        }
         assert!(text.contains('\\') || !shown.contains(r"\\"), "{text:?} gives {shown}");
     }
 }
@@ -589,6 +620,10 @@ fn no_word_gets_lost() {
         "<p>W</p>",
         "<summary>W</summary>",
         "<img src=\"https://x.test/i\" alt=\"W <b> W\">",
+        "[https://x.test/W_W_>W] ",
+        "<b>www.x.test/*W*/W",
+        "a <!-- b ---> W",
+        "\n   <!-- a -->\n   W",
         "<img alt='W <i>W</i> <p>W' src='https://x.test/i'> ",
         "<Trans text=\"W <b>W</b>\"/>",
         "<Foo title=\"W<br>W\">W</Foo> ",

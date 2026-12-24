@@ -3,12 +3,11 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::sync::LazyLock;
 
 use comrak::nodes::{ListType, Node, NodeValue};
 use comrak::{parse_document, Arena, Options};
-use regex::Regex;
 
+use crate::address::in_anchor;
 use crate::fit::{is_blank, without_item, Source, EMPTY_COMMENT};
 use crate::tree::tidy;
 use crate::{html, Block, Breaks, Document, Inline, WebUrl};
@@ -23,11 +22,8 @@ const MAX_HTML: usize = 1024 * 1024;
 /// more cells than its text has letters.
 const MAX_PARTS: usize = 100_000;
 /// How often a text is changed and read again to fit the web interface. Once is
-/// enough unless one change brings up the next.
-const MAX_FITS: usize = 3;
-/// How many addresses with an escape or entity in them are passed over in one
-/// piece of text before the rest stays text.
-const MAX_MISSED: usize = 50;
+/// enough for each of the three kinds of changes unless one brings up the next.
+const MAX_FITS: usize = 5;
 
 pub(crate) fn document(text: &str, breaks: Breaks) -> Document {
     let reader = Reader {
@@ -116,6 +112,15 @@ fn options() -> Options<'static> {
 impl Reader {
     fn markdown(&self, text: &str, place: Place, out: &mut Blocks) {
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        self.page(text, |page, root| page.blocks(root, place, None, out));
+    }
+
+    /// Reads a text the way the web interface does.
+    fn page(&self, text: String, show: impl FnOnce(&Page, Node<'_>)) {
+        let show = |source: Source, root: Node<'_>| {
+            source.clean_tree(root);
+            show(&Page { reader: self, source, in_anchor: Cell::new(false) }, root);
+        };
         let mut source = Source::new(text.clone());
         for fits in 0..=MAX_FITS {
             let arena = Arena::new();
@@ -132,19 +137,13 @@ impl Reader {
             if source.shows_change(root) {
                 break;
             }
-            return self.page(source, root, place, out);
+            return show(source, root);
         }
         // The changes got in each other's way, so the text is read without them.
         let source = Source::new(text);
         let arena = Arena::new();
         let root = parse_document(&arena, source.text(), &options());
-        self.page(source, root, place, out);
-    }
-
-    fn page(&self, source: Source, root: Node<'_>, place: Place, out: &mut Blocks) {
-        source.clean_tree(root);
-        let page = Page { reader: self, source, in_anchor: Cell::new(false) };
-        page.blocks(root, place, None, out);
+        show(source, root);
     }
 
     /// Whether there may be so many more parts.
@@ -194,7 +193,14 @@ impl Page<'_> {
                         mark.map(|mark| Inline::Text(mark.into())).into_iter().collect();
                     line.extend(self.inlines(node, place));
                     if place.tight {
+                        // Blanks around a text count between it and HTML.
+                        if self.source.is_moved_in(node.data().sourcepos.start.line, parent) {
+                            out.line.push(Inline::Text(" ".into()));
+                        }
                         out.line.extend(line);
+                        if self.source.ends_in_blank(node) {
+                            out.line.push(Inline::Text(" ".into()));
+                        }
                     } else {
                         out.paragraphs = true;
                         out.push_line(Block::Paragraph, line);
@@ -209,7 +215,12 @@ impl Page<'_> {
                     ));
                 }
                 NodeValue::ThematicBreak(_) => out.push(Block::Rule),
-                NodeValue::HtmlBlock(html) => self.html_block(&html.literal, place, out),
+                NodeValue::HtmlBlock(html) => {
+                    let html = self.source.html(node, html);
+                    let html =
+                        if ends_last_item(node) { html.trim_end_matches([' ', '\t', '\n']) } else { html };
+                    self.html_block(html, place, out);
+                }
                 NodeValue::BlockQuote => match place.deeper() {
                     Some(place) => out.push(Block::Quote(self.inner(node, place, None).done())),
                     None => out.line.push(self.flat(node)),
@@ -283,8 +294,7 @@ impl Page<'_> {
             return;
         }
         let Some(text) = html::plain(html) else {
-            // Without the end of its line, as in the web interface.
-            out.line.push(Inline::Text(html.trim_end_matches('\n').to_owned()));
+            out.line.push(Inline::Text(html.to_owned()));
             return;
         };
         match self.reader.again(&text, place) {
@@ -304,16 +314,13 @@ impl Page<'_> {
     fn inline(&self, node: Node<'_>, place: Place, line: &mut Vec<Inline>) {
         let value = &node.data().value;
         let mark = match value {
-            NodeValue::Text(text) => {
-                let free = place.links && !self.in_anchor.get();
-                let source = free.then(|| self.source.written(node)).flatten();
-                return addresses(text, &source.unwrap_or_default(), line);
-            }
+            NodeValue::Text(text) => return line.push(Inline::Text(text.to_string())),
             NodeValue::Code(code) => return line.push(Inline::Code(code.literal.clone())),
             NodeValue::SoftBreak if self.reader.breaks == Breaks::Joined => {
                 return line.push(Inline::Text(" ".into()))
             }
             NodeValue::SoftBreak | NodeValue::LineBreak => return line.push(Inline::Break),
+            NodeValue::HtmlInline(_) if self.source.is_between(node) => return,
             NodeValue::HtmlInline(html) => return self.html_inline(html, place, line),
             NodeValue::Image(link) => {
                 let source = self.source.written(node);
@@ -366,16 +373,11 @@ impl Page<'_> {
     }
 
     fn html_inline(&self, html: &str, place: Place, line: &mut Vec<Inline>) {
-        let starts = |tag: &str| html.get(..tag.len()).is_some_and(|start| start.eq_ignore_ascii_case(tag));
-        if starts("<a ") {
-            self.in_anchor.set(true);
-        } else if starts("</a>") {
-            self.in_anchor.set(false);
-        }
+        self.in_anchor.set(in_anchor(html, self.in_anchor.get()));
         let Some(text) = html::plain(html) else {
             return line.push(Inline::Text(html.to_owned()));
         };
-        if starts("<br") {
+        if html.get(..3).is_some_and(|start| start.eq_ignore_ascii_case("<br")) {
             return line.push(Inline::Break);
         }
         let text = text.replace(['\r', '\n'], " ");
@@ -388,14 +390,12 @@ impl Page<'_> {
         // What a single tag leaves is a link, or another tag that had this one
         // in it, or anything after a `>` in it. The bracket makes sure that it
         // is read as a line of text and not as a list or HTML of its own.
-        let source = Source::as_it_is(format!("({text}"));
-        let arena = Arena::new();
-        let root = parse_document(&arena, source.text(), &options());
-        let page = Page { reader: self.reader, source, in_anchor: Cell::new(false) };
         let start = line.len();
-        for paragraph in root.children() {
-            line.extend(page.inlines(paragraph, place));
-        }
+        self.reader.page(format!("({text}"), |page, root| {
+            for paragraph in root.children() {
+                line.extend(page.inlines(paragraph, place));
+            }
+        });
         if let Some(Inline::Text(first)) = line.get_mut(start) {
             *first = first.strip_prefix('(').unwrap_or(first).to_owned();
         }
@@ -425,71 +425,6 @@ impl Page<'_> {
         self.reader.shortened.set(true);
         Inline::Text(text_of(node))
     }
-}
-
-/// Finds the bare addresses that comrak leaves alone and marked does not: after
-/// an open bracket, right behind a tag, and short names like `www.x`.
-///
-/// `source` is what the text was read from: an address with an escape or entity
-/// in it was not meant as one.
-fn addresses(text: &str, mut source: &str, line: &mut Vec<Inline>) {
-    static START: LazyLock<Regex> =
-        LazyLock::new(|| html::pattern(r"(?:(?i-u:https?)://|www\.)[a-zA-Z0-9-]"));
-    let mut done = 0;
-    let mut from = 0;
-    let mut missed = 0;
-    while let Some(start) = START.find_at(text, from) {
-        let web = !start.as_str().starts_with("www.");
-        let before = text.get(..start.start()).and_then(|before| before.chars().next_back());
-        let free = before.is_none_or(|c| match web {
-            true => !c.is_ascii_alphabetic(),
-            false => c.is_whitespace() || matches!(c, '*' | '_' | '~' | '('),
-        });
-        if !free {
-            from = start.end();
-            continue;
-        }
-        let rest = text.get(start.start()..).unwrap_or("");
-        let address = without_end(rest.split(|c: char| c.is_whitespace() || c == '<').next().unwrap_or(""));
-        let Some((written, unread)) = source.split_once(address) else {
-            // Each time, all of the source was looked through.
-            missed += 1;
-            if missed == MAX_MISSED {
-                break;
-            }
-            from = start.end();
-            continue;
-        };
-        source = unread;
-        if !web && written.ends_with(';') {
-            // Behind an entity, even if that is a blank.
-            from = start.end();
-            continue;
-        }
-        let url = if web { address.to_owned() } else { format!("http://{address}") };
-        line.push(Inline::Text(text.get(done..start.start()).unwrap_or("").to_owned()));
-        let label = vec![Inline::Text(address.to_owned())];
-        match WebUrl::new(&url) {
-            Some(url) => line.push(Inline::Link { url, label }),
-            None => line.extend(label),
-        }
-        done = start.start() + address.len();
-        from = done;
-    }
-    line.push(Inline::Text(text.get(done..).unwrap_or("").to_owned()));
-}
-
-/// An address without the signs that belong to the sentence around it.
-fn without_end(address: &str) -> &str {
-    let count = |sign: char| address.matches(sign).count();
-    let mut extra = count(')').saturating_sub(count('('));
-    address.trim_end_matches(|c: char| match c {
-        ')' if extra > 0 => {
-            extra -= 1;
-            true
-        }
-        _ => matches!(c, '?' | '!' | '.' | ',' | ':' | '*' | '_' | '\'' | '"' | '~' | ';'),
-    })
 }
 
 /// Whether a block is the end of a list. Blanks behind it are gone in the web

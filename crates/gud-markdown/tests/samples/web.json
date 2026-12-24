@@ -892,5 +892,74 @@
   },
   "address_escaped_in_brackets": {
     "kept": [["paragraph",["[",["link","https://x.test/a\\_b]",["https://x.test/a\\_b]"]]," [",["link","https://x.test/c]",["https://x.test/c]"]]]]]
+  },
+  "address_whole_in_brackets": {
+    "kept": [["paragraph",["[",["link","https://x.test/__tests__/a.ts]",["https://x.test/__tests__/a.ts]"]]]],["paragraph",["[see ",["link","https://x.test/__tests__/a.ts]",["https://x.test/__tests__/a.ts]"]]," ",["strong",["b"]]," ",["emphasis",["c"]]]],["list",null,"tight",[[["paragraph",["[",["link","https://x.test/_a_/b]",["https://x.test/_a_/b]"]]," ",["emphasis",["c"]]]]],[["paragraph",[["strong",["[",["link","https://x.test/__init__.py]",["https://x.test/__init__.py]"]]]]," and ",["strong",["d"]]]]]]],["quote",[["paragraph",[["link","https://x.test/1",["x"]]," [",["link","https://x.test/a/__tests__/b.ts",["https://x.test/a/__tests__/b.ts"]],", ",["link","https://x.test/~u/*.rs]",["https://x.test/~u/*.rs]"]]]]]]]
+  },
+  "address_whole_after_tag": {
+    "kept": [["paragraph",[["link","http://www.x.test/__main__.py/",["www.x.test/__main__.py/"]]," and ",["strong",["b"]]]],["paragraph",[["link","http://www.x.test/_a_/b",["www.x.test/_a_/b"]]," ",["strong",["c"]]]],["paragraph",["a",["break"],["link","http://www.x.test/~a~/b",["www.x.test/~a~/b"]]," ",["emphasis",["c"]]]],["list",null,"tight",[[["paragraph",[["link","https://x.test/__a__/b",["https://x.test/__a__/b"]]]]]]]]
+  },
+  "address_whole_short": {
+    "kept": [["paragraph",[["link","http://www.x/_a_/b",["www.x/_a_/b"]]," and ",["strong",["c"]]," ",["link","http://www.x/__init__.py/d",["www.x/__init__.py/d"]]]]]
+  },
+  "address_whole_closes_marks": {
+    "kept": [["paragraph",[["emphasis",["[",["link","https://x.test/a",["https://x.test/a"]]]],"b] c*"]],["paragraph",[["strong",["[",["link","https://x.test/__a__/b",["https://x.test/__a__/b"]]]]," c]"]],["paragraph",[["strong",["see [",["link","https://x.test/__init__.py",["https://x.test/__init__.py"]]]],"]"]],["paragraph",[["strike",["[",["link","https://x.test/~u/a",["https://x.test/~u/a"]]]]," b]"]]]
+  },
+  "address_whole_signs": {
+    "kept": [["paragraph",["[",["link","https://x.test/`a`/b]",["https://x.test/`a`/b]"]]," ",["code","c"]]],["paragraph",["[",["link","https://x.test/a->_b_]",["https://x.test/a->_b_]"]]," [",["link","https://x.test/a?b=1&c=_d_&]",["https://x.test/a?b=1&c=_d_&]"]]]],["paragraph",["[",["link","https://x.test/[a]_b_]",["https://x.test/[a]_b_]"]]," (x)"]],["paragraph",["[\\",["link","https://x.test/_a_/b]",["https://x.test/_a_/b]"]]," [\\www.x.test/",["emphasis",["a"]],"/b]"]],["paragraph",["[ftp://x.test/_a_/b]"]]]
+  },
+  "address_whole_in_table": {
+    "kept": [["table",[["[",["link","https://x.test/__a__/b]",["https://x.test/__a__/b]"]]],[["strong",["c"]]]],[[["[",["link","https://x.test/a|_b_]",["https://x.test/a|_b_]"]]],[["link","http://www.x.test/_a_/b",["www.x.test/_a_/b"]]]]]]]
+  },
+  "address_whole_in_label": {
+    "kept": [["paragraph",[["link","https://x.test/c",["see https://x.test/",["emphasis",["a"]],"/b"]]," [https://x.test/",["emphasis",["a"]],"/b] [",["link","https://x.test/_a_/b]",["https://x.test/_a_/b]"]]]]]
+  },
+  "address_whole_strokes": {
+    "kept": [["paragraph",[["strike",["see [",["link","https://x.test/~u]",["https://x.test/~u]"]]," ~5 ",["link","http://www.x/~v",["www.x/~v"]]]]," [a~b ",["link","https://x.test/~c~/d]",["https://x.test/~c~/d]"]]]]]
+  },
+  "comment_in_item": {
+    "kept": [["list",null,"tight",[[["paragraph",["a b"]]],[["paragraph",["c"]]]]],["list",1,"tight",[[["paragraph",["a b"]]],[["paragraph",["c"]]]]],["list",null,"tight",[[["paragraph",["☑ a b"]]],[["list",null,"tight",[[["paragraph",["a b"]]]]]]]]]
+  },
+  "comment_in_item_lines": {
+    "kept": [["list",null,"tight",[[["paragraph",["a b"]]],[["paragraph",["ab"]]]]],["quote",[["list",null,"tight",[[["paragraph",["a b"]]]]]]],["list",null,"tight",[[["paragraph",["a b"]]],[["paragraph",["a b"]]]]]]
+  },
+  "html_own_end": {
+    "kept": [["paragraph",["<pre>a</pre> <pre>b</pre> <foo><style>a</style> <script>b</script> <textarea>c</textarea><?x?> <!Y> <![CDATA[z]]>"]],["paragraph",["d"]]]
+  },
+  "html_own_end_in_item": {
+    "kept": [["list",null,"tight",[[["paragraph",["<pre>a</pre> b"]]],[["paragraph",["a<pre>b</pre> c"]]],[["paragraph",["<pre>a</pre> <pre>b</pre>"]]]]]]
+  },
+  "html_own_end_blank_line": {
+    "kept": [["paragraph",["<pre>a</pre><pre>b</pre> <pre>d</pre><foo>"]]]
+  },
+  "comment_dashes": {
+    "kept": [["paragraph",["a c"]],["paragraph",["a c ",["strong",["e"]]]],["paragraph",["a b ",["code","<!--- c --->"]]]]
+  },
+  "comment_open_beside_strike": {
+    "kept": [["paragraph",["Use <!-- to start ",["strike",["c"]],["strong",["\"d\""]]]],["paragraph",[["strike",["a"]],["strong",["\"b\""]]," <!-- ",["strike",["c"]],["emphasis",["\"d\""]],["strike",["e"]]]]]
+  },
+  "address_whole_label": {
+    "kept": [["paragraph",["[",["link","http://www.x.test/__a__/b]",["www.x.test/__a__/b]"]]," and [www.x.test/",["emphasis",["a"]]," b [c]] ",["emphasis",["[www.x.test/"]]," a]"]]]
+  },
+  "address_whole_after_tag_item": {
+    "kept": [["list",null,"loose",[[["paragraph",["[see ",["link","https://x.test/_a_/b]",["https://x.test/_a_/b]"]]," ",["strike",["c"]],["strong",["\"d\""]]]]],[["paragraph",["e"]]]]]]
+  },
+  "comment_before_item_text": {
+    "kept": [["list",null,"tight",[[["heading",["a"]]]]],["list",1,"tight",[[["heading",["b"]]]]]]
+  },
+  "html_line_end_before_break": {
+    "kept": [["paragraph",["<foo><script>x</script> <pre>a</pre>"]]]
+  },
+  "address_closes_bracket": {
+    "kept": [["paragraph",["[a ",["link","https://x.test/b][c",["https://x.test/b][c"]]," d](",["link","https://x.test/e",["https://x.test/e"]],")"]],["paragraph",["![a ",["link","https://x.test/b][c",["https://x.test/b][c"]]," d](",["link","https://x.test/e",["https://x.test/e"]],")"]],["paragraph",["[a ",["code","["]," ",["link","https://x.test/b][c",["https://x.test/b][c"]]," d](",["link","https://x.test/e",["https://x.test/e"]],")"]],["paragraph",["[a ",["link","https://x.test/c",["b"]]," ",["link","https://x.test/_d_]",["https://x.test/_d_]"]]," e](",["link","https://x.test/f",["https://x.test/f"]],")"]]]
+  },
+  "address_closes_bracket_reference": {
+    "kept": [["paragraph",["[a ",["link","https://x.test/b]",["https://x.test/b]"]]," c"]],["paragraph",["[d ",["link","https://x.test/e][f",["https://x.test/e][f"]]," g]",["link","https://x.test/i",["h"]]]],["paragraph",[["link","https://x.test/i",["https://x.test/",["emphasis",["a"]]]]," ",["link","https://x.test/i",["https://x.test/",["emphasis",["a"]]," c"]]]]]
+  },
+  "address_whole_before_label": {
+    "kept": [["paragraph",["[",["link","http://www.x.test/[id]/_a",["www.x.test/[id]/_a"]],"_ b]",["link","https://x.test/d",["c"]]]],["paragraph",["[",["link","http://www.x.test/_a_/[b",["www.x.test/_a_/[b"]]," [c]] d][e] ",["emphasis",["f"]]]]]
+  },
+  "definition_ends_text": {
+    "kept": [["paragraph",["See ",["link","https://x.test/a",["a"]],"."]]]
   }
 }

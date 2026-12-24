@@ -1,6 +1,7 @@
 //! Where comrak reads a text differently from the web interface, the text is
-//! changed a little before it is read again. The changes are blanks, backslashes,
-//! empty comments and signs that nobody uses. None of them can be seen in the
+//! changed a little before it is read again. The changes are blanks, line ends,
+//! backslashes, empty comments, a tag, signs that nobody uses, and what
+//! [`crate::address`] puts around addresses. None of them can be seen in the
 //! tree that comes out.
 
 use std::borrow::Cow;
@@ -9,9 +10,10 @@ use std::ops::Range;
 use std::sync::LazyLock;
 
 use comrak::arena_tree::NodeEdge;
-use comrak::nodes::{Node, NodeValue};
+use comrak::nodes::{Node, NodeHtmlBlock, NodeValue};
 use regex::Regex;
 
+use crate::address;
 use crate::html::pattern;
 
 /// Tags that start HTML wherever they are.
@@ -30,7 +32,7 @@ static ITEM: LazyLock<Regex> = LazyLock::new(|| pattern(r"^(?:(?:[-+*]|[0-9]{1,9
 #[derive(Clone, Copy)]
 pub(crate) struct Signs {
     /// Before a tag or bracket, so that it starts nothing of its own.
-    plain: char,
+    pub(crate) plain: char,
     /// After a blank, where an address has to end.
     end: char,
 }
@@ -53,14 +55,15 @@ pub(crate) struct Source {
 }
 
 /// What is put into the text, or a sign to take out again.
-struct Change {
-    at: usize,
-    put: String,
-    out: usize,
+pub(crate) struct Change {
+    pub(crate) at: usize,
+    pub(crate) put: String,
+    /// How much is taken out there.
+    pub(crate) out: usize,
 }
 
 impl Change {
-    fn put(at: usize, put: impl Into<String>) -> Change {
+    pub(crate) fn put(at: usize, put: impl Into<String>) -> Change {
         Change { at, put: put.into(), out: 0 }
     }
 }
@@ -69,13 +72,12 @@ impl Source {
     pub(crate) fn new(text: String) -> Source {
         let signs = Signs::unused(&text);
         let source = Source::with(text, signs, Vec::new());
-        let tags = source.tags();
-        source.changed(tags)
-    }
-
-    /// For the text of one line that is not to be changed.
-    pub(crate) fn as_it_is(text: String) -> Source {
-        Source::with(text, None, Vec::new())
+        let mut changes = source.tags();
+        // comrak finds no definition that ends with the text behind a `>`.
+        if source.signs.is_some() && source.text.ends_with('>') {
+            changes.push(Change::put(source.text.len(), LAST_LINE_END));
+        }
+        source.changed(changes)
     }
 
     fn with(text: String, signs: Option<Signs>, added: Vec<Range<usize>>) -> Source {
@@ -99,12 +101,12 @@ impl Source {
         rest.and_then(|rest| rest.lines().next()).unwrap_or("")
     }
 
-    fn start(&self, node: Node<'_>) -> Option<usize> {
+    pub(crate) fn start(&self, node: Node<'_>) -> Option<usize> {
         let start = node.data().sourcepos.start;
         self.at(start.line, start.column)
     }
 
-    fn range(&self, node: Node<'_>) -> Option<Range<usize>> {
+    pub(crate) fn range(&self, node: Node<'_>) -> Option<Range<usize>> {
         let end = node.data().sourcepos.end;
         Some(self.start(node)?..self.at(end.line, end.column + 1)?)
     }
@@ -119,8 +121,7 @@ impl Source {
     pub(crate) fn written(&self, node: Node<'_>) -> Option<Cow<'_, str>> {
         let Range { mut start, end } = self.range(node)?;
         let whole = self.text.get(start..end)?;
-        let first = self.added.partition_point(|added| added.end <= start);
-        let mut added = self.added.get(first..)?.iter().take_while(|added| added.start < end).peekable();
+        let mut added = self.added_in(start..end).peekable();
         if added.peek().is_none() {
             return Some(Cow::Borrowed(whole));
         }
@@ -131,6 +132,24 @@ impl Source {
         }
         text.push_str(self.text.get(start..end).unwrap_or(""));
         Some(Cow::Owned(text))
+    }
+
+    /// What was put into a part of the text or over its ends.
+    pub(crate) fn added_in(&self, part: Range<usize>) -> impl Iterator<Item = &Range<usize>> {
+        let first = self.added.partition_point(|added| added.end <= part.start);
+        self.added.iter().skip(first).take_while(move |added| added.start < part.end)
+    }
+
+    /// What was put into the text to make a node, from where the node starts.
+    fn own(&self, node: Node<'_>) -> Option<&str> {
+        let at = self.start(node)?;
+        let added = self.added_in(at..at + 1).next()?;
+        self.text.get(at..added.end)
+    }
+
+    /// Whether a node was put in for something to be between two marks.
+    pub(crate) fn is_between(&self, node: Node<'_>) -> bool {
+        self.own(node) == Some(BETWEEN)
     }
 
     pub(crate) fn has_blank_line(&self, node: Node<'_>) -> bool {
@@ -149,11 +168,17 @@ impl Source {
     }
 
     pub(crate) fn clean_tree(&self, root: Node<'_>) {
-        let Some(signs) = self.signs else { return };
-        if !self.text.contains([signs.plain, signs.end]) {
+        if self.added.is_empty() {
             return;
         }
         for node in root.descendants() {
+            if self.own(node) == Some(address::WWW_START) {
+                if let Some(label) = node.first_child() {
+                    if let NodeValue::Text(text) = &mut label.data_mut().value {
+                        *text = text.strip_prefix("http://").unwrap_or(text).to_owned().into();
+                    }
+                }
+            }
             match &mut node.data_mut().value {
                 NodeValue::Text(text) => self.clean(text.to_mut()),
                 NodeValue::Code(code) => self.clean(&mut code.literal),
@@ -194,28 +219,24 @@ impl Source {
         Source::with(text, self.signs, added)
     }
 
-    /// The text to read instead, or the same one if the tree is right.
+    /// The text to read instead, or the same one if the tree is right. One kind
+    /// of change at a time: another block makes other marks, and an address takes
+    /// the marks in it away.
     pub(crate) fn fitted(self, root: Node<'_>) -> Result<Source, Source> {
         let Some(signs) = self.signs else { return Ok(self) };
+        let kinds = [Source::blocks, Source::addresses, Source::all_marks];
+        let changes = kinds.iter().map(|find| find(&self, root, signs)).find(|changes| !changes.is_empty());
+        match changes {
+            Some(changes) => Err(self.changed(changes)),
+            None => Ok(self),
+        }
+    }
+
+    fn blocks(&self, root: Node<'_>, signs: Signs) -> Vec<Change> {
         let mut changes = Vec::new();
         // The last line that `after_tag_item` has been through.
         let mut looked = 0;
-        // How many pictures a node is in. Their text is shown as it was written.
-        let mut pictures = 0;
-        for edge in root.traverse() {
-            let (node, starts) = match edge {
-                NodeEdge::Start(node) => (node, true),
-                NodeEdge::End(node) => (node, false),
-            };
-            let picture = matches!(node.data().value, NodeValue::Image(_));
-            if !starts {
-                pictures -= usize::from(picture);
-                continue;
-            }
-            if pictures > 0 {
-                pictures += usize::from(picture);
-                continue;
-            }
+        for node in root.descendants() {
             match &node.data().value {
                 NodeValue::HtmlBlock(html) if html.block_type == 7 => {
                     let known = node.data().sourcepos.start.line <= looked;
@@ -233,10 +254,36 @@ impl Source {
                     }
                     changes.extend(self.no_text(node));
                     self.after_tag_item(node, signs, &mut looked, &mut changes);
-                    self.marks(node, signs, &mut changes);
                 }
                 NodeValue::Table(_) => changes.extend(self.definitions(node)),
-                NodeValue::TableCell
+                _ => {}
+            }
+        }
+        changes
+    }
+
+    fn all_marks(&self, root: Node<'_>, signs: Signs) -> Vec<Change> {
+        let mut changes = Vec::new();
+        // How many pictures a node is in. Their text is shown as it was written.
+        let mut pictures = 0;
+        for edge in root.traverse() {
+            let (node, starts) = match edge {
+                NodeEdge::Start(node) => (node, true),
+                NodeEdge::End(node) => (node, false),
+            };
+            let picture = matches!(node.data().value, NodeValue::Image(_));
+            if !starts {
+                pictures -= usize::from(picture);
+                continue;
+            }
+            if pictures > 0 {
+                pictures += usize::from(picture);
+                continue;
+            }
+            match &node.data().value {
+                NodeValue::Paragraph
+                | NodeValue::Heading(_)
+                | NodeValue::TableCell
                 | NodeValue::Strong(_)
                 | NodeValue::Emph(_)
                 | NodeValue::Strikethrough(_) => self.marks(node, signs, &mut changes),
@@ -251,10 +298,7 @@ impl Source {
                 _ => {}
             }
         }
-        if changes.is_empty() {
-            return Ok(self);
-        }
-        Err(self.changed(changes))
+        changes
     }
 
     /// Whether a change would be seen: what was text when it was made can be
@@ -262,7 +306,10 @@ impl Source {
     pub(crate) fn shows_change(&self, root: Node<'_>) -> bool {
         let Some(signs) = self.signs else { return false };
         let put = |added: &Range<usize>| self.text.get(added.clone()).unwrap_or("");
-        let seen = |added: &Range<usize>| !put(added).contains([signs.plain, signs.end]);
+        let seen = |added: &Range<usize>| {
+            let put = put(added);
+            put != LAST_LINE_END && !put.contains(signs.end) && !put.trim_matches(signs.plain).is_empty()
+        };
         if !self.added.iter().any(seen) {
             return false;
         }
@@ -270,18 +317,24 @@ impl Source {
         let block = |node: Node<'_>| matches!(node.data().value, NodeValue::CodeBlock(_));
         let inside = |node: Node<'_>| {
             let Some(Range { start, end }) = self.range(node) else { return true };
-            let first = self.added.partition_point(|added| added.end <= start);
-            let added = self.added.iter().skip(first);
-            let mut added = added.take_while(|added| added.start < end);
+            let mut added = self.added_in(start..end);
             added.any(|added| seen(added) && (block(node) || !put(added).trim().is_empty()))
         };
+        let is_address = |node| matches!(self.own(node), Some(address::START | address::WWW_START));
         root.descendants().any(|node| match &node.data().value {
             NodeValue::Code(_) | NodeValue::CodeBlock(_) => inside(node),
             NodeValue::HtmlBlock(html) => html.literal.trim() != EMPTY_COMMENT && inside(node),
-            NodeValue::HtmlInline(html) => html != EMPTY_COMMENT && inside(node),
+            NodeValue::HtmlInline(html) => html != EMPTY_COMMENT && !self.is_between(node) && inside(node),
+            // A backslash or an entity is not in the text that comes out.
+            NodeValue::Text(_) => {
+                let html = |added: &Range<usize>| put(added).contains(['<', '>']);
+                !node.parent().is_some_and(is_address)
+                    && self.range(node).is_none_or(|range| self.added_in(range).any(html))
+            }
             NodeValue::Link(link) | NodeValue::Image(link) => {
                 let bare = self.of(node).is_some_and(|source| !source.starts_with(['[', '!']));
-                link.url.contains(EMPTY_COMMENT) || bare && inside(node)
+                let put_in = [EMPTY_COMMENT, BETWEEN].iter().any(|put| link.url.contains(put));
+                put_in || bare && !is_address(node) && inside(node)
             }
             _ => false,
         })
@@ -403,6 +456,102 @@ impl Source {
         (rule || item).then(|| self.line_before(paragraph)).flatten()
     }
 
+    /// Whether a sign stands behind a backslash that belongs to it.
+    pub(crate) fn is_escaped(&self, at: usize) -> bool {
+        let before = self.text.as_bytes().get(..at).unwrap_or(&[]);
+        before.iter().rev().take_while(|&&sign| sign == b'\\').count() % 2 == 1
+    }
+
+    /// Whether the bracket that was opened before `at` could be the text of a
+    /// link for marked: one without other brackets, or with pairs of them, two
+    /// deep at most, and the name of a definition behind it.
+    fn starts_label(&self, at: usize, end: usize) -> bool {
+        let rest = self.text.as_bytes().get(at..end).unwrap_or(&[]);
+        let mut signs = rest.iter();
+        let (mut depth, mut pairs) = (0, false);
+        while let Some(sign) = signs.next() {
+            match sign {
+                b'\\' => drop(signs.next()),
+                b'[' if depth == 2 => return false,
+                b'[' => (depth, pairs) = (depth + 1, true),
+                b']' if depth > 0 => depth -= 1,
+                b']' if !pairs => return true,
+                b']' => {
+                    let name = signs.as_slice().strip_prefix(b"[").unwrap_or(&[]);
+                    return name
+                        .iter()
+                        .position(|sign| b"[]".contains(sign))
+                        .is_some_and(|close| close > 0 && name.get(close) == Some(&b']'));
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Whether an address can start in the middle of a text that goes up to `end`.
+    pub(crate) fn can_start(&self, at: usize, www: bool, end: usize) -> bool {
+        let before = self.text.get(..at).and_then(|before| before.chars().next_back());
+        before.is_none_or(|c| match www {
+            false => !c.is_ascii_alphabetic(),
+            true if c.is_whitespace() || matches!(c, '*' | '_' | '~' | '(') => true,
+            // Such a bracket is read for itself.
+            true if c == '[' && self.starts_label(at, end) => true,
+            true => c.is_ascii_punctuation() && self.is_escaped(at - 1),
+        })
+    }
+
+    /// Whether a line starts with more blanks than those that put it into
+    /// `parent`, which is an item or no list at all.
+    pub(crate) fn is_moved_in(&self, line: usize, parent: Node<'_>) -> bool {
+        let Some((_, line, marks)) = self.line(line) else { return false };
+        let item = match &parent.data().value {
+            NodeValue::Item(_) | NodeValue::TaskItem(_) => Some(parent.data().sourcepos.start),
+            _ => None,
+        };
+        let item = item.and_then(|item| self.line(item.line)?.1.split_at_checked(item.column - 1));
+        let content = item.map_or(0, |(before, item)| {
+            let mark = item.trim_start_matches(|c: char| c.is_ascii_digit()).get(1..).unwrap_or("");
+            let mark = item.get(..item.len() - mark.len()).unwrap_or("");
+            let text = item.trim_start_matches(mark);
+            let blanks = text.get(..text.len() - text.trim_start_matches([' ', '\t']).len()).unwrap_or("");
+            let start = width(&format!("{before}{mark}"));
+            let text = width(&format!("{before}{mark}{blanks}"));
+            // Without a text, or before code, only one blank belongs to the mark.
+            if text - start > 4 || blanks.len() == item.len() - mark.len() {
+                start + 1
+            } else {
+                text
+            }
+        });
+        width(line.get(..marks).unwrap_or("")) > content
+    }
+
+    pub(crate) fn ends_in_blank(&self, block: Node<'_>) -> bool {
+        self.line(block.data().sourcepos.end.line).is_some_and(|(_, line, _)| line.ends_with([' ', '\t']))
+    }
+
+    /// Some HTML as marked cuts it out: with the end of its last line, but not
+    /// if an empty line follows.
+    pub(crate) fn html<'h>(&self, node: Node<'_>, html: &'h NodeHtmlBlock) -> &'h str {
+        let text = html.literal.trim_end_matches('\n');
+        let next = node.data().sourcepos.start.line + html.literal.matches('\n').count();
+        let Some((start, line, marks)) = self.line(next) else { return text };
+        // Where a tag ends some HTML, only what is behind the marks counts.
+        let blanks =
+            || html.block_type < 6 && node.parent().is_some_and(|parent| self.is_moved_in(next, parent));
+        let own_end = || {
+            let put = self.added.last().filter(|added| added.end == start);
+            put.is_none_or(|added| self.text.get(added.clone()) != Some(LAST_LINE_END))
+        };
+        let kept = marks < line.len() || start == self.text.len() && own_end() || blanks();
+        if kept {
+            html.literal.get(..=text.len()).unwrap_or(text)
+        } else {
+            text
+        }
+    }
+
     /// An empty comment in a line of its own before a block.
     fn line_before(&self, block: Node<'_>) -> Option<Change> {
         let start = block.data().sourcepos.start;
@@ -486,7 +635,7 @@ impl Source {
     }
 
     /// comrak looks past a `~` beside other marks, so that it does not see the
-    /// marks in `~a~**"b"**`. An empty comment between them is something to see.
+    /// marks in `~a~**"b"**`. A tag between them is something to see.
     fn beside_strike(&self, run: Run, open: &mut Open, changes: &mut Vec<Change>) {
         let Some(start) = open.close(&run) else {
             if run.opens {
@@ -498,11 +647,11 @@ impl Source {
         let end = run.at + run.length;
         let strike = |at: usize| self.text.as_bytes().get(at) == Some(&b'~');
         if start.checked_sub(1).is_some_and(strike) {
-            changes.push(Change::put(start, EMPTY_COMMENT));
+            changes.push(Change::put(start, BETWEEN));
         }
         // The web interface looks past it as well behind a `*`.
         if run.sign == b'_' && strike(end) {
-            changes.push(Change::put(end, EMPTY_COMMENT));
+            changes.push(Change::put(end, BETWEEN));
         }
     }
 
@@ -511,8 +660,7 @@ impl Source {
         let mut runs = Vec::new();
         let bytes = part.as_bytes();
         // A part can start behind the backslash that belongs to its first sign.
-        let before = self.text.as_bytes().get(..start).unwrap_or(&[]);
-        let mut at = before.iter().rev().take_while(|&&sign| sign == b'\\').count() % 2;
+        let mut at = usize::from(self.is_escaped(start));
         while let Some(&sign) = bytes.get(at) {
             if !matches!(sign, b'*' | b'_' | b'~') {
                 at += if sign == b'\\' { 2 } else { 1 };
@@ -541,8 +689,12 @@ impl Source {
     }
 }
 
+const LAST_LINE_END: &str = "\n";
 /// What the change for definitions leaves in the tree.
 pub(crate) const EMPTY_COMMENT: &str = "<!---->";
+/// Goes between two marks. A comment would be text behind another one that is
+/// not closed.
+const BETWEEN: &str = "<z->";
 
 #[derive(Clone, Copy)]
 struct Run {
@@ -588,14 +740,14 @@ impl Open {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Beside {
+pub(crate) enum Beside {
     Blank,
     Sign,
     Letter,
 }
 
 impl Beside {
-    fn new(c: Option<char>) -> Beside {
+    pub(crate) fn new(c: Option<char>) -> Beside {
         static SIGN: LazyLock<Regex> = LazyLock::new(|| pattern(r"[\p{P}\p{S}]"));
         match c {
             None => Beside::Blank,
@@ -610,6 +762,22 @@ impl Beside {
 /// Whether a line holds nothing but the marks of quotes.
 pub(crate) fn is_blank(line: &str) -> bool {
     line.trim_matches([' ', '\t', '>']).is_empty()
+}
+
+/// The columns up to the end of the marks before a text, from the last quote.
+fn width(marks: &str) -> usize {
+    let mut width = 0;
+    let mut start = 0;
+    let mut quote = false;
+    for mark in marks.chars() {
+        width += if mark == '\t' { 4 - width % 4 } else { 1 };
+        // The first blank behind a quote belongs to it.
+        if mark == '>' || quote && mark == ' ' {
+            start = width;
+        }
+        quote = mark == '>';
+    }
+    width - start
 }
 
 /// A line without the marks of the items and quotes that start in it.

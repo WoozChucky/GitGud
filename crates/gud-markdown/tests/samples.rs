@@ -51,7 +51,7 @@ fn read(json: &str) -> Map<String, Value> {
 /// Where the web interface shows something else, why, and what is shown here.
 /// Where marked is at fault, what is shown here follows the rules of CommonMark
 /// and GitHub. Where comrak is, the text is too rare to work around it.
-const DIFFERENT: [(&str, &str, &str); 17] = [
+const DIFFERENT: [(&str, &str, &str); 15] = [
     ("bom", "marked takes the mark at the start of some files for a letter", r##"[["heading",["a"]]]"##),
     (
         "emphasis_in_words",
@@ -92,16 +92,6 @@ const DIFFERENT: [(&str, &str, &str); 17] = [
         "link_broken_with_marks",
         "marked shows no marks in brackets that look like a link and are none",
         r##"[["paragraph",["[",["strong",["a"]],"](b c.md)"]]]"##,
-    ),
-    (
-        "address_entity_in_brackets",
-        "marked reads on behind the &lt; that ends an address",
-        r##"[["paragraph",["[",["link","https://x.test/a",["https://x.test/a"]],"<b]"]]]"##,
-    ),
-    (
-        "address_escaped_in_brackets",
-        "marked takes a backslash in brackets for a part of the address",
-        r##"[["paragraph",["[https://x.test/a_b] [",["link","https://x.test/c]",["https://x.test/c]"]]]]]"##,
     ),
     (
         "address_mark_at_end",
