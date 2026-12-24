@@ -176,6 +176,34 @@ describe('after a restart', () => {
       expect(await restartAt(oid(7))).toEqual([false, 'Better', 'Body']);
       expect(fake.state.remembered.values['gg.draft./src/alpha']).toEqual({ summary: 'Better', description: 'Body', amend: false, signOff: false });
     });
+
+    describe('while its question is open', () => {
+      const ask = async () => {
+        fake.handlers.commit = () => null;
+        act(() => app.store.set(({ ui }) => ({ ui: ui && { ...ui, confirm: { ...ui.confirm, amend: true } } })));
+        await type(summary(), 'Better');
+        await click($('#btn-commit'));
+        expect($('.gg-modal-card').textContent).toContain('Amend');
+      };
+      const agree = async () => { await click($('.gg-modal-card .btn-primary')); await settle(); };
+
+      it('names the commit it is meant for', async () => {
+        await ask();
+        await agree();
+        expect(fake.calls('commit')).toEqual([{ path: '/src/alpha', message: 'Better\n\nBody', amend: true, signOff: false, expectedHead: oid(1) }]);
+      });
+      it('does not replace a commit that has come since', async () => {
+        await ask();
+        const status = fake.handlers.repo_status;
+        fake.handlers.repo_status = args => ({ ...status(args) as object, head_oid: oid(7) });
+        await act(async () => fake.emit('gud://fs-changed', { path: '/src/alpha' }));
+        await settle();
+        await agree();
+        expect(fake.calls('commit')).toEqual([]);
+        expect($('#toast.error').textContent).toBe('There is a newer commit by now, so nothing was amended.');
+        expect([amend().checked, summary().value]).toEqual([false, 'Better']);
+      });
+    });
   });
 
   it('a new profile has no notices of a deleted one with the same name', async () => {

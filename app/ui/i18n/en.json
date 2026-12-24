@@ -825,6 +825,7 @@
     "bulkPullPartial": "Pulled {ok}/{total} repo(s) — {fail}",
     "close": "Close",
     "commitEmpty": "Commit message is empty.",
+    "amendOutdated": "There is a newer commit by now, so nothing was amended.",
     "confirmAmend": "Amend the last commit?\nIts message and content will be replaced.",
     "confirmDefaultBranch": "Commit directly to {branch}?",
     "confirmDeleteBranch": "Delete branch {name}?",

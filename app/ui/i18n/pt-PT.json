@@ -825,6 +825,7 @@
     "bulkPullPartial": "Pull concluído em {ok}/{total} repositório(s) — {fail}",
     "close": "Fechar",
     "commitEmpty": "A mensagem do commit está vazia.",
+    "amendOutdated": "Entretanto apareceu um commit mais recente, por isso nada foi emendado.",
     "confirmAmend": "Emendar o último commit?\nA mensagem e o conteúdo serão substituídos.",
     "confirmDefaultBranch": "Fazer commit diretamente em {branch}?",
     "confirmDeleteBranch": "Eliminar a branch {name}?",

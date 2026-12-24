@@ -849,6 +849,7 @@
     "bulkPullPartial": "Se hizo pull de {ok}/{total} repo(s) — {fail}",
     "close": "Cerrar",
     "commitEmpty": "El mensaje del commit está vacío.",
+    "amendOutdated": "Mientras tanto ha llegado un commit más nuevo, así que no se ha enmendado nada.",
     "confirmAmend": "¿Enmendar el último commit?\nSu mensaje y contenido serán reemplazados.",
     "confirmDefaultBranch": "¿Hacer commit directamente en {branch}?",
     "confirmDeleteBranch": "¿Eliminar la rama {name}?",

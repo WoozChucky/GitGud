@@ -744,14 +744,22 @@ export class Commands {
     }
     // Asks while the settings are not known.
     const gates = this.context.ui()?.confirm ?? { amend: true, detached_head_commit: true, default_branch_commit: false };
-    const status = this.repo(path)?.status;
     if (draft.amend && gates.amend && !await this.confirm({ title: this.t('modal.confirmAmend'), message: this.t('toasts.confirmAmend') })) return false;
+    const status = this.repo(path)?.status;
     if (status && !status.branch && gates.detached_head_commit
       && !await this.confirm({ title: this.t('modal.confirmDetached'), message: this.t('toasts.confirmDetached') })) return false;
     if (status && (status.branch === 'main' || status.branch === 'master') && gates.default_branch_commit
       && !await this.confirm({ title: this.t('modal.confirmDefaultBranch'), message: this.t('toasts.confirmDefaultBranch', { branch: status.branch }) })) return false;
+    // A commit from a terminal may have come while somebody read the question.
+    const now = drafts.get(path).draft;
+    if (draft.amend && !(now.amend && now.head === draft.head)) {
+      this.notify(this.t('toasts.amendOutdated'), true);
+      return false;
+    }
     const committed = await this.operate(path, this.t('tabs.changes.commit'), 'commit', {
       message: joinMessage(draft), amend: draft.amend, signOff: draft.signOff,
+      // Git has the last word: one nobody has told GitGud about yet stays too.
+      ...(draft.amend && { expectedHead: draft.head ?? '' }),
     }, { done: this.t('toasts.committed') });
     if (committed) drafts.clear(path);
     return committed;
