@@ -8,12 +8,14 @@
 //! - `screen_view`: when a shell starts and ends, keys, text, mouse, clipboard
 //! - `element`: the drawing, `glyphs` the font, `place` where things are
 //! - `keys`: from GPUI's keys to those of `gud-screen`
+//! - `question`: asks before several lines are pasted or a link is opened
 //! - `texts`: what the web interface has no text for
 
 mod element;
 mod glyphs;
 mod keys;
 mod place;
+mod question;
 mod screen_view;
 #[cfg(test)]
 mod tests;
@@ -206,6 +208,8 @@ impl TerminalView {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    // What is typed next is still for the shell. Tab leads here.
+                    window.prevent_default();
                     this.height = limited(this.height, window);
                     this.drag = Some(Drag { from: event.position.y, start: this.height });
                     cx.notify();
@@ -268,6 +272,9 @@ impl Render for TerminalView {
             );
         div()
             .id("terminal-panel")
+            .test_support()
+            .role(Role::Region)
+            .aria_label(cx.t("terminal.label"))
             .relative()
             .flex_none()
             .flex()

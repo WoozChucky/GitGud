@@ -43,7 +43,17 @@ impl Place {
         Spot { row: row.floor() as i32, column: column as u16, right_half: column.fract() >= 0.5 }
     }
 
-    /// The same from the corner of the text, never negative.
+    /// The closest point on a text of this size. Programs know no other places,
+    /// and still have to hear of a button that goes up beside it.
+    pub(super) fn within(&self, at: Point<Pixels>, columns: usize, rows: usize) -> Point<Pixels> {
+        let from = at - self.bounds.origin;
+        let end = point(self.cell.width * columns as f32, self.cell.height * rows as f32);
+        let near = |from: Pixels, end: Pixels| from.min(end - px(1.)).max(px(0.));
+        self.bounds.origin + point(near(from.x, end.x), near(from.y, end.y))
+    }
+
+    /// The same as [`Self::spot`] in pixels from the corner of the text, never
+    /// negative.
     pub(super) fn pixel(&self, at: Point<Pixels>) -> (u32, u32) {
         let from = at - self.bounds.origin;
         (f32::from(from.x) as u32, f32::from(from.y) as u32)
@@ -150,6 +160,23 @@ mod tests {
         assert_eq!(place.outside(point(px(0.), px(60.))), 0.);
         assert_eq!(place.outside(point(px(0.), px(430.))), 20.);
         assert_eq!(place.pixel(point(px(20.), px(60.5))), (0, 10));
+    }
+
+    #[test]
+    fn a_program_is_told_a_place_on_the_text() {
+        let place = place(574., 360.);
+        let at = |x: f32, y: f32| {
+            let near = place.within(point(px(x), px(y)), 80, 24);
+            let spot = place.spot(near);
+            ((spot.column, spot.row), place.pixel(near))
+        };
+        assert_eq!(at(108., 66.), ((1, 1), (8, 16)));
+        assert_eq!(at(-5., -900.), ((0, 0), (0, 0)));
+        assert_eq!(at(9999., 9999.), ((79, 23), (559, 359)));
+        // On the scrollbar, and below the last row.
+        assert_eq!(at(670., 60.), ((79, 0), (559, 10)));
+        let nothing = place.within(point(px(300.), px(300.)), 0, 0);
+        assert_eq!(nothing, place.bounds.origin);
     }
 
     #[test]

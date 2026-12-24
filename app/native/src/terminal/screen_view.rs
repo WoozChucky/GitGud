@@ -19,15 +19,16 @@ use gpui::{
 use gpui_base::TestSupportExt as _;
 use gud_screen::{
     drag_scroll, encode, prepare_paste, shortcut, Action, Button, Code, Cursor, Key, Link, Modifiers, Mouse,
-    Paste, Screen, Scroll, Select, Shape, Shortcut, Size, Snapshot, SpawnOptions, Theme, Width,
+    Paste, Screen, Scroll, Select, Shape, Shortcut, Size, Snapshot, SpawnOptions, Spot, Theme, Width,
 };
 
 use super::element::{Caret, Grid, Looks, Picture};
 use super::keys;
 use super::place::{Bar, Place};
+use super::question::Question;
 use super::texts::own;
 use crate::app::{actions, settings, tell_error};
-use crate::overlay::{self, ConfirmDialog, Menu, MenuItem};
+use crate::overlay::{self, Menu, MenuItem};
 use crate::shell::opens_terminal;
 use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
@@ -58,10 +59,8 @@ pub(super) enum Early {
     Paste(Vec<u8>),
 }
 
-/// What a button that is down does.
+/// What the left button does here while it is down.
 enum Pressed {
-    /// The program was told.
-    Program(Button),
     /// It selects.
     Select { since: Instant, alt: bool, link: Option<Link>, scroll: Option<Task<()>> },
     /// It holds the scrollbar, this far below its upper end.
@@ -71,7 +70,7 @@ enum Pressed {
 pub(super) struct ScreenView {
     folder: String,
     focus: FocusHandle,
-    screen: Option<Arc<Screen>>,
+    pub(super) screen: Option<Arc<Screen>>,
     /// While a shell is on its way.
     starting: Option<Task<()>>,
     /// As soon as it is known how much room there is.
@@ -82,8 +81,8 @@ pub(super) struct ScreenView {
     /// Its end was shown.
     is_over: bool,
     /// Why there is none.
-    failure: Option<SharedString>,
-    picture: Rc<RefCell<Picture>>,
+    pub(super) failure: Option<SharedString>,
+    pub(super) picture: Rc<RefCell<Picture>>,
     place: Option<Place>,
     size: Option<Size>,
     is_visible: bool,
@@ -93,12 +92,15 @@ pub(super) struct ScreenView {
     is_lit: bool,
     composing: String,
     pressed: Option<Pressed>,
+    /// Buttons that are down and that the program was told of. It has to hear
+    /// when each goes up.
+    told: Vec<Button>,
     mouse: Point<Pixels>,
     is_hovered: bool,
     link: Option<Link>,
     /// The scrollbar is shown for a moment.
     scrolled: Option<Task<()>>,
-    wake: UnboundedSender<()>,
+    pub(super) wake: UnboundedSender<()>,
     _wakes: Task<()>,
     _changes: [Subscription; 4],
 }
@@ -143,6 +145,7 @@ impl ScreenView {
             is_lit: true,
             composing: String::new(),
             pressed: None,
+            told: Vec::new(),
             mouse: Point::default(),
             is_hovered: false,
             link: None,
@@ -168,6 +171,10 @@ impl ScreenView {
                 None => self.needs_shell = true,
             }
         }
+        if self.needs_shell {
+            // It is about to be tried again, and what is typed now is for it.
+            self.failure = None;
+        }
         if !overlay::is_open(cx) {
             self.focus.focus(window, cx);
         }
@@ -176,8 +183,13 @@ impl ScreenView {
 
     /// The shell goes on.
     pub(super) fn hide(&mut self, cx: &mut Context<Self>) {
+        // Nobody hears of the mouse from now on.
+        self.release_told(self.mouse, gpui::Modifiers::default());
         self.is_visible = false;
-        self.needs_shell = false;
+        if std::mem::take(&mut self.needs_shell) {
+            // No shell comes for this.
+            self.early.clear();
+        }
         (self.blink, self.pressed, self.scrolled) = (None, None, None);
         self.is_hovered = false;
         self.composing.clear();
@@ -194,6 +206,7 @@ impl ScreenView {
         self.is_over = false;
         self.shells += 1;
         self.early.clear();
+        self.told.clear();
         if let Ok(mut picture) = self.picture.try_borrow_mut() {
             picture.snapshot = Snapshot::default();
         }
@@ -225,7 +238,7 @@ impl ScreenView {
         }));
     }
 
-    fn has_started(&mut self, started: Result<Arc<Screen>, String>, cx: &mut Context<Self>) {
+    pub(super) fn has_started(&mut self, started: Result<Arc<Screen>, String>, cx: &mut Context<Self>) {
         self.starting = None;
         cx.notify();
         let screen = match started {
@@ -285,7 +298,7 @@ impl ScreenView {
 
     /// The one that can be told something now.
     fn running(&self) -> Option<&Arc<Screen>> {
-        self.screen.as_ref().filter(|_| self.starting.is_none())
+        self.screen.as_ref().filter(|_| self.starting.is_none() && !self.needs_shell)
     }
 
     // ---- drawing ----
@@ -557,12 +570,15 @@ impl ScreenView {
             Paste::Send(bytes) => self.send(bytes, cx),
             Paste::Ask { lines, bytes } => {
                 let own = own(cx);
-                let message = format!("{}\n\n{}", own.paste_hint, preview(text));
-                let dialog = ConfirmDialog::new(own.paste(lines)).message(message);
-                let dialog = dialog.confirm_label(cx.t("edit.paste"));
+                let question = Question {
+                    title: own.paste(lines),
+                    hint: Some(own.paste_hint.into()),
+                    what: preview(&bytes).into(),
+                    confirm: cx.t("edit.paste"),
+                };
                 let shell = self.shells;
                 cx.spawn_in(window, async move |this, cx| {
-                    let Ok(answer) = cx.update(|window, cx| dialog.ask(window, cx)) else { return };
+                    let Ok(answer) = cx.update(|window, cx| question.ask(window, cx)) else { return };
                     if answer.await {
                         let _ = this.update(cx, |this, cx| {
                             if this.shells == shell {
@@ -643,10 +659,18 @@ impl ScreenView {
     }
 
     fn mouse(&self, action: Action, at: Point<Pixels>, held: gpui::Modifiers) -> Option<Mouse> {
-        let place = self.place?;
-        let (spot, (x, y)) = (place.spot(at), place.pixel(at));
+        let (at, spot) = self.on_text(at)?;
+        let (x, y) = self.place?.pixel(at);
         let row = u16::try_from(spot.row).ok()?;
         Some(Mouse { action, column: spot.column, row, x, y, modifiers: modifiers(held) })
+    }
+
+    /// The closest place a program knows.
+    fn on_text(&self, at: Point<Pixels>) -> Option<(Point<Pixels>, Spot)> {
+        let place = self.place?;
+        let (columns, rows) = self.with_snapshot(|snapshot| (snapshot.columns, snapshot.rows.len()))?;
+        let at = place.within(at, columns, rows);
+        Some((at, place.spot(at)))
     }
 
     /// Whether the program took it.
@@ -654,6 +678,13 @@ impl ScreenView {
         let uses = self.with_snapshot(|snapshot| snapshot.modes.mouse).unwrap_or_default();
         let screen = self.running().filter(|_| uses);
         screen.zip(self.mouse(action, at, held)).is_some_and(|(screen, mouse)| screen.mouse(mouse))
+    }
+
+    /// All buttons are up now.
+    fn release_told(&mut self, at: Point<Pixels>, held: gpui::Modifiers) {
+        for button in std::mem::take(&mut self.told) {
+            self.tell_mouse(Action::Release(button), at, held);
+        }
     }
 
     fn bar(&self) -> Option<(Bar, usize)> {
@@ -688,7 +719,9 @@ impl ScreenView {
             }
         }
         if self.tell_mouse(Action::Press(button), at, held) {
-            self.pressed = Some(Pressed::Program(button));
+            if !self.told.contains(&button) {
+                self.told.push(button);
+            }
             return;
         }
         match button {
@@ -725,20 +758,23 @@ impl ScreenView {
         cx: &mut Context<Self>,
     ) {
         let (before, at) = (std::mem::replace(&mut self.mouse, event.position), event.position);
-        // The button went up where nobody saw it.
-        if self.pressed.is_some() && event.pressed_button.is_none() {
-            self.release(at, event.modifiers, window, cx);
+        // The buttons went up where nobody saw it.
+        if event.pressed_button.is_none() {
+            self.release_told(at, event.modifiers);
+            self.release(at, window, cx);
         }
+        // Of several buttons a program hears of the first in this order.
+        let first = self.told.iter().copied().min_by_key(|button| *button as u8);
+        let is_free = self.pressed.is_none() && self.told.is_empty();
         match self.pressed {
-            Some(Pressed::Program(button)) => {
-                self.tell_mouse(Action::Move(Some(button)), at, event.modifiers);
-            }
             Some(Pressed::Select { .. }) => self.drag_selection(cx),
             Some(Pressed::Bar(_)) => self.drag_bar(cx),
-            None if is_over => _ = self.tell_mouse(Action::Move(None), at, event.modifiers),
             None => {}
         }
-        let link = self.link_at(at).filter(|_| is_over && self.pressed.is_none());
+        if first.is_some() || is_free && is_over {
+            self.tell_mouse(Action::Move(first), at, event.modifiers);
+        }
+        let link = self.link_at(at).filter(|_| is_over && is_free);
         let is_new = link.as_ref().map(Link::id) != self.link.as_ref().map(Link::id);
         let was_on_bar = self.is_hovered && self.is_on_bar(before);
         let is_on_bar = is_over && self.is_on_bar(at);
@@ -782,26 +818,18 @@ impl ScreenView {
     }
 
     fn on_release(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let up = button(event.button);
-        let is_it = match self.pressed {
-            Some(Pressed::Program(down)) => up == Some(down),
-            Some(_) => up == Some(Button::Left),
-            None => false,
-        };
-        if is_it {
-            self.release(event.position, event.modifiers, window, cx);
+        let Some(button) = button(event.button) else { return };
+        if let Some(at) = self.told.iter().position(|told| *told == button) {
+            self.told.remove(at);
+            self.tell_mouse(Action::Release(button), event.position, event.modifiers);
+        } else if button == Button::Left {
+            self.release(event.position, window, cx);
         }
     }
 
-    fn release(
-        &mut self,
-        at: Point<Pixels>,
-        held: gpui::Modifiers,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// The left button is up now.
+    fn release(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         match self.pressed.take() {
-            Some(Pressed::Program(button)) => _ = self.tell_mouse(Action::Release(button), at, held),
             Some(Pressed::Select { since, alt, link, .. }) => {
                 let Some((screen, place)) = self.running().zip(self.place) else { return };
                 if alt && since.elapsed() < CLICK {
@@ -820,11 +848,12 @@ impl ScreenView {
 
     fn on_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let Some((screen, place)) = self.running().zip(self.place) else { return };
+        let Some((at, spot)) = self.on_text(event.position) else { return };
         let lines = match event.delta {
             ScrollDelta::Lines(lines) => lines.y,
             ScrollDelta::Pixels(pixels) => pixels.y / place.cell.height,
         };
-        let (spot, (x, y)) = (place.spot(event.position), place.pixel(event.position));
+        let (x, y) = place.pixel(at);
         let (column, row) = (spot.column, u16::try_from(spot.row).unwrap_or_default());
         screen.scroll(Scroll::Wheel { lines, column, row, x, y, modifiers: modifiers(event.modifiers) });
         cx.notify();
@@ -857,8 +886,9 @@ fn ask_to_open(link: Link, window: &mut Window, cx: &mut App) {
     window.defer(cx, move |window, cx| {
         let own = own(cx);
         let address = link.address().to_owned();
-        let dialog = ConfirmDialog::new(own.link).message(address.clone()).confirm_label(own.link_open);
-        let answer = dialog.ask(window, cx);
+        let what = address.clone().into();
+        let question = Question { title: own.link.into(), hint: None, what, confirm: own.link_open.into() };
+        let answer = question.ask(window, cx);
         cx.spawn(async move |cx| {
             if answer.await {
                 cx.update(|cx| actions::open_web(Some(address), cx));
@@ -868,24 +898,16 @@ fn ask_to_open(link: Link, window: &mut Window, cx: &mut App) {
     });
 }
 
-/// The beginning of what is pasted, so that the user sees what will run.
-fn preview(text: &str) -> String {
-    const LINES: usize = 8;
-    const LETTERS: usize = 80;
-    let mut lines = text.trim_end().lines();
-    let mut shown: Vec<String> = Vec::new();
-    for line in lines.by_ref().take(LINES) {
-        let mut letters = line.chars().map(|letter| if letter.is_control() { ' ' } else { letter });
-        let mut line: String = letters.by_ref().take(LETTERS).collect();
-        if letters.next().is_some() {
-            line.push('…');
-        }
-        shown.push(line);
+/// What will run, made from what will be sent. Of very much text only the
+/// beginning: nobody reads more, and all of it has to be laid out.
+pub(super) fn preview(bytes: &[u8]) -> String {
+    const LETTERS: usize = 5000;
+    let text = String::from_utf8_lossy(bytes).replace('\r', "\n").replace('\t', "    ");
+    let text = text.strip_suffix('\n').unwrap_or(&text);
+    match text.char_indices().nth(LETTERS) {
+        Some((end, _)) => format!("{}…", text.get(..end).unwrap_or_default()),
+        None => text.to_owned(),
     }
-    if lines.next().is_some() {
-        shown.push("…".into());
-    }
-    shown.join("\n")
 }
 
 /// Text that is typed, also with dead keys, AltGr and input methods.

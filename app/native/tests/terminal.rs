@@ -139,6 +139,14 @@ impl Program<'_> {
         })
     }
 
+    /// Rows and columns there is room for. Beside the text are 6 and 2 pixels and
+    /// the scrollbar, above and below it 4 and 2.
+    fn fits(&mut self) -> [usize; 2] {
+        let (width, height) = self.cell();
+        let room = self.grid().bounds().size;
+        [((f32::from(room.height) - 6.) / height) as usize, ((f32::from(room.width) - 22.) / width) as usize]
+    }
+
     fn click(&mut self, at: Point<Pixels>, button: MouseButton, click_count: usize, modifiers: Modifiers) {
         self.ui.move_to(at);
         self.ui.with(|window, cx| {
@@ -163,9 +171,25 @@ impl Program<'_> {
     fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
         let ui = &mut self.ui;
         ui.with(|window, cx| window.pointer_move(from, None, cx));
-        ui.with(|window, cx| window.pointer_down(from, MouseButton::Left, cx));
-        ui.with(|window, cx| window.pointer_move(to, Some(MouseButton::Left), cx));
-        ui.with(|window, cx| window.pointer_up(to, MouseButton::Left, cx));
+        self.press_and_drag(from, to);
+        self.ui.with(|window, cx| window.pointer_up(to, MouseButton::Left, cx));
+    }
+
+    /// The button stays down.
+    fn press_and_drag(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
+        self.ui.with(|window, cx| window.pointer_down(from, MouseButton::Left, cx));
+        self.ui.with(|window, cx| window.pointer_move(to, Some(MouseButton::Left), cx));
+    }
+
+    /// A program that wants to be told what `modes` says, and shows what it is
+    /// sent after the word "ready". Windows passes such things on only to a
+    /// program that reads its keys as those of Git's shell do.
+    fn listen(&mut self, path: &str, modes: &str) {
+        let script = format!("stty raw -echo; printf '{modes}ready '; cat -v");
+        std::fs::write(std::path::Path::new(path).join("listen.sh"), script).unwrap();
+        git(path, &["config", "alias.listen", "!sh listen.sh"]);
+        self.run("git listen");
+        self.sees("\nready");
     }
 }
 
@@ -358,6 +382,7 @@ fn several_lines_are_pasted_only_when_wanted(cx: &mut TestAppContext) {
     assert!(!program.ui.is_open());
     assert_eq!(program.ui.focused(), ["Terminal"]);
     program.ui.press("ctrl-v");
+    assert!(program.ui.has("echo 1st\necho 2nd"), "it says what would run");
     program.ui.press("enter");
     program.sees("\n2nd");
     assert_eq!(program.text().matches("\n1st").count(), 1, "the first time it was not wanted");
@@ -412,7 +437,10 @@ fn the_height_is_remembered(cx: &mut TestAppContext) {
     program.drag(strip, point(strip.x, px(699.)));
     assert_eq!(height(&mut program), 120);
 
-    // It has the focus now, for the keyboard.
+    // The keyboard changes it too, once Tab has led there. In the terminal Tab
+    // is for the shell, so this begins at the button before it.
+    program.ui.with(|window, cx| window.focus_next(cx));
+    program.ui.tab_to("Resize the terminal");
     program.ui.press("up");
     program.ui.press("shift-up");
     assert_eq!(height(&mut program), 160);
@@ -424,18 +452,16 @@ fn the_height_is_remembered(cx: &mut TestAppContext) {
     assert_eq!(height(&mut program), 260);
 }
 
+/// Reports of buttons and dragging, as text.
+const MOUSE: &str = "\\033[?1002h\\033[?1006h";
+
 #[gpui_kit::test]
 fn a_program_can_use_the_mouse(cx: &mut TestAppContext) {
     let place = Place::new(cx);
     let path = place.repo("one");
-    // Windows tells a terminal about the mouse only when a program reads its keys
-    // as those of Git's shell do. That one prints what it gets.
-    commit(&path, "mouse.sh", "stty raw -echo; printf '\\033[?1000h\\033[?1006hready '; cat -v", "Mouse");
-    git(&path, &["config", "alias.mouse", "!sh mouse.sh"]);
     let mut program = start(&place, &[&path], cx);
     program.toggle();
-    program.run("git mouse");
-    program.sees("\nready");
+    program.listen(&path, "\\033[?1000h\\033[?1006h");
     let at = program.place_of("ready");
     program.ui.cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
     program.click(at, MouseButton::Left, 2, Modifiers::default());
@@ -495,4 +521,198 @@ fn selecting_beyond_the_edge_scrolls(cx: &mut TestAppContext) {
     assert_eq!(program.text(), before, "it stops with the button");
     program.ui.press("ctrl-c");
     assert!(program.copied().is_some_and(|text| text.lines().count() > 10));
+}
+
+#[gpui_kit::test]
+fn changing_the_height_leaves_the_keyboard_with_the_shell(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("one");
+    let mut program = start(&place, &[&path], cx);
+    program.toggle();
+    program.waits("the shell is there", |text| text.ends_with('>'));
+
+    let strip = program.ui.find("Resize the terminal").bounds().center();
+    program.drag(strip, strip - point(px(0.), px(50.)));
+    assert_eq!(program.ui.focused(), ["Terminal"]);
+    program.run("echo dragged");
+    program.sees("\ndragged");
+
+    program.ui.double_click("terminal-resize");
+    assert_eq!(program.ui.focused(), ["Terminal"]);
+    program.run("echo clicked");
+    program.sees("\nclicked");
+}
+
+/// The first two numbers of `mode con` are the lines and columns programs have.
+fn size(program: &mut Program, mark: &str) -> [usize; 2] {
+    program.run(&format!("cls & mode con & echo {mark}"));
+    program.sees(&format!("\n{mark}"));
+    let text = program.text();
+    let mut numbers =
+        text.split(|letter: char| !letter.is_ascii_digit()).filter_map(|part| part.parse().ok());
+    [numbers.next().unwrap(), numbers.next().unwrap()]
+}
+
+#[gpui_kit::test]
+fn programs_are_told_the_size(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("one");
+    let mut program = start(&place, &[&path], cx);
+    program.toggle();
+    program.waits("the shell is there", |text| text.ends_with('>'));
+    let before = program.fits();
+    assert_eq!(size(&mut program, "first"), before);
+
+    let strip = program.ui.find("Resize the terminal").bounds().center();
+    program.drag(strip, strip - point(px(0.), px(120.)));
+    let after = program.fits();
+    assert!(after[0] > before[0]);
+    assert_eq!(size(&mut program, "second"), after);
+}
+
+#[gpui_kit::test]
+fn closing_the_tab_ends_its_shell(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (one, two) = (place.repo("one"), place.repo("two"));
+    let mut program = start(&place, &[&one, &two], cx);
+    program.toggle();
+    // Windows keeps a folder as long as a program works in it.
+    program.run("mkdir held & cd held & echo in%NUMBER_OF_PROCESSORS:~0,0%side");
+    program.sees("\ninside");
+    let held = std::path::Path::new(&two).join("held");
+    assert!(std::fs::remove_dir(&held).is_err(), "the shell is there");
+
+    let model = program.model.clone();
+    program.ui.with(|_, cx| model.update(cx, |model, cx| model.close(&two, cx)));
+    until(program.ui.cx, "the shell has ended", |_| std::fs::remove_dir(&held).is_ok());
+}
+
+#[gpui_kit::test]
+fn a_program_hears_whether_it_has_the_focus(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("one");
+    let mut program = start(&place, &[&path], cx);
+    program.toggle();
+    program.listen(&path, "\\033[?1004h");
+    let before = program.text();
+    program.ui.with(|window, cx| window.focus_next(cx));
+    program.waits("it lost the focus", |text| text != before && text.ends_with("^[[O"));
+    let grid = program.grid().bounds().center();
+    program.ui.click_at(grid);
+    program.waits("it has the focus", |text| text.ends_with("^[[O^[[I"));
+}
+
+#[gpui_kit::test]
+fn a_program_hears_of_a_button_that_goes_up_beside_the_text(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("one");
+    let mut program = start(&place, &[&path], cx);
+    program.toggle();
+    program.listen(&path, MOUSE);
+    let at = program.place_of("ready");
+    let [rows, columns] = program.fits();
+    // Far outside of the terminal, and for the last one of the window.
+    for (x, y, column, row) in [(0., -300., 1, 1), (700., 0., columns, 0), (0., 500., 1, rows)] {
+        let to = at + point(px(x), px(y));
+        program.press_and_drag(at, to);
+        program.ui.with(|window, cx| window.pointer_up(to, MouseButton::Left, cx));
+        let place = if row == 0 { format!("{column};") } else { format!("{column};{row}") };
+        program.waits(&format!("it went up at {place}"), |text| {
+            let text = text.replace('\n', "");
+            let last = text.rsplit("^[[<0;").next().unwrap();
+            last.starts_with(&place) && last.ends_with('m') && text.contains(&format!("^[[<32;{place}"))
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn a_program_hears_of_two_buttons(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("one");
+    let mut program = start(&place, &[&path], cx);
+    program.toggle();
+    program.listen(&path, MOUSE);
+    let at = program.place_of("ready");
+    let ui = &mut program.ui;
+    ui.move_to(at);
+    ui.with(|window, cx| window.pointer_down(at, MouseButton::Left, cx));
+    ui.with(|window, cx| window.pointer_down(at, MouseButton::Right, cx));
+    ui.with(|window, cx| window.pointer_up(at, MouseButton::Right, cx));
+    ui.with(|window, cx| window.pointer_up(at, MouseButton::Left, cx));
+    program.waits("both went up", |text| {
+        let kinds: Vec<_> = text.split("^[[<").skip(1).collect();
+        let kinds = kinds.iter().map(|kind| (kind.split(';').next().unwrap(), kind.ends_with('m')));
+        kinds.eq([("0", false), ("2", false), ("2", true), ("0", true)])
+    });
+}
+
+#[gpui_kit::test]
+fn alt_selects_a_block_and_moves_the_cursor(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("one");
+    let mut program = start(&place, &[&path], cx);
+    program.toggle();
+    program.run("echo abcdef& echo ghijkl");
+    program.sees("\nabcdef\nghijkl");
+    program.waits("the shell is there again", |text| text.ends_with('>'));
+
+    let alt = Modifiers { alt: true, ..Modifiers::default() };
+    let from = program.place_of("cdef");
+    let to = program.place_of("kl");
+    let button = MouseButton::Left;
+    program.ui.move_to(from);
+    program.ui.with(|window, cx| {
+        let down =
+            MouseDownEvent { button, position: from, modifiers: alt, click_count: 1, first_mouse: false };
+        window.dispatch_event(down.to_platform_input(), cx);
+    });
+    program.ui.with(|window, cx| window.pointer_move(to, Some(button), cx));
+    program.ui.with(|window, cx| window.pointer_up(to, button, cx));
+    program.ui.press("ctrl-shift-c");
+    assert_eq!(program.copied().as_deref(), Some("cd\nij"));
+
+    program.ui.write("echo 13");
+    program.sees(">echo 13");
+    let three = program.place_of("3");
+    program.click(three, button, 1, alt);
+    program.ui.write("2");
+    program.ui.press("enter");
+    program.sees("\n123");
+}
+
+#[gpui_kit::test]
+fn a_link_that_is_selected_is_not_opened(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("one");
+    let address = format!("https://example.com/{}", "long".repeat(990));
+    commit(&path, "link.txt", &format!("\x1b]8;;{address}\x07harmless\x1b]8;;\x07 text"), "Link");
+    let mut program = start(&place, &[&path], cx);
+    program.toggle();
+    program.run("type link.txt");
+    program.sees("\nharmless text");
+    let at = program.place_of("harmless");
+    let (width, _) = program.cell();
+    program.drag(at, at + point(px(width * 4.), px(0.)));
+    assert!(!program.ui.is_open());
+    program.ui.press("ctrl-shift-c");
+    assert_eq!(program.copied().as_deref(), Some("harm"));
+
+    // Both answers can be seen, however long the address is.
+    program.ui.click_at(at);
+    assert!(program.ui.has(&address));
+    for answer in ["Open", "Cancel"] {
+        let bounds = program.ui.find(answer).bounds();
+        assert!(bounds.top() > px(0.) && bounds.bottom() < px(700.), "{answer} is at {bounds:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn the_panel_has_a_name(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("one");
+    let mut program = start(&place, &[&path], cx);
+    program.toggle();
+    let elements = program.ui.elements();
+    let panel = elements.iter().find(|element| element.role() == Some(Role::Region));
+    assert_eq!(panel.and_then(|panel| panel.label()), Some("Terminal"));
 }
