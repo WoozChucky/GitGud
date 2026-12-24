@@ -18,8 +18,8 @@ use gpui::{
 };
 use gpui_base::TestSupportExt as _;
 use gud_screen::{
-    drag_scroll, encode, prepare_paste, shortcut, Action, Button, Code, Cursor, Key, Link, Modifiers, Mouse,
-    Paste, Screen, Scroll, Select, Shape, Shortcut, Size, Snapshot, SpawnOptions, Spot, Theme, Width,
+    drag_scroll, encode, prepare_paste, shortcut, Action, Button, Code, Cursor, Ended, Key, Link, Modifiers,
+    Mouse, Paste, Screen, Scroll, Select, Shape, Shortcut, Size, Snapshot, SpawnOptions, Spot, Theme, Width,
 };
 
 use super::element::{Caret, Grid, Looks, Picture};
@@ -83,7 +83,7 @@ pub(super) struct ScreenView {
     /// Why there is none.
     pub(super) failure: Option<SharedString>,
     pub(super) picture: Rc<RefCell<Picture>>,
-    place: Option<Place>,
+    pub(super) place: Option<Place>,
     pub(super) size: Option<Size>,
     is_visible: bool,
     /// What is typed goes here: the terminal has the focus, and its window too.
@@ -218,7 +218,8 @@ impl ScreenView {
         self.failure = None;
         self.shells += 1;
         let folder = PathBuf::from(&self.folder);
-        let shell = settings(cx).terminal_shell.clone().filter(|shell| !shell.trim().is_empty());
+        // Nothing but blanks is the shell of Windows too.
+        let shell = settings(cx).terminal_shell.clone();
         let (before, wake) = (self.screen.clone(), self.wake.clone());
         // Finding the shell and starting it takes a moment.
         let work = cx.background_executor().spawn(async move {
@@ -287,13 +288,10 @@ impl ScreenView {
         let Some(screen) = self.screen.as_ref().filter(|_| !self.is_over) else { return };
         let Some(ended) = screen.ended() else { return };
         self.is_over = true;
-        let text = if ended.crashed {
+        if ended.crashed {
             gud_app::problems::note("the output of a terminal could not be dealt with");
-            own(cx).crashed.into()
-        } else {
-            cx.t("terminal.exited")
-        };
-        screen.print(&format!("\r\n\x1b[90m[{text}]\x1b[0m\r\n"));
+        }
+        screen.print(&format!("\r\n\x1b[90m[{}]\x1b[0m\r\n", how_it_ended(ended, cx)));
     }
 
     /// The one that can be told something now.
@@ -600,7 +598,7 @@ impl ScreenView {
         }
     }
 
-    fn send(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
+    pub(super) fn send(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
         match self.running() {
             None => self.keep(Early::Paste(bytes)),
             Some(screen) if !screen.paste(bytes) && screen.ended().is_none() => {
@@ -865,6 +863,14 @@ impl ScreenView {
         let (column, row) = (spot.column, u16::try_from(spot.row).unwrap_or_default());
         screen.scroll(Scroll::Wheel { lines, column, row, x, y, modifiers: modifiers(event.modifiers) });
         cx.notify();
+    }
+}
+
+pub(super) fn how_it_ended(ended: Ended, cx: &App) -> SharedString {
+    if ended.crashed {
+        own(cx).crashed.into()
+    } else {
+        cx.t("terminal.exited")
     }
 }
 

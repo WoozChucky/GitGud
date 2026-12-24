@@ -332,7 +332,11 @@ fn what_is_selected_is_copied(cx: &mut TestAppContext) {
     until(program.ui.cx, "it is copied", |cx| {
         cx.read_from_clipboard().and_then(|item| item.text()).as_deref() == Some("secon")
     });
-    // It is not selected any more: now it interrupts.
+    // It is not selected any more, although nothing was typed: now it
+    // interrupts.
+    let before = program.text();
+    program.ui.press("ctrl-c");
+    program.waits("a new line", |text| text.len() > before.len() && text.ends_with('>'));
     program.ui.write("rest");
     program.ui.press("ctrl-c");
     program.waits("a new line", |text| text.contains(">rest\n") && text.ends_with('>'));
@@ -396,6 +400,19 @@ fn several_lines_are_pasted_only_when_wanted(cx: &mut TestAppContext) {
     program.ui.press("enter");
     program.sees("\n2nd");
     assert_eq!(program.text().matches("\n1st").count(), 1, "the first time it was not wanted");
+}
+
+#[gpui_kit::test]
+fn a_program_that_knows_pasted_text_gets_it_without_a_question(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("one");
+    let mut program = start(&place, &[&path], cx);
+    program.toggle();
+    program.listen(&path, "\\033[?2004h");
+    program.ui.cx.write_to_clipboard(ClipboardItem::new_string("one\r\ntwo".into()));
+    program.ui.press("ctrl-v");
+    assert!(!program.ui.is_open());
+    program.sees("ready ^[[200~one^Mtwo^[[201~");
 }
 
 #[gpui_kit::test]
@@ -463,6 +480,26 @@ fn the_height_is_remembered(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_height_is_the_same_in_every_tab(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (one, two) = (place.repo("one"), place.repo("two"));
+    let mut program = start(&place, &[&one, &two], cx);
+    program.toggle();
+    let before = program.grid().bounds().size.height;
+    let model = program.model.clone();
+    program.ui.with(|_, cx| model.update(cx, |model, cx| model.open(&one, cx)));
+    until(program.ui.cx, "the other repository is in front", |cx| {
+        let active = model.read_with(cx, |model, _| model.active().cloned());
+        active.is_some_and(|repo| repo.read_with(cx, |repo, _| repo.path() == one))
+    });
+    let strip = program.ui.find("Resize the terminal").bounds().center();
+    program.drag(strip, strip - point(px(0.), px(50.)));
+    program.ui.with(|_, cx| model.update(cx, |model, cx| model.open(&two, cx)));
+    program.ui.with(|_, _| ());
+    assert_eq!(program.grid().bounds().size.height, before + px(50.));
+}
+
+#[gpui_kit::test]
 fn a_smaller_window_limits_the_height_and_a_larger_one_brings_it_back(cx: &mut TestAppContext) {
     let place = Place::new(cx);
     let path = place.repo("one");
@@ -480,6 +517,12 @@ fn a_smaller_window_limits_the_height_and_a_larger_one_brings_it_back(cx: &mut T
     let remembered =
         |program: &mut Program| program.ui.with(|_, cx| memory::get("gg.terminal.height", cx).unwrap());
     program.toggle();
+    // Nobody has chosen one yet, and a press does not either.
+    resize(&mut program, 500.);
+    let strip = program.ui.find("Resize the terminal").bounds().center();
+    program.ui.click_at(strip);
+    assert_eq!(program.ui.with(|_, cx| memory::get("gg.terminal.height", cx)), None);
+    resize(&mut program, 700.);
     let strip = program.ui.find("Resize the terminal").bounds().center();
     program.drag(strip, point(strip.x, px(0.)));
     assert_eq!((panel(&mut program), remembered(&mut program)), (440., 440.into()));

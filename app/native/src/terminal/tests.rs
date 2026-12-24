@@ -5,13 +5,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    px, size, AnyWindowHandle, AppContext as _, ClipboardEntry, ClipboardItem, Entity,
+    px, size, AnyWindowHandle, AppContext as _, ClipboardEntry, ClipboardItem, CursorStyle, Entity,
     EntityInputHandler as _, ExternalPaths, Focusable as _, InputEvent as _, KeyDownEvent, Keystroke,
     TestAppContext, VisualTestContext,
 };
-use gud_screen::{encode, Screen, Size, Snapshot, SpawnOptions, Theme};
+use gud_screen::{encode, Ended, Screen, Size, Snapshot, SpawnOptions, Theme};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SetKeyboardState, VK_ADD, VK_DECIMAL, VK_DIVIDE, VK_MULTIPLY, VK_NUMPAD0, VK_SEPARATOR, VK_SUBTRACT,
 };
@@ -19,7 +19,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use super::element::Caret;
 use super::paint::colour;
 use super::question::{Question, QuestionView};
-use super::screen_view::{preview, Early, ScreenView};
+use super::screen_view::{how_it_ended, preview, Early, ScreenView};
+use super::texts::ENGLISH;
 use crate::frame::Frame;
 use crate::{overlay, shell, texts, ui};
 
@@ -104,6 +105,28 @@ impl<'a> Typed<'a> {
         let screen = Arc::new(screen);
         self.with(|view, _, cx| view.has_started(Ok(screen.clone()), cx));
         (screen, wakes)
+    }
+
+    /// Gives it a shell that is gone, and that shows only this.
+    fn shows(&mut self, text: &str) -> Arc<Screen> {
+        let (screen, _) = self.has_shell(&["/c", "exit"]);
+        wait_for_end(&screen);
+        self.until("its end is told", |_| screen_text(&screen).contains("[process ended]"));
+        screen.print(&format!("\x1b[?25h\x1b[0m\x1b[2J\x1b[3J\x1b[H{text}"));
+        self.with(|_, _, cx| cx.notify());
+        screen
+    }
+
+    /// The middle of a cell.
+    fn cell(&mut self, row: usize, column: usize) -> gpui::Point<gpui::Pixels> {
+        let place = self.with(|view, _, _| view.place).unwrap();
+        place.area(row, column..column + 1).center()
+    }
+
+    fn says(&mut self, text: &str) -> bool {
+        let find =
+            |_, window: &mut gpui::Window, _: &mut gpui::App| !window.find_all_by_label(text).is_empty();
+        self.cx.update_window(self.window, find).unwrap()
     }
 
     fn until(&mut self, what: &str, mut is_it: impl FnMut(&mut Self) -> bool) {
@@ -590,7 +613,15 @@ fn a_question_shows_what_will_run() {
     assert_eq!(preview(b"one\r\r\ttwo"), "one\n\n    two");
     let long = preview("é".repeat(6000).as_bytes());
     assert_eq!((long.chars().count(), long.ends_with("é…")), (5001, true));
-    // This one turns around what follows it.
+    // Each of these changes the order in which the others are shown.
+    for letter in ['\u{61c}', '\u{200e}', '\u{200f}']
+        .into_iter()
+        .chain('\u{202a}'..='\u{202e}')
+        .chain('\u{2066}'..='\u{2069}')
+    {
+        let named = format!("a<U+{:04X}>b", u32::from(letter));
+        assert_eq!(preview(format!("a{letter}b").as_bytes()), named);
+    }
     assert_eq!(preview("del \u{202e}x\u{2066}".as_bytes()), "del <U+202E>x<U+2066>");
     assert_eq!(preview("e\u{301}ש👩\u{200d}💻".as_bytes()), "e\u{301}ש👩\u{200d}💻");
     // The same line ends as those that are sent.
@@ -599,6 +630,80 @@ fn a_question_shows_what_will_run() {
         panic!("it would run");
     };
     assert_eq!((lines, preview(&bytes).as_str()), (4, "a\nb\nc[0m\nd"));
+}
+
+#[gpui_kit::test]
+fn the_mouse_finds_a_link(cx: &mut TestAppContext) {
+    let mut typed = Typed::new(cx);
+    typed.shows("\x1b]8;;https://example.com/a\x07link\x1b]8;;\x07 text");
+    let mut at = |column: usize| {
+        let to = typed.cell(0, column);
+        typed.cx.update_window(typed.window, |_, window, cx| window.pointer_move(to, None, cx)).unwrap();
+        let looks = typed.with(|view, window, _| view.looks(window));
+        (looks.link.map(|link| link.address().to_owned()), looks.pointer)
+    };
+    let link = (Some("https://example.com/a".to_owned()), CursorStyle::PointingHand);
+    let text = (None, CursorStyle::IBeam);
+    assert_eq!([at(5), at(0), at(3), at(4)], [text.clone(), link.clone(), link, text]);
+}
+
+#[gpui_kit::test]
+fn an_input_method_shows_its_choices_at_the_cursor(cx: &mut TestAppContext) {
+    let mut typed = Typed::new(cx);
+    typed.shows("one\r\ntwo");
+    let bounds = |view: &mut ScreenView, window: &mut gpui::Window, cx: &mut gpui::Context<_>| {
+        (view.bounds_for_range(0..0, gpui::Bounds::default(), window, cx), view.place)
+    };
+    let (at, place) = typed.with(bounds);
+    assert_eq!(at, Some(place.unwrap().area(1, 3..4)));
+}
+
+#[gpui_kit::test]
+fn the_menu_key_opens_the_menu_below_the_cursor(cx: &mut TestAppContext) {
+    let mut typed = Typed::new(cx);
+    typed.shows("one\r\ntwo");
+    assert_eq!(typed.press("menu"), b"");
+    let copy = typed.cx.update_window(typed.window, |_, window, _| window.find_by_label("Copy")).unwrap();
+    let from = copy.bounds().origin - typed.with(|view, _, _| view.place).unwrap().corner(2, 3);
+    let near = px(0.)..px(12.);
+    assert!(near.contains(&from.x) && near.contains(&from.y), "{from:?} from the cursor");
+    typed.press("escape");
+    assert!(!typed.says("Copy"));
+}
+
+#[gpui_kit::test]
+fn the_scrollbar_shows_for_a_moment_that_something_scrolled(cx: &mut TestAppContext) {
+    let mut typed = Typed::new(cx);
+    let screen = typed.shows("text");
+    let bar = |typed: &mut Typed| typed.with(|view, window, _| view.looks(window).bar);
+    typed.cx.executor().advance_clock(Duration::from_millis(500));
+    assert_eq!(bar(&mut typed), None);
+    screen.print(&"\r\n".repeat(100));
+    typed.with(|_, _, cx| cx.notify());
+    assert_eq!(bar(&mut typed), Some(0.2));
+    typed.cx.executor().advance_clock(Duration::from_millis(500));
+    assert_eq!(bar(&mut typed), None);
+}
+
+#[gpui_kit::test]
+fn a_paste_that_is_refused_is_told(cx: &mut TestAppContext) {
+    let mut typed = Typed::new(cx);
+    // More than is ever kept for a program.
+    let paste = |typed: &mut Typed| {
+        typed.with(|view, _, cx| view.send(vec![b'x'; (64 << 20) + 1], cx));
+        typed.says(ENGLISH.paste_refused)
+    };
+    typed.shows("");
+    assert!(!paste(&mut typed), "that the shell is gone was told before");
+    typed.has_shell(&["/k", "prompt $G"]);
+    assert!(paste(&mut typed));
+}
+
+#[gpui_kit::test]
+fn a_crash_is_not_told_like_any_other_end(cx: &mut TestAppContext) {
+    let typed = Typed::new(cx);
+    let told = |crashed| typed.cx.update(|cx| how_it_ended(Ended { code: None, crashed }, cx));
+    assert_eq!([told(false), told(true)], ["process ended", ENGLISH.crashed]);
 }
 
 #[gpui_kit::test]
