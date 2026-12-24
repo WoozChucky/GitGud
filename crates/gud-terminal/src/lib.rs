@@ -27,10 +27,15 @@
 //!    a background thread because `ClosePseudoConsole` can block on a full
 //!    pipe (microsoft/terminal#17716). The pipe empties as the consumer
 //!    reads, or by itself after `kill`, which gives up all output.
+//! 3. Input: ConPTY can forget to tell the program about it, so that Enter does
+//!    nothing until the next key. A fourth thread makes it look again shortly
+//!    after the last input, see `wake`.
 
 mod launch;
 mod open;
 mod stream;
+#[cfg(windows)]
+mod wake;
 pub use launch::{launch, open_in_editor, open_terminal};
 pub use open::{open_folder, open_url};
 
@@ -93,6 +98,8 @@ struct Inner {
     /// Same take-on-exit pattern as `master`. The reader thread answers
     /// ConPTY's startup cursor-position query through it while it is `Some`.
     writer: Writer,
+    #[cfg(windows)]
+    wake: Arc<wake::Wake>,
     output: Arc<Queue>,
     // `spawn_command` hands back `Box<dyn Child + Send + Sync>`; the Arc is
     // shared with the waiter thread, the plain Mutex with `kill`. Bounds
@@ -146,9 +153,13 @@ impl PtySession {
         let child = Arc::new(Mutex::new(child));
         let master_slot = Arc::new(Mutex::new(Some(pair.master)));
         let writer_slot = Arc::new(Mutex::new(Some(writer)));
+        #[cfg(windows)]
+        let wake = Arc::new(wake::Wake::default());
         let inner = Arc::new(Inner {
             master: Arc::clone(&master_slot),
             writer: Arc::clone(&writer_slot),
+            #[cfg(windows)]
+            wake: Arc::clone(&wake),
             output: Arc::clone(&output),
             child: Arc::clone(&child),
             pid,
@@ -160,11 +171,11 @@ impl PtySession {
         // child exit — the waiter thread ends it); it just reports whatever
         // the pipe gives: data, then EOF/error once the backend tears down.
         #[cfg(windows)]
-        let writer_for_answer = Arc::clone(&writer_slot);
+        let (writer_for_answer, wake_for_output) = (Arc::clone(&writer_slot), Arc::clone(&wake));
         thread::spawn(move || {
             let mut buf = vec![0u8; stream::PIECE];
             #[cfg(windows)]
-            let mut question = stream::Question::default();
+            let (mut question, mut listener) = (stream::Question::default(), wake::Listener::default());
             while let Ok(n @ 1..) = reader.read(&mut buf) {
                 #[cfg(windows)]
                 {
@@ -178,6 +189,7 @@ impl PtySession {
                             }
                         }
                     }
+                    wake_for_output.set_wanted(listener.take(&passed_on));
                     output.push(&passed_on);
                 }
                 #[cfg(not(windows))]
@@ -190,6 +202,12 @@ impl PtySession {
             output.end();
         });
 
+        #[cfg(windows)]
+        {
+            let (wake, writer) = (Arc::clone(&wake), Arc::clone(&writer_slot));
+            thread::spawn(move || wake_the_program(&wake, &writer));
+        }
+
         // Waiter thread: owns session teardown. It never holds the child
         // lock while it could block, so `kill` stays available — and once
         // the shell is gone releases the writer, then the master (documented
@@ -198,6 +216,8 @@ impl PtySession {
         // quirk 2).
         thread::spawn(move || {
             let _ = exit.set(wait_for_exit(&child));
+            #[cfg(windows)]
+            wake.end();
             release(writer_slot);
             if let Ok(mut slot) = locked(&master_slot) {
                 if let Some(master) = slot.take() {
@@ -229,12 +249,16 @@ impl PtySession {
     /// Errors once the shell exited and the waiter released the writer;
     /// input typed in that gap is lost either way. Blocks while the program
     /// does not take its input, so never call it where that would hurt.
+    /// Characters and escape sequences have to be whole: something else can be
+    /// sent after `data` (see module docs, quirk 3).
     pub fn send(&self, data: &[u8]) -> anyhow::Result<()> {
         let mut slot = locked(&self.inner.writer)?;
-        match slot.as_mut() {
-            Some(w) => w.write_all(data)?,
-            None => anyhow::bail!("terminal session is closing"),
-        }
+        let Some(writer) = slot.as_mut() else { anyhow::bail!("terminal session is closing") };
+        #[cfg(windows)]
+        self.inner.wake.before(data);
+        writer.write_all(data)?;
+        #[cfg(windows)]
+        self.inner.wake.after(data);
         Ok(())
     }
 
@@ -304,6 +328,20 @@ fn wait_for_exit(child: &Mutex<Box<dyn Child + Send + Sync>>) -> Option<u32> {
             Err(_) => return None,
         }
         thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Sends what makes the console look for input again, until the shell is gone.
+#[cfg(windows)]
+fn wake_the_program(wake: &wake::Wake, writer: &Mutex<Option<Box<dyn Write + Send>>>) {
+    while wake.wait() {
+        // Together, so that nothing is sent in the middle of input or behind
+        // what came just now.
+        let Ok(mut slot) = locked(writer) else { return };
+        let Some(writer) = slot.as_mut() else { return };
+        if wake.take().is_some_and(|report| writer.write_all(report).is_err()) {
+            return;
+        }
     }
 }
 

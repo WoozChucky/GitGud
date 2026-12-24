@@ -257,3 +257,40 @@ fn a_blank_shell_means_the_default_one() {
     let session = PtySession::spawn(SpawnOpts { shell: Some(" ".into()), ..SpawnOpts::default() });
     session.expect("pty spawn").kill().expect("kill");
 }
+
+/// A program that reads lines, as shells do, and answers each. The test below
+/// starts it in a console.
+#[cfg(windows)]
+#[test]
+#[ignore = "waits for lines; the next test starts it"]
+fn answers_each_line() {
+    println!("ready");
+    for line in std::io::stdin().lines() {
+        println!("<{}>", line.unwrap());
+    }
+}
+
+/// Now and then Windows' console did not tell a program about Enter that came
+/// right behind text. It waited until the next key was pressed.
+#[cfg(windows)]
+#[test]
+fn enter_right_behind_text_is_noticed_without_another_key() {
+    let answered = |turns: u32| {
+        let program = std::env::current_exe().unwrap().display().to_string();
+        let args = ["--ignored", "--exact", "--nocapture", "answers_each_line"].map(String::from).to_vec();
+        let session = PtySession::spawn(SpawnOpts { shell: Some(program), args, ..SpawnOpts::default() });
+        let session = session.expect("pty spawn");
+        assert!(read_until(&session, b"ready"));
+        for turn in 0..turns {
+            // It happens when Enter comes in the moment in which the program
+            // has read the text and begins to wait.
+            session.send(format!("{turn}").as_bytes()).unwrap();
+            let pause = Duration::from_micros(u64::from(turn * 7 % 100));
+            let start = Instant::now();
+            while start.elapsed() < pause {}
+            session.send(b"\r").unwrap();
+            assert!(read_until(&session, format!("<{turn}>").as_bytes()), "line {turn} was left waiting");
+        }
+    };
+    std::thread::scope(|scope| (0..4).for_each(|_| drop(scope.spawn(|| answered(3_000)))));
+}
