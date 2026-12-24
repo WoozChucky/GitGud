@@ -502,7 +502,7 @@ impl SidebarView {
         let ringed = is_cursor && is_ringed(&self.focus, window);
         // Or one of its buttons has it.
         let focused = is_cursor && self.focus.contains_focused(window, cx);
-        let is_menu_open = self.menu.as_ref() == Some(&key);
+        let is_menu_open = self.menu.as_deref() == Some(&key);
         let key = Rc::new(key);
         let paler = |element: gpui::Div| if shown.is_dim { element.opacity(0.45) } else { element };
         let badges: Vec<_> = shown

@@ -7,6 +7,7 @@ mod line;
 mod rows;
 
 use std::collections::{BTreeSet, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
@@ -91,8 +92,8 @@ pub struct SidebarView {
     cursor: (usize, Option<Key>),
     /// The line of the last click. Another one can be there for the next.
     clicked: Option<Key>,
-    /// The line whose menu is open.
-    menu: Option<Key>,
+    /// The line whose menu is open. Each time it opens it is another `Rc`.
+    menu: Option<Rc<Key>>,
     _changes: [Subscription; 4],
 }
 
@@ -515,19 +516,20 @@ impl SidebarView {
     fn open_menu(&mut self, key: &Key, place: MenuAt, window: &mut Window, cx: &mut Context<Self>) {
         let Some(at) = self.find(key) else { return };
         let Some(entries) = self.rows.get(at).and_then(|row| self.entries(row, cx)) else { return };
-        let is_again = matches!(place, MenuAt::Button(_)) && self.menu.as_ref() == Some(key);
+        let is_again = matches!(place, MenuAt::Button(_)) && self.menu.as_deref() == Some(key);
         self.focus.focus(window, cx);
         self.set_cursor(at);
         if is_again {
             return overlay::close_menu_later(window, cx);
         }
+        let key = Rc::new(key.clone());
         self.menu = Some(key.clone());
         cx.notify();
-        let (repo, this, key) = (self.repo.clone(), cx.weak_entity(), key.clone());
+        let (repo, this) = (self.repo.clone(), cx.weak_entity());
         let closed = move |_: &mut Window, cx: &mut App| {
             let _ = this.update(cx, |this, cx| {
-                // Another one may be open already.
-                if this.menu.as_ref() == Some(&key) {
+                // Another one may be about to open, also for the same line.
+                if this.menu.as_ref().is_some_and(|menu| Rc::ptr_eq(menu, &key)) {
                     this.menu = None;
                     cx.notify();
                 }

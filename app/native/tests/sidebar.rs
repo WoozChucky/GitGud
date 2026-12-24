@@ -924,7 +924,7 @@ fn without(
 fn the_mouse_means_the_line_it_saw(cx: &mut TestAppContext) {
     let place = Place::new(cx);
     let path = place.repo("shop");
-    for branch in ["a", "b", "c", "side", "u/one", "v/two", "zeta"] {
+    for branch in ["a", "b", "c", "d", "side", "u/one", "v/two", "zeta"] {
         git(&path, &["branch", branch]);
     }
     let (mut ui, repo) = start(&place, &path, cx);
@@ -948,6 +948,9 @@ fn the_mouse_means_the_line_it_saw(cx: &mut TestAppContext) {
         }
     };
     without(&mut ui, &repo, "c", twice(gone));
+    let gone = at(&mut ui, "branch:d");
+    without(&mut ui, &repo, "d", move |window, cx| press_at(gone, MouseButton::Right, 1, window, cx));
+    assert!(!ui.is_open(), "{:?}", labels(&mut ui));
 
     let side = at(&mut ui, "branch:side");
     without(&mut ui, &repo, "main", twice(side));
@@ -1178,4 +1181,38 @@ fn a_button_that_goes_leaves_the_keyboard_to_the_lines(cx: &mut TestAppContext) 
     assert!(ui.focused().contains(&"Hide in graph".into()));
     put(&mut ui, &repo, (0..4).map(|at| format!("b-{at:05}")));
     assert_eq!(ui.focused(), ["Repository"]);
+}
+
+#[gpui_kit::test]
+fn a_menu_that_closes_leaves_the_mark_of_the_next_one(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("shop");
+    for branch in ["a", "side", "zeta"] {
+        git(&path, &["branch", branch]);
+    }
+    let (mut ui, repo) = start(&place, &path, cx);
+    let line = at(&mut ui, "branch:side");
+    ui.move_to(line);
+    let more = ui.with(|window, _| window.within("branch:side").find("more")).bounds().center();
+    let away = point(px(900.), px(300.));
+
+    // A right press on the button of an open menu opens another one there, and
+    // that is when the first one closes.
+    ui.click_at(more);
+    assert!(ui.has("Check out side"));
+    ui.with(|window, cx| press_at(more, MouseButton::Right, 1, window, cx));
+    ui.move_to(away);
+    assert!(ui.has("Check out side") && has_more(&mut ui, "branch:side"));
+    ui.press("escape");
+    ui.press("ctrl-alt-f");
+    assert!(!has_more(&mut ui, "branch:side"), "no menu, no mark");
+
+    // The same with another line in that place.
+    ui.move_to(line);
+    ui.click_at(more);
+    without(&mut ui, &repo, "a", |_, _| ());
+    ui.with(|window, cx| press_at(more, MouseButton::Right, 1, window, cx));
+    ui.move_to(away);
+    assert!(ui.has("Check out zeta"), "{:?}", labels(&mut ui));
+    assert!(has_more(&mut ui, "branch:zeta") && !has_more(&mut ui, "branch:side"));
 }
