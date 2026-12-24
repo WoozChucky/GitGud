@@ -148,7 +148,7 @@ impl Select {
             return;
         }
         match event.keystroke.key.as_str() {
-            "space" | "f4" => self.open(window, cx),
+            "enter" | "space" | "f4" => self.open(window, cx),
             "down" | "up" if alt => self.open(window, cx),
             "down" | "right" => self.choose(self.chosen + 1, cx),
             "up" | "left" => self.choose(self.chosen.saturating_sub(1), cx),

@@ -377,6 +377,22 @@ fn a_long_choice_opens_at_what_is_chosen(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_choice_opens_with_every_key_that_a_browser_has_for_it(cx: &mut TestAppContext) {
+    let (mut ui, page) = select(cx, ["One", "Two"].map(str::to_owned), "one");
+    ui.press("tab");
+    for key in ["enter", "space", "f4", "alt-down", "alt-up"] {
+        ui.press(key);
+        assert!(ui.is_open(), "{key}");
+        ui.press("escape");
+        assert!(!ui.is_open(), "{key}");
+    }
+    ui.press("enter");
+    ui.press("down");
+    ui.press("enter");
+    assert_eq!((log(&mut ui, &page), ui.is_open()), (vec!["two".to_owned()], false));
+}
+
+#[gpui_kit::test]
 fn a_choice_is_found_by_its_first_letters(cx: &mut TestAppContext) {
     let labels = ["main", "Feature one", "feature two", "fix", "10", "release"].map(str::to_owned);
     let (mut ui, page) = select(cx, labels, "main");
