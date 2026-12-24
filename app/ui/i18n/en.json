@@ -997,7 +997,8 @@
     "shortcuts": "Shortcuts",
     "fetched": "Fetched {time}",
     "fetchFailed": "Can't check for new commits",
-    "fetchNow": "Click to fetch now."
+    "fetchNow": "Click to fetch now.",
+    "waiting": "Waiting: {titles}"
   },
   "createPull": {
     "title": "Create pull request",

@@ -49,6 +49,8 @@ export type RepoState = {
   hidden: string[];
   /** Labels of the operations that have not ended yet. */
   busy: string[];
+  /** Those that change the index: the first runs, the others wait for it. */
+  queue: string[];
   error: string | null;
   /** Asks the graph to scroll to a commit; a new object is a new request. */
   reveal: { oid: string } | null;
@@ -84,7 +86,7 @@ export type OperationOptions = {
 
 /** A git operation from its start until the user has been told how it ended.
  * It outlives its tab. `over` resolves when git is done with it. */
-type Operation = { path: string; title: string; index: boolean; failure: string | null; over: Promise<void> };
+type Operation = { path: string; title: string; index: boolean; failure: string | null; isOver: boolean; over: Promise<void> };
 
 function signal(): [Promise<void>, () => void] {
   let send!: () => void;
@@ -106,7 +108,7 @@ function newRepo(path: string): RepoState {
     window: GRAPH_WINDOW, maybeMore: false, loadingMore: false,
     selection: { kind: 'wip' }, commitFile: null, changedFile: null,
     viewMode: uiState.get(VIEW_KEY + path) === 'tree' ? 'tree' : 'path',
-    hidden: readHidden(path), busy: [], error: null, reveal: null,
+    hidden: readHidden(path), busy: [], queue: [], error: null, reveal: null,
   };
 }
 
@@ -363,8 +365,9 @@ export class Workspace {
 
   // ---- operations ----
 
-  private running(path: string): Pick<RepoState, 'busy'> {
-    return { busy: this.operations.filter(operation => operation.path === path).map(({ title }) => title) };
+  private running(path: string): Pick<RepoState, 'busy' | 'queue'> {
+    const here = this.operations.filter(operation => operation.path === path);
+    return { busy: here.map(({ title }) => title), queue: here.filter(({ index, isOver }) => index && !isOver).map(({ title }) => title) };
   }
 
   /** What changes the index of a repository or waits to do so. */
@@ -404,7 +407,7 @@ export class Workspace {
   async operate(path: string, title: string, run: () => Promise<unknown>, options: OperationOptions = {}): Promise<boolean> {
     const before = this.indexChanges(path), stays = this.sameProfile();
     const [over, end] = signal();
-    const operation: Operation = { path, title, index: !!options.index, failure: null, over };
+    const operation: Operation = { path, title, index: !!options.index, failure: null, isOver: false, over };
     this.operations.push(operation);
     this.update(path, this.running(path));
     const forget = () => {
@@ -431,8 +434,9 @@ export class Workspace {
     } catch (error) {
       failure = output = String(error);
     }
-    operation.failure = failure;
+    Object.assign(operation, { failure, isOver: true });
     end();
+    this.update(path, this.running(path));
     await this.refresh(path, options.changes);
     forget();
     if (output || failure !== null) this.store.set({ log: { title: `${this.label(path)} — ${title}`, output, failed: failure !== null } });

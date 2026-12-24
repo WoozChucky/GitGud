@@ -1513,6 +1513,25 @@ describe('committing while the index changes', () => {
     });
   });
 
+  it('is what the status bar names while others wait for it, also in a tab opened again', async () => {
+    await start({ 'c.txt': '??', 'd.txt': 'A.' });
+    waits('commit', () => tree({ 'c.txt': '??' }));
+    const says = () => $('#statusbar .status-busy')?.textContent;
+    await commit('Add d');
+    expect(says()).toBe('Commit…');
+    await act(() => app.workspace.close('/src/alpha'));
+    await open('/src/alpha');
+    expect([says(), $<HTMLButtonElement>('#btn-commit').disabled]).toEqual(['Commit…', true]);
+    await space('c.txt');
+    await space('d.txt', 'staged');
+    await space('c.txt');
+    expect(says()).toBe('Commit…Waiting: Stage, Unstage');
+    await running[0].end();
+    expect(says()).toBe('Stage…Waiting: Unstage, Stage');
+    while (running.length) await running[0].end();
+    expect(says()).toBeUndefined();
+  });
+
   it('has the AI describe the files it would take', async () => {
     const settings = fake.handlers.get_settings({}) as object;
     fake.handlers.get_settings = () => ({ ...settings, ai: { active: 'openai' } });

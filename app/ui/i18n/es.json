@@ -997,7 +997,8 @@
     "shortcuts": "Atajos",
     "fetched": "Fetch: {time}",
     "fetchFailed": "No se pueden buscar commits nuevos",
-    "fetchNow": "Haz clic para hacer fetch ahora."
+    "fetchNow": "Haz clic para hacer fetch ahora.",
+    "waiting": "En espera: {titles}"
   },
   "createPull": {
     "title": "Crear pull request",
