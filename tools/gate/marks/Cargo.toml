@@ -1,0 +1,17 @@
+# The native program as it is, with the frame marks of GPUI switched on. Only for
+# the work of each frame; everything else is measured on the program that ships.
+[package]
+name = "gate-marks"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+gitgud-native = { path = "../../../app/native" }
+gpui = { version = "=0.3.0", features = ["profiler"] }
+windows-sys = { version = "0.101", features = ["Win32_System_Performance"] }
+
+[build-dependencies]
+static_vcruntime = "3"
