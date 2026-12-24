@@ -153,6 +153,11 @@ impl Glyphs {
         shape.paint(at, room, colour, window);
     }
 
+    #[cfg(test)]
+    pub(super) fn has_drawn(&self, character: char) -> bool {
+        self.ascii.get(character as usize).is_some_and(Option::is_some)
+    }
+
     /// Text that is not in cells, such as what an input method composes.
     /// Returns its width.
     pub(super) fn width(text: &str, window: &Window) -> Pixels {

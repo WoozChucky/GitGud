@@ -6,7 +6,8 @@
 //! and told what the user does:
 //!
 //! - `screen_view`: when a shell starts and ends, keys, text, mouse, clipboard
-//! - `element`: the drawing, `glyphs` the font, `place` where things are
+//! - `paint`: what there is to draw, `element` draws it, `glyphs` is the font and
+//!   `place` where things are
 //! - `keys`: from GPUI's keys to those of `gud-screen`
 //! - `question`: asks before several lines are pasted or a link is opened
 //! - `texts`: what the web interface has no text for
@@ -14,6 +15,7 @@
 mod element;
 mod glyphs;
 mod keys;
+mod paint;
 mod place;
 mod question;
 mod screen_view;
