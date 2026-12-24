@@ -14,11 +14,16 @@ pub(crate) struct Says {
     not_committed_in: &'static str,
     other_profile: &'static str,
     other_branch: &'static str,
+    not_discarded: &'static str,
+    discard_outdated: &'static str,
     changed: &'static str,
     changed_hint: &'static str,
     resolved: &'static str,
     resolved_hint: &'static str,
     replace: &'static str,
+    /// Before one side of a conflict takes the place of the file, or nothing.
+    lost_hint: &'static str,
+    lost_solution_hint: &'static str,
 }
 
 const ENGLISH: Says = Says {
@@ -27,11 +32,15 @@ const ENGLISH: Says = Says {
     not_committed_in: "Nothing was committed in {name}: {reason}",
     other_profile: "Nothing was committed in {name}, because another profile was chosen before.",
     other_branch: "Nothing was committed, because another branch is checked out by now.",
+    not_discarded: "Nothing was discarded, because this is still running: {what}. Try it again afterwards.",
+    discard_outdated: "Nothing was discarded, because the files have changed meanwhile.",
     changed: "File has changed",
     changed_hint: "{path} has changed since you opened it here.\nReplace it with your text?",
     resolved: "Conflict already resolved",
     resolved_hint: "The conflict in {path} was resolved elsewhere.\nReplace that result with your text?",
     replace: "Replace",
+    lost_hint: "{path} has changed meanwhile.\nReplace it all the same?",
+    lost_solution_hint: "The conflict in {path} was resolved meanwhile.\nReplace that result?",
 };
 
 const SPANISH: Says = Says {
@@ -40,12 +49,17 @@ const SPANISH: Says = Says {
     not_committed_in: "No se ha creado ningún commit en {name}: {reason}",
     other_profile: "No se ha creado ningún commit en {name}, porque antes se eligió otro perfil.",
     other_branch: "No se ha creado ningún commit, porque ahora hay otra rama activa.",
+    not_discarded:
+        "No se ha descartado nada, porque esto sigue en curso: {what}. Inténtalo de nuevo después.",
+    discard_outdated: "No se ha descartado nada, porque los archivos han cambiado mientras tanto.",
     changed: "El archivo ha cambiado",
     changed_hint: "{path} ha cambiado desde que lo abriste aquí.\n¿Reemplazarlo por tu texto?",
     resolved: "Conflicto ya resuelto",
     resolved_hint:
         "El conflicto de {path} se resolvió en otro sitio.\n¿Reemplazar ese resultado por tu texto?",
     replace: "Reemplazar",
+    lost_hint: "{path} ha cambiado mientras tanto.\n¿Reemplazarlo de todos modos?",
+    lost_solution_hint: "El conflicto de {path} se ha resuelto mientras tanto.\n¿Reemplazar ese resultado?",
 };
 
 const PORTUGUESE: Says = Says {
@@ -54,12 +68,16 @@ const PORTUGUESE: Says = Says {
     not_committed_in: "Nenhum commit foi feito em {name}: {reason}",
     other_profile: "Nenhum commit foi feito em {name}, porque antes foi escolhido outro perfil.",
     other_branch: "Nenhum commit foi feito, porque agora está ativa outra branch.",
+    not_discarded: "Nada foi descartado, porque isto ainda está em curso: {what}. Tente de novo depois.",
+    discard_outdated: "Nada foi descartado, porque os ficheiros mudaram entretanto.",
     changed: "O ficheiro mudou",
     changed_hint: "{path} mudou desde que o abriu aqui.\nSubstituí-lo pelo seu texto?",
     resolved: "Conflito já resolvido",
     resolved_hint:
         "O conflito em {path} foi resolvido noutro sítio.\nSubstituir esse resultado pelo seu texto?",
     replace: "Substituir",
+    lost_hint: "{path} mudou entretanto.\nSubstituí-lo mesmo assim?",
+    lost_solution_hint: "O conflito em {path} foi resolvido entretanto.\nSubstituir esse resultado?",
 };
 
 impl Says {
@@ -81,16 +99,31 @@ impl Says {
         }
     }
 
+    /// `what` runs. It is not known when somebody only looks at the conflicts.
+    pub(crate) fn not_discarded(&self, what: Option<&str>) -> String {
+        match what {
+            Some(what) => self.not_discarded.replace("{what}", what),
+            None => self.discard_outdated.to_owned(),
+        }
+    }
+
+    pub(crate) fn discard_outdated(&self) -> &'static str {
+        self.discard_outdated
+    }
+
     pub(crate) fn other_branch(&self) -> &'static str {
         self.other_branch
     }
 
     /// Before the text of the editor replaces what somebody else has written:
     /// into a file that is still in conflict, or as its solution.
-    pub(super) fn replace(&self, path: &str, is_resolved: bool) -> Question {
-        let (title, hint) = match is_resolved {
-            true => (self.resolved, self.resolved_hint),
-            false => (self.changed, self.changed_hint),
+    /// Without a text, by one of the sides or by nothing.
+    pub(super) fn replace(&self, path: &str, is_resolved: bool, with_text: bool) -> Question {
+        let (title, hint) = match (is_resolved, with_text) {
+            (true, true) => (self.resolved, self.resolved_hint),
+            (false, true) => (self.changed, self.changed_hint),
+            (true, false) => (self.resolved, self.lost_solution_hint),
+            (false, false) => (self.changed, self.lost_hint),
         };
         Question {
             title: Label::Plain(title.into()),
@@ -124,7 +157,8 @@ mod tests {
         }
         for says in [&ENGLISH, &SPANISH, &PORTUGUESE] {
             assert!(says.changed_hint.contains("{path}") && says.resolved_hint.contains("{path}"));
-            assert!(says.not_committed.contains("{reason}"));
+            assert!(says.not_committed.contains("{reason}") && says.not_discarded.contains("{what}"));
+            assert!(says.lost_hint.contains("{path}") && says.lost_solution_hint.contains("{path}"));
             assert!(says.other_profile.contains("{name}") && says.not_committed_in.contains("{name}"));
         }
     }

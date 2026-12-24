@@ -1147,6 +1147,156 @@ fn a_renamed_file_goes_with_both_of_its_names(cx: &mut TestAppContext) {
     assert_eq!(back.replace("\r\n", "\n"), long, "with all that was in it");
 }
 
+fn read(path: &str, file: &str) -> String {
+    std::fs::read_to_string(std::path::Path::new(path).join(file)).unwrap().replace("\r\n", "\n")
+}
+
+/// By the time its turn came the user would have gone on writing.
+#[gpui_kit::test]
+fn nothing_is_discarded_while_a_commit_runs(cx: &mut TestAppContext) {
+    const STOPPED: &str = "Nothing was discarded, because this is still running: Commit.";
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    write(&path, ".git/hooks/pre-commit", &format!("#!/bin/sh\n{HOLD}\n"));
+    write(&path, "b.txt", "new\n");
+    git(&path, &["add", "b.txt"]);
+    write(&path, "a.txt", "two\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+
+    // It begins while the question is open.
+    ui.click("Discard all…");
+    assert!(ui.is_open());
+    let turn = busy(&mut ui, &repo);
+    ui.with(|window, cx| {
+        flow::start(&repo, window, cx, async move |flow| {
+            let ended = flow.run(Operation::Commit, |_, _| async { Ok::<(), String>(()) }).await;
+            flow.say(ended, None);
+        });
+    });
+    ui.press("enter");
+    until(ui.cx, "it is refused", |cx| cx.update(last_error).is_some_and(|error| error.starts_with(STOPPED)));
+    drop(turn);
+    is_quiet(&mut ui, &repo);
+    assert_eq!(read(&path, "a.txt"), "two\n");
+
+    // Or it runs before: then nothing is asked.
+    ui.with(|_, cx| app::notices(cx).update(cx, |notices, cx| notices.change(cx, |all| all.clear())));
+    ui.click(SUMMARY);
+    ui.write("Second");
+    ui.press("ctrl-enter");
+    has_begun(&mut ui, &path);
+    ui.click("Discard all…");
+    assert!(!ui.is_open());
+    assert!(ui.cx.update(last_error).is_some_and(|error| error.starts_with(STOPPED)));
+    write(&path, "a.txt", "written meanwhile\n");
+    let_on(&path);
+    committed(&mut ui, &repo, &path, "Second");
+    assert_eq!(read(&path, "a.txt"), "written meanwhile\n");
+}
+
+/// Git does not have the file, so nobody could bring it back.
+#[gpui_kit::test]
+fn a_file_that_could_not_be_staged_is_not_discarded(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    write(&path, "b.txt", "only here\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    let turn = busy(&mut ui, &repo);
+    ui.click("+ b.txt");
+    ui.press("space");
+    ui.click("Discard all…");
+    assert!(!ui.is_open(), "it does not even ask");
+    let said = ui.cx.update(last_error).unwrap();
+    assert!(said.starts_with("Nothing was discarded, because this is still running: Stage."), "{said}");
+    let other = taken(&path, "b.txt");
+    drop(turn);
+    is_quiet(&mut ui, &repo);
+    drop(other);
+    assert_eq!(read(&path, "b.txt"), "only here\n");
+    are(&mut ui, &["+ b.txt"], &[]);
+
+    // Nor when it is another kind of change by the time of the answer.
+    ui.click("Discard all…");
+    assert!(ui.is_open());
+    git(&path, &["add", "b.txt"]);
+    write(&path, "b.txt", "more\n");
+    ui.press("enter");
+    fails(&mut ui, &repo, "Nothing was discarded, because the files have changed meanwhile.");
+    assert_eq!(read(&path, "b.txt"), "more\n");
+    are(&mut ui, &["M b.txt"], &["A b.txt"]);
+
+    ui.click("Discard all…");
+    ui.press("enter");
+    are(&mut ui, &[], &["A b.txt"]);
+    assert_eq!(read(&path, "b.txt"), "only here\n");
+}
+
+/// Discarding has a turn like the others.
+#[gpui_kit::test]
+fn a_commit_waits_for_what_is_being_discarded(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    commit(&path, "b.slow", "one\n", "Second");
+    write(&path, ".git/slow.sh", &format!("{HOLD}\ncat\n"));
+    git(&path, &["config", "filter.slow.smudge", "sh .git/slow.sh"]);
+    write(&path, ".git/info/attributes", "*.slow filter=slow\n");
+    write(&path, "b.slow", "two\n");
+    write(&path, "c.txt", "new\n");
+    git(&path, &["add", "c.txt"]);
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    ui.click(SUMMARY);
+    ui.write("Third");
+    ui.click("Discard all…");
+    ui.press("enter");
+    has_begun(&mut ui, &path);
+    ui.click(SUMMARY);
+    ui.press("ctrl-enter");
+    ui.wait(50);
+    assert_eq!(count(&path), "2");
+    let_on(&path);
+    committed(&mut ui, &repo, &path, "Third");
+    assert_eq!(read(&path, "b.slow"), "one\n");
+}
+
+#[gpui_kit::test]
+fn a_side_does_not_replace_what_was_written_meanwhile(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = conflicted(&place, "a", "base\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    for button in ["Theirs", "Delete"] {
+        write(&path, "a.txt", &format!("before {button}\n"));
+        refresh(&mut ui, &repo);
+        until(ui.cx, "it is seen", |cx| {
+            repo.read_with(cx, |repo, _| {
+                repo.data().conflicts[0].worktree.as_deref() == Some(&format!("before {button}\n"))
+            })
+        });
+        is_quiet(&mut ui, &repo);
+        let turn = busy(&mut ui, &repo);
+        ui.click(button);
+        write(&path, "a.txt", "my own work\n");
+        drop(turn);
+        until(ui.cx, "it asks", |cx| cx.update(|cx| gitgud_native::overlay::is_open(cx)));
+        ui.with(|_, _| ());
+        ui.press("escape");
+        is_quiet(&mut ui, &repo);
+        assert_eq!(read(&path, "a.txt"), "my own work\n", "{button}");
+    }
+    // What was seen can be replaced without a question.
+    refresh(&mut ui, &repo);
+    until(ui.cx, "it is seen", |cx| {
+        repo.read_with(cx, |repo, _| repo.data().conflicts[0].worktree.as_deref() == Some("my own work\n"))
+    });
+    is_quiet(&mut ui, &repo);
+    ui.click("Theirs");
+    until(ui.cx, "it is solved", |cx| repo.read_with(cx, |repo, _| repo.data().conflicts.is_empty()));
+    assert_eq!(read(&path, "a.txt"), "theirs\nbase\n");
+}
+
 /// It has nothing to do with the files, and can take long.
 #[gpui_kit::test]
 fn a_commit_does_not_wait_for_a_fetch(cx: &mut TestAppContext) {

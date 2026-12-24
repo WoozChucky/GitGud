@@ -1,16 +1,20 @@
 //! What the user can do to a repository, from whatever menu or button: every
 //! [`Action`] of `gud-ui-core` with its questions, and what the toolbar does.
 
+use std::collections::HashSet;
+
 use gpui::{point, px, App, Bounds, Entity, PathPromptOptions, Pixels, Point, Task, Window};
 use gud_app::external::{open_in_browser, ExternalTarget};
 use gud_git::StatusReport;
+use gud_ui_core::changes::{Change, Discard, Kind, Side};
 use gud_ui_core::links::pull_request_url;
 use gud_ui_core::menus::{delete_remote_branch, Action, Entry, ResetMode, Start};
-use gud_ui_core::repo::{after_pull, find_stash, AfterPull, Operation, Push, RemoteCheckout, Review};
+use gud_ui_core::repo::{after_pull, find_stash, AfterPull, Operation, Push, RemoteCheckout, Review, Scope};
 use gud_ui_core::{t, Label};
 
 use super::flow::{self, Ended, Flow};
 use super::{settings, tell, tell_error, AppModel, RepoState};
+use crate::changes::says;
 use crate::clipboard;
 use crate::overlay::{self, FormField, Menu, MenuItem, PromptDialog};
 use crate::texts::{texts, Translate as _};
@@ -187,6 +191,9 @@ pub fn perform(repo: &Entity<RepoState>, action: Action, window: &mut Window, cx
             repo.set_hidden(&names, hidden, cx);
         }),
         Action::OpenWorktree(path) => AppModel::get(cx).update(cx, |model, cx| model.open(&path, cx)),
+        Action::Discard(files) => flow::start(repo, window, cx, async move |flow| {
+            discard(flow, files).await;
+        }),
         action => flow::start(repo, window, cx, async move |flow| {
             if let Some(question) = action.question() {
                 if !flow.ask(question).await {
@@ -198,6 +205,57 @@ pub fn perform(repo: &Entity<RepoState>, action: Action, window: &mut Window, cx
     }
 }
 
+/// What a user who discards files has seen of them.
+fn seen(status: &StatusReport, files: &Discard) -> Vec<(String, Kind, char, Option<String>)> {
+    let names: HashSet<&str> = files.tracked.iter().chain(&files.untracked).map(String::as_str).collect();
+    let changes = status.entries.iter().filter_map(Change::of);
+    let changes = changes.filter(|change| names.contains(change.path));
+    let seen = |change: Change| {
+        let old_path = change.old_path.map(str::to_owned);
+        (change.path.to_owned(), change.kind, change.letter(Side::Unstaged), old_path)
+    };
+    changes.map(seen).collect()
+}
+
+/// What is discarded is gone for good, so this never waits for its turn: until
+/// then the user could have written something new into the files, or staging one
+/// that Git does not have yet could have failed.
+async fn discard(flow: &mut Flow, files: Discard) {
+    let turn = |flow: &mut Flow| {
+        let runs = match flow.read(RepoState::index_turn_now) {
+            Ok(turn) => return Some(turn),
+            Err(runs) => runs,
+        };
+        let text = flow.with(|cx| {
+            let what = runs.map(|operation| operation.title().text(&texts(cx)));
+            says(cx).not_discarded(what.as_deref())
+        });
+        flow.fail(&text);
+        None
+    };
+    let Some(before) = turn(flow) else { return };
+    drop(before); // nobody waits for the answer
+    let known = flow.read(|repo| repo.data().status.as_ref().map(|status| seen(status, &files)));
+    if let Some(question) = Action::Discard(files.clone()).question() {
+        if !flow.ask(question).await {
+            return;
+        }
+    }
+    let Some(turn) = turn(flow) else { return };
+    let status = flow.get(|core, path| async move { core.repo_status(path).await }).await;
+    let Some(status) = status else { return };
+    if known.is_none_or(|known| known != seen(&status, &files)) {
+        drop(turn);
+        flow.refresh(Scope::Files).await;
+        let text = flow.with(|cx| says(cx).discard_outdated());
+        return flow.fail(text);
+    }
+    let (tracked, untracked) = files.into_paths();
+    let work = |core: gud_app::Core, path| async move { core.discard_files(path, tracked, untracked).await };
+    let ended = flow.run_in(Some(turn), Operation::Discard, work).await;
+    flow.say(ended, t("toasts.discarded"));
+}
+
 async fn act(flow: &mut Flow, action: Action) {
     match action.clone() {
         // Done above, without waiting for anything.
@@ -207,6 +265,7 @@ async fn act(flow: &mut Flow, action: Action) {
         | Action::CopyLink(_)
         | Action::SetHidden { .. }
         | Action::OpenWorktree(_)
+        | Action::Discard(_)
         // They wait for the answers of the AI: see `is_there`.
         | Action::Explain { .. }
         | Action::RecomposeMessage(_) => {}
@@ -363,12 +422,6 @@ async fn act(flow: &mut Flow, action: Action) {
             let work = |core: gud_app::Core, path| async move { core.unstage_files(path, files).await };
             let ended = flow.run(Operation::Unstage, work).await;
             flow.say(ended, None);
-        }
-        Action::Discard(discard) => {
-            let (tracked, untracked) = discard.into_paths();
-            let work = |core: gud_app::Core, path| async move { core.discard_files(path, tracked, untracked).await };
-            let ended = flow.run(Operation::Discard, work).await;
-            flow.say(ended, t("toasts.discarded"));
         }
         Action::OpenInEditor(file) => {
             let of = file.clone();

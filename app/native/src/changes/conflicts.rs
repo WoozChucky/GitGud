@@ -66,14 +66,26 @@ impl ConflictsView {
         cx.notify();
     }
 
-    fn resolve(&mut self, path: String, strategy: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+    /// `seen` is the text of the file. All but `accept` replace that.
+    fn resolve(
+        &mut self,
+        path: String,
+        seen: Option<String>,
+        strategy: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.busy.insert(path.clone()) {
             return;
         }
         cx.notify();
         let this = cx.weak_entity();
         flow::start(&self.repo, window, cx, async move |flow| {
-            resolve(flow, None, &path, strategy, None).await;
+            if strategy == "accept" {
+                resolve(flow, None, &path, strategy, None).await;
+            } else if let Some(turn) = may_replace(flow, &path, &[seen], strategy).await {
+                resolve(flow, Some(turn), &path, strategy, None).await;
+            }
             let _ = flow.with(|cx| {
                 this.update(cx, |this, cx| {
                     this.busy.remove(&path);
@@ -97,10 +109,10 @@ impl ConflictsView {
         let tokens = tokens(cx);
         let busy = self.busy.contains(&file.path);
         let resolve = |id, label, hint, can: bool, strategy| {
-            let path = file.path.clone();
-            Compact::new(id, label, (8., 4.)).tooltip(hint).disabled(!can || busy).on_click(
-                cx.listener(move |this, _, window, cx| this.resolve(path.clone(), strategy, window, cx)),
-            )
+            let (path, seen) = (file.path.clone(), file.worktree.clone());
+            Compact::new(id, label, (8., 4.)).tooltip(hint).disabled(!can || busy).on_click(cx.listener(
+                move |this, _, window, cx| this.resolve(path.clone(), seen.clone(), strategy, window, cx),
+            ))
         };
         let (tool, edited) = (file.path.clone(), file.clone());
         let buttons = div()
@@ -322,7 +334,7 @@ struct Editor {
     before: String,
     /// What the file may be when it is replaced without a question: as it was
     /// opened, and as this editor has written it when Git then refused it.
-    known: Vec<String>,
+    known: Vec<Option<String>>,
     field: Entity<TextArea>,
     saving: bool,
     /// None until it is open.
@@ -346,7 +358,7 @@ fn open_editor(repo: &Entity<RepoState>, file: &ConflictFile, window: &mut Windo
             }
         });
         let (repo, path) = (repo.clone(), file.path.clone());
-        let known = vec![opened];
+        let known = vec![Some(opened)];
         Editor { repo, path, form, before: text, known, field, saving: false, id: None, _submit: submit }
     });
     let first = editor.read(cx).field.focus_handle(cx);
@@ -368,10 +380,16 @@ fn plain(text: &str) -> String {
     text.replace("\r\n", "\n")
 }
 
-/// Whether the text of an editor can take the place of the file, which another
-/// program may have changed or solved since. The answer is the turn in which it
-/// was looked at.
-async fn may_replace(flow: &mut flow::Flow, path: &str, known: &[String]) -> Option<OwnedMutexGuard<()>> {
+/// Whether the text of an editor, one of the sides or nothing can take the
+/// place of the file, which another program may have changed or solved since:
+/// before that an editor can be open for long, and a press wait for its turn.
+/// The answer is the turn in which it was looked at.
+async fn may_replace(
+    flow: &mut flow::Flow,
+    path: &str,
+    known: &[Option<String>],
+    strategy: &str,
+) -> Option<OwnedMutexGuard<()>> {
     let mut agreed = None;
     loop {
         let turn = flow.read(RepoState::index_turn).await;
@@ -379,12 +397,18 @@ async fn may_replace(flow: &mut flow::Flow, path: &str, known: &[String]) -> Opt
         let mut conflicts = flow.get(read).await?.into_iter();
         // None once it is solved, and in it None when it is no text or gone.
         let now = conflicts.find(|file| file.path == path).map(|file| file.worktree);
-        let is_known = matches!(&now, Some(Some(text)) if known.contains(text));
+        let is_known = match &now {
+            // An editor had a text, and there is none now.
+            Some(None) if strategy == "manual" => false,
+            Some(text) => known.contains(text),
+            // Git has no sides any more, and says so.
+            None => matches!(strategy, "ours" | "theirs"),
+        };
         if is_known || agreed.as_ref() == Some(&now) {
             return Some(turn);
         }
         drop(turn); // the others do not wait for the answer
-        let question = flow.with(|cx| says(cx).replace(path, now.is_none()));
+        let question = flow.with(|cx| says(cx).replace(path, now.is_none(), strategy == "manual"));
         if !flow.ask(question).await {
             return None;
         }
@@ -409,7 +433,7 @@ impl Editor {
         let (this, path, known) = (cx.weak_entity(), self.path.clone(), self.known.clone());
         let handle = window.window_handle();
         flow::start(&self.repo, window, cx, async move |flow| {
-            let turn = may_replace(flow, &path, &known).await;
+            let turn = may_replace(flow, &path, &known, "manual").await;
             let may = turn.is_some();
             let saved = may && resolve(flow, turn, &path, "manual", Some(content.clone())).await;
             flow.with(|cx| {
@@ -417,7 +441,7 @@ impl Editor {
                     let _ = this.update(cx, |this, cx| {
                         this.saving = false;
                         if may {
-                            this.known.push(content);
+                            this.known.push(Some(content));
                         }
                         cx.notify();
                         if saved {
