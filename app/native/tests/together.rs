@@ -7,12 +7,19 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use common::place::{commit, git, until, write, Place};
-use common::whole::{shows, start};
+use common::whole::{is_read, shows, start};
 use common::Ui;
-use gitgud_native::app::{DraggedRef, Grip, RepoState};
+use gitgud_native::app::{AppModel, DraggedRef, Grip, RepoState};
+use gitgud_native::code::CodeView;
 use gitgud_native::graph::{Frame, GraphView};
+use gitgud_native::shell::Shell;
+use gitgud_native::sidebar::SidebarView;
 use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
-use gpui_kit::{point, px, Entity, MouseButton, Pixels, Point, Role, TestAppContext, WeakEntity};
+use gpui_kit::{
+    point, px, App, Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput,
+    Point, Role, TestAppContext, WeakEntity,
+};
+use gud_ui_core::repo::Scope;
 
 /// The search of the history, that of a file, and the one of the sidebar.
 const FIND: &str = "Message, author, branch or SHA";
@@ -252,4 +259,293 @@ fn a_search_is_for_what_is_in_front(cx: &mut TestAppContext) {
     filters(ui);
     ui.press("ctrl-f");
     assert_eq!(ui.focused(), [FIND], "outside of it, it is that of the history again");
+}
+
+/// After something was done from outside.
+fn refresh(whole: &mut Whole) {
+    let done = whole.repo.update(whole.ui.cx, |repo, cx| repo.refresh(Scope::All, cx));
+    whole.ui.cx.foreground_executor().spawn(done).detach();
+}
+
+fn press_right(ui: &mut Ui, at: Point<Pixels>) {
+    ui.move_to(at);
+    ui.with(|window, cx| window.pointer_down(at, MouseButton::Right, cx));
+    ui.with(|window, cx| window.pointer_up(at, MouseButton::Right, cx));
+}
+
+fn press_twice(ui: &mut Ui, at: Point<Pixels>) {
+    ui.move_to(at);
+    ui.with(|window, cx| {
+        for click_count in [1, 2] {
+            let (button, modifiers, position) = (MouseButton::Left, Modifiers::default(), at);
+            let down = MouseDownEvent { button, position, modifiers, click_count, first_mouse: false };
+            window.dispatch_event(PlatformInput::MouseDown(down), cx);
+            let up = MouseUpEvent { button, position, modifiers, click_count };
+            window.dispatch_event(PlatformInput::MouseUp(up), cx);
+        }
+    });
+}
+
+impl Whole<'_> {
+    /// Waits for what was started, and until the lists show it.
+    fn quiet(&mut self, what: &str, done: impl Fn(&RepoState) -> bool) {
+        let repo = self.repo.clone();
+        until(self.ui.cx, what, |cx| {
+            repo.read_with(cx, |repo, _| !repo.is_committing() && !repo.operations().is_any() && done(repo))
+        });
+        self.ui.with(|_, _| ());
+    }
+
+    /// Waits until a branch is checked out.
+    fn is_on(&mut self, branch: &str) {
+        self.quiet(branch, |repo| repo.facts().current == Some(branch));
+    }
+
+    /// Where the keyboard is, innermost.
+    fn has_keyboard(&mut self, name: &str, when: &str) {
+        assert_eq!(self.ui.focused().last().map(String::as_str), Some(name), "{when}");
+    }
+}
+
+/// With the keyboard where possible, and it is never lost on the way.
+#[gpui_kit::test]
+fn files_commits_and_blame_with_the_keyboard(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = two_branches(&place);
+    for name in ["c.txt", "d.txt", "e.txt"] {
+        write(&path, name, "new\n");
+    }
+    write(&path, "a.txt", "3\n");
+    let mut whole = Whole::open(&place, &[&path], cx);
+    let last = || git(&path, &["log", "-1", "--format=%s"]);
+
+    whole.ui.click("M a.txt");
+    whole.ui.press("space");
+    whole.quiet("it is staged", |_| true);
+    whole.has_keyboard("Changes", "after staging");
+    whole.ui.press("down");
+    whole.ui.press("space");
+    whole.quiet("it is staged too", |_| true);
+    whole.ui.click(SUMMARY);
+    whole.ui.write("Third");
+    whole.ui.press("ctrl-enter");
+    until(whole.ui.cx, "it is committed", |_| last() == "Third");
+    whole.quiet("it is seen", |_| true);
+    whole.has_keyboard(SUMMARY, "after a commit");
+    assert_eq!(git(&path, &["show", "--name-only", "--format=", "HEAD"]).lines().count(), 2);
+
+    whole.ui.click("Amend last commit");
+    let drafted = path.clone();
+    until(whole.ui.cx, "the message is there", |cx| {
+        cx.update(|cx| !gitgud_native::app::drafts(cx).read(cx).get(&drafted).summary.is_empty())
+    });
+    whole.ui.click(SUMMARY);
+    whole.ui.press("ctrl-a");
+    whole.ui.write("Better");
+    whole.ui.press("ctrl-enter");
+    whole.ui.press("enter");
+    until(whole.ui.cx, "it is amended", |_| last() == "Better");
+    whole.quiet("it is seen", |_| true);
+    whole.has_keyboard(SUMMARY, "after amending");
+    let better = git(&path, &["rev-parse", "HEAD"]);
+    whole.quiet("it is in the history", |repo| repo.has_commit(&better));
+
+    // It went when its last change was committed. This one covers the history.
+    assert!(!whole.ui.has("Back to the graph"));
+    whole.ui.click("+ e.txt");
+    whole.ui.click("Back to the graph");
+    whole.has_keyboard("Commits", "after closing a file");
+    let at = whole.commit("Better");
+    whole.ui.click_at(at);
+    assert_eq!(whole.selected().as_ref(), Some(&better));
+    whole.ui.press("down");
+    assert_eq!(whole.selected(), Some(git(&path, &["rev-parse", "HEAD~1"])));
+    whole.ui.press("up");
+    shows(&mut whole.ui, "its files", |ui| ui.has("M a.txt"));
+    whole.ui.click("M a.txt");
+    shows(&mut whole.ui, "the file", |ui| ui.has("Blame"));
+    whole.ui.click("Blame");
+    let line = format!("{} Better", &better[..7]);
+    shows(&mut whole.ui, "who wrote it", |ui| ui.has(&line));
+    whole.ui.click(&line);
+    assert!(!whole.ui.has("Blame"), "the history is there again");
+    whole.has_keyboard("Commits", "after going to the commit of a line");
+    whole.ui.press("down");
+    assert_ne!(whole.selected(), Some(better));
+    whole.ui.click("Back to changes");
+    assert_eq!(whole.selected(), None);
+    whole.has_keyboard("Commits", "after going back to the changes");
+}
+
+#[gpui_kit::test]
+fn branches_stashes_and_a_merge(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = two_branches(&place);
+    let bare = place.path("bare.git");
+    git(&path, &["clone", "-q", "--bare", ".", &bare]);
+    git(&path, &["remote", "add", "origin", &bare]);
+    git(&path, &["fetch", "-q"]);
+    git(&path, &["branch", "-q", "-u", "origin/main", "main"]);
+    let mut whole = Whole::open(&place, &[&path], cx);
+    let at = whole.line("branch:topic");
+    press_twice(&mut whole.ui, at);
+    whole.is_on("topic");
+    whole.has_keyboard("Repository", "after a checkout in the sidebar");
+    let at = whole.label("main");
+    press_twice(&mut whole.ui, at);
+    whole.is_on("main");
+    whole.has_keyboard("Commits", "after a checkout in the history");
+
+    whole.ui.click("Create branch");
+    whole.ui.write("new one");
+    whole.ui.press("enter");
+    whole.is_on("new-one");
+    let at = whole.line("branch:new-one");
+    press_right(&mut whole.ui, at);
+    whole.ui.click("Rename…");
+    whole.ui.press("ctrl-a");
+    whole.ui.write("other");
+    whole.ui.press("enter");
+    whole.is_on("other");
+    let at = whole.line("branch:main");
+    press_twice(&mut whole.ui, at);
+    whole.is_on("main");
+    let at = whole.line("branch:other");
+    press_right(&mut whole.ui, at);
+    whole.ui.click("Delete…");
+    whole.ui.press("enter");
+    let has_other = |repo: &RepoState| {
+        let branches = repo.data().branches.as_ref().unwrap();
+        branches.iter().any(|branch| branch.name == "other")
+    };
+    whole.quiet("it is deleted", |repo| !has_other(repo));
+    whole.has_keyboard("Repository", "after the line under it has gone");
+
+    let changes = |repo: &RepoState| repo.data().status.as_ref().map(|status| status.entries.len());
+    let stashes = |repo: &RepoState| repo.data().stashes.as_ref().map(|stashes| stashes.len());
+    let ahead = |repo: &RepoState| repo.data().status.as_ref().map(|status| status.ahead);
+    write(&path, "a.txt", "mine\n");
+    refresh(&mut whole);
+    whole.quiet("the change is seen", |repo| changes(repo) == Some(1));
+    whole.ui.click("Stash");
+    whole.ui.press("enter");
+    whole.quiet("it is stashed", |repo| stashes(repo) == Some(1) && changes(repo) == Some(0));
+    whole.ui.click("Pop");
+    whole.quiet("it is back", |repo| stashes(repo) == Some(0) && changes(repo) == Some(1));
+
+    git(&path, &["commit", "-qam", "Mine"]);
+    refresh(&mut whole);
+    whole.quiet("there is something to push", |repo| ahead(repo) == Some(1));
+    whole.ui.click("Push");
+    whole.quiet("it is pushed", |repo| ahead(repo) == Some(0));
+    assert_eq!(git(&bare, &["log", "-1", "--format=%s", "main"]), "Mine");
+    whole.ui.click("Fetch");
+    whole.quiet("it is fetched", |_| true);
+
+    git(&path, &["switch", "-q", "topic"]);
+    let theirs = commit(&path, "a.txt", "theirs\n", "Theirs");
+    git(&path, &["switch", "-q", "main"]);
+    refresh(&mut whole);
+    whole.quiet("both are seen", |repo| repo.has_commit(&theirs) && repo.facts().current == Some("main"));
+    let (from, to) = (whole.line("branch:topic"), whole.line("branch:main"));
+    take(&mut whole.ui, from, to);
+    let_go(&mut whole.ui, to);
+    whole.ui.click("Merge topic into main");
+    whole.quiet("it stops", |repo| repo.data().conflicts.len() == 1);
+    whole.ui.click("Theirs");
+    whole.quiet("it is solved", |repo| repo.data().conflicts.is_empty());
+    whole.ui.click("Back to changes"); // a press on a branch shows its commit
+    whole.ui.click(SUMMARY);
+    whole.ui.write("Merged");
+    whole.ui.press("ctrl-enter");
+    let merges = || git(&path, &["rev-list", "--count", "--merges", "HEAD"]);
+    until(whole.ui.cx, "it is merged", |_| merges() == "1");
+    whole.quiet("it is seen", |_| true);
+    whole.has_keyboard(SUMMARY, "after a merge");
+    assert_eq!(git(&path, &["show", "HEAD:a.txt"]), "theirs");
+}
+
+/// What is half done in a tab waits there, also until the next start.
+#[gpui_kit::test]
+fn tabs_keep_what_is_half_done(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (one, two) = (two_branches(&place), place.repo("two"));
+    write(&one, "a.txt", "changed\n");
+    write(&two, "z.txt", "new\n");
+    let (mut ui, model) = start(&place, &[&one, &two], cx);
+    ui.click("shop");
+    is_read(&mut ui, &model);
+    ui.click("M a.txt");
+    shows(&mut ui, "the file", |ui| ui.has("Back to the graph"));
+    ui.click(SUMMARY);
+    ui.write("Half a mess");
+    // Everything is read again while the tabs change, more than once.
+    for _ in 0..3 {
+        ui.with(|_, cx| model.update(cx, |model, cx| model.refresh_active(cx)));
+        ui.press("ctrl-tab");
+        assert!(ui.has("+ z.txt") || !ui.has("M a.txt"), "nothing of the other repository");
+        assert!(!ui.has("Back to the graph"));
+        ui.with(|_, cx| model.update(cx, |model, cx| model.refresh_active(cx)));
+        ui.press("ctrl-tab");
+        assert!(ui.has("Back to the graph") && ui.has("M a.txt"));
+    }
+    ui.click(SUMMARY);
+    ui.write("age");
+    ui.press("ctrl-tab");
+    is_read(&mut ui, &model);
+    assert!(ui.has("+ z.txt") && !ui.has("M a.txt"));
+    ui.click(SUMMARY);
+    ui.write("Of two");
+    ui.press("ctrl-tab");
+    let texts = |ui: &mut Ui| {
+        ui.with(|_, cx| {
+            let drafts = gitgud_native::app::drafts(cx).read(cx);
+            [&one, &two].map(|path| drafts.get(path).summary.clone())
+        })
+    };
+    assert_eq!(texts(&mut ui), ["Half a message", "Of two"]);
+
+    // The end of the program, and its next start.
+    ui.with(|_, cx| model.update(cx, |model, _| model.save_rest()));
+    let core = model.read_with(ui.cx, |model, _| model.bridge().core().clone());
+    futures::executor::block_on(core.run_ordered(|_| Ok(()))).unwrap();
+    let session = core.get_settings().unwrap().session.unwrap();
+    assert_eq!(session.tabs.iter().map(|tab| tab.path.as_str()).collect::<Vec<_>>(), [&one, &two]);
+    assert_eq!(session.active.as_deref(), Some(one.as_str()));
+}
+
+/// Each view is drawn for its own changes only: a letter in the message is
+/// nothing to the others.
+#[gpui_kit::test]
+fn a_letter_in_the_message_draws_no_other_view(cx: &mut TestAppContext) {
+    let drawn = Rc::<RefCell<Vec<&str>>>::default();
+    fn count<V: 'static>(name: &'static str, drawn: &Rc<RefCell<Vec<&'static str>>>, cx: &mut App) {
+        let drawn = drawn.clone();
+        cx.observe_new::<V>(move |_, _, cx| {
+            let drawn = drawn.clone();
+            cx.observe_self(move |_, _| drawn.borrow_mut().push(name)).detach();
+        })
+        .detach();
+    }
+    cx.update(|cx| {
+        count::<GraphView>("history", &drawn, cx);
+        count::<SidebarView>("sidebar", &drawn, cx);
+        count::<CodeView>("file", &drawn, cx);
+        count::<Shell>("window", &drawn, cx);
+        count::<RepoState>("repository", &drawn, cx);
+        count::<AppModel>("program", &drawn, cx);
+    });
+    let place = Place::new(cx);
+    let path = two_branches(&place);
+    write(&path, "a.txt", "changed\n");
+    let mut whole = Whole::open(&place, &[&path], cx);
+    whole.ui.click("M a.txt");
+    shows(&mut whole.ui, "the file", |ui| ui.has("Back to the graph"));
+    whole.ui.click(SUMMARY);
+    whole.ui.wait(500);
+    common::place::wait(whole.ui.cx, 300);
+    assert!(drawn.take().contains(&"history"), "they are counted");
+    whole.ui.write("A message");
+    whole.ui.press("backspace");
+    assert_eq!(drawn.take(), [""; 0]);
 }

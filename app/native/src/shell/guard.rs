@@ -12,7 +12,9 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{div, prelude::*, App, Context, Entity, SharedString, Subscription, Task, Window};
+use gpui::{
+    div, prelude::*, App, Context, Entity, FocusHandle, Focusable, SharedString, Subscription, Task, Window,
+};
 use gud_app::problems::note;
 
 use crate::app::AppModel;
@@ -54,6 +56,12 @@ impl<V: Render> Guard<V> {
         self._changes = cx.observe(&self.view, |_, _, cx| cx.notify());
         self.failure = None;
         cx.notify();
+    }
+}
+
+impl<V: Focusable> Focusable for Guard<V> {
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.view.focus_handle(cx)
     }
 }
 

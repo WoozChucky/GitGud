@@ -47,6 +47,7 @@ for servers (it says so in English until then), and everything of the AI.
 - **Times in the history** ("5 minutes ago") are kept up to date while nothing else happens.
 - **Tooltips in the history** come only where text is cut.
 - **The menu key and Shift+F10** open the menu of the selected commit.
+- **When a file above the history closes**, or the commit beside it, the history gets the keyboard if that was in there. On the web page nothing has it then.
 - **The search in the history** belongs to its repository, and closing it gives the keyboard back to the list.
 - **Pictures of authors** are asked for only when their commits stay in view for a moment, and at most six at once.
 

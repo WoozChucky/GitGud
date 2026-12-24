@@ -134,6 +134,9 @@ Tests are in `overlay.rs`.
 | `tell.copied` | Copying says that it worked, or after a few tries that another program keeps the clipboard; one way for all views | `src/clipboard.rs`: `it_is_tried_a_few_times_and_then_told`, `what_is_there_is_told_from_what_is_not`; `src/terminal/tests.rs`: `a_copy_that_does_not_work_is_told` |
 | `news.ask` | New versions and reviews are told once, oldest first | `core/news.rs`; nothing asks for them yet |
 | `status.line` | Path, last fetch, last command with its output, shortcuts, version | pair: `fetched`, `output`, `shortcuts`, `about` |
+| `keys.after` | The history has the keyboard when the file above it or the commit beside it closes and had it, also after going to the commit of a line. After every command the keyboard is where it was | `together.rs`: `files_commits_and_blame_with_the_keyboard`, `branches_stashes_and_a_merge` |
+| `keys.tabs` | A file that is open and a message that is half written stay with their tab, also when it is read again meanwhile | `together.rs`: `tabs_keep_what_is_half_done` |
+| `draw.own` | A letter in the message draws no other view | `together.rs`: `a_letter_in_the_message_draws_no_other_view` |
 | `keys.window` | Ctrl+O, Ctrl+Tab, Alt+Left and Right, Alt+1 to 9, Ctrl+F, Ctrl+Alt+F, Ctrl+`, ?, the browser keys; Alt+Left, Alt+digit and ? not where something is written; AltGr is not Ctrl+Alt; in a terminal Ctrl+F is for the shell and Ctrl+Alt+F is not; a file that covers the graph is searched itself, also when it is still being read | `shell.rs`: `shortcuts_work_where_nothing_else_wants_them`; `together.rs`: `a_search_is_for_what_is_in_front`; `src/shell/keys.rs`: `what_is_looked_for_depends_on_where_the_focus_is`; Ctrl and the key left of the 1 on a Portuguese keyboard by hand |
 
 ## What views decide

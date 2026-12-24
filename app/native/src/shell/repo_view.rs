@@ -1,7 +1,7 @@
 //! One repository: the sidebar, the middle with the toolbar, the right pane.
 //! Every part draws itself and only when something of it changed.
 
-use gpui::{div, prelude::*, px, Context, Entity, StyleRefinement, Subscription, Window};
+use gpui::{div, prelude::*, px, Context, Entity, Focusable, StyleRefinement, Subscription, Window};
 use gud_ui_core::repo::Scope;
 
 use super::guard::Guard;
@@ -10,6 +10,7 @@ use super::toolbar::Toolbar;
 use crate::app::{AppModel, RepoState};
 use crate::code::CodeView;
 use crate::graph::GraphView;
+use crate::overlay;
 use crate::sidebar::SidebarView;
 use crate::terminal::TerminalView;
 use crate::texts::Translate as _;
@@ -39,7 +40,11 @@ pub struct RepoView {
     right: Entity<RightPane>,
     /// From the first time on that it is seen: each starts a program.
     terminal: Option<Entity<Guard<TerminalView>>>,
-    _changes: [Subscription; 4],
+    /// What went away just now has the history behind or beside it, which gets
+    /// the keyboard when that was in there.
+    is_next: bool,
+    has_commit: bool,
+    _changes: [Subscription; 5],
 }
 
 impl RepoView {
@@ -50,6 +55,7 @@ impl RepoView {
             cx.observe_in(&model, window, |this, _, window, cx| {
                 this.update(this.repo.clone(), window, cx);
             }),
+            cx.on_focus_lost(window, Self::on_focus_lost),
             cx.observe(&panes.left, |_, _, cx| cx.notify()),
             cx.observe(&panes.right, |_, _, cx| cx.notify()),
         ];
@@ -66,6 +72,8 @@ impl RepoView {
             code: None,
             right: cx.new(|cx| RightPane::new(repo, window, cx)),
             terminal: None,
+            is_next: false,
+            has_commit: false,
             _changes: changes,
         };
         this.update(repo.clone(), window, cx);
@@ -73,8 +81,11 @@ impl RepoView {
     }
 
     fn update(&mut self, repo: Entity<RepoState>, window: &mut Window, cx: &mut Context<Self>) {
+        let has_commit = repo.read(cx).view().commit().is_some();
+        let was_there = std::mem::replace(&mut self.has_commit, has_commit);
         if !repo.read(cx).has_open_file() {
-            self.code = None;
+            let is_closed = self.code.take().is_some();
+            self.is_next |= is_closed || (was_there && !has_commit);
         } else if self.code.is_none() {
             let of = repo.clone();
             self.code = Some(Guard::new(move |window, cx| CodeView::new(&of, window, cx), window, cx));
@@ -87,6 +98,14 @@ impl RepoView {
                 Some(Guard::new(move |window, cx| TerminalView::new(&of, window, cx), window, cx));
         }
         cx.notify();
+    }
+
+    fn on_focus_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.is_next) && self.code.is_none() && !overlay::is_open(cx) {
+            let focus = self.graph.focus_handle(cx);
+            // After the outermost element got it, as always.
+            window.defer(cx, move |window, cx| focus.focus(window, cx));
+        }
     }
 
     /// The graph, or a file above it.
