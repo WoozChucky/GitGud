@@ -16,9 +16,13 @@ hosting servers, Jira, Trello and every stored secret.
 - The `default` profile keeps using `settings.toml` in place, so existing
   installations need no migration and an older build still reads its file.
 - Other profiles use `profiles/<id>.toml`, same schema.
-- `Settings` remembers which profile it was loaded from; `save()` writes there
+- `Settings` remembers which profile it was loaded from; `change()` writes there
   even if the active profile changed meanwhile.
 - The CLI reads the active profile through the same `Settings::load()`.
+- GitGud, a second GitGud and the CLI change these files. `change()` therefore
+  takes a lock (`settings.lock`), reads the file again, applies the change to
+  that, and keeps fields it does not know. Programs up to 0.1.4 do none of this
+  and drop unknown fields, so new fields are better kept in another file.
 
 **Secrets** stay in the OS credential store. Credential functions take the
 profile id. `default` keeps today's entry names (`int:github`); others are

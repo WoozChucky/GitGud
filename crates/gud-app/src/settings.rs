@@ -17,7 +17,6 @@ impl Core {
     /// whole-struct replace has no lost-update window.
     pub fn set_ui_settings(&self, ui: UiSettings) -> Result<(), String> {
         let mut s = self.settings().lock().map_err(|e| e.to_string())?;
-        s.ui = ui;
-        s.save().map_err(|e| e.to_string())
+        s.change(|s| s.ui = ui).map_err(|e| e.to_string())
     }
 }

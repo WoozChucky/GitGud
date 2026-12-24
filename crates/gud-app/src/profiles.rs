@@ -15,27 +15,23 @@ impl Core {
 
     pub fn create_profile(&self, draft: ProfileDraft) -> Result<Profiles, String> {
         let mut profiles = self.profiles().lock().map_err(|e| e.to_string())?;
-        let mut next = profiles.clone();
-        let id = next.create(&Settings::dir(), draft).map_err(|e| e.to_string())?;
-        self.settings()
-            .lock()
-            .map_err(|e| e.to_string())?
-            .for_new_profile(&id)
-            .save()
+        let current = self.get_settings()?;
+        let id = profiles
+            .change(|list| {
+                let id = list.create(&Settings::dir(), draft)?;
+                current.for_new_profile(&id).save()?;
+                Ok(id)
+            })
             .map_err(|e| e.to_string())?;
-        next.save().map_err(|e| e.to_string())?;
-        *profiles = next.clone();
+        let list = profiles.clone();
         drop(profiles);
         self.forget_profile(&id);
-        Ok(next)
+        Ok(list)
     }
 
     pub fn update_profile(&self, id: String, draft: ProfileDraft) -> Result<Profiles, String> {
         let mut profiles = self.profiles().lock().map_err(|e| e.to_string())?;
-        let mut next = profiles.clone();
-        next.update(&id, draft).map_err(|e| e.to_string())?;
-        next.save().map_err(|e| e.to_string())?;
-        *profiles = next;
+        profiles.change(|list| list.update(&id, draft)).map_err(|e| e.to_string())?;
         self.executor().set_scope(scope(&profiles));
         Ok(profiles.clone())
     }
@@ -44,25 +40,20 @@ impl Core {
     /// Repositories on disk are not touched.
     pub fn delete_profile(&self, id: String) -> Result<Profiles, String> {
         let mut profiles = self.profiles().lock().map_err(|e| e.to_string())?;
-        let mut next = profiles.clone();
-        next.remove(&id).map_err(|e| e.to_string())?;
         let settings = Settings::load_profile(&id);
-        next.save().map_err(|e| e.to_string())?;
-        *profiles = next.clone();
+        profiles.change(|list| list.remove(&id)).map_err(|e| e.to_string())?;
         // Before anybody can make a new profile with this id.
         let erased = settings.erase();
+        let list = profiles.clone();
         drop(profiles);
         self.forget_profile(&id);
         erased.map_err(|e| e.to_string())?;
-        Ok(next)
+        Ok(list)
     }
 
     pub fn switch_profile(&self, id: String) -> Result<Profiles, String> {
         let mut profiles = self.profiles().lock().map_err(|e| e.to_string())?;
-        let mut next = profiles.clone();
-        next.activate(&id).map_err(|e| e.to_string())?;
-        next.save().map_err(|e| e.to_string())?;
-        *profiles = next;
+        profiles.change(|list| list.activate(&id)).map_err(|e| e.to_string())?;
         // Every change is saved as it is made, so nothing is lost here.
         *self.settings().lock().map_err(|e| e.to_string())? = Settings::load_profile(&id);
         self.executor().set_scope(scope(&profiles));

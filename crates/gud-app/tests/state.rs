@@ -27,6 +27,13 @@ async fn settings_and_tokens_go_to_the_profile_they_are_for() {
     assert_eq!(clone_dir(&home), Some(PathBuf::from("C:/home")));
     assert_eq!(clone_dir(&work), Some(PathBuf::from("C:/work")));
 
+    // The `gud` command, while GitGud is open.
+    Settings::load_profile(&home).change(|s| s.oauth.github_client_id = Some("id".into())).unwrap();
+    core.add_favorite("C:/a".into()).unwrap();
+    let saved = Settings::load_profile(&home);
+    assert_eq!((saved.oauth.github_client_id.as_deref(), saved.favorite_repos.len()), (Some("id"), 1));
+    assert_eq!(core.oauth_client_ids().github.as_deref(), Some("id"));
+
     assert_eq!(core.vault().unwrap(), Vault::new(&home));
     core.store_token(&Vault::new(&work), "github", "work-token").unwrap();
     assert_eq!(core.vault().unwrap().token("github"), None);

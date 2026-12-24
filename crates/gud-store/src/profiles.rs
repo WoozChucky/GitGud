@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{read_toml, write_toml, Settings, StoreError};
+use crate::{read_toml, shared, write_toml, Settings, StoreError};
 
 pub const DEFAULT_PROFILE: &str = "default";
 const DEFAULT_COLOR: &str = "#45c4b0";
@@ -88,25 +88,54 @@ impl Profiles {
         Self::load_from(&Settings::dir())
     }
 
+    /// Replaces the file, whatever others wrote to it: use
+    /// [`change`](Self::change) when there can be one.
     pub fn save(&self) -> Result<(), StoreError> {
         self.save_to(&Settings::dir())
     }
 
     pub fn load_from(dir: &Path) -> Self {
         let mut list: Self = read_toml(&dir.join("profiles.toml")).unwrap_or_default();
-        let mut seen = std::collections::HashSet::new();
-        list.profiles.retain(|p| is_valid_id(&p.id) && seen.insert(p.id.clone()));
-        if !seen.contains(DEFAULT_PROFILE) {
-            list.profiles.insert(0, default_profile());
-        }
-        if list.get(&list.active).is_none() {
-            list.active = DEFAULT_PROFILE.to_string();
-        }
+        list.tidy();
         list
+    }
+
+    /// Whoever wrote the file, what is used of it makes sense.
+    fn tidy(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        self.profiles.retain(|p| is_valid_id(&p.id) && seen.insert(p.id.clone()));
+        if !seen.contains(DEFAULT_PROFILE) {
+            self.profiles.insert(0, default_profile());
+        }
+        if self.get(&self.active).is_none() {
+            self.active = DEFAULT_PROFILE.to_string();
+        }
     }
 
     pub fn save_to(&self, dir: &Path) -> Result<(), StoreError> {
         write_toml(&dir.join("profiles.toml"), self)
+    }
+
+    /// Changes the list and saves it, unless `change` refuses. Profiles other
+    /// programs made since it was loaded stay, and are known here afterwards.
+    pub fn change<T>(
+        &mut self,
+        change: impl FnOnce(&mut Self) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        self.change_in(&Settings::dir(), change)
+    }
+
+    pub fn change_in<T>(
+        &mut self,
+        dir: &Path,
+        change: impl FnOnce(&mut Self) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let active = self.active.clone();
+        shared::change(dir, &dir.join("profiles.toml"), self, |list| {
+            list.active = active; // nobody else decides which one this program shows
+            list.tidy();
+            change(list)
+        })
     }
 
     pub fn get(&self, id: &str) -> Option<&Profile> {

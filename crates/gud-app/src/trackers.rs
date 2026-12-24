@@ -101,9 +101,7 @@ impl Core {
         // hosting disconnects, Jira also owns non-secret settings).
         let _ = self.vault()?.delete_token("jira");
         let mut s = self.settings().lock().map_err(|e| e.to_string())?;
-        s.jira.site_url = None;
-        s.jira.email = None;
-        s.save().map_err(|e| e.to_string())
+        s.change(|s| s.jira = Default::default()).map_err(|e| e.to_string())
     }
 
     /// Local-only: whether a Jira token is stored.
@@ -238,8 +236,7 @@ impl Core {
         // owns the non-secret API key).
         let _ = self.vault()?.delete_token("trello");
         let mut s = self.settings().lock().map_err(|e| e.to_string())?;
-        s.trello.api_key = None;
-        s.save().map_err(|e| e.to_string())
+        s.change(|s| s.trello.api_key = None).map_err(|e| e.to_string())
     }
 
     /// Local-only: whether a Trello token is stored.

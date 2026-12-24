@@ -7,6 +7,7 @@
 pub mod ai;
 pub mod credentials;
 pub mod profiles;
+mod shared;
 
 pub use credentials::Vault;
 pub use profiles::{Profile, ProfileDraft, Profiles, DEFAULT_PROFILE};
@@ -22,6 +23,9 @@ const MAX_RECENTS: usize = 20;
 /// How long a file that another program has open is waited for.
 const IN_USE: Duration = Duration::from_millis(400);
 
+/// `gud` is a download of its own, which updates do not replace. Up to 0.1.4 it
+/// drops every field it does not know when it saves, so a new one here can get
+/// lost. `ui-state.json` is safe from that.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -315,12 +319,31 @@ impl Settings {
         settings
     }
 
+    /// Writes the file of a new profile. One that exists is replaced, whatever
+    /// others wrote to it: use [`change`](Self::change) for that.
     pub fn save(&self) -> Result<(), StoreError> {
         self.save_to(&Self::dir())
     }
 
     pub fn save_to(&self, dir: &Path) -> Result<(), StoreError> {
         write_toml(&profiles::settings_file(dir, &self.profile), self)
+    }
+
+    /// Changes the settings and saves them. What other programs changed since
+    /// they were loaded stays, and is known here afterwards; so do fields only
+    /// a newer version knows. After an error nothing has changed.
+    pub fn change(&mut self, change: impl FnOnce(&mut Self)) -> Result<(), StoreError> {
+        self.change_in(&Self::dir(), change)
+    }
+
+    pub fn change_in(&mut self, dir: &Path, change: impl FnOnce(&mut Self)) -> Result<(), StoreError> {
+        let profile = self.profile.clone();
+        let file = profiles::settings_file(dir, &profile);
+        shared::change(dir, &file, self, |settings| {
+            settings.profile = profile;
+            change(settings);
+            Ok(())
+        })
     }
 
     /// The secrets that go with these settings.
@@ -398,13 +421,17 @@ fn read_toml<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
     match toml::from_str(&text) {
         Ok(value) => Some(value),
         Err(e) => {
-            let mut aside = path.as_os_str().to_owned();
-            aside.push(".broken");
-            eprintln!("GitGud: {} is damaged, starting from defaults: {e}", path.display());
-            let _ = std::fs::copy(path, aside);
+            put_aside(path, &e);
             None
         }
     }
+}
+
+fn put_aside(damaged: &Path, reason: &toml::de::Error) {
+    let mut aside = damaged.as_os_str().to_owned();
+    aside.push(".broken");
+    eprintln!("GitGud: {} is damaged and gets replaced: {reason}", damaged.display());
+    let _ = std::fs::copy(damaged, aside);
 }
 
 fn write_toml<T: Serialize>(path: &Path, value: &T) -> Result<(), StoreError> {
@@ -459,6 +486,8 @@ pub enum StoreError {
     Parse(#[from] toml::de::Error),
     #[error("settings serialize error: {0}")]
     Ser(#[from] toml::ser::Error),
+    #[error("another program is changing the settings of GitGud right now")]
+    Busy,
 }
 
 #[cfg(test)]

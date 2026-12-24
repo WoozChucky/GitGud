@@ -72,8 +72,7 @@ impl Core {
     pub fn remove_recent(&self, path: String) -> Result<(), String> {
         let p = PathBuf::from(&path);
         let mut s = self.settings().lock().map_err(|e| e.to_string())?;
-        s.recent_repos.retain(|x| *x != p);
-        s.save().map_err(|e| e.to_string())
+        s.change(|s| s.recent_repos.retain(|x| *x != p)).map_err(|e| e.to_string())
     }
 
     /// Starred repos, most recently favorited first.
@@ -85,16 +84,14 @@ impl Core {
     /// Star a repo (dedup, moves to front).
     pub fn add_favorite(&self, path: String) -> Result<(), String> {
         let mut s = self.settings().lock().map_err(|e| e.to_string())?;
-        s.add_favorite(PathBuf::from(path));
-        s.save().map_err(|e| e.to_string())
+        s.change(|s| s.add_favorite(PathBuf::from(path))).map_err(|e| e.to_string())
     }
 
     /// Unstar a repo (no-op when not favorited).
     pub fn remove_favorite(&self, path: String) -> Result<(), String> {
         let p = PathBuf::from(&path);
         let mut s = self.settings().lock().map_err(|e| e.to_string())?;
-        s.remove_favorite(&p);
-        s.save().map_err(|e| e.to_string())
+        s.change(|s| s.remove_favorite(&p)).map_err(|e| e.to_string())
     }
 
     /// Replace the favorites order wholesale (drag-reorder): the
@@ -102,8 +99,7 @@ impl Core {
     /// path (same replace-wholesale shape as `set_ui_settings`).
     pub fn reorder_favorites(&self, order: Vec<String>) -> Result<(), String> {
         let mut s = self.settings().lock().map_err(|e| e.to_string())?;
-        s.favorite_repos = order.iter().map(PathBuf::from).collect();
-        s.save().map_err(|e| e.to_string())
+        s.change(|s| s.favorite_repos = order.iter().map(PathBuf::from).collect()).map_err(|e| e.to_string())
     }
 
     pub async fn open_repo(
@@ -117,8 +113,9 @@ impl Core {
         let report = ops::status::status(self.executor(), &p).await.map_err(|e| e.to_string())?;
         if remember.unwrap_or(true) {
             let mut s = self.settings().lock().map_err(|e| e.to_string())?;
-            s.add_recent(p.clone());
-            let _ = s.save();
+            if s.change(|s| s.add_recent(p.clone())).is_err() {
+                s.add_recent(p.clone()); // at least until GitGud ends
+            }
         }
         // Phase 4 part 1: live status. Watch the working tree; once
         // quiet, emit gud://fs-changed so the frontend refreshes. Best-effort:

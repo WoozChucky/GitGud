@@ -65,6 +65,8 @@ const MINUTE = 60_000, UPDATE_WAIT = 4 * 60 * MINUTE;
 const UPDATE_REFUSED: Record<string, string> = { 'busy: git': 'toasts.updateBusy', 'busy: sign-in': 'toasts.updateSignIn' };
 /** What the update commands answer when something went wrong: a name for it, and mostly a reason. */
 const UPDATE_ERROR = /^update: (\w+)(?:: ([^]*))?$/;
+/** From a change of the tabs to saving them, and at most between two tries. */
+const SESSION_WAIT = 400, SESSION_LONGEST_WAIT = MINUTE / 2;
 /** The version last told about, so that it is told once. */
 const TOLD_KEY = 'gg.update.told';
 /** More than this at once become a single notice. */
@@ -91,7 +93,10 @@ export class App {
   /** Version the backend holds ready to install. */
   private downloaded: string | null = null;
   private sessionTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Empty when nobody knows what the file has. */
   private savedSession = '';
+  /** Tries in a row that failed. */
+  private sessionFailures = 0;
   private translate = translator(this.store.get().locale);
 
   constructor(readonly backend: Backend) {
@@ -199,10 +204,11 @@ export class App {
     if (tabs.length < session.tabs.length) this.notify(this.t('toasts.tabsMissing', { n: session.tabs.length - tabs.length }), true);
   }
 
-  private queueSession(): void {
+  private queueSession(wait = SESSION_WAIT): void {
     if (!this.store.get().ready || this.store.get().switching) return;
     clearTimeout(this.sessionTimer);
-    this.sessionTimer = setTimeout(() => void this.saveSession(), 400);
+    // While switching, the tabs and the profile do not belong together.
+    this.sessionTimer = setTimeout(() => { if (!this.store.get().switching) void this.saveSession(); }, wait);
   }
 
   private async saveSession(): Promise<void> {
@@ -212,7 +218,15 @@ export class App {
     const text = JSON.stringify(session);
     if (text === this.savedSession) return;
     this.savedSession = text;
-    await this.backend.invoke('set_session', { session, profile: this.store.get().profile }).catch(this.fail);
+    try {
+      await this.backend.invoke('set_session', { session, profile: this.store.get().profile });
+      this.sessionFailures = 0;
+    } catch (error) {
+      if (this.savedSession !== text) return; // newer ones are on their way
+      this.savedSession = '';
+      if (!this.sessionFailures++) this.fail(error); // once is enough
+      this.queueSession(Math.min(SESSION_WAIT * 2 ** this.sessionFailures, SESSION_LONGEST_WAIT));
+    }
   }
 
   // ---- preferences ----

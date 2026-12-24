@@ -387,6 +387,48 @@ describe('repositories in the top bar', () => {
   });
 });
 
+describe('open tabs', () => {
+  it('are saved again after a failure, which is told once', async () => {
+    await boot();
+    const save = fake.handlers.set_session;
+    fake.handlers.set_session = () => { throw 'settings.toml is in use'; };
+    vi.useFakeTimers();
+    try {
+      await act(() => app.openRepo('/src/alpha'));
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      const tries = fake.calls('set_session').length;
+      expect([tries > 2, tries < 8]).toEqual([true, true]);
+      expect(app.notices.store.get().items).toMatchObject([{ kind: 'error', text: 'settings.toml is in use' }]);
+      act(() => app.notices.clear());
+      fake.handlers.set_session = save;
+      await act(() => vi.advanceTimersByTimeAsync(30_000)); // nothing else changes
+      expect(fake.state.sessions.default).toEqual({ tabs: [{ path: '/src/alpha', alias: null }], active: '/src/alpha' });
+      expect([fake.calls('set_session').length, app.notices.store.get().items]).toEqual([tries + 1, []]);
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(fake.calls('set_session')).toHaveLength(tries + 1);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('of one profile are never saved for another while switching', async () => {
+    await boot();
+    await open('/src/alpha');
+    const save = fake.handlers.set_session, slow = deferred<unknown>();
+    fake.handlers.set_session = () => { throw 'settings.toml is in use'; };
+    fake.handlers.switch_profile = ({ id }) => slow.promise.then(() => fake.state.profiles = { ...fake.state.profiles, active: id });
+    vi.useFakeTimers();
+    try {
+      const switching = app.switchProfile('work');
+      await act(() => vi.advanceTimersByTimeAsync(10));
+      const tries = fake.calls('set_session').length;
+      fake.handlers.set_session = save;
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(fake.calls('set_session')).toHaveLength(tries);
+      await act(async () => { slow.resolve(null); await switching; await vi.advanceTimersByTimeAsync(60_000); });
+      expect(fake.calls('set_session').slice(tries).map(({ profile }) => profile)).not.toContain('default');
+    } finally { vi.useRealTimers(); }
+  });
+});
+
 describe('profiles', () => {
   it('swaps repositories, and keeps the tabs of each profile', async () => {
     await boot();

@@ -15,6 +15,9 @@ thiserror.workspace = true
 keyring = "4.2"
 sha2.workspace = true
 
+[dev-dependencies]
+tempfile = "3"
+
 [features]
 # For tests: see `credentials::use_memory`.
 memory-credentials = []

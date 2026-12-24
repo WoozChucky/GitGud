@@ -642,8 +642,7 @@ async fn cmd_hosting(parsed: &args::ParsedArgs, provider: HostProvider) -> i32 {
             if let Some(url) = parsed.server_url.clone() {
                 match gud_integrations::normalize_server_root(&url) {
                     Ok(Some(normalized)) => {
-                        let mut settings = gud_store::Settings::load();
-                        match provider {
+                        let saved = gud_store::Settings::load().change(|settings| match provider {
                             HostProvider::Github => settings.hosting.github_base_url = Some(normalized),
                             HostProvider::Gitlab => settings.hosting.gitlab_base_url = Some(normalized),
                             // args.rs rejects `--server-url` for
@@ -651,8 +650,8 @@ async fn cmd_hosting(parsed: &args::ParsedArgs, provider: HostProvider) -> i32 {
                             // persist; defensive
                             // no-op.
                             HostProvider::Bitbucket | HostProvider::Azure | HostProvider::Codeberg => {}
-                        }
-                        if let Err(e) = settings.save() {
+                        });
+                        if let Err(e) = saved {
                             eprintln!("gud: cannot save the server URL: {e}");
                             return 1;
                         }
@@ -713,8 +712,8 @@ async fn cmd_hosting(parsed: &args::ParsedArgs, provider: HostProvider) -> i32 {
             }
             // The app lists the organization's repositories with it.
             if let (HostProvider::Azure, Some(organization)) = (provider, &parsed.org) {
-                settings.hosting.azure_organization = Some(organization.clone());
-                if let Err(e) = settings.save() {
+                let organization = Some(organization.clone());
+                if let Err(e) = settings.change(|s| s.hosting.azure_organization = organization) {
                     eprintln!("gud: {e}");
                     return 1;
                 }
@@ -757,14 +756,13 @@ async fn cmd_hosting(parsed: &args::ParsedArgs, provider: HostProvider) -> i32 {
                         eprintln!("gud: empty --client-id");
                         return 1;
                     }
-                    let mut settings = gud_store::Settings::load();
-                    match provider {
+                    let saved = gud_store::Settings::load().change(|settings| match provider {
                         HostProvider::Github => settings.oauth.github_client_id = Some(id.clone()),
                         HostProvider::Gitlab => settings.oauth.gitlab_client_id = Some(id.clone()),
                         // Defensive: the login branch guards Bitbucket/Azure above.
-                        HostProvider::Bitbucket | HostProvider::Azure | HostProvider::Codeberg => return 1,
-                    }
-                    if let Err(e) = settings.save() {
+                        HostProvider::Bitbucket | HostProvider::Azure | HostProvider::Codeberg => {}
+                    });
+                    if let Err(e) = saved {
                         eprintln!("gud: cannot save the client ID: {e}");
                         return 1;
                     }
@@ -954,10 +952,11 @@ async fn cmd_jira(parsed: &args::ParsedArgs) -> i32 {
             // keyring holds the token.
             let site = site.trim().trim_end_matches('/').to_string();
             let email = email.map(|e| e.trim().to_string()).filter(|e| !e.is_empty());
-            let mut settings = gud_store::Settings::load();
-            settings.jira.site_url = Some(site.clone());
-            settings.jira.email = email;
-            if let Err(e) = settings.save() {
+            let saved = gud_store::Settings::load().change(|settings| {
+                settings.jira.site_url = Some(site.clone());
+                settings.jira.email = email;
+            });
+            if let Err(e) = saved {
                 eprintln!("gud: cannot save settings: {e}");
                 return 1;
             }
@@ -976,10 +975,7 @@ async fn cmd_jira(parsed: &args::ParsedArgs) -> i32 {
             // disconnect always clears the stored config. (Unlike the
             // hosting disconnects, Jira also owns non-secret settings.)
             let _ = gud_store::Settings::load().vault().delete_token("jira");
-            let mut settings = gud_store::Settings::load();
-            settings.jira.site_url = None;
-            settings.jira.email = None;
-            if let Err(e) = settings.save() {
+            if let Err(e) = gud_store::Settings::load().change(|s| s.jira = Default::default()) {
                 eprintln!("gud: {e}");
                 return 1;
             }
@@ -1257,9 +1253,8 @@ async fn cmd_trello(parsed: &args::ParsedArgs) -> i32 {
                     return 1;
                 }
             };
-            let mut settings = gud_store::Settings::load();
-            settings.trello.api_key = Some(api_key.clone());
-            if let Err(e) = settings.save() {
+            let saved = gud_store::Settings::load().change(|s| s.trello.api_key = Some(api_key.clone()));
+            if let Err(e) = saved {
                 eprintln!("gud: cannot save settings: {e}");
                 return 1;
             }
@@ -1278,9 +1273,7 @@ async fn cmd_trello(parsed: &args::ParsedArgs) -> i32 {
             // disconnect always clears the stored config (Trello also
             // owns the non-secret API key).
             let _ = gud_store::Settings::load().vault().delete_token("trello");
-            let mut settings = gud_store::Settings::load();
-            settings.trello.api_key = None;
-            if let Err(e) = settings.save() {
+            if let Err(e) = gud_store::Settings::load().change(|s| s.trello.api_key = None) {
                 eprintln!("gud: cannot save settings: {e}");
                 return 1;
             }

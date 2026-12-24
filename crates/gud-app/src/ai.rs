@@ -81,41 +81,38 @@ impl Core {
             None => {}
         }
         let mut s = self.settings().lock().map_err(|e| e.to_string())?;
-        s.ai.upsert_provider(gud_store::ai::ProviderConfig { name, base_url, models, default_model });
-        s.save().map_err(|e| e.to_string())?;
+        let provider = gud_store::ai::ProviderConfig { name, base_url, models, default_model };
+        s.change(|s| s.ai.upsert_provider(provider)).map_err(|e| e.to_string())?;
         Ok(ai_config_view(&s))
     }
 
     pub fn ai_delete_provider(&self, name: String) -> Result<AiConfigView, String> {
         let _ = self.vault()?.delete_ai_key(&name); // best effort
         let mut s = self.settings().lock().map_err(|e| e.to_string())?;
-        s.ai.remove_provider(&name);
-        s.save().map_err(|e| e.to_string())?;
+        s.change(|s| s.ai.remove_provider(&name)).map_err(|e| e.to_string())?;
         Ok(ai_config_view(&s))
     }
 
     pub fn ai_set_active(&self, name: Option<String>) -> Result<AiConfigView, String> {
         let mut s = self.settings().lock().map_err(|e| e.to_string())?;
-        s.ai.active = name;
-        s.save().map_err(|e| e.to_string())?;
+        s.change(|s| s.ai.active = name).map_err(|e| e.to_string())?;
         Ok(ai_config_view(&s))
     }
 
     pub fn ai_set_instructions(&self, instructions: String) -> Result<AiConfigView, String> {
         let mut s = self.settings().lock().map_err(|e| e.to_string())?;
-        s.ai.user_instructions = instructions;
-        s.save().map_err(|e| e.to_string())?;
+        s.change(|s| s.ai.user_instructions = instructions).map_err(|e| e.to_string())?;
         Ok(ai_config_view(&s))
     }
 
     pub fn ai_set_task_model(&self, task: String, model: Option<String>) -> Result<AiConfigView, String> {
         let mut s = self.settings().lock().map_err(|e| e.to_string())?;
         match task.as_str() {
-            "commit" => s.ai.commit_message_model = model,
-            "explain" => s.ai.explain_model = model,
+            "commit" => s.change(|s| s.ai.commit_message_model = model),
+            "explain" => s.change(|s| s.ai.explain_model = model),
             other => return Err(format!("unknown AI task: {other}")),
         }
-        s.save().map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())?;
         Ok(ai_config_view(&s))
     }
 }

@@ -228,12 +228,9 @@ impl Core {
         }
         let mut active = self.settings().lock().map_err(|e| e.to_string())?;
         if active.profile == profile {
-            change(&mut active);
-            return active.save().map_err(|e| e.to_string());
+            return active.change(change).map_err(|e| e.to_string());
         }
-        let mut other = Settings::load_profile(profile);
-        change(&mut other);
-        other.save().map_err(|e| e.to_string())
+        Settings::load_profile(profile).change(change).map_err(|e| e.to_string())
     }
 
     /// Stores a token, unless its profile was deleted while the provider
