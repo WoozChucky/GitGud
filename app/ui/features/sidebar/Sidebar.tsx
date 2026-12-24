@@ -146,7 +146,7 @@ export function Sidebar({ path, repo }: { path: string; repo: RepoState }) {
       {local('branches', 'branch', t('tabLabels.local'), branches.length, repo.branches?.length,
         folders(buildFolders(branches, branch => branch.name), '', 0, branchRow), t('empty.branches'),
         [{ icon: 'plus', label: t('modal.createBranch'), onClick: () => void commands.createBranch(path) }])}
-      {local('remote', 'cloud', t('tabLabels.remote'), remotes.length, repo.remotes?.length === 0 ? 0 : repo.remoteBranches?.length,
+      {local('remote', 'cloud', t('tabLabels.remote'), remotes.length, repo.remotes?.length === 0 ? 0 : repo.remoteBranches?.length || undefined,
         remoteNames.map(name => {
           const own = remotes.filter(branch => branch.remote === name);
           const key = 'remote:' + name, expanded = !!text || !closedFolders.has(key);

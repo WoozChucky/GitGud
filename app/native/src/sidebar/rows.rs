@@ -375,7 +375,9 @@ impl Look<'_> {
         let section = Section::Remotes;
         let (remotes, branches) = (list(&self.data.remotes), list(&self.data.remote_branches));
         let found = filter.all(&self.data.remote_branches, |branch| [&branch.remote, "/", &branch.name]);
-        if self.head(section, found.len(), len(&self.data.remote_branches), rows) {
+        // It counts branches: a remote without any is there, and is not nothing.
+        let all = len(&self.data.remote_branches).filter(|all| *all > 0 || remotes.is_empty());
+        if self.head(section, found.len(), all, rows) {
             // Each with its place in the list of remotes, and its branches.
             type Own<'a> = (&'a str, Option<usize>, Vec<(usize, &'a str)>);
             let mut own: Vec<Own> = Vec::new();
@@ -564,6 +566,8 @@ mod tests {
             show(&data, "", &["remote"], &[], &[])[1..7],
             ["▾remote 2", " ▾origin 1", "  main", " ▾new 0", " ▾gone 1", "  x"]
         );
+        let alone = self::data(&[], &["new"], &[]);
+        assert_eq!(show(&alone, "", &["remote"], &[], &[])[1..3], ["▾remote", " ▾new 0"]);
     }
 
     #[test]
