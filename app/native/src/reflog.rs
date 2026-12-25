@@ -354,7 +354,7 @@ impl Reflog {
                             .tooltip(tooltip(subject.clone()))
                             .child(subject),
                     )
-                    .child(small(exact).id("date").tooltip(tooltip(ago)))
+                    .child(small(exact).id("date").when(!ago.is_empty(), |this| this.tooltip(tooltip(ago))))
                     .child(mono(small(short), cx).id("oid").tooltip(tooltip(entry.oid.clone())))
                     .when(is_chosen && is_ringed, |this| {
                         this.child(div().absolute().inset_0().border_1().border_color(tokens.accent_line))
