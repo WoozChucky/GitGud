@@ -11,6 +11,10 @@ description = "GitGud's interface drawn with GPUI"
 embed-resource = "3"
 static_vcruntime.workspace = true
 
+[features]
+# For trying updates, see gud-update. Never part of a release; CI checks that.
+test-feed = ["gud-app/test-feed"]
+
 [dependencies]
 # GPUI and its kit promise no stable interface yet, and the kit fits one GPUI
 # only: these move together, by hand. The kit asks for its own crates with a
@@ -54,6 +58,9 @@ windows-sys = { version = "0.101", features = [
 ] }
 
 [dev-dependencies]
+# Updates of a test, from a server on this computer.
+gud-app = { path = "../../crates/gud-app", features = ["test-feed"] }
+gud-update = { path = "../../crates/gud-update", features = ["test-feed"] }
 gud-ipc = { path = "../../crates/gud-ipc" }
 gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "test-support"] }
 tempfile = "3"

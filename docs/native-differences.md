@@ -34,7 +34,7 @@ differs is a mistake.
 - **When another program keeps the clipboard**, GitGud says that nothing was copied. The web interface says nothing.
 
 Not there yet, so disabled or left out: the focus feed, the settings, the reflog,
-updates, repositories of an account when cloning, what is in the sidebar's sections
+repositories of an account when cloning, what is in the sidebar's sections
 for servers (it says so in English until then), everything of the AI, and checking
 the spelling of a commit message.
 

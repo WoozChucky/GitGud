@@ -42,8 +42,10 @@ jobs:
           ! grep -iE 'tauri|wry|webview2|gpui' <<< "$tree"
       - name: A release must not accept a feed or a key made for a test
         run: |
-          tree=$(cargo tree -p gitgud-app -e no-dev --target x86_64-pc-windows-msvc -f '{p} [{f}]')
-          grep -E 'gud-update .*\[\]$' <<< "$tree"
+          for program in gitgud-app gitgud-native; do
+            tree=$(cargo tree -p $program -e no-dev --target x86_64-pc-windows-msvc -f '{p} [{f}]')
+            grep -E 'gud-update .*\[\]$' <<< "$tree"
+          done
 
   rust:
     name: Rust on Windows

@@ -5,6 +5,7 @@
 //! no lock is held across an `.await`.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
@@ -26,6 +27,7 @@ use crate::repos::Watchers;
 use crate::run::{Queue, RunningList};
 use crate::start::Opening;
 use crate::ui_state::Store;
+use crate::updating::Updates;
 
 /// What a program has to say about itself before there is a [`Core`].
 pub struct CoreOptions {
@@ -40,6 +42,9 @@ pub struct CoreOptions {
     pub version: &'static str,
     /// The one this program shows.
     pub interface: Interface,
+    /// What it was started with, without the program itself and without what was
+    /// meant for this start only. After an update the new version opens it again.
+    pub opened: Vec<OsString>,
 }
 
 /// GitGud without an interface. Clones are the same GitGud.
@@ -115,11 +120,12 @@ struct Inner {
     running: Arc<RunningList>,
     /// Read when it is first needed.
     ui_state: OnceLock<Store>,
+    updates: Updates,
 }
 
 /// The state, for the commands in this crate.
 impl Core {
-    /// For what an interface has to send itself, such as `UpdateProgress`.
+    /// For what an interface has to send itself.
     pub fn events(&self) -> &Arc<dyn EventSink> {
         &self.0.events
     }
@@ -180,6 +186,10 @@ impl Core {
 
     pub(crate) fn ui_state_store(&self) -> &OnceLock<Store> {
         &self.0.ui_state
+    }
+
+    pub(crate) fn updates(&self) -> &Updates {
+        &self.0.updates
     }
 
     pub(crate) fn ipc(&self) -> &Mutex<Option<SocketService>> {
@@ -260,6 +270,7 @@ impl Core {
             queue: Queue::default(),
             running: Arc::default(),
             ui_state: OnceLock::new(),
+            updates: Updates::new(options.version, options.opened),
         }))
     }
 

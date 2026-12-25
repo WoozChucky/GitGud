@@ -165,6 +165,7 @@ impl Program {
             helpers,
             version: "1.2.3",
             interface: Interface::Native,
+            opened: Vec::new(),
         });
         core.start(core.handler()).await.unwrap();
         Self { core, events, repo, switch_to: None, commits: 0, _folder: folder }

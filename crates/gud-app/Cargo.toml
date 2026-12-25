@@ -22,6 +22,7 @@ gud-ipc = { path = "../gud-ipc" }
 gud-repos = { path = "../gud-repos" }
 gud-store = { path = "../gud-store" }
 gud-terminal = { path = "../gud-terminal" }
+gud-update = { path = "../gud-update" }
 gud-watch = { path = "../gud-watch" }
 
 [target.'cfg(windows)'.dependencies]
@@ -45,6 +46,8 @@ windows-sys = { version = "0.101", features = [
 [features]
 # For tests: the program `instance-probe`, see src/bin.
 probe = []
+# For trying updates, see gud-update. Never part of a release; CI checks that.
+test-feed = ["gud-update/test-feed"]
 
 [[bin]]
 name = "instance-probe"
@@ -52,7 +55,7 @@ required-features = ["probe"]
 
 [dev-dependencies]
 # Its own tests start the probe.
-gud-app = { path = ".", features = ["probe"] }
+gud-app = { path = ".", features = ["probe", "test-feed"] }
 gud-store = { path = "../gud-store", features = ["memory-credentials"] }
 tempfile = "3"
 

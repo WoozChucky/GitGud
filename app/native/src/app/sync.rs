@@ -14,7 +14,7 @@ use windows_sys::Win32::Networking::WinInet::InternetGetConnectedState;
 use super::{notices, now, settings, AppModel};
 
 /// Windows knows when no network is there at all. When in doubt there is one.
-fn is_online() -> bool {
+pub(super) fn is_online() -> bool {
     let mut kind = 0;
     // SAFETY: it writes a number, and the second argument has to be zero.
     unsafe { InternetGetConnectedState(&mut kind, 0) != 0 }

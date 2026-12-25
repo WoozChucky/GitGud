@@ -9,7 +9,6 @@
 
 mod launch;
 mod sink;
-mod updating;
 mod webview;
 mod window_state;
 
@@ -26,6 +25,7 @@ use gud_app::remotes::RemoteOpOutput;
 use gud_app::repos::RepoSummary;
 use gud_app::terminals::TerminalOptions;
 use gud_app::ui_state::UiState;
+use gud_app::updating::{self, UpdateInfo};
 use gud_app::{
     ai, commits, editor, external, hosting, links, problems, prompts, pulls, rebase, sign_in, trackers, Core,
     CoreOptions,
@@ -170,26 +170,24 @@ async fn about(state: State<'_, Core>) -> Result<problems::About, String> {
 }
 
 #[tauri::command]
-async fn check_for_updates(updates: State<'_, updating::Updates>) -> Result<updating::UpdateInfo, String> {
-    updating::check(&updates).await
+async fn check_for_updates(state: State<'_, Core>) -> Result<UpdateInfo, String> {
+    state.check_for_updates().await
 }
 
 #[tauri::command]
-async fn download_update(
-    state: State<'_, Core>,
-    updates: State<'_, updating::Updates>,
-) -> Result<String, String> {
-    updating::download(&updates, &**state.events()).await
+async fn download_update(state: State<'_, Core>) -> Result<String, String> {
+    state.download_update().await
 }
 
 // Not `async`, so that it can leave the instance.
 #[tauri::command]
-fn install_update(
-    app: AppHandle,
-    state: State<'_, Core>,
-    updates: State<'_, updating::Updates>,
-) -> Result<(), String> {
-    updating::install(&app, &state, &updates, leave_instance)
+fn install_update(app: AppHandle, state: State<'_, Core>) -> Result<(), String> {
+    state.install_update(leave_instance)?;
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.close(); // which saves where it was
+    }
+    app.exit(0);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1514,11 +1512,12 @@ fn main() {
         helpers: folder.clone(),
         version: env!("CARGO_PKG_VERSION"),
         interface: Interface::Web,
+        opened,
     });
+    updating::clear_leftovers();
     let (loading, crashed, starting) = (core.clone(), core.clone(), core.clone());
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(updating::Updates::start(opened))
         // Also when the page is loaded again.
         .on_page_load(move |_, load| {
             if load.event() == PageLoadEvent::Started {

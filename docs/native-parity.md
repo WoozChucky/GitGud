@@ -81,6 +81,7 @@ Tests are in `overlay.rs`.
 | `window.first` | It appears dark and complete, with a dark title bar | by hand |
 | `window.close` | It goes at once; settings are still saved, and the port file is removed, also when Windows ends | by hand |
 | `answers.late` | An answer for a closed tab or another profile is dropped, and so is an older one after a newer | `bridge.rs`: `an_answer_only_arrives_while_it_is_for_something`, `nothing_of_the_last_profile_arrives_in_the_next`; `model.rs`: `nothing_is_read_into_a_closed_tab`, `what_opens_too_late_is_not_watched`, `more_commits_stay_when_an_older_answer_arrives` |
+| `end.known` | A crash is told from a normal end, from signing out and from a computer that was shut down, and counts at the next start | `crates/gud-app/src/lifecycle/alive.rs`, `interface_tests.rs`: `a_run_that_crashed_is_counted_at_the_next_start`; by hand: end it in the Task Manager |
 | `settings.unread` | Settings that cannot be read are told about once and tried again; nothing is saved over them, and GitGud can be used | `model.rs`: `settings_that_cannot_be_read_are_not_replaced` |
 | `settings.damaged` | A damaged file is told about, with the place of its copy, and stays unread behind the bell | `model.rs`: `a_damaged_file_is_told_about` |
 | `panel.failed` | A part that cannot be drawn says so in its place and can be made again | `src/shell/guard.rs`: `a_part_that_fails_can_be_made_again` |
@@ -132,7 +133,12 @@ Tests are in `overlay.rs`.
 | `ask.rebase` | The steps of a rebase in another order, with another action | `shell.rs`: `the_steps_of_a_rebase_can_be_put_in_another_order`, down to the file of Git |
 | `bell.keeps` | What went wrong and what is new stays, at most a hundred, by profile, read and deleted | `shell.rs`: `the_bell_keeps_what_went_wrong`; `core/notices.rs`; pair: `bell` |
 | `tell.copied` | Copying says that it worked, or after a few tries that another program keeps the clipboard; what was copied elsewhere between two of them stays; one way for all views | `src/clipboard.rs`: `it_is_tried_a_few_times_and_then_told`, `what_was_copied_elsewhere_meanwhile_stays`, `what_is_there_is_told_from_what_is_not`; `src/terminal/tests.rs`: `a_copy_that_does_not_work_is_told` |
-| `news.ask` | New versions and reviews are told once, oldest first | `core/news.rs`; nothing asks for them yet |
+| `news.ask` | New pull requests and issues are told once, oldest first | `core/news.rs`; nothing asks for them yet |
+| `update.looks` | It looks for a new version soon after the start and every four hours, sooner after a look without an answer; nobody hears of a look that failed unless they asked | `update.rs`: `it_looks_by_itself`, `who_asks_gets_an_answer`; `core/updates.rs` |
+| `update.told` | A version is told once behind the bell, and an older one there counts as read | `update.rs`: `a_version_is_told_once`, `an_older_one_told_before_is_settled` |
+| `update.installs` | The button in the status bar and the notice download first, with the percentage, and ask then; it is not downloaded twice, and can be tried again after a failure | `update.rs`: `it_is_downloaded_first_and_asked_then`, `a_download_that_fails_can_be_tried_again` |
+| `update.waits` | No installer starts while Git works or somebody signs in, nor when a text cannot be saved; a message that was not committed is there after the update | `update.rs`: `it_waits_for_git`, `a_message_that_was_not_committed_is_there_after_the_update`; `crates/gud-app/tests/updating.rs` |
+| `update.page` | A copy without an installer opens the page of the version | `update.rs`: `without_an_installer_the_page_opens` |
 | `status.line` | Path, last fetch, last command with its output, shortcuts, version | pair: `fetched`, `output`, `shortcuts`, `about` |
 | `keys.after` | The history has the keyboard when the file above it or the commit beside it closes and had it, also after going to the commit of a line. After every command the keyboard is where it was | `together.rs`: `files_commits_and_blame_with_the_keyboard`, `branches_stashes_and_a_merge` |
 | `keys.tabs` | A file that is open and a message that is half written stay with their tab, also when it is read again meanwhile | `together.rs`: `tabs_keep_what_is_half_done` |

@@ -87,7 +87,10 @@ impl Bell {
         self.change(cx, true, |other| other.id == notice.id);
         self.close(window, cx);
         match &notice.facts {
-            Facts::Update { .. } | Facts::Error { .. } => {}
+            Facts::Error { .. } => {}
+            Facts::Update { .. } => window.defer(cx, |window, cx| {
+                AppModel::get(cx).update(cx, |model, cx| model.install_update(window, cx));
+            }),
             Facts::Issue { url, .. } | Facts::Pull { url, .. } => actions::open_web(Some(url.clone()), cx),
             Facts::Commits { path, .. } | Facts::Pulls { path, .. } | Facts::Issues { path, .. } => {
                 let path = path.clone();
@@ -135,9 +138,7 @@ impl Bell {
                     .line_height(gpui::relative(1.45))
                     .child(text.clone()),
             );
-        // An update is installed from the settings, which come later.
-        let leads = !matches!(notice.facts, Facts::Update { .. } | Facts::Error { .. });
-        let body = if leads {
+        let body = if !is_error {
             let mut press = Press::new("follow", text);
             let of = notice.clone();
             press.on_click =

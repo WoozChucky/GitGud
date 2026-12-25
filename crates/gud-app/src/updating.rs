@@ -1,40 +1,65 @@
-//! Updates, as the page asks for them. Finding, verifying and starting them is
-//! up to `gud-update`.
+//! Updates, for whichever interface asks. Finding, verifying and starting them
+//! is up to `gud-update`; here it is said when one may end GitGud.
 
 use std::ffi::OsString;
-use std::sync::Mutex;
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use gud_app::{Core, Event, EventSink, Running, RunningKind};
 use gud_update::{Ready, UpdateError, Updater};
 use serde::Serialize;
-use tauri::{AppHandle, Manager, Runtime};
 
-/// What the page gets to hear where it is not `gud-update` that refuses; see
-/// [`for_page`].
+use crate::{Core, Event, Running, RunningKind};
+
+/// What an interface gets to hear where it is not `gud-update` that refuses;
+/// see [`for_interface`].
 const UP_TO_DATE: &str = "update: upToDate";
 const NOT_DOWNLOADED: &str = "update: notDownloaded";
 const UNSAVED_TEXT: &str = "update: unsavedText";
 
 const RELEASES: &str = "https://github.com/WoozChucky/GitGud/releases";
 
-pub struct Updates {
+pub(crate) struct Updates {
     updater: Updater,
     /// What GitGud was started with. The new version gets it too.
     args: Vec<OsString>,
     /// Downloaded and verified; waits for the user's go.
     ready: Mutex<Option<Ready>>,
+    /// See [`Core::use_updater`].
+    #[cfg(feature = "test-feed")]
+    pretended: std::sync::OnceLock<(Updater, Option<String>)>,
 }
 
 impl Updates {
-    /// Also clears away the installers of earlier updates. `args` are without
-    /// the program, and without what was meant for this start only.
-    pub fn start(args: Vec<OsString>) -> Self {
-        std::thread::spawn(gud_update::remove_leftovers);
-        Self { updater: Updater::new(env!("CARGO_PKG_VERSION")), args, ready: Mutex::default() }
+    pub fn new(version: &str, args: Vec<OsString>) -> Self {
+        Self {
+            updater: Updater::new(version),
+            args,
+            ready: Mutex::default(),
+            #[cfg(feature = "test-feed")]
+            pretended: Default::default(),
+        }
+    }
+
+    fn updater(&self) -> &Updater {
+        #[cfg(feature = "test-feed")]
+        if let Some((updater, _)) = self.pretended.get() {
+            return updater;
+        }
+        &self.updater
+    }
+
+    fn ready(&self) -> MutexGuard<'_, Option<Ready>> {
+        self.ready.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+/// Clears away the installers of earlier updates, in the background. For the
+/// start of a program, not of a test.
+pub fn clear_leftovers() {
+    std::thread::spawn(gud_update::remove_leftovers);
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct UpdateInfo {
     /// Version this build reports itself as.
     pub current: String,
@@ -50,64 +75,83 @@ fn release_page(version: &str) -> String {
     format!("{RELEASES}/tag/v{version}")
 }
 
-/// The installer leaves its uninstaller next to the program.
-fn is_installed() -> bool {
-    std::env::current_exe().is_ok_and(|exe| exe.with_file_name("uninstall.exe").is_file())
+/// The installer leaves its uninstaller next to the program. `folder` is empty
+/// when nobody knows where that is.
+fn is_installed(folder: &Path) -> bool {
+    folder.is_absolute() && folder.join("uninstall.exe").is_file()
 }
 
-pub async fn check(updates: &Updates) -> Result<UpdateInfo, String> {
-    let offer = updates.updater.check().await.map_err(for_page)?;
-    Ok(UpdateInfo {
-        current: env!("CARGO_PKG_VERSION").to_string(),
-        url: offer.as_ref().map(|offer| release_page(&offer.version)),
-        latest: offer.map(|offer| offer.version),
-        installable: is_installed(),
-    })
-}
-
-/// Downloads the newest version and keeps it for [`install`]. Reports
-/// `update-progress` on the way and returns the version.
-pub async fn download(updates: &Updates, events: &dyn EventSink) -> Result<String, String> {
-    let offer = updates.updater.check().await.map_err(for_page)?;
-    let offer = offer.ok_or(UP_TO_DATE)?;
-    let mut told = 0;
-    let progress = |received, total: Option<u64>| {
-        // A step of one percent is as fine as anybody sees.
-        if received - told >= total.map_or(1 << 20, |total| total / 100) {
-            told = received;
-            events.send(Event::UpdateProgress { received, total });
+impl Core {
+    pub async fn check_for_updates(&self) -> Result<UpdateInfo, String> {
+        let offer = self.updates().updater().check().await.map_err(for_interface)?;
+        let info = UpdateInfo {
+            current: self.version().to_string(),
+            url: offer.as_ref().map(|offer| release_page(&offer.version)),
+            latest: offer.map(|offer| offer.version),
+            installable: is_installed(self.helpers()),
+        };
+        #[cfg(feature = "test-feed")]
+        if let Some((_, page)) = self.updates().pretended.get() {
+            return Ok(UpdateInfo { installable: page.is_none(), url: page.clone(), ..info });
         }
-    };
-    let ready = updates.updater.download(&offer, progress).await.map_err(for_page)?;
-    *updates.ready.lock().map_err(|e| e.to_string())? = Some(ready);
-    Ok(offer.version)
-}
-
-/// Starts the installer and ends GitGud. The installer opens the new version.
-/// `leave` makes further starts wait for that.
-pub fn install<R: Runtime>(
-    app: &AppHandle<R>,
-    core: &Core,
-    updates: &Updates,
-    leave: impl FnOnce(),
-) -> Result<(), String> {
-    let mut ready = updates.ready.lock().map_err(|e| e.to_string())?;
-    let update = ready.as_ref().ok_or(NOT_DOWNLOADED)?;
-    // The installer may end this process at once.
-    let save = || core.save_all().map_err(|_| UNSAVED_TEXT.into());
-    let start = || update.start(&updates.args).map_err(for_page);
-    hand_over(&core.busy(), save, start, leave, || core.shutdown())?;
-    *ready = None; // a second click must not start a second one
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.close(); // which saves where it was
+        Ok(info)
     }
-    app.exit(0);
-    Ok(())
+
+    /// Downloads the newest version and keeps it for
+    /// [`install_update`](Self::install_update). Sends `UpdateProgress` on the
+    /// way and returns the version.
+    pub async fn download_update(&self) -> Result<String, String> {
+        let updates = self.updates();
+        let offer = updates.updater().check().await.map_err(for_interface)?;
+        let offer = offer.ok_or(UP_TO_DATE)?;
+        let mut told = 0;
+        let progress = |received, total: Option<u64>| {
+            // A step of one percent is as fine as anybody sees.
+            if received - told >= total.map_or(1 << 20, |total| total / 100) {
+                told = received;
+                self.events().send(Event::UpdateProgress { received, total });
+            }
+        };
+        let ready = updates.updater().download(&offer, progress).await.map_err(for_interface)?;
+        *updates.ready() = Some(ready);
+        Ok(offer.version)
+    }
+
+    /// Starts the installer, which opens the new version. After that GitGud is
+    /// shut down and has to end at once. After an error it goes on as before.
+    /// `leave` makes further starts wait for the new version.
+    ///
+    /// Nothing may be started between this and the end, so call it where the
+    /// user could do that, and not from another thread.
+    pub fn install_update(&self, leave: impl FnOnce()) -> Result<(), String> {
+        let updates = self.updates();
+        let mut ready = updates.ready();
+        let update = ready.as_ref().ok_or(NOT_DOWNLOADED)?;
+        // The installer may end this process at once.
+        let save = || self.save_all().map_err(|_| UNSAVED_TEXT.into());
+        let start = || update.start(&updates.args).map_err(for_interface);
+        hand_over(&self.busy(), save, start, leave, || self.shutdown())?;
+        *ready = None; // a second click must not start a second one
+        Ok(())
+    }
+
+    /// Stands in for the feed of the releases. With a `page` GitGud counts as
+    /// not installed, and that one belongs to the new version.
+    #[cfg(feature = "test-feed")]
+    pub fn use_updater(&self, updater: Updater, page: Option<String>) {
+        assert!(self.updates().pretended.set((updater, page)).is_ok(), "there is one already");
+    }
+
+    /// Stands in for a download.
+    #[cfg(feature = "test-feed")]
+    pub fn use_update(&self, ready: Ready) {
+        *self.updates().ready() = Some(ready);
+    }
 }
 
-/// What the page gets to hear: a name it has a text for in each language, under
+/// What an interface gets to hear: a name it has a text for in each language, under
 /// `updateError`, and the technical reason, if there is one.
-fn for_page(error: UpdateError) -> String {
+fn for_interface(error: UpdateError) -> String {
     use UpdateError::*;
     let (name, reason) = match error {
         NotPublished => ("notPublished", None),
@@ -146,7 +190,7 @@ fn hand_over(
     Ok(())
 }
 
-/// Why GitGud cannot end now. The page knows these words and has a text for
+/// Why GitGud cannot end now. The interfaces know these words and has a text for
 /// them in each language.
 fn refusal(busy: &[Running]) -> Option<&'static str> {
     if busy.iter().any(|running| running.kind != RunningKind::SignIn) {
@@ -167,11 +211,12 @@ mod tests {
         assert_eq!(release_page("1.2.3"), "https://github.com/WoozChucky/GitGud/releases/tag/v1.2.3");
     }
 
-    /// The page has the texts, `gud-update` the same in English.
+    /// Both interfaces have the texts, `gud-update` the same in English.
     #[test]
-    fn the_page_has_a_text_for_everything_that_goes_wrong() {
+    fn there_is_a_text_for_everything_that_goes_wrong() {
         use UpdateError::*;
-        let page: serde_json::Value = serde_json::from_str(include_str!("../../ui/i18n/en.json")).unwrap();
+        let page: serde_json::Value =
+            serde_json::from_str(include_str!("../../../app/ui/i18n/en.json")).unwrap();
         let texts = page["updateError"].as_object().unwrap();
         let why = || "a: b".to_string();
         let errors = [
@@ -195,7 +240,7 @@ mod tests {
         }
         for error in errors {
             let text = error.to_string();
-            let sent = for_page(error);
+            let sent = for_interface(error);
             let sent = sent.strip_prefix("update: ").unwrap();
             let (code, reason) = sent.split_once(": ").unwrap_or((sent, "none"));
             let shown = texts[code].as_str().unwrap().replace("{reason}", reason);
@@ -205,7 +250,11 @@ mod tests {
 
     #[test]
     fn a_build_from_source_does_not_count_as_installed() {
-        assert!(!is_installed());
+        let folder = tempfile::tempdir().unwrap();
+        assert!(!is_installed(folder.path()));
+        std::fs::write(folder.path().join("uninstall.exe"), "").unwrap();
+        assert!(is_installed(folder.path()));
+        assert!(!is_installed(Path::new("")));
     }
 
     /// The updater compares these, and the release workflow checks the tag.
@@ -253,41 +302,6 @@ mod tests {
     fn no_installer_starts_while_a_text_cannot_be_saved() {
         let unsaved = Err("ui-state.json could not be saved: disk full".to_string());
         assert_eq!(handing_over(&[], unsaved.clone(), Ok(())), (vec!["save"], unsaved));
-    }
-
-    /// The same with the real parts. Nothing would start, even by mistake: the
-    /// installer is no program.
-    #[test]
-    fn a_text_that_cannot_be_saved_stops_the_update() {
-        struct Nobody;
-        impl EventSink for Nobody {
-            fn send(&self, _: Event) {}
-        }
-        let folder = tempfile::tempdir().unwrap();
-        // Nobody can write a file that is a folder.
-        std::fs::create_dir(folder.path().join("ui-state.json")).unwrap();
-        std::env::set_var("GUD_CONFIG_DIR", folder.path());
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let core = Core::new(gud_app::CoreOptions {
-            events: std::sync::Arc::new(Nobody),
-            runtime: runtime.handle().clone(),
-            helpers: Default::default(),
-            version: "1.2.3",
-            interface: gud_app::lifecycle::interface::Interface::Web,
-        });
-        let app = tauri::test::mock_app();
-        let updates = Updates {
-            updater: Updater::new("1.2.3"),
-            args: Vec::new(),
-            ready: Mutex::new(Some(Ready::unverified("1.2.4", b"no program".to_vec()))),
-        };
-        let install = || install(app.handle(), &core, &updates, || panic!("GitGud must stay"));
-        let draft = serde_json::json!({ "summary": "half done" });
-        core.ui_state_set("gg.draft.C:\\a".into(), draft).unwrap();
-        assert_eq!(install(), Err(UNSAVED_TEXT.into()));
-        core.ui_state_set("gg.draft.C:\\a".into(), serde_json::Value::Null).unwrap();
-        let next = install().unwrap_err();
-        assert!(next.starts_with("update: notStarted"), "{next}");
     }
 
     #[test]

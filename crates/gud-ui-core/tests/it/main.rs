@@ -13,6 +13,7 @@ mod repo;
 mod sync;
 mod tabs;
 mod texts;
+mod updates;
 
 use gud_git::{StatusEntry, StatusReport};
 

@@ -7,6 +7,8 @@
 
 mod feed;
 mod install;
+#[cfg(feature = "test-feed")]
+pub mod testing;
 mod verify;
 
 use std::time::Duration;

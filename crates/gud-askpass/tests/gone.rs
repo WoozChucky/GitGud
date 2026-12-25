@@ -35,6 +35,7 @@ async fn start(folder: &Path) -> (Core, UnboundedReceiver<Event>) {
         helpers,
         version: "1.2.3",
         interface: Interface::Native,
+        opened: Vec::new(),
     };
     let core = Core::new(options);
     core.start(core.handler()).await.unwrap();

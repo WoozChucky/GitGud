@@ -31,6 +31,7 @@ pub mod stashes;
 pub mod terminals;
 pub mod trackers;
 pub mod ui_state;
+pub mod updating;
 mod waiting;
 pub mod worktrees;
 

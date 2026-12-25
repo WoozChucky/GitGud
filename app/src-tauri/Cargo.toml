@@ -16,7 +16,7 @@ tauri-build = { version = "2", features = [] }
 
 [features]
 # For trying updates, see gud-update. Never part of a release; CI checks that.
-test-feed = ["gud-update/test-feed"]
+test-feed = ["gud-app/test-feed"]
 
 [dependencies]
 tauri = { version = "2", features = [] }
@@ -29,7 +29,6 @@ gud-store = { path = "../../crates/gud-store" }
 gud-repos = { path = "../../crates/gud-repos" }
 gud-git = { path = "../../crates/gud-git" }
 gud-integrations = { path = "../../crates/gud-integrations" }
-gud-update = { path = "../../crates/gud-update" }
 
 [target.'cfg(windows)'.dependencies]
 # The versions Tauri uses.
@@ -39,8 +38,6 @@ windows-core = "0.62"
 [dev-dependencies]
 # An app without windows of Windows, to see in which order Tauri reports things.
 tauri = { version = "2", features = ["test"] }
-# An update that was not downloaded.
-gud-update = { path = "../../crates/gud-update", features = ["test-feed"] }
 tempfile = "3"
 # Reads the sources for tests/contract.rs.
 syn = { version = "3", features = ["full", "visit"] }

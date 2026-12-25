@@ -14,7 +14,10 @@
 //! - `frozen`: never looks at its messages
 //! - `close`: ends a GitGud that does not answer, and tries again
 //!
-//! It ends with its standard input, and in any case after a minute.
+//! Started with `/UPDATE` it stands for an installer: it only keeps what the
+//! settings folder has at that moment, as `installer-saw.json`.
+//!
+//! Otherwise it ends with its standard input, and in any case after a minute.
 
 #[cfg(windows)]
 fn main() {
@@ -25,6 +28,14 @@ fn main() {
 
     use gud_app::lifecycle::instance::{Acquired, Instance};
     use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, PM_REMOVE};
+
+    if std::env::args().any(|arg| arg == "/UPDATE") {
+        let folder = gud_store::Settings::dir();
+        let kept = std::fs::read(folder.join("ui-state.json")).unwrap_or_default();
+        std::fs::write(folder.join("installer-saw.part"), kept).unwrap();
+        std::fs::rename(folder.join("installer-saw.part"), folder.join("installer-saw.json")).unwrap();
+        return;
+    }
 
     static GO: AtomicBool = AtomicBool::new(false);
 

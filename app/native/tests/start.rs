@@ -24,6 +24,7 @@ fn web(folder: &Path, version: &'static str) -> Core {
         helpers: folder.into(),
         version,
         interface: Interface::Web,
+        opened: Vec::new(),
     })
 }
 

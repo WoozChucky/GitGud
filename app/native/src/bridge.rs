@@ -141,6 +141,7 @@ impl Bridge {
             helpers: exe.and_then(|exe| Some(exe.parent()?.to_owned())).unwrap_or_default(),
             version: env!("CARGO_PKG_VERSION"),
             interface: Interface::Native,
+            opened: std::env::args_os().skip(1).collect(),
         });
         Self { core, inbox }
     }

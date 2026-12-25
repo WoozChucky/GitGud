@@ -52,6 +52,7 @@ pub fn core_on(runtime: tokio::runtime::Handle, helpers: PathBuf) -> (Core, Arc<
         helpers,
         version: "1.2.3",
         interface: Interface::Native,
+        opened: Vec::new(),
     });
     (core, events)
 }

@@ -38,6 +38,13 @@ jobs:
       - run: cargo build --release --locked -p gud-askpass -p gud-seqeditor -p gud-editor -p gud-unzip -p gud-cli
       - run: ./tools/fetch-bundled-git.ps1
       - run: node tools/licenses.mjs target/licenses.txt
+      - name: It must not accept a feed or a key made for a test
+        shell: bash
+        run: |
+          for program in gitgud-app gitgud-native; do
+            tree=$(cargo tree --locked -p $program -e no-dev --target x86_64-pc-windows-msvc -f '{p} [{f}]')
+            grep -E 'gud-update .*\[\]$' <<< "$tree"
+          done
       - name: Build and sign the installer
         run: npx tauri build --config app/src-tauri/tauri.release.conf.json
         env:

@@ -13,6 +13,7 @@ use gpui::{
 use gpui_platform_windows::WindowsPlatform;
 use gud_app::links;
 use gud_app::problems::note;
+use gud_app::updating;
 use tokio::runtime::Runtime;
 
 use crate::alive;
@@ -107,7 +108,11 @@ fn start(args: Vec<String>) -> Result<i32, String> {
                 }
             };
             let window = window::open("GitGud", true, content, cx).await?;
-            cx.update(|cx| alive::ready(bridge.core(), cx));
+            cx.update(|cx| {
+                alive::ready(bridge.core(), cx);
+                updating::clear_leftovers();
+                model.update(cx, |model, cx| model.watch_for_updates(cx));
+            });
             close_with(window, bridge, model, cx);
             Ok(())
         })

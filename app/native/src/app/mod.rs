@@ -16,6 +16,7 @@ mod profile;
 mod repo;
 mod stores;
 mod sync;
+mod update;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -154,6 +155,7 @@ pub struct AppModel {
     is_log_open: bool,
     is_terminal_open: bool,
     about: Option<Arc<About>>,
+    update: update::Update,
 }
 
 impl EventEmitter<Event> for AppModel {}
@@ -192,6 +194,7 @@ impl AppModel {
             is_log_open: false,
             is_terminal_open: false,
             about: None,
+            update: update::Update::default(),
         });
         let shared = Shared {
             model: model.clone(),
@@ -213,6 +216,7 @@ impl AppModel {
             match &event {
                 Event::FsChanged { path } => self.files_changed(path, cx),
                 Event::OpenRepo { path } => self.open_asked(path.clone(), cx),
+                Event::UpdateProgress { received, total } => self.update_progress(*received, *total, cx),
                 _ => {}
             }
             cx.emit(event);

@@ -224,6 +224,8 @@ of a repository or the id of a profile where it is about one.
 
 ## Updates
 
+- Both interfaces update GitGud through the same commands of the core
+  (`crates/gud-app/src/updating.rs`), which also decides when GitGud may end.
 - `gud-update` reads `latest.json` of the newest published release. An update is
   only run when its signature matches the key in `tauri.conf.json`, and when it
   was signed for the version announced, so an old installer cannot be offered as
@@ -244,7 +246,9 @@ of a repository or the id of a profile where it is about one.
   technical reason at its end is shown as it came, in English or in the language
   of Windows.
 - To try an update, build with the feature `test-feed`. It accepts another key
-  and a feed at `http://127.0.0.1`, given to `tauri build` with `--config`.
+  and a feed at `http://127.0.0.1`, given to `tauri build` with `--config`, or in
+  the variable `TAURI_CONFIG` when Cargo builds a program alone. CI and the
+  release workflow refuse a program that has it.
 - A copy without `uninstall.exe` next to it was built from source. It opens the
   release page instead.
 - The installer never asks about the bundled Git during an update: it refreshes
