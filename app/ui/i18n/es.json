@@ -81,6 +81,7 @@
       "models": "Modelos",
       "modelsHint": "Separados por comas.",
       "name": "Nombre",
+      "nameTaken": "Ya hay un proveedor llamado {name}. Edítalo o elige otro nombre.",
       "removeHint": "También se elimina su clave de API guardada.",
       "removeTitle": "¿Quitar {name}?",
       "url": "URL base"
@@ -133,6 +134,8 @@
       "notConnected": "Sin conectar.",
       "serverCleared": "Servidor self-hosted borrado — solo la nube.",
       "serverHint": "URL raíz de GitHub Enterprise Server o de un GitLab propio. Vacía para la nube.",
+      "serverChange": "¿Cambiar el servidor de {name}?",
+      "serverChangeHint": "El token guardado se creó para el servidor usado hasta ahora. Se elimina de este PC y tendrás que conectarte de nuevo.",
       "serverLabel": "Servidor propio",
       "serverSaved": "Servidor self-hosted guardado.",
       "trelloHint": "Conecta con tu propia API key (créala en trello.com/app-key) y un token de usuario de la página de authorize. La key vive en los ajustes; el token en el almacén de credenciales del sistema. Sin inicio de sesión de cuenta.",

@@ -1,5 +1,6 @@
 //! The settings of the profile, on a page of their own.
 
+mod ai;
 mod edit;
 mod general;
 mod parts;
@@ -13,6 +14,7 @@ use gpui::{
 use gpui_base::{Scrollbar, TestSupportExt as _};
 use gud_ui_core::history::SettingsTab;
 
+use self::ai::AiTab;
 use self::edit::EditTab;
 use self::general::GeneralTab;
 use self::profile::ProfileTab;
@@ -73,6 +75,7 @@ fn made(tab: SettingsTab, window: &mut Window, cx: &mut App) -> AnyView {
         SettingsTab::General => cx.new(|cx| GeneralTab::new(window, cx)).into(),
         SettingsTab::Edit => cx.new(EditTab::new).into(),
         SettingsTab::Tools => cx.new(|cx| ToolsTab::new(window, cx)).into(),
+        SettingsTab::Ai => cx.new(|cx| AiTab::new(window, cx)).into(),
         _ => cx.new(|_| NotYet).into(),
     }
 }

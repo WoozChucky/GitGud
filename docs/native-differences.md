@@ -45,6 +45,7 @@ when cloning, and checking the spelling of a commit message.
 - **While the settings cannot be read**, the page shows none, and a change from elsewhere says why it is not kept.
 - **An editor that is added** has the keyboard in its first field, and each field of the list has a name of its own for screen readers.
 - **Whether VS Code was found** is said once that is known, not before.
+- **A new AI provider with the name of another one** is refused. In the web interface it takes the place of that one, and gets its key.
 - **Explanations** are read by screen readers as text of their own, and a card with its name and what is below it.
 
 ## What servers and the AI write

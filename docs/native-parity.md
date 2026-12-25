@@ -153,6 +153,7 @@ The tests are in `settings.rs` unless another file is named.
 | `settings.edit` | The four questions | `four_questions_can_be_switched_off`; pair: `settings-edit` |
 | `settings.tools` | Shells that exist, those that do not are marked, or one that is typed; the external editor, and whether VS Code is there without one; tools for merges and differences | `shells_that_exist_are_offered_and_an_own_one_can_be_typed`, `a_missing_editor_is_said`; pair: `settings-tools` |
 | `settings.editors` | Named editors are added, ordered and removed; one without a name and a program is not kept | `editors_are_added_ordered_and_removed`, `an_empty_editor_is_not_saved` |
+| `settings.ai` | Providers with a preset or without, the first one is used at once; the key is never shown again, and stays when its field is empty; a model of its own for each task, also one the provider does not name; instructions with their lines | `a_preset_fills_the_form`, `the_first_provider_is_used`, `a_saved_key_is_never_shown_and_stays_when_the_field_is_empty`, `each_task_can_have_its_own_model`, `the_instructions_keep_their_lines`, `deleting_the_active_one_leaves_none`; pair: `settings-ai` |
 
 ## A repository
 

@@ -310,6 +310,8 @@
       "createOAuthApp": "Criar uma aplicação OAuth…",
       "serverLabel": "Servidor próprio",
       "serverHint": "URL base de um GitHub Enterprise Server ou de um GitLab próprio. Deixe vazio para usar a nuvem.",
+      "serverChange": "Mudar o servidor de {name}?",
+      "serverChangeHint": "O token guardado foi criado para o servidor usado até agora. É eliminado deste PC e terá de ligar novamente.",
       "serverSaved": "Servidor próprio guardado.",
       "serverCleared": "Servidor próprio removido — só nuvem.",
       "bitbucketHint": "Ligue com um token de API. Na página que se abre, escolha «Create API token with scopes», depois Bitbucket, e dê-lhe read:user, read:workspace, read:repository, read:pullrequest e write:pullrequest. Fica no gestor de credenciais do sistema, nunca em ficheiros de definições.",
@@ -369,6 +371,7 @@
       "models": "Modelos",
       "modelsHint": "Separados por vírgulas.",
       "name": "Nome",
+      "nameTaken": "Já existe um fornecedor chamado {name}. Edite esse ou escolha outro nome.",
       "removeHint": "A chave de API guardada também é eliminada.",
       "removeTitle": "Remover {name}?",
       "url": "URL base"

@@ -310,6 +310,8 @@
       "createOAuthApp": "Create an OAuth app…",
       "serverLabel": "Self-hosted server",
       "serverHint": "Root URL of a GitHub Enterprise Server or self-hosted GitLab. Leave empty for the cloud.",
+      "serverChange": "Change the server of {name}?",
+      "serverChangeHint": "The stored token was made for the server used until now. It is deleted from this PC, and you connect again.",
       "serverSaved": "Self-hosted server saved.",
       "serverCleared": "Self-hosted server cleared — cloud only.",
       "bitbucketHint": "Connect with an API token. On the page that opens, choose \"Create API token with scopes\", then Bitbucket, and give it read:user, read:workspace, read:repository, read:pullrequest and write:pullrequest. It lives in the OS credential store, never in settings files.",
@@ -369,6 +371,7 @@
       "models": "Models",
       "modelsHint": "Separated by commas.",
       "name": "Name",
+      "nameTaken": "There is a provider named {name} already. Edit that one, or choose another name.",
       "removeHint": "Its stored API key is deleted too.",
       "removeTitle": "Remove {name}?",
       "url": "Base URL"

@@ -114,7 +114,8 @@ impl ProfileTab {
         let about = Some(profile.git_email.clone()).filter(|email| !email.is_empty());
         let about = about.map(|email| (email.into(), tokens(cx).fg_dim));
         let id = gpui::ElementId::from(gpui::SharedString::from(profile.id.clone()));
-        let card = card(id, Some(picture(profile, cx).into_any_element()), &profile.name, about, cx);
+        let card =
+            card(id, Some(picture(profile, cx).into_any_element()), &profile.name, about.as_slice(), cx);
         if is_active {
             return card.child(badge(cx.t("profiles.active"), cx));
         }

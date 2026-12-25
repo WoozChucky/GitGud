@@ -83,6 +83,19 @@ impl Line {
         Self { label, field, now: Rc::new(now) }
     }
 
+    /// With several lines.
+    pub fn area<V: 'static>(
+        label: Words,
+        now: impl Fn(&App) -> SharedString + 'static,
+        save: impl Fn(String, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) -> Self {
+        let value = now(cx);
+        let field = cx.new(|cx| SettingText::area(label.clone(), value, save, window, cx));
+        Self { label, field, now: Rc::new(now) }
+    }
+
     /// Of the settings of the interface. Without a text the usual one counts.
     pub fn setting<V: 'static>(
         label: Words,
@@ -142,31 +155,41 @@ pub fn buttons() -> Div {
     div().flex().flex_wrap().items_center().gap(px(8.)).mt(px(8.))
 }
 
-/// Something with a name and buttons at its end, which are the children.
+/// Something with a name, what there is to say about it, and buttons at its end,
+/// which are the children.
 pub fn card(
     id: ElementId,
     picture: Option<AnyElement>,
     name: &str,
-    about: Option<(SharedString, Hsla)>,
+    about: &[(SharedString, Hsla)],
     cx: &App,
 ) -> impl ParentElement + IntoElement + use<> {
     let tokens = tokens(cx);
-    let said = about.as_ref().map(|(text, _)| text.clone());
-    let line = |text: SharedString| div().truncate().child(text);
+    let said: Vec<_> = about.iter().map(|(text, _)| text.as_ref()).collect();
+    let lines = about.iter().enumerate().map(|(at, (text, colour))| {
+        // Only the last one can be long.
+        let is_last = at + 1 == about.len();
+        let text = div().text_color(*colour).child(text.clone());
+        if is_last {
+            text.min_w_0().truncate()
+        } else {
+            text.flex_none()
+        }
+    });
     let main = div()
         .flex_1()
         .min_w_0()
         .flex()
         .flex_col()
         .gap(px(2.))
-        .child(line(one_line(name)).font_weight(gpui::FontWeight::BOLD))
-        .children(about.map(|(text, colour)| line(text).text_size(tokens.text_md).text_color(colour)));
+        .child(div().truncate().font_weight(gpui::FontWeight::BOLD).child(one_line(name)))
+        .child(div().flex().text_size(tokens.text_md).children(lines));
     div()
         .id(id)
         .test_support()
         .role(Role::Group)
         .aria_label(one_line(name))
-        .when_some(said, |this, about| this.aria_description(about))
+        .aria_description(said.concat())
         .flex()
         .items_center()
         .gap(px(10.))
