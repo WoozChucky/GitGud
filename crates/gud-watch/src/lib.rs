@@ -274,8 +274,11 @@ fn is_state(rest: &Path) -> bool {
         ] | ["info", "exclude" | "grafts" | "sparse-checkout"]
             // Dropping an older stash changes only this.
             | ["logs", "refs", "stash"]
+            // Instead of `refs`, `packed-refs` and the content of HEAD.
+            | ["reftable", "tables.list"]
             | ["worktrees", _]
             | ["worktrees", _, "HEAD" | "gitdir"]
+            | ["worktrees", _, "reftable", "tables.list"]
             | ["modules", .., "logs", "HEAD"]
     )
 }
@@ -343,6 +346,7 @@ mod tests {
             "worktrees/other/index",
             "worktrees/other/logs/HEAD",
             "info/refs",
+            "reftable/0x000000000001-0x000000000002-abcdef12.ref",
             "modules/sub/config",
         ] {
             assert!(!is_relevant(root, &create(&format!("/repo/.git/{noise}"))), "{noise}");
@@ -362,9 +366,11 @@ mod tests {
             "info/exclude",
             "info/grafts",
             "info/sparse-checkout",
+            "reftable/tables.list",
             "worktrees/other",
             "worktrees/other/HEAD",
             "worktrees/other/gitdir",
+            "worktrees/other/reftable/tables.list",
             "modules/sub/logs/HEAD",
             "modules/sub/modules/inner/logs/HEAD",
         ] {

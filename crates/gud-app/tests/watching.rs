@@ -194,3 +194,19 @@ async fn a_separate_git_folder_is_watched() {
     assert!(repo.join(".git").is_file());
     notices_all(&repo).await;
 }
+
+#[tokio::test]
+async fn refs_in_tables_are_noticed() {
+    let tmp = TempDir::new().unwrap();
+    let origin = init_repo(&tmp);
+    let repo = origin.with_file_name("tables");
+    let url = text(&origin).replace('\\', "/");
+    git(tmp.path(), &["clone", "-q", "--ref-format=reftable", &url, "tables"]);
+    let watched = Watched::open(&repo).await;
+    watched.notices(&repo, &["branch", "outside"]).await;
+    watched.notices(&repo, &["tag", "v1"]).await;
+    watched.notices(&repo, &["branch", "-D", "outside"]).await;
+    watched.ignores(&repo, &["fetch", "-q", "--all", "--prune", "--no-write-fetch-head"]).await;
+    git(&repo, &["worktree", "add", "-q", "-b", "topic", "../linked"]);
+    watched.notices(&repo.with_file_name("linked"), &["checkout", "-q", "-b", "more"]).await;
+}
