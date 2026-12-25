@@ -2,9 +2,13 @@
 //! JSON mode, setup, version — against hermetic fixture repos in temp dirs.
 //! Requires `git` on PATH (same assumption as the rest of the suite).
 
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
+use gud_store::Settings;
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -249,6 +253,42 @@ fn nothing_goes_to_a_server_it_was_not_made_for() {
         assert!(error.contains(reason) && !error.contains("secret"), "{error}");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), settings);
     }
+}
+
+/// The desktop app can change the active profile while a server is asked.
+#[test]
+fn an_account_goes_to_the_profile_it_was_asked_for() {
+    let config = TempDir::new().unwrap();
+    let list = |active: &str| {
+        let profile = |id: &str| format!("[[profiles]]\nid = \"{id}\"\nname = \"{id}\"\n");
+        let text = format!("active = \"{active}\"\n\n{}\n{}", profile("default"), profile("work"));
+        std::fs::write(config.path().join("profiles.toml"), text).unwrap();
+    };
+    list("default");
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", server.local_addr().unwrap());
+    let command = Command::new(env!("CARGO_BIN_EXE_gud"))
+        .args(["jira", "connect", "made-up", "--url", &address])
+        .env("GUD_CONFIG_DIR", config.path())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn gud");
+    let (mut asked, _) = server.accept().unwrap();
+    let mut request = [0; 4096];
+    assert!(asked.read(&mut request).unwrap() > 0);
+    list("work");
+    let user = r#"{"name":"ada","displayName":"Ada","accountId":"1","active":true}"#;
+    let head =
+        format!("content-type: application/json\r\ncontent-length: {}\r\nconnection: close", user.len());
+    write!(asked, "HTTP/1.1 200 OK\r\n{head}\r\n\r\n{user}").unwrap();
+    let out = command.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let site = |id: &str| {
+        let settings = Settings::read_from(config.path(), id, Duration::ZERO).unwrap().0;
+        settings.jira.site_url
+    };
+    assert_eq!((site("default"), site("work")), (Some(address), None));
 }
 
 #[test]

@@ -44,6 +44,7 @@ fn load_settings() -> Settings {
 
 /// Changes settings and the secret that goes with them: both or neither.
 fn change_login<P: Clone>(
+    settings: &mut Settings,
     login: Login,
     secret: Option<&str>,
     part: fn(&mut Settings) -> &mut P,
@@ -52,13 +53,13 @@ fn change_login<P: Clone>(
     let save = |settings: &mut Settings, change: &mut dyn FnMut(&mut Settings)| {
         settings.change(change).map(drop).map_err(|e| e.to_string())
     };
-    load_settings().change_login(login, secret, part, change, save).map_err(|e| e.to_string())
+    settings.change_login(login, secret, part, change, save).map_err(|e| e.to_string())
 }
 
 /// Whether there is a token. Not for using it: that takes the server it is for,
 /// which [`Settings::secret`] sees to.
-fn is_connected(key: &str) -> bool {
-    load_settings().vault().token(key).is_some()
+fn is_connected(settings: &Settings, key: &str) -> bool {
+    settings.vault().token(key).is_some()
 }
 
 async fn run(parsed: args::ParsedArgs) -> i32 {
@@ -655,13 +656,16 @@ async fn cmd_hosting(parsed: &args::ParsedArgs, provider: HostProvider) -> i32 {
     // Hints name the CLI subcommand, which differs from the keyring
     // target for Azure (`azure` vs `azure-devops`).
     let cmd = provider.cmd();
+    // Once for all: another profile can be active by the time a server has
+    // answered, and this belongs to the one it was asked for.
+    let mut settings = load_settings();
     match parsed.sub.as_deref().unwrap_or("status") {
         "status" => {
             // Local-only (mirrors the app's integrations_status): no
             // network, instant. `server`: the configured
             // self-hosted root, `null` when cloud-only.
-            let connected = is_connected(key);
-            let server = provider.server_root(&load_settings());
+            let connected = is_connected(&settings, key);
+            let server = provider.server_root(&settings);
             if parsed.json {
                 return emit_json(&serde_json::json!({ "connected": connected, "server": server }));
             }
@@ -695,7 +699,7 @@ async fn cmd_hosting(parsed: &args::ParsedArgs, provider: HostProvider) -> i32 {
                             // args.rs rejects `--server-url` for the others.
                             _ => |s| &mut s.hosting.github_base_url,
                         };
-                        let known = provider.server_root(&load_settings());
+                        let known = provider.server_root(&settings);
                         // The stored token is for the server before.
                         let saved = if known
                             .is_some_and(|known| gud_integrations::is_same_address(&known, &normalized))
@@ -703,7 +707,7 @@ async fn cmd_hosting(parsed: &args::ParsedArgs, provider: HostProvider) -> i32 {
                             Ok(())
                         } else {
                             let login = Login::Integration(key);
-                            change_login(login, None, part, |url| *url = Some(normalized))
+                            change_login(&mut settings, login, None, part, |url| *url = Some(normalized))
                         };
                         if let Err(e) = saved {
                             eprintln!("gud: cannot save the server URL: {e}");
@@ -745,7 +749,6 @@ async fn cmd_hosting(parsed: &args::ParsedArgs, provider: HostProvider) -> i32 {
             // UI/CLI never keeps a dead token. With a
             // self-hosted server configured, validation hits
             // that server.
-            let settings = load_settings();
             let adapter = match connect_adapter(&settings, provider, &token, parsed.org.as_deref()) {
                 Ok(a) => a,
                 Err(e) => {
@@ -763,6 +766,7 @@ async fn cmd_hosting(parsed: &args::ParsedArgs, provider: HostProvider) -> i32 {
             let stored = match (provider, &parsed.org) {
                 // The app lists the organization's repositories with it.
                 (HostProvider::Azure, Some(organization)) => change_login(
+                    &mut settings,
                     Login::Integration(key),
                     Some(&token),
                     |s| &mut s.hosting.azure_organization,
@@ -801,7 +805,6 @@ async fn cmd_hosting(parsed: &args::ParsedArgs, provider: HostProvider) -> i32 {
                 );
                 return 1;
             }
-            let settings = load_settings();
             if let Some(url) = provider.server_root(&settings) {
                 eprintln!(
                     "gud: the browser signs in at the cloud provider, and its token is not for the configured server {url} — use `gud {cmd} connect <token|->`"
@@ -815,7 +818,7 @@ async fn cmd_hosting(parsed: &args::ParsedArgs, provider: HostProvider) -> i32 {
                         eprintln!("gud: empty --client-id");
                         return 1;
                     }
-                    let saved = load_settings().change(|settings| match provider {
+                    let saved = settings.change(|settings| match provider {
                         HostProvider::Github => settings.oauth.github_client_id = Some(id.clone()),
                         HostProvider::Gitlab => settings.oauth.gitlab_client_id = Some(id.clone()),
                         // Defensive: the login branch guards Bitbucket/Azure above.
@@ -828,7 +831,6 @@ async fn cmd_hosting(parsed: &args::ParsedArgs, provider: HostProvider) -> i32 {
                     id
                 }
                 None => {
-                    let settings = load_settings();
                     let stored = match provider {
                         HostProvider::Github => settings.oauth.github_client_id.clone(),
                         HostProvider::Gitlab => settings.oauth.gitlab_client_id.clone(),
@@ -901,7 +903,7 @@ async fn cmd_hosting(parsed: &args::ParsedArgs, provider: HostProvider) -> i32 {
         }
         _ => {
             // "disconnect" (validated in args.rs)
-            if let Err(e) = load_settings().set_secret(Login::Integration(key), None) {
+            if let Err(e) = settings.set_secret(Login::Integration(key), None) {
                 eprintln!("gud: {e}");
                 return 1;
             }
@@ -917,8 +919,7 @@ async fn cmd_hosting(parsed: &args::ParsedArgs, provider: HostProvider) -> i32 {
 /// Build a [`gud_integrations::JiraAdapter`] from the stored settings +
 /// token. Every `jira` data subcommand starts here; the error text is
 /// the actionable "connect first" hint.
-fn jira_adapter() -> Result<gud_integrations::JiraAdapter, String> {
-    let settings = load_settings();
+fn jira_adapter(settings: &Settings) -> Result<gud_integrations::JiraAdapter, String> {
     let token = settings.secret(Login::Integration("jira")).map_err(|e| e.to_string())?.ok_or_else(|| {
         "Jira is not connected — run `gud jira connect <token> --url <site> [--email <email>]` (or Settings → Integrations in the app)".to_string()
     })?;
@@ -935,12 +936,14 @@ fn jira_adapter() -> Result<gud_integrations::JiraAdapter, String> {
 /// repo, so nothing here resolves an origin. Default list scope =
 /// mine + open.
 async fn cmd_jira(parsed: &args::ParsedArgs) -> i32 {
+    // Once for all: another profile can be active by the time a server has
+    // answered, and this belongs to the one it was asked for.
+    let mut settings = load_settings();
     match parsed.sub.as_deref().unwrap_or("status") {
         "status" => {
             // Local-only (mirrors the app's jira_status): no network,
             // instant.
-            let connected = is_connected("jira");
-            let settings = load_settings();
+            let connected = is_connected(&settings, "jira");
             if parsed.json {
                 return emit_json(&serde_json::json!({
                     "connected": connected,
@@ -1012,6 +1015,7 @@ async fn cmd_jira(parsed: &args::ParsedArgs) -> i32 {
             let site = site.trim().trim_end_matches('/').to_string();
             let email = email.map(|e| e.trim().to_string()).filter(|e| !e.is_empty());
             let saved = change_login(
+                &mut settings,
                 Login::Integration("jira"),
                 Some(&token),
                 |s| &mut s.jira,
@@ -1032,7 +1036,9 @@ async fn cmd_jira(parsed: &args::ParsedArgs) -> i32 {
         }
         "disconnect" => {
             let login = Login::Integration("jira");
-            if let Err(e) = change_login(login, None, |s| &mut s.jira, |jira| *jira = Default::default()) {
+            if let Err(e) =
+                change_login(&mut settings, login, None, |s| &mut s.jira, |jira| *jira = Default::default())
+            {
                 eprintln!("gud: {e}");
                 return 1;
             }
@@ -1043,7 +1049,7 @@ async fn cmd_jira(parsed: &args::ParsedArgs) -> i32 {
             0
         }
         "list" => {
-            let adapter = match jira_adapter() {
+            let adapter = match jira_adapter(&settings) {
                 Ok(a) => a,
                 Err(e) => {
                     eprintln!("gud: {e}");
@@ -1091,7 +1097,7 @@ async fn cmd_jira(parsed: &args::ParsedArgs) -> i32 {
             0
         }
         "view" => {
-            let adapter = match jira_adapter() {
+            let adapter = match jira_adapter(&settings) {
                 Ok(a) => a,
                 Err(e) => {
                     eprintln!("gud: {e}");
@@ -1115,7 +1121,7 @@ async fn cmd_jira(parsed: &args::ParsedArgs) -> i32 {
             0
         }
         "transitions" => {
-            let adapter = match jira_adapter() {
+            let adapter = match jira_adapter(&settings) {
                 Ok(a) => a,
                 Err(e) => {
                     eprintln!("gud: {e}");
@@ -1144,7 +1150,7 @@ async fn cmd_jira(parsed: &args::ParsedArgs) -> i32 {
             0
         }
         "transition" => {
-            let adapter = match jira_adapter() {
+            let adapter = match jira_adapter(&settings) {
                 Ok(a) => a,
                 Err(e) => {
                     eprintln!("gud: {e}");
@@ -1186,7 +1192,7 @@ async fn cmd_jira(parsed: &args::ParsedArgs) -> i32 {
             0
         }
         "comment" => {
-            let adapter = match jira_adapter() {
+            let adapter = match jira_adapter(&settings) {
                 Ok(a) => a,
                 Err(e) => {
                     eprintln!("gud: {e}");
@@ -1220,8 +1226,7 @@ async fn cmd_jira(parsed: &args::ParsedArgs) -> i32 {
 /// Build a [`gud_integrations::TrelloAdapter`] from the stored
 /// settings + token. Every `trello` data subcommand starts here; the
 /// error text is the actionable "connect first" hint.
-fn trello_adapter() -> Result<gud_integrations::TrelloAdapter, String> {
-    let settings = load_settings();
+fn trello_adapter(settings: &Settings) -> Result<gud_integrations::TrelloAdapter, String> {
     let token = settings.secret(Login::Integration("trello")).map_err(|e| e.to_string())?.ok_or_else(|| {
         "Trello is not connected — run `gud trello connect <token> --key <api-key>` (or Settings → Integrations in the app)".to_string()
     })?;
@@ -1236,12 +1241,14 @@ fn trello_adapter() -> Result<gud_integrations::TrelloAdapter, String> {
 /// card's list is its status. Default list scope = open; no "mine" — cards
 /// have members, not assignees.
 async fn cmd_trello(parsed: &args::ParsedArgs) -> i32 {
+    // Once for all: another profile can be active by the time a server has
+    // answered, and this belongs to the one it was asked for.
+    let mut settings = load_settings();
     match parsed.sub.as_deref().unwrap_or("status") {
         "status" => {
             // Local-only (mirrors the app's trello_status): no
             // network, instant.
-            let connected = is_connected("trello");
-            let settings = load_settings();
+            let connected = is_connected(&settings, "trello");
             if parsed.json {
                 return emit_json(&serde_json::json!({
                     "connected": connected,
@@ -1286,7 +1293,7 @@ async fn cmd_trello(parsed: &args::ParsedArgs) -> i32 {
             // public-by-Trello's-own-docs, so
             // reusing it across connects is fine). args.rs already
             // required one of the two.
-            let api_key = match parsed.key.clone().or_else(|| load_settings().trello.api_key) {
+            let api_key = match parsed.key.clone().or_else(|| settings.trello.api_key.clone()) {
                 Some(k) => k.trim().to_string(),
                 None => {
                     eprintln!("gud: `trello connect` needs --key <api-key>");
@@ -1312,7 +1319,9 @@ async fn cmd_trello(parsed: &args::ParsedArgs) -> i32 {
             };
             let trello = Login::Integration("trello");
             let part: fn(&mut Settings) -> &mut Option<String> = |s| &mut s.trello.api_key;
-            if let Err(e) = change_login(trello, Some(&token), part, |key| *key = Some(api_key)) {
+            if let Err(e) =
+                change_login(&mut settings, trello, Some(&token), part, |key| *key = Some(api_key))
+            {
                 eprintln!("gud: cannot save settings: {e}");
                 return 1;
             }
@@ -1324,7 +1333,9 @@ async fn cmd_trello(parsed: &args::ParsedArgs) -> i32 {
         }
         "disconnect" => {
             let part: fn(&mut Settings) -> &mut Option<String> = |s| &mut s.trello.api_key;
-            if let Err(e) = change_login(Login::Integration("trello"), None, part, |key| *key = None) {
+            if let Err(e) =
+                change_login(&mut settings, Login::Integration("trello"), None, part, |key| *key = None)
+            {
                 eprintln!("gud: cannot save settings: {e}");
                 return 1;
             }
@@ -1335,7 +1346,7 @@ async fn cmd_trello(parsed: &args::ParsedArgs) -> i32 {
             0
         }
         "boards" => {
-            let adapter = match trello_adapter() {
+            let adapter = match trello_adapter(&settings) {
                 Ok(a) => a,
                 Err(e) => {
                     eprintln!("gud: {e}");
@@ -1363,7 +1374,7 @@ async fn cmd_trello(parsed: &args::ParsedArgs) -> i32 {
             0
         }
         "list" => {
-            let adapter = match trello_adapter() {
+            let adapter = match trello_adapter(&settings) {
                 Ok(a) => a,
                 Err(e) => {
                     eprintln!("gud: {e}");
@@ -1412,7 +1423,7 @@ async fn cmd_trello(parsed: &args::ParsedArgs) -> i32 {
             0
         }
         "view" => {
-            let adapter = match trello_adapter() {
+            let adapter = match trello_adapter(&settings) {
                 Ok(a) => a,
                 Err(e) => {
                     eprintln!("gud: {e}");
@@ -1437,7 +1448,7 @@ async fn cmd_trello(parsed: &args::ParsedArgs) -> i32 {
             0
         }
         "lists" => {
-            let adapter = match trello_adapter() {
+            let adapter = match trello_adapter(&settings) {
                 Ok(a) => a,
                 Err(e) => {
                     eprintln!("gud: {e}");
@@ -1466,7 +1477,7 @@ async fn cmd_trello(parsed: &args::ParsedArgs) -> i32 {
             0
         }
         "move" => {
-            let adapter = match trello_adapter() {
+            let adapter = match trello_adapter(&settings) {
                 Ok(a) => a,
                 Err(e) => {
                     eprintln!("gud: {e}");
@@ -1508,7 +1519,7 @@ async fn cmd_trello(parsed: &args::ParsedArgs) -> i32 {
             0
         }
         "comments" => {
-            let adapter = match trello_adapter() {
+            let adapter = match trello_adapter(&settings) {
                 Ok(a) => a,
                 Err(e) => {
                     eprintln!("gud: {e}");
@@ -1540,7 +1551,7 @@ async fn cmd_trello(parsed: &args::ParsedArgs) -> i32 {
             0
         }
         "comment" => {
-            let adapter = match trello_adapter() {
+            let adapter = match trello_adapter(&settings) {
                 Ok(a) => a,
                 Err(e) => {
                     eprintln!("gud: {e}");
