@@ -1207,6 +1207,19 @@ fn a_sign_in_that_fails_can_be_tried_again(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_token_of_a_sign_in_stays_out_of_its_error(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = github(&place);
+    host.answers("GET", "/user", 422, json!({ "message": format!("bad {TOKEN}") }));
+    approve(&host);
+    let (mut ui, _, _) = at_accounts(&place, &host, &[], cx);
+    click_card(&mut ui, "github", BROWSER);
+    shows(&mut ui, "why not", |ui| ui.has("Retry") && text(ui).contains("bad …"));
+    assert!(!text(&mut ui).contains(TOKEN));
+    assert_eq!(token("github"), None);
+}
+
+#[gpui_kit::test]
 fn closing_the_window_of_the_sign_in_cancels_it(cx: &mut TestAppContext) {
     let place = Place::new(cx);
     let host = github(&place);
