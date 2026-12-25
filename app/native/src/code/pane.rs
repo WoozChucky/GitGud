@@ -5,11 +5,12 @@ use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
     div, point, prelude::*, px, size, Bounds, Context, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
     Modifiers, MouseButton, MouseDownEvent, Pixels, Point, Role, ScrollDelta, ScrollEvent, SharedString,
-    Size, Subscription, Window,
+    Size, Subscription, Task, Window,
 };
 use gpui_base::{Scrollbar, ScrollbarHandle, TestSupportExt as _};
 use gud_diff::{Edge, Layout, Side};
@@ -26,6 +27,8 @@ use crate::ui::SCROLLBAR;
 pub const TOP: f64 = 6.;
 /// Below this width the two sides are too narrow to stand next to each other.
 const SPLIT: f32 = 600.;
+/// So long Ctrl+K waits for the next key, as in Monaco.
+const CHORD: Duration = Duration::from_secs(5);
 /// How far a notch of the wheel goes: Monaco's way, and that of a web page.
 const NOTCH: f32 = 50.;
 const NOTCH_OF_PAGE: f32 = 100.;
@@ -201,8 +204,8 @@ pub struct Pane {
     pub(super) goal: Option<f32>,
     pub(super) drag: Option<Drag>,
     pub(super) aim: Option<Aim>,
-    /// Ctrl+K was pressed, and the next key says what it is for.
-    is_chord: bool,
+    /// Ctrl+K was pressed, and the next key says what it is for, until this ends.
+    chord: Option<Task<()>>,
     /// The mouse is beside the text, where blocks are folded.
     pub(super) is_beside: bool,
     pub(super) lanes: Lanes,
@@ -227,7 +230,10 @@ impl Focusable for Pane {
 impl Pane {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
-        let blur = cx.on_blur(&focus, window, |_, _, cx| cx.notify());
+        let blur = cx.on_blur(&focus, window, |this, _, cx| {
+            this.chord = None;
+            cx.notify();
+        });
         Self {
             focus,
             scroll: Scroll::default(),
@@ -244,7 +250,7 @@ impl Pane {
             goal: None,
             drag: None,
             aim: None,
-            is_chord: false,
+            chord: None,
             is_beside: false,
             lanes: Lanes::default(),
             before: 0.,
@@ -979,7 +985,7 @@ impl Pane {
         let Modifiers { control, alt, shift, .. } = event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
         let page = (f64::from(self.scroll.view().size.height) / f64::from(ROW)).floor().max(1.);
-        if !matches!(key, "control" | "shift" | "alt") && std::mem::take(&mut self.is_chord) {
+        if !matches!(key, "control" | "shift" | "alt") && self.chord.take().is_some() {
             if let Some(fold) = folds::after_chord(key).filter(|_| control && !alt) {
                 self.fold(fold, cx);
             }
@@ -1008,7 +1014,7 @@ impl Pane {
                     cx.notify();
                 }
             }
-            ("k", true, false) if !shift && self.can_fold() => self.is_chord = true,
+            ("k", true, false) if !shift && self.can_fold() => self.wait_for_chord(cx),
             ("[" | "{", true, false) if (shift || key == "{") && self.can_fold() => {
                 self.fold(Fold::Close, cx)
             }
@@ -1032,6 +1038,15 @@ impl Pane {
             }
         }
         cx.stop_propagation();
+    }
+
+    /// Not for ever: by then nobody remembers it, and a key would do nothing.
+    fn wait_for_chord(&mut self, cx: &mut Context<Self>) {
+        let time = cx.background_executor().timer(CHORD);
+        self.chord = Some(cx.spawn(async move |this, cx| {
+            time.await;
+            let _ = this.update(cx, |this, _| this.chord = None);
+        }));
     }
 
     /// Hunks and blame have no caret: the keys scroll them, as a web page.
@@ -2035,6 +2050,48 @@ mod tests {
         assert_eq!(keys("ctrl-alt-shift-down ctrl-alt-shift-right", cx).as_deref(), Some("b\r\non"));
         assert_eq!(keys("ctrl-alt-shift-right ctrl-alt-shift-up", cx).as_deref(), Some("b"));
         assert_eq!(keys("right", cx).as_deref(), Some("longer line\r\n"), "a caret, and its line");
+    }
+
+    #[gpui_kit::test]
+    fn what_ctrl_k_waits_for_does_not_come_too_late(cx: &mut TestAppContext) {
+        let window = coloured(Sheet::file("a.ts", Text::new(CODE)), cx);
+        let head = |cx: &mut TestAppContext| after(window, cx, |pane, _, _| pane.selection().unwrap().head);
+        let is_folded = |cx: &mut TestAppContext| after(window, cx, |pane, _, _| seen(pane)).len() < 9;
+        let start = |cx: &mut TestAppContext| {
+            after(window, cx, |pane, window, cx| {
+                // Otherwise it does not hear that the focus goes.
+                window.activate_window();
+                put(pane, 0, 0, cx);
+                window.focus(&pane.focus, cx);
+            });
+            press(window, "ctrl-k", cx);
+        };
+        // In time, it is for that.
+        start(cx);
+        cx.executor().advance_clock(CHORD / 2);
+        press(window, "right", cx);
+        assert_eq!(head(cx).byte, 0);
+        press(window, "right", cx);
+        assert_eq!(head(cx).byte, 1, "only the next one");
+        // Escape ends it.
+        start(cx);
+        press(window, "escape right", cx);
+        assert_eq!(head(cx).byte, 1);
+        // After a while.
+        start(cx);
+        cx.executor().advance_clock(CHORD);
+        cx.run_until_parked();
+        press(window, "right", cx);
+        assert_eq!(head(cx).byte, 1);
+        // When the keyboard was elsewhere.
+        start(cx);
+        after(window, cx, |_, window, cx| window.blur(cx));
+        after(window, cx, |pane, window, cx| window.focus(&pane.focus, cx));
+        press(window, "right", cx);
+        assert_eq!(head(cx).byte, 1);
+        assert!(!is_folded(cx));
+        press(window, "ctrl-k ctrl-0", cx);
+        assert!(is_folded(cx));
     }
 
     #[gpui_kit::test]
