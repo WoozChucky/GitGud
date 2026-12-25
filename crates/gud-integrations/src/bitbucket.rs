@@ -341,7 +341,7 @@ struct BbCommentContent {
 
 #[derive(Debug, Deserialize)]
 struct BbComment {
-    comment_id: u64,
+    id: u64,
     content: BbCommentContent,
     created_on: String,
     #[serde(default)]
@@ -394,7 +394,7 @@ fn pr_from_bb(pr: BbPr) -> PullRequest {
 
 fn comment_from_bb(c: BbComment) -> Comment {
     Comment {
-        id: c.comment_id.to_string(),
+        id: c.id.to_string(),
         author: user_ref(c.user),
         body: c.content.raw,
         created_at: c.created_on,

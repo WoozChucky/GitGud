@@ -315,7 +315,7 @@ async fn merge_pr_202_is_success() {
 #[tokio::test]
 async fn add_comment_posts_raw_content_and_parses() {
     let (base, mut rx) = mock_server(vec![ok(
-        r#"{"comment_id":1001,"content":{"raw":"lgtm","markup":"markdown","html":"<p>lgtm</p>"},"created_on":"2026-12-21T08:00:00Z","user":{"display_name":"Carol","account_id":"ccc"}}"#,
+        r#"{"id":1001,"content":{"raw":"lgtm","markup":"markdown","html":"<p>lgtm</p>"},"created_on":"2026-12-21T08:00:00Z","user":{"display_name":"Carol","account_id":"ccc"}}"#,
     )])
     .await;
     let a = adapter(&base);
@@ -329,12 +329,37 @@ async fn add_comment_posts_raw_content_and_parses() {
     assert!(r.body.contains("\"raw\":\"lgtm\""), "{}", r.body);
 }
 
+/// As its public description has it (`pullrequest_comment`).
+const COMMENT: &str = r#"{
+  "type":"pullrequest_comment","id":530189023,"created_on":"2026-12-21T08:00:00.123456+00:00",
+  "updated_on":"2026-12-21T08:00:00.123456+00:00",
+  "content":{"type":"rendered","raw":"lgtm","markup":"markdown","html":"<p>lgtm</p>"},
+  "user":{"type":"user","display_name":"Carol","uuid":"{504c3b62-8120-4f0c-a7bc-87800b9d6f70}","account_id":"ccc","nickname":"carol",
+    "links":{"self":{"href":"https://api.bitbucket.org/2.0/users/x"},"avatar":{"href":"https://example.com/c.png"}}},
+  "deleted":false,"pending":false,"pullrequest":{"type":"pullrequest","id":7,"title":"T","links":{}},
+  "links":{"self":{"href":"https://api.bitbucket.org/2.0/x"},"html":{"href":"https://bitbucket.org/x"}}
+}"#;
+
+/// One that cannot be read looks like one that was not sent, and is sent again.
+#[tokio::test]
+async fn a_comment_is_read_as_bitbucket_describes_it() {
+    let list = format!(r#"{{"size":1,"page":1,"pagelen":100,"values":[{COMMENT}]}}"#).leak();
+    let (base, _rx) = mock_server(vec![("201 Created", COMMENT, vec![]), ok(list)]).await;
+    let a = adapter(&base);
+    let sent = a.add_comment(&repo(), 7, "lgtm").await.unwrap();
+    assert_eq!(
+        (sent.id.as_str(), sent.body.as_str(), sent.author.login.as_str()),
+        ("530189023", "lgtm", "Carol")
+    );
+    assert_eq!(a.list_comments(&repo(), 7).await.unwrap().comments, [sent]);
+}
+
 #[tokio::test]
 async fn list_comments_parses_hal_values() {
     let (base, mut rx) = mock_server(vec![ok(
         r#"{"values":[
-          {"comment_id":2,"content":{"raw":"second"},"created_on":"2026-12-20T09:00:00Z","user":{"display_name":"Alice"}},
-          {"comment_id":1,"content":{"raw":"first"},"created_on":"2026-12-19T09:00:00Z","user":{"display_name":"Bob"}}
+          {"id":2,"content":{"raw":"second"},"created_on":"2026-12-20T09:00:00Z","user":{"display_name":"Alice"}},
+          {"id":1,"content":{"raw":"first"},"created_on":"2026-12-19T09:00:00Z","user":{"display_name":"Bob"}}
         ]}"#,
     )])
     .await;
@@ -551,7 +576,7 @@ async fn only_the_commits_that_were_seen_are_merged() {
 #[tokio::test]
 async fn all_pages_of_a_discussion_are_read_and_of_a_very_long_one_the_end() {
     let page = |ids: std::ops::RangeInclusive<u32>, next: bool| {
-        let one = |id| format!(r#"{{"comment_id":{id},"content":{{"raw":""}},"created_on":"","user":null}}"#);
+        let one = |id| format!(r#"{{"id":{id},"content":{{"raw":""}},"created_on":"","user":null}}"#);
         let values = ids.rev().map(one).collect::<Vec<_>>().join(",");
         let next = if next { r#","next":"https://evil.invalid/x""# } else { "" };
         ok(&*format!(r#"{{"values":[{values}]{next}}}"#).leak())
