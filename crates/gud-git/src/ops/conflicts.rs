@@ -62,6 +62,8 @@ pub enum ResolveStrategy {
     Theirs,
     /// Write the given content (UTF-8) — the manual-merge path.
     Manual(String),
+    /// Write the given content and stage nothing: not all of it is solved yet.
+    Keep(String),
     /// Accept whatever the worktree file holds now: `git add -A`
     /// stages the current content — the "tool resolved it" half of the
     /// external merge-tool loop. Also stages a deletion.
@@ -185,7 +187,11 @@ pub async fn resolve_conflict(
                 ours
             }
         }
-        ResolveStrategy::Delete => None,
+        ResolveStrategy::Keep(_) if modes.iter().all(Option::is_none) => {
+            // Its text has markers, which have no place in a file that is solved.
+            return Err(GitError::InvalidArg(format!("{path} is not in conflict: nothing was written")));
+        }
+        ResolveStrategy::Keep(_) | ResolveStrategy::Delete => None,
     };
     match strategy {
         ResolveStrategy::Ours | ResolveStrategy::Theirs => {
@@ -195,16 +201,11 @@ pub async fn resolve_conflict(
                 return Ok(run); // missing stage: git's own error message
             }
         }
-        ResolveStrategy::Manual(content) => {
-            // Writing goes through a link, to a file that is none of this repository.
-            if let Some(link) = link_on_the_way(repo, path) {
-                return Err(GitError::InvalidArg(format!("{link} is a link: nothing was written")));
-            }
-            let file = repo.join(path);
-            if let Some(folder) = file.parent() {
-                std::fs::create_dir_all(folder).map_err(GitError::Io)?; // it went with its last file
-            }
-            std::fs::write(file, content.as_bytes()).map_err(GitError::Io)?;
+        ResolveStrategy::Manual(content) => write(repo, path, &content)?,
+        ResolveStrategy::Keep(content) => {
+            write(repo, path, &content)?;
+            // Nothing else, but the answer is that of Git.
+            return exec.run(repo, &["--literal-pathspecs", "ls-files", "-u", "--", path]).await;
         }
         // The external tool (or manual edit) wrote the resolution.
         ResolveStrategy::Accept => {}
@@ -220,6 +221,18 @@ pub async fn resolve_conflict(
         keep_mode(exec, repo, path, mode).await?;
     }
     Ok(run)
+}
+
+fn write(repo: &Path, path: &str, content: &str) -> Result<(), GitError> {
+    // Writing goes through a link, to a file that is none of this repository.
+    if let Some(link) = link_on_the_way(repo, path) {
+        return Err(GitError::InvalidArg(format!("{link} is a link: nothing was written")));
+    }
+    let file = repo.join(path);
+    if let Some(folder) = file.parent() {
+        std::fs::create_dir_all(folder).map_err(GitError::Io)?; // it went with its last file
+    }
+    std::fs::write(file, content.as_bytes()).map_err(GitError::Io)
 }
 
 /// Git writes files in conflict into the folder even when the checkout is a

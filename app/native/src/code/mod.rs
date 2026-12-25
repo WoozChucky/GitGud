@@ -8,11 +8,11 @@
 
 mod bars;
 mod caret;
-mod colours;
+pub(crate) mod colours;
 mod columns;
 mod finder;
 mod folds;
-mod line;
+pub(crate) mod line;
 mod load;
 mod motion;
 mod names;
@@ -545,10 +545,18 @@ impl CodeView {
                     (cx.t("tabs.changes.unstagedSection"), cx.t("tabs.changes.stageFileAction"))
                 };
                 let is_busy = self.repo.read(cx).operations().is_any();
-                let button = (*kind != Kind::Conflicted).then(|| {
-                    Button::new("file", action).disabled(is_busy).on_click(cx.listener(Self::toggle_file))
-                });
-                head.child(badge(side, cx)).child(div().flex_1()).children(button)
+                let button = match kind {
+                    Kind::Conflicted => {
+                        let (repo, file) = (self.repo.clone(), file.path.clone());
+                        Button::new("solve", cx.t("merge.open"))
+                            .tooltip(cx.t("merge.openTitle"))
+                            .on_click(move |_, _, cx| crate::merge::open(&repo, &file, cx))
+                    }
+                    _ => {
+                        Button::new("file", action).disabled(is_busy).on_click(cx.listener(Self::toggle_file))
+                    }
+                };
+                head.child(badge(side, cx)).child(div().flex_1()).child(button)
             }
             Open::Commit { .. } => {
                 let split = (self.mode == Mode::Diff).then(|| self.split_button(cx));

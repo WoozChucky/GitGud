@@ -246,6 +246,24 @@ async fn manual_resolution_roundtrip() {
     assert!(unmerged(&e, &repo).await.is_empty());
 }
 
+/// Half of it is solved: the file is written, and for Git nothing has changed.
+#[tokio::test]
+async fn a_file_is_kept_without_ending_its_conflict() {
+    let (_tmp, repo) = &conflicting().await;
+    let e = exec();
+    gud_git::rebase_start(&e, repo, "main").await.unwrap();
+    let keep = |text: &str| gud_git::ResolveStrategy::Keep(text.into());
+    let before = git(repo, &["ls-files", "-s"]).await;
+    gud_git::resolve_conflict(&e, repo, "a.txt", keep("half\n")).await.unwrap();
+    assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "half\n");
+    assert_eq!(git(repo, &["ls-files", "-s"]).await, before);
+    // Its markers have no place in a file that is solved.
+    git(repo, &["add", "a.txt"]).await;
+    let refused = gud_git::resolve_conflict(&e, repo, "a.txt", keep("<<<<<<< a\n")).await;
+    assert!(refused.unwrap_err().to_string().contains("not in conflict"));
+    assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "half\n");
+}
+
 #[tokio::test]
 async fn resolving_a_bogus_path_fails_cleanly() {
     let (_tmp, repo) = conflicting().await;

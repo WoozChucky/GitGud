@@ -340,14 +340,24 @@ fn close_with(window: MainWindow, bridge: Bridge, model: Entity<AppModel>, cx: &
         .detach();
     });
     let _ = window.handle.clone().update(cx, |_, root, cx| {
-        root.on_window_should_close(cx, move |_, cx| {
+        root.on_window_should_close(cx, move |native, cx| {
             if !closing.replace(true) {
                 let (window, core) = (window.clone(), bridge.core().clone());
-                if let Some(program) = cx.try_global::<Program>() {
-                    program.instance.leave(); // nobody would see what others ask for
-                }
-                model.update(cx, |model, _| model.save_rest());
+                let (model, closing) = (model.clone(), closing.clone());
+                let may_end = crate::merge::may_end(native, cx);
                 cx.spawn(async move |cx| {
+                    if let Some(may_end) = may_end {
+                        if !may_end.await {
+                            closing.set(false);
+                            return;
+                        }
+                    }
+                    cx.update(|cx| {
+                        if let Some(program) = cx.try_global::<Program>() {
+                            program.instance.leave(); // nobody would see what others ask for
+                        }
+                        model.update(cx, |model, _| model.save_rest());
+                    });
                     window.save_place();
                     window.hide();
                     saved_within(LAST_WORK, &core, cx).await;

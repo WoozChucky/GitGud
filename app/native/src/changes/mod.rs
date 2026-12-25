@@ -18,6 +18,7 @@ use gpui::App;
 pub use commit::CommitView;
 pub(crate) use compact::Compact;
 pub use conflicts::ConflictsView;
+pub(crate) use conflicts::{open_tool, replace};
 pub(crate) use says::says;
 pub use working::{ChangesView, LEAST_BOTH};
 

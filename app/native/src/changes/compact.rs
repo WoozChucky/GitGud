@@ -45,6 +45,12 @@ impl Compact {
         self
     }
 
+    /// Only as wide as its text.
+    pub fn fit(mut self) -> Self {
+        self.wide = false;
+        self
+    }
+
     /// Of the text; without it that of small texts.
     pub fn size(mut self, size: Pixels) -> Self {
         self.size = Some(size);

@@ -129,6 +129,8 @@ pub struct RepoState {
     data: Data,
     error: Option<SharedString>,
     view: View,
+    /// The file in conflict that is shown to be solved, in front of all else.
+    solving: Option<String>,
     loaded: Loaded,
     reading: history::Reading,
     operations: Operations,
@@ -146,7 +148,10 @@ pub struct RepoState {
 
 impl RepoState {
     pub(super) fn new(path: &str, profile: ProfileId, bridge: Bridge, cx: &mut Context<Self>) -> Self {
+        // Work on it can have been left behind with the tab.
+        let solving = crate::merge::unsaved_in(profile.as_str(), path, cx);
         Self {
+            solving,
             path: path.to_owned(),
             profile,
             bridge,
@@ -532,6 +537,19 @@ impl RepoState {
         self.look(cx, |view| view.changed_file = file);
     }
 
+    /// The file in conflict that is shown to be solved.
+    pub fn solving(&self) -> Option<&str> {
+        self.solving.as_deref()
+    }
+
+    /// Shows a file in conflict in the middle, or what was there before.
+    pub fn solve(&mut self, file: Option<String>, cx: &mut Context<Self>) {
+        if self.solving != file {
+            self.solving = file;
+            cx.notify();
+        }
+    }
+
     /// Whether a file covers the graph.
     pub fn has_open_file(&self) -> bool {
         if self.view.commit().is_some() {
@@ -549,6 +567,9 @@ impl RepoState {
         self.reading.wanted = None;
         change(&mut self.view);
         if look(&self.view) != before {
+            // Who opens something wants to see it. What was done in the conflict
+            // is kept.
+            self.solving = None;
             self.follow_history(self.has_whole_history());
             cx.notify();
         }

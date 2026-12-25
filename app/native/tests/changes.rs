@@ -2429,7 +2429,7 @@ fn the_files_of_a_large_commit_change_at_once(cx: &mut TestAppContext) {
 
 /// Which of the ways to solve the only conflict can be pressed.
 fn ways(ui: &mut Ui) -> Vec<&'static str> {
-    let all = ["Open in tool", "Mark resolved", "Ours", "Theirs", "Edit", "Delete"];
+    let all = ["Open in tool", "Mark resolved", "Ours", "Theirs", "Solve", "Delete"];
     all.into_iter().filter(|name| ui.find(name).disabled() != Some(true)).collect()
 }
 
@@ -2479,7 +2479,7 @@ fn only_a_side_that_is_there_can_be_chosen(cx: &mut TestAppContext) {
     let changed = Some("changed\n".to_owned());
 
     assert!(ui.has("Deleted by ours: a.txt"));
-    assert_eq!(ways(&mut ui), ["Open in tool", "Mark resolved", "Theirs", "Edit", "Delete"]);
+    assert_eq!(ways(&mut ui), ["Open in tool", "Mark resolved", "Theirs", "Solve", "Delete"]);
     ui.click("Theirs");
     let repo = front(&mut ui, &model);
     is_solved(&mut ui, &repo);
@@ -2497,7 +2497,7 @@ fn only_a_side_that_is_there_can_be_chosen(cx: &mut TestAppContext) {
     is_read(&mut ui, &model);
     let repo = front(&mut ui, &model);
     assert!(ui.has("Deleted by theirs: a.txt"));
-    assert_eq!(ways(&mut ui), ["Open in tool", "Mark resolved", "Ours", "Edit", "Delete"]);
+    assert_eq!(ways(&mut ui), ["Open in tool", "Mark resolved", "Ours", "Solve", "Delete"]);
     ui.click("Ours");
     is_solved(&mut ui, &repo);
     assert_eq!(file(&by_theirs), changed);
@@ -2612,7 +2612,7 @@ fn the_keyboard_brings_a_conflict_into_view(cx: &mut TestAppContext) {
     conflicts_in(&path, 5);
     let (mut ui, _) = start(&place, &[&path], cx);
     ui.resize(900., 600.);
-    ui.tab_to("Open in tool");
+    ui.tab_to("Solve");
     for _ in 1..5 * 5 {
         ui.press("tab");
         ui.on();
@@ -2634,7 +2634,7 @@ fn the_keyboard_goes_through_very_many_conflicts(cx: &mut TestAppContext) {
     let path = place.repo("a");
     conflicts_in(&path, FILES);
     let (mut ui, _) = start(&place, &[&path], cx);
-    let ways = ["Open in tool", "Ours", "Theirs", "Edit", "Delete"];
+    let ways = ["Solve", "Open in tool", "Ours", "Theirs", "Delete"];
     ui.tab_to(ways[0]);
     let first = ui.on().bounds();
     for at in 0..FILES * ways.len() {
@@ -2647,7 +2647,7 @@ fn the_keyboard_goes_through_very_many_conflicts(cx: &mut TestAppContext) {
     ui.wheel(first.center(), 50000.);
     assert_eq!(ui.focused(), ["Delete"], "it is not lost out of view");
     ui.press("shift-tab");
-    assert_eq!(ui.on().label(), Some("Edit"));
+    assert_eq!(ui.on().label(), Some("Theirs"));
 }
 
 /// Git swaps the sides in a rebase, and only the hint says so.
@@ -2683,7 +2683,7 @@ fn a_conflict_waits_while_it_is_being_solved(cx: &mut TestAppContext) {
     let path = conflicted(&place, "a", "base\n");
     let (mut ui, model) = start(&place, &[&path], cx);
     let repo = front(&mut ui, &model);
-    assert_eq!(ways(&mut ui), ["Open in tool", "Ours", "Theirs", "Edit", "Delete"]);
+    assert_eq!(ways(&mut ui), ["Open in tool", "Ours", "Theirs", "Solve", "Delete"]);
     write(&path, ".git/slow.sh", &format!("{HOLD}\ncat\n"));
     git(&path, &["config", "filter.slow.clean", "sh .git/slow.sh"]);
     write(&path, ".git/info/attributes", "a.txt filter=slow\n");
@@ -2767,112 +2767,6 @@ fn a_conflict_is_solved_in_each_way(cx: &mut TestAppContext) {
     for path in &paths {
         assert_eq!(git(path, &["diff", "--name-only", "--diff-filter=U"]), "", "{path}");
     }
-}
-
-#[gpui_kit::test]
-fn what_cannot_be_saved_stays_in_the_editor(cx: &mut TestAppContext) {
-    let place = Place::new(cx);
-    let path = conflicted(&place, "a", "base\n");
-    let (mut ui, model) = start(&place, &[&path], cx);
-    let repo = front(&mut ui, &model);
-    ui.click("Edit");
-    ui.press("ctrl-a");
-    ui.write("both");
-    let file = format!("{path}/a.txt");
-    let lock = format!("{path}/.git/index.lock");
-    let refused = |ui: &mut Ui, times: usize| {
-        ui.press("ctrl-enter");
-        until(ui.cx, "it says so", |cx| cx.update(|cx| app::notices(cx).read(cx).items().len() == times));
-        is_quiet(ui, &repo);
-        assert_eq!(text(ui, "Resolve conflict — a.txt"), "both");
-    };
-    // Another program lets nobody write to it.
-    let taken = std::fs::OpenOptions::new().read(true).share_mode(1).open(&file).unwrap();
-    refused(&mut ui, 1);
-    drop(taken);
-    // Then it is written, but Git cannot stage it.
-    write(&path, ".git/index.lock", "");
-    refused(&mut ui, 2);
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "both");
-    std::fs::remove_file(&lock).unwrap();
-    // What is there now is its own, so there is nothing to ask.
-    ui.press("ctrl-enter");
-    until(ui.cx, "it is saved", |cx| repo.read_with(cx, |repo, _| repo.data().conflicts.is_empty()));
-    is_quiet(&mut ui, &repo);
-    assert!(!ui.is_open());
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "both");
-}
-
-/// Neither the text in the editor nor what somebody else made of the file is
-/// lost without a question.
-#[gpui_kit::test]
-fn the_editor_asks_before_it_replaces_the_work_of_others(cx: &mut TestAppContext) {
-    let place = Place::new(cx);
-    let path = conflicted(&place, "a", "base\n");
-    let file = format!("{path}/a.txt");
-    let now = || std::fs::read_to_string(&file).unwrap();
-    let (mut ui, model) = start(&place, &[&path], cx);
-    let repo = front(&mut ui, &model);
-    ui.click("Edit");
-    ui.press("ctrl-a");
-    ui.write("mine");
-
-    // Another program has changed it, and nobody has noticed yet.
-    write(&path, "a.txt", "merged with a tool\n");
-    ui.press("ctrl-enter");
-    sees(&mut ui, "File has changed");
-    ui.press("escape");
-    assert_eq!(now(), "merged with a tool\n");
-    assert_eq!(text(&mut ui, "Resolve conflict — a.txt"), "mine");
-    assert!(git(&path, &["status", "--short"]).contains("UU a.txt"));
-
-    // It is solved and committed in a terminal, also while the question is there.
-    ui.press("ctrl-enter");
-    sees(&mut ui, "File has changed");
-    git(&path, &["add", "a.txt"]);
-    git(&path, &["commit", "-q", "-m", "Merged"]);
-    ui.press("enter");
-    sees(&mut ui, "Conflict already resolved");
-    ui.press("escape");
-    refresh(&mut ui, &repo);
-    is_solved(&mut ui, &repo);
-    assert_eq!((now().as_str(), ui.is_open()), ("merged with a tool\n", true));
-    ui.press("ctrl-enter");
-    sees(&mut ui, "Conflict already resolved");
-    ui.click("Replace");
-    until(ui.cx, "it is saved", |cx| cx.update(|cx| !gitgud_native::overlay::is_open(cx)));
-    is_quiet(&mut ui, &repo);
-    assert_eq!((now().as_str(), git(&path, &["status", "--short"]).as_str()), ("mine", "M  a.txt"));
-}
-
-/// What is typed there exists nowhere else.
-#[gpui_kit::test]
-fn a_conflict_is_merged_by_hand(cx: &mut TestAppContext) {
-    let place = Place::new(cx);
-    let path = conflicted(&place, "a", "base\r\n");
-    // As Git leaves it, but with the line ends of Windows throughout.
-    let merged = "<<<<<<< HEAD\r\nours\r\n=======\r\ntheirs\r\n>>>>>>> other\r\nbase\r\n";
-    write(&path, "a.txt", merged);
-    let (mut ui, model) = start(&place, &[&path], cx);
-    let repo = front(&mut ui, &model);
-    let title = "Resolve conflict — a.txt";
-    ui.click("Edit");
-    assert!(ui.is_open());
-    ui.press("escape");
-    assert!(!ui.is_open(), "nothing was changed");
-    ui.click("Edit");
-    assert_eq!(text(&mut ui, title), merged.replace('\r', ""));
-    ui.press("ctrl-a");
-    ui.write("both");
-    ui.press("enter");
-    ui.press("escape");
-    assert!(ui.is_open(), "only Cancel throws it away");
-    ui.press("ctrl-enter");
-    until(ui.cx, "it is saved", |cx| repo.read_with(cx, |repo, _| repo.data().conflicts.is_empty()));
-    is_quiet(&mut ui, &repo);
-    assert!(!ui.is_open());
-    assert_eq!(std::fs::read_to_string(format!("{path}/a.txt")).unwrap(), "both\r\n");
-    assert_eq!(git(&path, &["diff", "--name-only", "--diff-filter=U"]), "");
 }
 
 /// A repository that stopped in a merge, with a.txt changed on both sides.

@@ -1,11 +1,11 @@
-//! The files that are in conflict, and the editor for merging one by hand.
+//! The files that are in conflict. `crate::merge` solves one line by line.
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui::{
-    div, prelude::*, px, size, AnyElement, App, AvailableSpace, Context, Entity, Focusable as _, FontWeight,
-    ListAlignment, ListState, Role, SharedString, Subscription, Window,
+    div, prelude::*, px, size, AnyElement, App, AvailableSpace, Context, Entity, FontWeight, ListAlignment,
+    ListState, Role, SharedString, Subscription, Window,
 };
 use gpui_base::{Scrollbar, TestSupportExt as _};
 use gud_git::ops::conflicts::ConflictFile;
@@ -14,12 +14,10 @@ use gud_ui_core::t;
 
 use super::{says, Compact};
 use crate::app::{flow, RepoState};
-use crate::overlay::{self, close_modal, open_modal, Modal, ModalId};
+use crate::merge;
 use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
-use crate::ui::{
-    badge, in_sight, mono, room_for_bar, tab_list, tooltip, Button, FieldEvent, TabRows, TextArea, SCROLLBAR,
-};
+use crate::ui::{badge, in_sight, mono, room_for_bar, tab_list, tooltip, TabRows, SCROLLBAR};
 
 /// More than this fill the room there is for them in any window, and only
 /// those in view are drawn.
@@ -31,6 +29,8 @@ pub struct ConflictsView {
     repo: Entity<RepoState>,
     files: Arc<Vec<ConflictFile>>,
     is_rebase: bool,
+    /// The one that is being solved in the middle.
+    solving: Option<String>,
     /// The files that something is done to.
     busy: HashSet<String>,
     list: TabRows,
@@ -46,6 +46,7 @@ impl ConflictsView {
             repo: repo.clone(),
             files: Arc::default(),
             is_rebase: false,
+            solving: None,
             busy: HashSet::new(),
             list: TabRows::new(ListState::new(0, ListAlignment::Top, px(100.))),
             scroll: gpui::ScrollHandle::new(),
@@ -57,6 +58,11 @@ impl ConflictsView {
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {
+        let solving = self.repo.read(cx).solving().map(str::to_owned);
+        if self.solving != solving {
+            self.solving = solving;
+            cx.notify();
+        }
         let data = self.repo.read(cx).data();
         let is_rebase = data.rebase.as_ref().is_some_and(|rebase| rebase.in_progress);
         if Arc::ptr_eq(&self.files, &data.conflicts) && self.is_rebase == is_rebase {
@@ -105,15 +111,6 @@ impl ConflictsView {
         });
     }
 
-    fn open_tool(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        flow::start(&self.repo, window, cx, async move |flow| {
-            let open = |core: gud_app::Core, repo| async move { core.open_in_merge_tool(repo, path).await };
-            if let Some(tool) = flow.get(open).await {
-                flow.tell(t("tabs.changes.toolLaunched").with("tool", tool));
-            }
-        });
-    }
-
     fn rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         (0..self.files.len()).filter_map(|at| self.row(at, cx)).collect()
     }
@@ -122,24 +119,32 @@ impl ConflictsView {
         let file = self.files.get(at)?;
         let tokens = tokens(cx);
         let busy = self.busy.contains(&file.path);
+        let is_shown = self.solving.as_ref() == Some(&file.path);
+        let is_unsaved = !is_shown && merge::is_unsaved(self.repo.read(cx), &file.path, cx);
         let resolve = |id, label, hint, can: bool, strategy| {
             let (path, seen) = (file.path.clone(), file.worktree.clone());
             Compact::new(id, label, (8., 4.)).tooltip(hint).disabled(!can || busy).on_click(cx.listener(
                 move |this, _, window, cx| this.resolve(path.clone(), seen.clone(), strategy, window, cx),
             ))
         };
-        let (tool, edited) = (file.path.clone(), file.clone());
+        let (tool, solved) = (file.path.clone(), file.path.clone());
         let buttons = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(px(4.))
             .child(
+                Compact::new("solve", cx.t("merge.open"), (8., 4.))
+                    .tooltip(cx.t("merge.openTitle"))
+                    .disabled(busy)
+                    .on_click(cx.listener(move |this, _, _, cx| merge::open(&this.repo, &solved, cx))),
+            )
+            .child(
                 Compact::new("tool", cx.t("tabs.changes.openInTool"), (8., 4.))
                     .tooltip(cx.t("tabs.changes.openInToolTitle"))
                     .disabled(busy)
                     .on_click(
-                        cx.listener(move |this, _, window, cx| this.open_tool(tool.clone(), window, cx)),
+                        cx.listener(move |this, _, window, cx| open_tool(&this.repo, &tool, window, cx)),
                     ),
             )
             .child(resolve(
@@ -163,15 +168,6 @@ impl ConflictsView {
                 file.has_theirs,
                 "theirs",
             ))
-            .child(
-                Compact::new("edit", cx.t("tabs.changes.manualEdit"), (8., 4.))
-                    .tooltip(cx.t("tabs.changes.manualEditTitle"))
-                    .disabled(file.binary || file.worktree.is_none() || busy)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let (repo, file) = (this.repo.clone(), edited.clone());
-                        window.defer(cx, move |window, cx| open_editor(&repo, &file, window, cx));
-                    })),
-            )
             .child(resolve(
                 "delete",
                 cx.t("common.delete"),
@@ -207,6 +203,14 @@ impl ConflictsView {
                         .tooltip(tooltip(file.path.clone()))
                         .child(file.path.clone()),
                 )
+                // Another file is in the middle, and this one can be gone on with.
+                .children(is_unsaved.then(|| {
+                    div()
+                        .flex_none()
+                        .text_size(tokens.text_sm)
+                        .text_color(tokens.amber)
+                        .child(cx.t("merge.unsaved"))
+                }))
                 .child(buttons)
                 .into_any_element(),
         )
@@ -225,6 +229,17 @@ fn kind(xy: &str, cx: &App) -> SharedString {
         "UA" => cx.t("tabs.changes.conflictKinds.UA"),
         other => other.to_owned().into(),
     }
+}
+
+/// Starts the program from the settings of Git that solves conflicts.
+pub(crate) fn open_tool(repo: &Entity<RepoState>, path: &str, window: &mut Window, cx: &mut App) {
+    let path = path.to_owned();
+    flow::start(repo, window, cx, async move |flow| {
+        let open = |core: gud_app::Core, repo| async move { core.open_in_merge_tool(repo, path).await };
+        if let Some(tool) = flow.get(open).await {
+            flow.tell(t("tabs.changes.toolLaunched").with("tool", tool));
+        }
+    });
 }
 
 impl Render for ConflictsView {
@@ -311,103 +326,20 @@ impl Render for ConflictsView {
     }
 }
 
-// ---- merging by hand ----
-
-/// What of a file the editor does not show and saving puts back: the line end
-/// that most lines have, and a byte order mark.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Form {
-    mark: bool,
-    crlf: bool,
-}
-
-const MARK: char = '\u{feff}';
-
-impl Form {
-    fn split(text: &str) -> (Self, String) {
-        let bare = text.strip_prefix(MARK);
-        let crlf = text.matches("\r\n").count();
-        let form = Self { mark: bare.is_some(), crlf: crlf * 2 > text.matches('\n').count() };
-        (form, bare.unwrap_or(text).replace("\r\n", "\n"))
-    }
-
-    fn join(self, text: &str) -> String {
-        // Something from the clipboard can have brought other ends along.
-        let text = text.replace("\r\n", "\n");
-        let text = if self.crlf { text.replace('\n', "\r\n") } else { text };
-        if self.mark {
-            format!("{MARK}{text}")
-        } else {
-            text
-        }
-    }
-}
-
-struct Editor {
-    repo: Entity<RepoState>,
-    path: String,
-    form: Form,
-    before: String,
-    /// What the file may be when it is replaced without a question: as it was
-    /// opened, and as this editor has written it when Git then refused it.
-    known: Vec<Option<String>>,
-    field: Entity<TextArea>,
-    saving: bool,
-    /// None until it is open.
-    id: Option<ModalId>,
-    _submit: Subscription,
-}
-
-fn open_editor(repo: &Entity<RepoState>, file: &ConflictFile, window: &mut Window, cx: &mut App) {
-    let Some(opened) = file.worktree.clone() else { return };
-    let (form, text) = Form::split(&opened);
-    let title: SharedString = texts(cx).with("conflictModal.title", &[("path", &file.path)]).into();
-    let editor = cx.new(|cx: &mut Context<Editor>| {
-        let field = cx.new(|cx| {
-            let field = TextArea::new(title.clone(), window, cx).in_panel().outlined().rows(14);
-            field.set_text(text.clone(), window, cx);
-            field
-        });
-        let submit = cx.subscribe_in(&field, window, |this: &mut Editor, _, event, window, cx| {
-            if *event == FieldEvent::Submit {
-                this.save(window, cx);
-            }
-        });
-        let (repo, path) = (repo.clone(), file.path.clone());
-        let known = vec![Some(opened)];
-        Editor { repo, path, form, before: text, known, field, saving: false, id: None, _submit: submit }
-    });
-    let first = editor.read(cx).field.focus_handle(cx);
-    let of = editor.downgrade();
-    // The text exists nowhere else: only Cancel throws it away.
-    let escape = move |window: &mut Window, cx: &mut App| {
-        let _ = of.update(cx, |editor, cx| {
-            if plain(&editor.field.read(cx).text(cx)) == editor.before {
-                editor.close(window, cx);
-            }
-        });
-    };
-    let modal = Modal::new(title, editor.clone(), first).width(px(640.)).gap(px(10.)).on_escape(escape);
-    let id = open_modal(modal, window, cx);
-    editor.update(cx, |editor, _| editor.id = Some(id));
-}
-
-fn plain(text: &str) -> String {
-    text.replace("\r\n", "\n")
-}
-
-/// Puts the text of an editor, one of the sides or nothing in the place of the
-/// file, and asks before when another program has changed or solved it since.
+/// Puts a text, one of the sides or nothing in the place of the file, and asks
+/// before when another program has changed or solved it since. A text for `keep`
+/// has conflicts in it, so it never goes into a file that has none any more.
 /// It does not wait for its turn: what was written until then would be lost.
 /// The answer is whether it worked, or None when it was not to be done. The
 /// reason was told.
-async fn replace(
+pub(crate) async fn replace(
     flow: &mut flow::Flow,
     path: &str,
     known: &[Option<String>],
     strategy: &'static str,
     content: Option<String>,
 ) -> Option<bool> {
+    let has_text = matches!(strategy, "manual" | "keep");
     let mut agreed = None;
     loop {
         let turn = flow.turn_now("toasts.resolveBusy")?;
@@ -421,8 +353,8 @@ async fn replace(
             // None once it is solved, and in it None when it is no text or gone.
             let now = conflicts.find(|file| file.path == path).map(|file| file.worktree);
             let is_known = match &now {
-                // An editor had a text, and there is none now.
-                Some(None) if strategy == "manual" => false,
+                // There was a text, and there is none now.
+                Some(None) if has_text => false,
                 Some(text) => known.contains(text),
                 // Git has no sides any more, and says so.
                 None => matches!(strategy, "ours" | "theirs"),
@@ -442,89 +374,15 @@ async fn replace(
         };
         let ended = flow.run_steps(Some(turn), Operation::ResolveConflict, steps).await;
         let Some(now) = other else { return Some(flow.say(ended, None)) };
-        let question = flow.with(|cx| says(cx).replace(path, now.is_none(), strategy == "manual"));
+        if now.is_none() && strategy == "keep" {
+            let text = flow.with(|cx| t("merge.goneHint").with("path", path).text(&texts(cx)));
+            flow.fail(&text);
+            return None;
+        }
+        let question = flow.with(|cx| says(cx).replace(path, now.is_none(), has_text));
         if !flow.ask(question).await {
             return None;
         }
         agreed = Some(now);
-    }
-}
-
-impl Editor {
-    fn close(&self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.id else { return };
-        window.defer(cx, move |window, cx| close_modal(id, window, cx));
-    }
-
-    /// It stays open when that fails.
-    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving {
-            return;
-        }
-        self.saving = true;
-        cx.notify();
-        let content = self.form.join(&self.field.read(cx).text(cx));
-        let (this, path, known) = (cx.weak_entity(), self.path.clone(), self.known.clone());
-        let handle = window.window_handle();
-        flow::start(&self.repo, window, cx, async move |flow| {
-            let saved = replace(flow, &path, &known, "manual", Some(content.clone())).await;
-            flow.with(|cx| {
-                let _ = handle.update(cx, |_, window, cx| {
-                    let _ = this.update(cx, |this, cx| {
-                        this.saving = false;
-                        if saved.is_some() {
-                            this.known.push(Some(content));
-                        }
-                        cx.notify();
-                        if saved == Some(true) {
-                            this.close(window, cx);
-                        }
-                    });
-                });
-            });
-        });
-    }
-}
-
-impl Render for Editor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = texts(cx).with("conflictModal.title", &[("path", &self.path)]);
-        let tokens = tokens(cx);
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .child(overlay::title(title.into(), cx))
-            .child(div().my(px(13.)).text_color(tokens.fg_dim).child(cx.t("conflictModal.hint")))
-            .child(mono(div(), cx).child(self.field.clone()))
-            .child(
-                overlay::actions()
-                    .child(
-                        Button::new("cancel", cx.t("common.cancel"))
-                            .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
-                    )
-                    .child(
-                        Button::new("save", cx.t("common.save"))
-                            .disabled(self.saving)
-                            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
-                    ),
-            )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_file_keeps_its_line_ends_and_its_mark() {
-        for text in ["", "a\nb\n", "a\r\nb\r\n", "\u{feff}a\r\nb", "a\r\nb\r\nc\n"] {
-            let (form, shown) = Form::split(text);
-            assert!(!shown.contains(['\r', MARK]));
-            let last = text.replace("c\n", "c\r\n"); // the few follow the many
-            assert_eq!(form.join(&shown), last);
-        }
-        let (form, _) = Form::split("a\r\nb\r\n");
-        assert_eq!(form.join("a\nnew\r\nb\n"), "a\r\nnew\r\nb\r\n");
     }
 }

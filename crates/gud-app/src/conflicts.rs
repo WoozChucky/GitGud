@@ -27,9 +27,10 @@ impl Core {
 
     /// Apply a conflict resolution to one file and stage it, clearing the
     /// unmerged state. `strategy`: ours | theirs | manual (with `content`) |
-    /// delete | accept (stage the worktree content as-is — the merge tool
-    /// already wrote the resolution there). A non-zero git exit (e.g. "no ours
-    /// side") is surfaced as Err.
+    /// keep (with `content` too, but nothing is staged and the conflict stays) |
+    /// delete | accept (stage the worktree content as-is — the merge tool already
+    /// wrote the resolution there). A non-zero git exit (e.g. "no ours side") is
+    /// surfaced as Err.
     pub async fn repo_resolve_conflict(
         &self,
         path: String,
@@ -42,6 +43,7 @@ impl Core {
             "ours" => ops::ResolveStrategy::Ours,
             "theirs" => ops::ResolveStrategy::Theirs,
             "manual" => ops::ResolveStrategy::Manual(content.ok_or("manual strategy needs content")?),
+            "keep" => ops::ResolveStrategy::Keep(content.ok_or("keep strategy needs content")?),
             "delete" => ops::ResolveStrategy::Delete,
             "accept" => ops::ResolveStrategy::Accept,
             other => return Err(format!("unknown resolve strategy: {other}")),

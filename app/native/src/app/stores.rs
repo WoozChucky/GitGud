@@ -91,4 +91,5 @@ pub(super) fn forget_profile(id: &str, cx: &mut App) {
     memory::set(gud_ui_core::notices::forget(id), cx);
     memory::set(gud_ui_core::news::forget(id), cx);
     unsent(cx).update(cx, |unsent, _| unsent.forget_profile(id));
+    crate::merge::forget_profile(id, cx);
 }

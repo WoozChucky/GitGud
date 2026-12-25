@@ -194,6 +194,12 @@ async fn install(
     if !answer.map_err(|_| None)?.await {
         return Err(None);
     }
+    // GitGud ends with it, and with it what is not saved.
+    if let Some(may_end) = cx.update(crate::merge::may_end).map_err(|_| None)? {
+        if !may_end.await {
+            return Err(None);
+        }
+    }
 
     this.update(cx, |this, _| this.save_rest()).map_err(gone)?;
     start::saved(&core, cx).await;

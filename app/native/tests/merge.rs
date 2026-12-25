@@ -2,9 +2,14 @@
 
 mod common;
 
+use std::os::windows::fs::OpenOptionsExt as _;
 use std::time::{Duration, Instant};
 
+use common::place::{commit, git, until, wait, write, Place};
+use common::whole::{is_read, shows, start};
 use common::Ui;
+use gitgud_native::app::{self, AppModel, RepoState};
+use gitgud_native::merge;
 use gitgud_native::merge::solving::{language, Solving};
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{
@@ -12,6 +17,7 @@ use gpui_kit::{
     TestAppContext, Window,
 };
 use gud_merge::{Merge, Side, State, Step, MARKER};
+use gud_ui_core::repo::Scope;
 
 // ---- the field with the result ----
 
@@ -231,10 +237,10 @@ fn colours_arrive_in_a_long_file(cx: &mut TestAppContext) {
     let (mut ui, solving) = open(cx, "a.rs", &long(20_000));
     let is_painted =
         |cx: &mut TestAppContext| solving.read_with(cx, |solving, cx| solving.field().read(cx).is_painted());
-    common::place::until(ui.cx, "all is painted", is_painted);
+    until(ui.cx, "all is painted", is_painted);
     // From here on everything is a comment.
     ui.write("/* ");
-    common::place::until(ui.cx, "all is painted again", is_painted);
+    until(ui.cx, "all is painted again", is_painted);
     result(&mut ui, &solving);
 }
 
@@ -245,7 +251,7 @@ fn twenty_thousand_lines_stay_quick(cx: &mut TestAppContext) {
     let (mut ui, solving) = open(cx, "a.rs", &long(20_000));
     let is_painted =
         |cx: &mut TestAppContext| solving.read_with(cx, |solving, cx| solving.field().read(cx).is_painted());
-    common::place::until(ui.cx, "all is painted", is_painted);
+    until(ui.cx, "all is painted", is_painted);
     let mut slowest = Duration::ZERO;
     for (what, at) in [("at the start", 0), ("in the middle", 500_000), ("at the end", usize::MAX)] {
         let at = at.min(result(&mut ui, &solving).len());
@@ -263,4 +269,546 @@ fn twenty_thousand_lines_stay_quick(cx: &mut TestAppContext) {
         }
     }
     assert!(slowest < Duration::from_millis(16), "{slowest:?}");
+}
+
+// ---- the whole view ----
+
+const BACK: &str = "Back to the graph";
+
+/// A repository that stopped in a merge, with `file` in conflict twice: `ours`
+/// and `theirs` have two lines at the first place and one at the second.
+/// Git makes one conflict of two that are close.
+fn conflicted(place: &Place, name: &str, file: &str, end: &str) -> String {
+    let path = place.repo(name);
+    in_conflict(&path, file, end);
+    stops(&path, &["merge", "-q", "other"]);
+    path
+}
+
+fn stops(path: &str, args: &[&str]) {
+    let run = std::process::Command::new("git").args(args).current_dir(path).output().unwrap();
+    assert!(!run.status.success(), "it does not stop");
+}
+
+fn in_conflict(path: &str, file: &str, end: &str) {
+    let text = |first: &str, second: &str| {
+        format!("one\n{first}two\n3\n4\n5\nfour\n{second}five\n").replace('\n', end)
+    };
+    git(path, &["config", "core.autocrlf", "false"]);
+    commit(path, file, &text("a\n", "b\n"), "Base");
+    git(path, &["checkout", "-q", "-b", "other"]);
+    commit(path, file, &text("theirs 1\ntheirs 2\n", "right\n"), "Theirs subject");
+    git(path, &["checkout", "-q", "main"]);
+    commit(path, file, &text("ours 1\nours 2\n", "left\n"), "Ours subject");
+}
+
+fn read(path: &str, file: &str) -> String {
+    std::fs::read_to_string(format!("{path}/{file}")).unwrap()
+}
+
+fn front(ui: &mut Ui, model: &Entity<AppModel>) -> Entity<RepoState> {
+    model.read_with(ui.cx, |model, _| model.active().cloned().unwrap())
+}
+
+/// Presses "Solve" of the only file, or of the first.
+fn solve(ui: &mut Ui) {
+    sees(ui, "Solve");
+    ui.click("Solve");
+    sees(ui, "Lines of both sides");
+}
+
+fn sees(ui: &mut Ui, label: &str) {
+    let start = Instant::now();
+    while !ui.has(label) {
+        let seen: Vec<_> = ui.elements().iter().filter_map(|of| of.label().map(str::to_owned)).collect();
+        assert!(start.elapsed() < Duration::from_secs(60), "there is no {label} in {seen:#?}");
+        wait(ui.cx, 5);
+    }
+}
+
+fn is_solved(ui: &mut Ui, repo: &Entity<RepoState>) {
+    until(ui.cx, "it is solved", |cx| repo.read_with(cx, |repo, _| repo.data().conflicts.is_empty()));
+    is_quiet(ui, repo);
+}
+
+/// Everything that was asked for is done.
+fn is_quiet(ui: &mut Ui, repo: &Entity<RepoState>) {
+    until(ui.cx, "nothing runs", |cx| repo.read_with(cx, |repo, _| !repo.operations().is_any()));
+    ui.wait(1);
+}
+
+fn field(ui: &mut Ui, file: &str) -> String {
+    ui.find(&format!("Result for {file}")).value().unwrap_or_default().to_owned()
+}
+
+fn is_ticked(ui: &mut Ui, label: &str) -> Option<bool> {
+    ui.find(label).checked()
+}
+
+#[gpui_kit::test]
+fn a_conflict_is_solved_block_by_block(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = conflicted(&place, "a", "a.txt", "\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    solve(&mut ui);
+    assert!(ui.has("Conflict 1 of 2, 2 open"));
+    ui.click("main, conflict 1: Lines: 2");
+    assert!(ui.has("Conflict 1 of 2, 1 open"));
+    ui.click("other, conflict 1: Lines: 2");
+    ui.click("other, conflict 2: Lines: 1");
+    assert!(ui.has("Conflict 2 of 2, all decided"));
+    let text = "one\nours 1\nours 2\ntheirs 1\ntheirs 2\ntwo\n3\n4\n5\nfour\nright\nfive\n";
+    assert_eq!(field(&mut ui, "a.txt"), text);
+    assert!(read(&path, "a.txt").contains("<<<<<<<"), "nothing is written yet");
+    ui.click("Save and mark resolved");
+    is_solved(&mut ui, &repo);
+    assert_eq!(read(&path, "a.txt"), text);
+    assert_eq!(git(&path, &["status", "--short"]), "M  a.txt");
+    assert!(!ui.has("Lines of both sides"), "the history is there again");
+}
+
+#[gpui_kit::test]
+fn single_lines_of_both_sides_are_taken(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = conflicted(&place, "a", "a.txt", "\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    solve(&mut ui);
+    ui.click("other, line 3: theirs 2");
+    ui.click("main, line 2: ours 1");
+    assert_eq!(field(&mut ui, "a.txt"), "one\ntheirs 2\nours 1\ntwo\n3\n4\n5\nfour\n\nfive\n");
+    assert_eq!(is_ticked(&mut ui, "main, line 2: ours 1"), Some(true));
+    assert_eq!(is_ticked(&mut ui, "main, line 3: ours 2"), Some(false));
+    ui.click("Swap order");
+    assert_eq!(field(&mut ui, "a.txt"), "one\nours 1\ntheirs 2\ntwo\n3\n4\n5\nfour\n\nfive\n");
+    // The same again takes it back.
+    ui.click("main, line 2: ours 1");
+    assert_eq!(is_ticked(&mut ui, "main, line 2: ours 1"), Some(false));
+    ui.press("f7");
+    ui.click("Neither");
+    ui.click("Save and mark resolved");
+    is_solved(&mut ui, &repo);
+    assert_eq!(read(&path, "a.txt"), "one\ntheirs 2\ntwo\n3\n4\n5\nfour\nfive\n");
+}
+
+/// Git calls the branch that is built on "ours" in a rebase, and the own one
+/// "theirs".
+#[gpui_kit::test]
+fn the_sides_have_the_names_of_their_branches(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let merged = conflicted(&place, "merged", "a.txt", "\n");
+    let rebased = place.repo("rebased");
+    in_conflict(&rebased, "a.txt", "\n");
+    git(&rebased, &["checkout", "-q", "other"]);
+    stops(&rebased, &["rebase", "-q", "main"]);
+    let (mut ui, model) = start(&place, &[&merged, &rebased], cx);
+    for (name, path, own) in [("merged", &merged, "main"), ("rebased", &rebased, "main")] {
+        ui.click(name);
+        is_read(&mut ui, &model);
+        solve(&mut ui);
+        let short = |of: &str| git(path, &["rev-parse", "--short=7", of]);
+        let theirs = if name == "merged" { short("other") } else { short("REBASE_HEAD") };
+        assert!(ui.has(&format!("Ours: {own} {} Ours subject", short("main"))), "{name}");
+        assert!(ui.has(&format!("Theirs: other {theirs} Theirs subject")), "{name}");
+        assert!(ui.has("main, line 2: ours 1") && ui.has("other, line 2: theirs 1"));
+    }
+}
+
+#[gpui_kit::test]
+fn resolved_is_offered_only_when_none_is_open(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = conflicted(&place, "a", "a.txt", "\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    solve(&mut ui);
+    let can = |ui: &mut Ui| ui.find("Save and mark resolved").disabled() != Some(true);
+    assert!(!can(&mut ui));
+    ui.click("main, conflict 1: Lines: 2");
+    assert!(!can(&mut ui));
+    ui.click("other, conflict 2: Lines: 1");
+    assert!(can(&mut ui));
+    ui.click("Reopen");
+    assert!(!can(&mut ui));
+
+    // All decided, but there is a line that looks like one of Git's.
+    ui.click("other, conflict 2: Lines: 1");
+    ui.click("Result for a.txt");
+    ui.press("ctrl-home");
+    ui.write("<<<<<<< mine");
+    ui.press("enter");
+    ui.click("Save and mark resolved");
+    sees(&mut ui, "Markers in the text");
+    ui.press("escape");
+    is_quiet(&mut ui, &repo);
+    assert!(git(&path, &["status", "--short"]).starts_with("UU"));
+}
+
+#[gpui_kit::test]
+fn half_done_work_is_saved_and_goes_on_later(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = conflicted(&place, "a", "a.txt", "\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    solve(&mut ui);
+    ui.click("main, conflict 1: Lines: 2");
+    assert!(ui.has("Not saved"));
+    ui.press("ctrl-s");
+    shows(&mut ui, "it is saved", |ui| !ui.has("Not saved"));
+    is_quiet(&mut ui, &repo);
+    let half = read(&path, "a.txt");
+    assert!(half.starts_with("one\nours 1\nours 2\ntwo\n3\n4\n5\nfour\n<<<<<<< "), "{half}");
+    assert!(git(&path, &["status", "--short"]).starts_with("UU"), "nothing is staged");
+    ui.click(BACK);
+    assert!(!ui.has("Lines of both sides"));
+    solve(&mut ui);
+    assert!(ui.has("Conflict 1 of 1, 1 open"));
+    ui.click("other, conflict 1: Lines: 1");
+    ui.click("Save and mark resolved");
+    is_solved(&mut ui, &repo);
+    assert_eq!(read(&path, "a.txt"), "one\nours 1\nours 2\ntwo\n3\n4\n5\nfour\nright\nfive\n");
+}
+
+#[gpui_kit::test]
+fn the_text_stays_when_saving_fails(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = conflicted(&place, "a", "a.txt", "\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    solve(&mut ui);
+    ui.click("main, conflict 1: Lines: 2");
+    ui.click("main, conflict 2: Lines: 1");
+    let text = field(&mut ui, "a.txt");
+    let refused = |ui: &mut Ui, times: usize| {
+        ui.click("Save and mark resolved");
+        until(ui.cx, "it says so", |cx| cx.update(|cx| app::notices(cx).read(cx).items().len() == times));
+        is_quiet(ui, &repo);
+        assert_eq!(field(ui, "a.txt"), text);
+        assert!(ui.has("Not saved"));
+    };
+    // Another program lets nobody write to it.
+    let taken = std::fs::OpenOptions::new().read(true).share_mode(1).open(format!("{path}/a.txt")).unwrap();
+    refused(&mut ui, 1);
+    drop(taken);
+    // Then it is written, but Git cannot stage it.
+    write(&path, ".git/index.lock", "");
+    refused(&mut ui, 2);
+    assert_eq!(read(&path, "a.txt"), text);
+    std::fs::remove_file(format!("{path}/.git/index.lock")).unwrap();
+    // What is there now is its own, so there is nothing to ask.
+    ui.click("Save and mark resolved");
+    is_solved(&mut ui, &repo);
+    assert_eq!(read(&path, "a.txt"), text);
+}
+
+fn refresh(ui: &mut Ui, repo: &Entity<RepoState>) {
+    let read = repo.update(ui.cx, |repo, cx| repo.refresh(Scope::All, cx));
+    let is_over = std::rc::Rc::new(std::cell::Cell::new(false));
+    let set = is_over.clone();
+    ui.cx
+        .foreground_executor()
+        .spawn(async move {
+            read.await;
+            set.set(true);
+        })
+        .detach();
+    until(ui.cx, "it is read again", |_| is_over.get());
+    ui.wait(1);
+}
+
+/// Neither what was done here nor what somebody else made of the file is lost
+/// without a question.
+#[gpui_kit::test]
+fn solved_elsewhere_meanwhile_is_asked_and_keeps_the_text(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = conflicted(&place, "a", "a.txt", "\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    solve(&mut ui);
+    ui.click("main, conflict 1: Lines: 2");
+    let half = field(&mut ui, "a.txt");
+
+    // Another program writes to it, and nobody has noticed yet.
+    write(&path, "a.txt", "merged with a tool\n");
+    ui.press("ctrl-s");
+    sees(&mut ui, "File has changed");
+    ui.press("escape");
+    is_quiet(&mut ui, &repo);
+    assert_eq!(read(&path, "a.txt"), "merged with a tool\n");
+    refresh(&mut ui, &repo);
+    assert!(ui.has("The file has changed outside GitGud. Saving asks before it replaces that."));
+    assert_eq!(field(&mut ui, "a.txt"), half);
+
+    // The file is deleted.
+    std::fs::remove_file(format!("{path}/a.txt")).unwrap();
+    refresh(&mut ui, &repo);
+    assert_eq!(field(&mut ui, "a.txt"), half);
+
+    // The merge is given up in a terminal.
+    git(&path, &["merge", "--abort"]);
+    refresh(&mut ui, &repo);
+    const GONE: &str = "This conflict was solved or ended elsewhere. What you did here is still below.";
+    assert!(ui.has(GONE));
+    assert_eq!(field(&mut ui, "a.txt"), half);
+    let before = read(&path, "a.txt");
+    ui.press("ctrl-s");
+    until(ui.cx, "it says so", |cx| cx.update(|cx| !app::notices(cx).read(cx).items().is_empty()));
+    is_quiet(&mut ui, &repo);
+    assert_eq!(read(&path, "a.txt"), before, "markers never go into a file without a conflict");
+
+    ui.click("main, conflict 2: Lines: 1");
+    ui.click("Save and mark resolved");
+    sees(&mut ui, "Conflict already resolved");
+    ui.press("escape");
+    is_quiet(&mut ui, &repo);
+    assert_eq!(read(&path, "a.txt"), before);
+    let all = field(&mut ui, "a.txt");
+    ui.click("Save and mark resolved");
+    sees(&mut ui, "Conflict already resolved");
+    ui.click("Replace");
+    shows(&mut ui, "it is written", |ui| !ui.has(GONE));
+    is_quiet(&mut ui, &repo);
+    assert_eq!(read(&path, "a.txt"), all);
+}
+
+/// A file that somebody else has solved while nothing was done here is not in
+/// the way.
+#[gpui_kit::test]
+fn a_file_without_work_follows_what_others_do(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = conflicted(&place, "a", "a.txt", "\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    solve(&mut ui);
+    let half = read(&path, "a.txt").replacen(
+        "<<<<<<< HEAD\nours 1\nours 2\n=======\ntheirs 1\ntheirs 2\n>>>>>>> other\n",
+        "by hand\n",
+        1,
+    );
+    write(&path, "a.txt", &half);
+    refresh(&mut ui, &repo);
+    shows(&mut ui, "it is read again", |ui| ui.has("Conflict 1 of 1, 1 open"));
+    git(&path, &["add", "a.txt"]);
+    refresh(&mut ui, &repo);
+    shows(&mut ui, "it is closed", |ui| !ui.has("Lines of both sides"));
+}
+
+#[gpui_kit::test]
+fn closing_with_unsaved_work_asks(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = conflicted(&place, "a", "a.txt", "\n");
+    let other = place.repo("b");
+    let (mut ui, model) = start(&place, &[&other, &path], cx);
+    let repo = front(&mut ui, &model);
+    solve(&mut ui);
+    let may_end = |ui: &mut Ui| ui.with(|window, cx| merge::may_end(window, cx).is_none());
+    assert!(may_end(&mut ui));
+    ui.click("main, conflict 1: Lines: 2");
+    let half = field(&mut ui, "a.txt");
+    ui.click(BACK);
+    sees(&mut ui, "Close without saving?");
+    ui.press("escape");
+    is_quiet(&mut ui, &repo);
+    assert_eq!(field(&mut ui, "a.txt"), half);
+
+    // Another file, another tab, and even without its tab it is still there.
+    write(&path, "b.txt", "new\n");
+    ui.click("b");
+    is_read(&mut ui, &model);
+    model.update(ui.cx, |model, cx| model.close(&path, cx));
+    ui.wait(1);
+    assert!(!may_end(&mut ui));
+    sees(&mut ui, "Conflicts not saved");
+    ui.press("escape");
+    model.update(ui.cx, |model, cx| model.open(&path, cx));
+    is_read(&mut ui, &model);
+    sees(&mut ui, "Not saved");
+    assert_eq!(field(&mut ui, "a.txt"), half);
+
+    ui.click(BACK);
+    sees(&mut ui, "Close without saving?");
+    ui.click("Close without saving");
+    shows(&mut ui, "it is closed", |ui| !ui.has("Lines of both sides"));
+    assert!(may_end(&mut ui));
+    assert!(read(&path, "a.txt").contains("<<<<<<<"));
+}
+
+/// CRLF, a file with both, and one without an end at its last line.
+#[gpui_kit::test]
+fn line_ends_and_mark_stay(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = conflicted(&place, "a", "a.txt", "\r\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    let written = read(&path, "a.txt");
+    // A mark in front, one line that ends in another way, and no end at all.
+    let changed = format!("\u{feff}{}", written.replace("3\r\n", "3\n").trim_end());
+    write(&path, "a.txt", &changed);
+    refresh(&mut ui, &repo);
+    solve(&mut ui);
+    ui.click("main, conflict 1: Lines: 2");
+    ui.click("other, conflict 2: Lines: 1");
+    ui.click("Result for a.txt");
+    ui.press("ctrl-home");
+    ui.write("typed");
+    ui.press("enter");
+    ui.click("Save and mark resolved");
+    is_solved(&mut ui, &repo);
+    let wanted = "\u{feff}typed\r\none\r\nours 1\r\nours 2\r\ntwo\r\n3\n4\r\n5\r\nfour\r\nright\r\nfive";
+    assert_eq!(read(&path, "a.txt"), wanted);
+}
+
+#[gpui_kit::test]
+fn the_keyboard_reaches_everything(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = conflicted(&place, "a", "a.txt", "\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    sees(&mut ui, "Solve");
+    ui.tab_to("Solve");
+    ui.press("enter");
+    sees(&mut ui, "Lines of both sides");
+    assert_eq!(ui.focused(), ["Lines of both sides"]);
+    // On the head of the first conflict: down to its first line, and over.
+    ui.press("down");
+    ui.press("space");
+    assert_eq!(is_ticked(&mut ui, "main, line 2: ours 1"), Some(true));
+    ui.press("right");
+    ui.press("down");
+    ui.press("space");
+    assert_eq!(field(&mut ui, "a.txt"), "one\nours 1\ntheirs 2\ntwo\n3\n4\n5\nfour\n\nfive\n");
+    ui.press("f7");
+    assert!(ui.has("Conflict 2 of 2, 1 open"));
+    ui.press("space");
+    assert_eq!(field(&mut ui, "a.txt"), "one\nours 1\ntheirs 2\ntwo\n3\n4\n5\nfour\nright\nfive\n");
+    ui.tab_to("Result for a.txt");
+    ui.press("ctrl-home");
+    ui.write("typed ");
+    // Tab writes a tab there, so Escape leads out.
+    ui.press("escape");
+    assert_eq!(ui.focused(), ["Lines of both sides"]);
+    ui.tab_to("Save and mark resolved");
+    ui.press("enter");
+    is_solved(&mut ui, &repo);
+    assert_eq!(read(&path, "a.txt"), "typed one\nours 1\ntheirs 2\ntwo\n3\n4\n5\nfour\nright\nfive\n");
+}
+
+#[gpui_kit::test]
+fn what_cannot_be_merged_as_text_says_why_and_offers_sides_and_tool(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    for (branch, bytes) in [("main", b"\0one"), ("other", b"\0two")] {
+        if branch == "other" {
+            git(&path, &["checkout", "-q", "-b", "other", "HEAD~1"]);
+        }
+        std::fs::write(format!("{path}/a.bin"), bytes).unwrap();
+        git(&path, &["add", "a.bin"]);
+        git(&path, &["commit", "-q", "-m", branch]);
+    }
+    git(&path, &["checkout", "-q", "main"]);
+    stops(&path, &["merge", "-q", "other"]);
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    sees(&mut ui, "Solve");
+    ui.click("Solve");
+    sees(&mut ui, "This file cannot be solved line by line");
+    assert!(!ui.has("Result for a.bin"));
+    assert!(ui.has("Open in tool"));
+    ui.click("Take theirs");
+    is_solved(&mut ui, &repo);
+    assert_eq!(std::fs::read(format!("{path}/a.bin")).unwrap(), b"\0two");
+    assert!(!ui.has("This file cannot be solved line by line"));
+}
+
+#[gpui_kit::test]
+fn saving_is_refused_while_the_index_changes(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = conflicted(&place, "a", "a.txt", "\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    solve(&mut ui);
+    ui.click("main, conflict 1: Lines: 2");
+    ui.click("main, conflict 2: Lines: 1");
+    let turn = repo.read_with(ui.cx, |repo, _| repo.index_turn_now()).unwrap();
+    let before = read(&path, "a.txt");
+    ui.click("Save and mark resolved");
+    until(ui.cx, "it says so", |cx| cx.update(|cx| !app::notices(cx).read(cx).items().is_empty()));
+    assert_eq!(read(&path, "a.txt"), before);
+    assert!(ui.has("Not saved"));
+    drop(turn);
+    ui.click("Save and mark resolved");
+    is_solved(&mut ui, &repo);
+}
+
+#[gpui_kit::test]
+fn the_next_file_is_offered(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let write_both = |text: &str| {
+        write(&path, "a.txt", text);
+        write(&path, "b [1].txt", text);
+        git(&path, &["add", "."]);
+        git(&path, &["commit", "-q", "-m", text]);
+    };
+    write_both("base");
+    git(&path, &["checkout", "-q", "-b", "other"]);
+    write_both("theirs");
+    git(&path, &["checkout", "-q", "main"]);
+    write_both("ours");
+    stops(&path, &["merge", "-q", "other"]);
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    ui.with(|_, cx| merge::open(&repo, "a.txt", cx));
+    sees(&mut ui, "Lines of both sides");
+    ui.click("main, conflict 1: Lines: 1");
+    ui.click("Save and mark resolved");
+    sees(&mut ui, "Next: b [1].txt");
+    ui.click("Next: b [1].txt");
+    sees(&mut ui, "Lines of both sides");
+    ui.click("other, conflict 1: Lines: 1");
+    ui.click("Save and mark resolved");
+    is_solved(&mut ui, &repo);
+    assert_eq!((read(&path, "a.txt").as_str(), read(&path, "b [1].txt").as_str()), ("ours", "theirs"));
+}
+
+#[gpui_kit::test]
+fn starting_again_asks_and_takes_the_versions_of_git(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = conflicted(&place, "a", "a.txt", "\n");
+    write(&path, "a.txt", "all of it is gone\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    solve(&mut ui);
+    // There are no markers in the file, so Git has divided it again.
+    assert!(ui.has("Conflict 1 of 2, 2 open"));
+    ui.click("main, conflict 1: Lines: 2");
+    ui.press("ctrl-s");
+    sees(&mut ui, "File has changed");
+    ui.press("escape");
+    is_quiet(&mut ui, &repo);
+    assert_eq!(read(&path, "a.txt"), "all of it is gone\n");
+    ui.click("Start again");
+    sees(&mut ui, "Start again?");
+    ui.press("enter");
+    shows(&mut ui, "it is read", |ui| ui.has("Conflict 1 of 2, 2 open") && !ui.has("Not saved"));
+    assert_eq!(read(&path, "a.txt"), "all of it is gone\n", "only saving writes");
+}
+
+/// Who opens something else sees it, and nothing that was done is lost.
+#[gpui_kit::test]
+fn another_file_in_the_middle_keeps_the_work(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = conflicted(&place, "a", "a.txt", "\n");
+    write(&path, "new.txt", "new\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    solve(&mut ui);
+    ui.click("main, conflict 1: Lines: 2");
+    let half = field(&mut ui, "a.txt");
+    sees(&mut ui, "+ new.txt");
+    ui.click("+ new.txt");
+    is_quiet(&mut ui, &repo);
+    assert!(!ui.has("Lines of both sides"));
+    solve(&mut ui);
+    assert_eq!(field(&mut ui, "a.txt"), half);
 }
