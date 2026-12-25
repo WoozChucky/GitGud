@@ -12,7 +12,8 @@ hosting servers, Jira, Trello and every stored secret.
 **Storage**
 
 - `profiles.toml`: `active` id plus `[[profiles]]` with `id`, `name`, `color`,
-  `git_name`, `git_email`.
+  `git_name`, `git_email`. `gone` lists the ids of deleted profiles, which are
+  never given again: a command that still waits would run as the new one.
 - The `default` profile keeps using `settings.toml` in place, so existing
   installations need no migration and an older build still reads its file.
 - Other profiles use `profiles/<id>.toml`, same schema.

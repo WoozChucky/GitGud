@@ -55,14 +55,16 @@ differs is a mistake, or one of the [known limits](#known-limits).
 
 ## What servers and the AI write
 
-- **Signs that change the direction of writing** are shown in descriptions, comments, titles and addresses by their number, such as `<U+202E>`.
+- **Signs that change the direction of writing** are shown in descriptions, comments, titles and addresses by their number, such as `<U+202E>`. In titles, names and addresses that goes for signs that nobody sees too, such as U+200B; within a text they are left out.
 - **Longer texts than 256 KB**, tables with more than 40 columns and cells with more than 2,000 characters are cut, and it says so.
-- **The links of a text** are one stop for Tab at a time, and what is reached scrolls into view.
+- **The links of a text** are one stop for Tab at a time, and what is reached scrolls into view. The address shows below the link that has the keyboard, not only under the mouse.
+- **Of more than 300 links in view** the others are only text for the mouse. The keyboard gets to all.
+- **A long text or discussion** is laid out in several pictures when there is much of it, so that the window answers meanwhile. What is read does not move.
 - **What is selected in a text** is copied with line breaks between paragraphs and tabs between the cells of a table.
 - **Ctrl+Enter** sends a comment.
 - **A comment that was sent** shows before the list is read again, and also when that fails.
 - **A text in the settings** is saved also when the settings are closed while it is typed.
-- **Pictures of users** are asked for once, at most six at once, and kept in the size they are shown in.
+- **Pictures of users** are asked for once, and again five minutes after a failure, at most six at once, and kept in the size they are shown in.
 
 ## Issues, tickets, news, the reflog and the AI
 
