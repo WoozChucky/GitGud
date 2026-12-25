@@ -1,7 +1,7 @@
 //! Secrets kept in memory. A file of its own, because `use_memory` counts for
 //! the whole process.
 
-use gud_store::credentials::{use_memory, Vault, SERVICE};
+use gud_store::credentials::{set_stuck, use_memory, Vault, SERVICE};
 use keyring::v1::Entry;
 
 #[test]
@@ -24,6 +24,20 @@ fn secrets_in_memory_never_reach_windows() {
     assert_eq!(home.get("pw", &target).as_deref(), Some("new"));
     home.delete("pw", &target).unwrap();
     assert_eq!(home.get("pw", &target), None);
-    // As in Windows: there is nothing to delete.
+    // As in Windows: there is nothing to delete, names have no case, and what
+    // is too long is refused.
     assert!(home.delete("pw", &target).is_err());
+    home.set_ai_key("OpenAI", "key").unwrap();
+    assert_eq!(home.ai_key("openai").as_deref(), Some("key"));
+    home.set_ai_key("OpenAI", &"k".repeat(1281)).unwrap_err();
+    assert_eq!(home.ai_key("OpenAI").as_deref(), Some("key"));
+
+    set_stuck("default", true);
+    home.set_ai_key("OpenAI", "new").unwrap_err();
+    home.delete_ai_key("OpenAI").unwrap_err();
+    work.set_ai_key("OpenAI", "of work").unwrap();
+    assert_eq!(home.ai_key("OpenAI").as_deref(), Some("key"));
+    set_stuck("default", false);
+    home.delete_ai_key("openAI").unwrap();
+    assert_eq!(home.ai_key("OpenAI"), None);
 }
