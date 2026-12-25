@@ -1259,6 +1259,31 @@ fn a_notice_opens_its_pull_request(cx: &mut TestAppContext) {
         OPENED.take().is_some_and(|url| url == "https://github.invalid/example/shop/1")
     });
     assert!(!model.read_with(cx, |model, _| model.has_jump(&path)));
+
+    // The one with this number now is of another repository.
+    let Facts::Pull { path: of, repo, number, title, author, .. } = pull_notice(&path, 3) else { panic!() };
+    let url = String::from("https://github.invalid/before/shop/3");
+    follow(&model, Facts::Pull { path: of, repo, number, title, author, url: url.clone() }, cx);
+    until(cx, "its page", |_| OPENED.take().is_some_and(|opened| opened == url));
+    assert!(!model.read_with(cx, |model, _| model.has_jump(&path)));
+}
+
+/// The numbers of the new one say nothing about the one before.
+#[gpui_kit::test]
+fn another_origin_is_no_news(cx: &mut TestAppContext) {
+    let (_place, host, path, model) = news_place(cx);
+    look(&model, &host, 1, cx);
+    const FORK: &str = "/api/v3/repos/me/shop/pulls";
+    host.answers("GET", FORK, 200, json!([on_the_host(91), on_the_host(90)]));
+    has_issues(&host, &[80]);
+    let url = git(&path, &["remote", "get-url", "origin"]).trim().replace("example/", "me/");
+    git(&path, &["remote", "set-url", "origin", &url]);
+    look(&model, &host, 7, cx);
+    assert_eq!(host.count("GET", FORK), 1);
+    assert!(notices(cx).is_empty());
+    host.answers("GET", FORK, 200, json!([on_the_host(92), on_the_host(91)]));
+    look(&model, &host, 13, cx);
+    assert_eq!(numbers(cx), [92]);
 }
 
 #[gpui_kit::test]

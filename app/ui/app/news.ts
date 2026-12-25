@@ -4,8 +4,12 @@ import { uiState } from './ui-state';
 
 export type NewsKind = 'pulls' | 'issues';
 type Item = Pick<PullRequest & Issue, 'number' | 'title' | 'author' | 'url'>;
-/** The highest number seen so far, per repository. */
-type Seen = Record<string, Partial<Record<NewsKind, number>>>;
+/** The highest number seen so far, by folder, and the repository at the host
+ * that it is of, as `place` names it. The remote can be changed to another one.
+ * Undefined when an older version has saved it. */
+type Seen = Record<string, Partial<Record<NewsKind, number>> & { at?: string }>;
+/** The native interface saves the same. */
+const place = ({ provider, server, repo }: Account) => [provider, server, repo.owner + '/' + repo.name].filter(Boolean).join(' ');
 
 type Host = {
   backend: Backend;
@@ -34,16 +38,23 @@ export class News {
     this.last = { profile, at: Date.now() };
     this.running = true;
     try {
+      this.forgetUnwanted(profile);
       for (const path of this.host.paths()) for (const kind of ['pulls', 'issues'] as const) {
-        if (!this.host.wants(kind)) { this.remember(profile, path, kind, undefined); continue; }
+        if (!this.host.wants(kind)) continue;
         const { invoke } = this.host.backend;
         // Not connected, not supported or offline: the next look may do better.
-        const items = await invoke<{ host: Account | null }>('integrations_status', { profile, path })
-          .then(({ host }) => host && invoke<Item[]>(COMMANDS[kind], { host, stateFilter: 'open', limit: 50 })).catch(() => null);
+        const found = await invoke<{ host: Account | null }>('integrations_status', { profile, path })
+          .then(async ({ host }) => host && { at: place(host), items: await invoke<Item[]>(COMMANDS[kind], { host, stateFilter: 'open', limit: 50 }) }).catch(() => null);
         if (this.host.profile() !== profile) return;
-        if (!items) continue;
-        const before = this.seen(profile)[path]?.[kind];
-        this.remember(profile, path, kind, Math.max(before ?? 0, ...items.map(item => item.number)));
+        if (!found) continue;
+        const { at, items } = found;
+        const { [path]: own, ...others } = this.seen(profile);
+        const mine = own?.at === undefined || own.at === at ? { ...own, at } : { at };
+        // The same repository can be open in several folders. What was told for
+        // one of them is no news for the others.
+        const known = [mine, ...Object.values(others)].flatMap(seen => seen.at === at && seen[kind] !== undefined ? [seen[kind]] : []);
+        const before = known.length ? Math.max(...known) : undefined;
+        uiState.set(KEY + profile, { ...others, [path]: { ...mine, [kind]: Math.max(before ?? 0, ...items.map(item => item.number)) } });
         // The first look only learns where things stand.
         const fresh = before === undefined ? [] : items.filter(item => item.number > before);
         if (fresh.length) this.host.found(path, kind, fresh.sort((a, b) => a.number - b.number));
@@ -56,15 +67,19 @@ export class News {
   /** One the user has just opened is no news to them. */
   known(path: string, kind: NewsKind, number: number): void {
     const profile = this.host.profile();
-    const before = profile === null ? undefined : this.seen(profile)[path]?.[kind];
-    if (before !== undefined && number > before) this.remember(profile!, path, kind, number);
+    if (profile === null) return;
+    const seen = this.seen(profile), before = seen[path]?.[kind];
+    if (before !== undefined && number > before) uiState.set(KEY + profile, { ...seen, [path]: { ...seen[path], [kind]: number } });
   }
 
   forget(profile: string): void { uiState.set(KEY + profile, null); }
 
   private seen(profile: string): Seen { return uiState.get(KEY + profile) as Seen | null ?? {}; }
-  private remember(profile: string, path: string, kind: NewsKind, number: number | undefined): void {
+  /** Switched on again, it starts from where things stand then. */
+  private forgetUnwanted(profile: string): void {
     const seen = this.seen(profile);
-    uiState.set(KEY + profile, { ...seen, [path]: { ...seen[path], [kind]: number } });
+    const unwanted = (['pulls', 'issues'] as const).filter(kind => !this.host.wants(kind) && Object.values(seen).some(one => one[kind] !== undefined));
+    if (!unwanted.length) return;
+    uiState.set(KEY + profile, Object.fromEntries(Object.entries(seen).map(([path, one]) => [path, { ...one, ...Object.fromEntries(unwanted.map(kind => [kind, undefined])) }])));
   }
 }

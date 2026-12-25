@@ -4,9 +4,10 @@
 use gpui::prelude::*;
 use gpui::App;
 use gud_app::{Core, ProfileId};
+use gud_integrations::PullRequest;
 use gud_store::NotifySettings;
 use gud_ui_core::hosting::Jump;
-use gud_ui_core::news::{Item, Kind, LIST_LENGTH};
+use gud_ui_core::news::{place, Item, Kind, LIST_LENGTH};
 use gud_ui_core::notices::{from_news, Facts, Notice};
 use gud_ui_core::Millis;
 
@@ -15,10 +16,11 @@ use crate::memory;
 
 /// The open ones of a repository. None when its server does not say: not
 /// connected, not supported or out of reach. The next look may do better.
-async fn open_ones(core: Core, profile: ProfileId, path: String, kind: Kind) -> Option<Vec<Item>> {
+async fn open_ones(core: Core, profile: ProfileId, path: String, kind: Kind) -> Option<(String, Vec<Item>)> {
     let host = core.integrations_status(profile, path).await.ok()?.host?;
+    let at = place(host.provider(), host.server(), &host.repo().owner, &host.repo().name);
     let (open, limit) = ("open".to_owned(), Some(LIST_LENGTH));
-    Some(match kind {
+    let items = match kind {
         Kind::Pulls => {
             let pulls = core.repo_pulls(host, open, limit).await.ok()?.into_iter();
             pulls
@@ -41,7 +43,8 @@ async fn open_ones(core: Core, profile: ProfileId, path: String, kind: Kind) -> 
                 })
                 .collect()
         }
-    })
+    };
+    Some((at, items))
 }
 
 fn is_wanted(kind: Kind, notify: &NotifySettings) -> bool {
@@ -88,10 +91,10 @@ impl AppModel {
                 });
                 let Ok(asked) = asked else { return };
                 let Some(asked) = asked else { continue };
-                let items = asked.await.ok().flatten();
+                let found = asked.await.ok().flatten();
                 let told = this.update(cx, |this, cx| {
                     if ticket.holds() {
-                        this.has_news(id, &path, kind, items, cx);
+                        this.has_news(id, &path, kind, found, cx);
                     }
                 });
                 if told.is_err() {
@@ -112,14 +115,14 @@ impl AppModel {
         look: u64,
         path: &str,
         kind: Kind,
-        items: Option<Vec<Item>>,
+        found: Option<(String, Vec<Item>)>,
         cx: &mut Context<Self>,
     ) {
         // Switched off since. The next look forgets what was seen.
         if !is_wanted(kind, &settings(cx).notify) {
             return;
         }
-        let told = self.news.answer(look, path, kind, items);
+        let told = self.news.answer(look, path, kind, found);
         memory::set(told.save, cx);
         if told.fresh.is_empty() {
             return;
@@ -174,7 +177,8 @@ impl AppModel {
                 return;
             }
             let mut open = open.unwrap_or_default().into_iter();
-            match open.find(|pull: &gud_integrations::PullRequest| pull.number == number) {
+            // The remote can be another repository by now, which has its own.
+            match open.find(|pull: &PullRequest| pull.number == number && pull.url == url) {
                 Some(pull) => this.jump_to_pull(Jump { path, pull }, cx),
                 None => cx.defer(move |cx| actions::open_web(Some(url), cx)),
             }

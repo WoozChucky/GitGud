@@ -31,9 +31,24 @@ pub struct Item {
     pub url: String,
 }
 
+/// Names a repository at its host: `provider` with the address of its own
+/// server, if it is one, and the name of the repository. Saved, also by the web
+/// interface.
+pub fn place(provider: &str, server: Option<&str>, owner: &str, name: &str) -> String {
+    [Some(provider), server, Some(&format!("{owner}/{name}"))]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The highest number seen of each kind.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Seen {
+    /// The [`place`] they were seen at. The remote can be changed to another
+    /// one. None when an older version has saved it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pulls: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -118,26 +133,42 @@ impl News {
         self.looks += 1;
         (self.running, self.last) = (Some(self.looks), Some(now));
         let mut questions = Vec::new();
-        let mut save = None;
+        let kinds = [(Kind::Pulls, wanted.pulls), (Kind::Issues, wanted.issues)];
         for path in paths {
-            for (kind, wanted) in [(Kind::Pulls, wanted.pulls), (Kind::Issues, wanted.issues)] {
-                if wanted {
-                    questions.push((path.clone(), kind));
-                } else {
-                    // Switched on again, it starts from where things stand then.
-                    save = self.remember(path, kind, None).or(save);
-                }
+            questions
+                .extend(kinds.iter().filter(|(_, wanted)| *wanted).map(|(kind, _)| (path.clone(), *kind)));
+        }
+        // Switched on again, it starts from where things stand then.
+        let mut is_forgotten = false;
+        for (kind, _) in kinds.iter().filter(|(_, wanted)| !wanted) {
+            for seen in self.seen.values_mut() {
+                is_forgotten |= seen.of(*kind).take().is_some();
             }
         }
+        let save = if is_forgotten { self.saved() } else { None };
         Some(Look { id: self.looks, questions, save })
     }
 
-    /// What a host answered. None when it did not: not connected, not
-    /// supported or offline. The next look may do better.
-    pub fn answer(&mut self, look: u64, path: &str, kind: Kind, items: Option<Vec<Item>>) -> Told {
-        let Some(items) = items.filter(|_| self.running == Some(look)) else { return Told::default() };
-        let (highest, fresh) = merge(self.last_seen(path, kind), items);
-        Told { fresh, save: self.remember(path, kind, Some(highest)) }
+    /// What a host answered, and the [`place`] it is about. None when it did
+    /// not: not connected, not supported or offline. The next look may do better.
+    pub fn answer(&mut self, look: u64, path: &str, kind: Kind, found: Option<(String, Vec<Item>)>) -> Told {
+        let found = found.filter(|_| self.running == Some(look));
+        let Some((at, items)) = found else { return Told::default() };
+        let mine = self.seen.entry(path.to_owned()).or_default();
+        let is_other = mine.at.as_ref() != Some(&at);
+        if is_other {
+            if mine.at.is_some() {
+                *mine = Seen::default();
+            }
+            mine.at = Some(at.clone());
+        }
+        // The same repository can be open in several folders. What was told for
+        // one of them is no news for the others.
+        let there = self.seen.values_mut().filter(|seen| seen.at.as_ref() == Some(&at));
+        let before = there.filter_map(|seen| *seen.of(kind)).max();
+        let (highest, fresh) = merge(before, items);
+        let save = self.remember(path, kind, highest);
+        Told { fresh, save: if is_other { self.saved() } else { save } }
     }
 
     pub fn is_looking(&self) -> bool {
@@ -153,20 +184,20 @@ impl News {
 
     /// One that the user has just opened is no news to them.
     pub fn known(&mut self, path: &str, kind: Kind, number: u64) -> Option<Save> {
-        let before = self.last_seen(path, kind)?;
-        self.remember(path, kind, Some(before.max(number)))
+        let before = (*self.seen.get_mut(path)?.of(kind))?;
+        self.remember(path, kind, before.max(number))
     }
 
-    fn last_seen(&self, path: &str, kind: Kind) -> Option<u64> {
-        let mut seen = *self.seen.get(path)?;
-        *seen.of(kind)
-    }
-
-    fn remember(&mut self, path: &str, kind: Kind, number: Option<u64>) -> Option<Save> {
-        if self.last_seen(path, kind) == number {
-            return None;
+    fn remember(&mut self, path: &str, kind: Kind, number: u64) -> Option<Save> {
+        let before = self.seen.entry(path.to_owned()).or_default().of(kind).replace(number);
+        if before == Some(number) {
+            None
+        } else {
+            self.saved()
         }
-        *self.seen.entry(path.to_owned()).or_default().of(kind) = number;
+    }
+
+    fn saved(&self) -> Option<Save> {
         let value = serde_json::to_value(&self.seen).ok()?;
         Some(Save { key: format!("{KEY}{}", self.profile.as_deref()?), value })
     }

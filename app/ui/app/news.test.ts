@@ -1,14 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fakeBackend, hostOf } from './fake-backend';
 import { News, type NewsKind } from './news';
+import { uiState } from './ui-state';
 
 const item = (number: number) => ({ number, title: 'T' + number, author: { login: 'ann', avatar_url: null }, url: 'https://x/' + number });
 let fake: ReturnType<typeof fakeBackend>;
 let wanted: Record<NewsKind, boolean>;
 let profile: string | null;
 let news: News;
+let paths: string[];
+let origin: string;
 const found = vi.fn();
-const start = () => new News({ backend: fake.backend, profile: () => profile, paths: () => ['/src/alpha'], wants: kind => wanted[kind], found });
+const start = () => new News({ backend: fake.backend, profile: () => profile, paths: () => paths, wants: kind => wanted[kind], found });
 const later = () => { vi.setSystemTime(Date.now() + 5 * 60_000); return news.look(); };
 const numbers = () => found.mock.calls.map(([, kind, items]) => [kind, items.map((one: { number: number }) => one.number)]);
 
@@ -17,9 +20,11 @@ beforeEach(() => {
   localStorage.clear();
   found.mockClear();
   fake = fakeBackend();
-  fake.handlers.integrations_status = ({ profile }) => ({ provider: 'github', repo: null, has_token: true, host: hostOf(profile) });
+  fake.handlers.integrations_status = ({ profile }) => ({ provider: 'github', repo: null, has_token: true, host: { ...hostOf(profile), repo: { owner: origin, name: 'shop' } } });
   wanted = { pulls: true, issues: true };
   profile = 'default';
+  paths = ['/src/alpha'];
+  origin = 'example';
   fake.handlers.repo_pulls = () => [item(7), item(3)];
   news = start();
   return () => { vi.useRealTimers(); };
@@ -66,6 +71,41 @@ describe('news from the host', () => {
     fake.handlers.repo_pulls = () => [item(20)];
     await later();
     expect(found).not.toHaveBeenCalled();
+  });
+
+  it('only learns when the origin is another repository', async () => {
+    await news.look();
+    origin = 'me';
+    fake.handlers.repo_pulls = () => [item(90)];
+    fake.handlers.repo_issues = () => [item(50)];
+    await later();
+    expect(found).not.toHaveBeenCalled();
+    fake.handlers.repo_pulls = () => [item(91), item(90)];
+    await later();
+    expect(numbers()).toEqual([['pulls', [91]]]);
+  });
+
+  it('goes on from what an older version saved', async () => {
+    uiState.set('gg.news.default', { '/src/alpha': { pulls: 7 } });
+    fake.handlers.repo_pulls = () => [item(8)];
+    await news.look();
+    expect(numbers()).toEqual([['pulls', [8]]]);
+  });
+
+  it('tells once about a repository that is open in two folders', async () => {
+    paths = ['/src/alpha', '/src/beta'];
+    await news.look();
+    fake.handlers.repo_pulls = () => [item(9)];
+    await later();
+    expect(numbers()).toEqual([['pulls', [9]]]);
+    // Switched off and on again, no folder remembers what was before.
+    wanted.pulls = false;
+    paths = ['/src/alpha'];
+    await later();
+    wanted.pulls = true;
+    fake.handlers.repo_pulls = () => [item(20)];
+    await later();
+    expect(numbers()).toHaveLength(1);
   });
 
   it('drops an answer that belongs to the previous profile', async () => {

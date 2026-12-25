@@ -2776,6 +2776,12 @@ describe('notifications', () => {
     await click([...document.querySelectorAll('.notice-body')][1]);
     await settle();
     expect(web).toHaveBeenCalledWith('https://x/11');
+    // The one with this number now is of another repository.
+    act(() => app.notices.add({ kind: 'pull', ...about, number: 12, title: 'Fix it', author: 'ann', url: 'https://before/12' }));
+    await show();
+    await click($('.notice-body'));
+    await settle();
+    expect(web).toHaveBeenLastCalledWith('https://before/12');
   });
 
   it('count new commits as read once they are pulled', async () => {

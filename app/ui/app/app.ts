@@ -535,7 +535,8 @@ export class App {
     const { profile } = this.store.get();
     const open = await this.backend.invoke<HostStatus>('integrations_status', { profile, path: notice.path })
       .then(({ host }) => host ? this.backend.invoke<PullRequest[]>('repo_pulls', { host, stateFilter: 'open', limit: 50 }) : []).catch(() => []);
-    const pr = open.find(other => other.number === notice.number);
+    // The remote can be another repository by now, which has its own.
+    const pr = open.find(other => other.number === notice.number && other.url === notice.url);
     if (pr) this.store.set({ pullJump: { repoPath: notice.path, pr } });
     else this.commands.openWeb(notice.url);
   };
