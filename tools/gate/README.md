@@ -32,7 +32,8 @@ to who opened them.
 ## What is measured how
 
 Every run is a new start. Web and native take turns, and in who is first.
-Settings are the same at each start; the folder of WebView2 stays, so that starts
+Settings are the same at each start, without the pictures of authors, which come
+from gravatar.com; the folder of WebView2 stays, so that starts
 are warm. The window has 1600 by 1000 pixels inside of its frame.
 Mouse and keyboard are messages to the program's own window, those of the user are
 never used.

@@ -98,8 +98,11 @@ impl Scene<'_> {
         // Only what this start has to tell.
         let _ = std::fs::remove_file(config.join("logs").join("problems.log"));
         let path = |name: &str| self.place.repo(name).display().to_string().replace('/', "\\");
+        // Pictures of authors would come from gravatar.com, which is told who
+        // they are, and would make the numbers depend on the network.
         let mut text = format!(
-            "[ui]\nlocale = \"en\"\nterminal_shell = '{}'\n\n[session]\nactive = '{}'\n",
+            "[ui]\nlocale = \"en\"\nterminal_shell = '{}'\n\n[ui.display]\ngraph_avatars = false\n\n\
+             [session]\nactive = '{}'\n",
             own_exe().display(),
             path(self.repos.last().unwrap_or(&"shop"))
         );
