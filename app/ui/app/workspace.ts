@@ -139,6 +139,17 @@ type Running = { scope: Scope; again: Wanted | null; done: Promise<void> };
  * worktree. In milliseconds. */
 const FULL_AGAIN = 5 * 60_000;
 
+/** What has been read of a repository. The times are those when it began. */
+type Read = {
+  /** Of the last refresh, when it could read all of that. */
+  files?: number;
+  all?: number;
+  /** Of the last one that was for everything, whether it could or not. */
+  tried?: number;
+  /** How many of those in a row have missed something. */
+  misses: number;
+};
+
 export type Notify = (message: string, isError?: boolean) => void;
 export type OperationOptions = {
   /** Shown when the operation succeeds. */
@@ -199,8 +210,7 @@ export function failureReason(text: string): string {
 export class Workspace {
   readonly store = new Store<WorkspaceState>({ tabs: [], active: null, repos: {}, revealTab: null, log: null });
   private refreshing = new Map<string, Running>();
-  /** When the last refresh began that could read everything it was for. */
-  private read = new Map<string, Partial<Record<Scope, number>>>();
+  private read = new Map<string, Read>();
   private activation = 0;
   private operations: Operation[] = [];
   /** The profile's end, and the switch that may bring it. */
@@ -348,8 +358,7 @@ export class Workspace {
           Object.assign(entry, { scope: next.scope, again: null });
           const began = performance.now(), all = next.scope === 'all';
           const well = await (all ? this.load(path) : this.loadFiles(path));
-          const time = well ? began : undefined;
-          if (this.repo(path)) this.read.set(path, { ...this.read.get(path), files: time, ...(all && { all: time }) });
+          if (this.repo(path)) this.hasEnded(path, began, all, well);
         }
       } finally {
         this.refreshing.delete(path);
@@ -359,14 +368,22 @@ export class Workspace {
     return entry.done;
   }
 
+  private hasEnded(path: string, began: number, all: boolean, well: boolean): void {
+    const before = this.read.get(path) ?? { misses: 0 }, time = well ? began : undefined;
+    this.read.set(path, {
+      ...before, files: time, ...(all && { all: time, tried: began, misses: well ? 0 : before.misses + 1 }),
+    });
+  }
+
   /** The file watcher has heard of a change `ago` milliseconds ago. GitGud's own
    * commands are heard of as well, but are followed by a refresh of their own,
    * which mostly has seen it. */
   changed(path: string, onlyFiles: boolean, ago: number): Promise<void> {
-    const now = performance.now(), read = this.read.get(path)?.all;
+    const now = performance.now(), { tried, misses } = this.read.get(path) ?? { misses: 0 };
     const isRunning = this.refreshing.get(path)?.scope === 'all';
-    // Also when something is missing since the last time.
-    const isDue = path === this.store.get().active && !isRunning && (read === undefined || now - read > FULL_AGAIN);
+    // Also when something is missing since the last time, but only once: what is
+    // missing twice may never be there.
+    const isDue = path === this.store.get().active && !isRunning && (tried === undefined || misses === 1 || now - tried > FULL_AGAIN);
     return this.refresh(path, onlyFiles && !isDue ? 'files' : 'all', now - ago);
   }
 
@@ -433,19 +450,16 @@ export class Workspace {
   async loadMore(path: string): Promise<void> {
     const repo = this.repo(path);
     if (!repo || repo.loadingMore || !repo.maybeMore) return;
-    const limit = repo.window * 2;
-    this.update(path, { loadingMore: true });
+    const { window, feed: before } = repo, limit = window * 2;
+    // From now on a refresh asks for as many. One that ends meanwhile can have
+    // seen something newer, and then this answer is not needed any more.
+    this.update(path, { loadingMore: true, window: limit });
+    const unlessRefreshed = (patch: Partial<RepoState>) => this.update(path, now => now.feed === before ? patch : {});
     try {
-      for (let now = this.repo(path); now;) {
-        const before = now.feed;
-        const feed = await this.backend.invoke<GraphFeed>('repo_graph', { path, limit, exclude: now.hidden });
-        now = this.repo(path);
-        // A refresh meanwhile can have seen something newer.
-        if (now && now.feed !== before) continue;
-        this.update(path, { feed, window: limit, maybeMore: feed.rows.length >= limit });
-        break;
-      }
+      const feed = await this.backend.invoke<GraphFeed>('repo_graph', { path, limit, exclude: repo.hidden });
+      unlessRefreshed({ feed, maybeMore: feed.rows.length >= limit });
     } catch (error) {
+      unlessRefreshed({ window });
       this.notify(String(error), true);
     } finally {
       this.update(path, { loadingMore: false });
