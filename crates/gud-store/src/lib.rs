@@ -30,6 +30,9 @@ pub const PATIENCE: Duration = Duration::from_millis(500);
 /// `gud` is a download of its own, which updates do not replace. Up to 0.1.4 it
 /// drops every field it does not know when it saves, so a new one here can get
 /// lost. `ui-state.json` is safe from that.
+///
+/// Every struct in it has `serde(default)`: one field that is missing would make
+/// the whole file count as damaged.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -95,7 +98,8 @@ pub struct SessionTab {
     pub parent: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Remembered {
     pub kind: String,
     pub target: String,
@@ -209,7 +213,8 @@ impl Default for NotifySettings {
 
 /// A saved named editor: display name + program token (bare name
 /// resolved via the editor's cmd+start wrapper, or a full path).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct EditorProfile {
     pub name: String,
     pub program: String,
@@ -623,6 +628,109 @@ mod tests {
         let back: Settings = toml::from_str(&text).unwrap();
         assert_eq!(back.discover_depth, DEFAULT_DISCOVER_DEPTH);
         assert!(back.repo_roots.is_empty());
+    }
+
+    /// Written out without `..Default::default()`, so that a new field has to come
+    /// here too.
+    fn all_filled() -> Settings {
+        let some = |text: &str| Some(text.to_string());
+        Settings {
+            profile: DEFAULT_PROFILE.into(),
+            session: Some(Session {
+                tabs: vec![SessionTab { path: "/a".into(), alias: some("A"), parent: some("/b") }],
+                active: some("/a"),
+            }),
+            clone_dir: Some("/src".into()),
+            remembered: vec![Remembered { kind: "pw".into(), target: "https://example.invalid".into() }],
+            repo_roots: vec!["/src".into()],
+            recent_repos: vec!["/a".into()],
+            favorite_repos: vec!["/b".into()],
+            discover_depth: 7,
+            ai: ai::AiSettings {
+                providers: vec![ai::ProviderConfig {
+                    name: "local".into(),
+                    base_url: "http://localhost:1/v1".into(),
+                    models: vec!["small".into()],
+                    default_model: some("small"),
+                }],
+                active: some("local"),
+                user_instructions: "Be short".into(),
+                commit_message_model: some("small"),
+                explain_model: some("small"),
+            },
+            ui: UiSettings {
+                terminal_shell: some("pwsh"),
+                external_editor: some("vim"),
+                confirm: ConfirmSettings {
+                    delete_remote_force: false,
+                    detached_head_commit: false,
+                    amend: false,
+                    default_branch_commit: true,
+                },
+                display: DisplaySettings { author_date: "absolute".into(), graph_avatars: false },
+                locale: some("es"),
+                tools: ToolSettings { merge_tool: some("kdiff3"), diff_tool: some("kdiff3") },
+                editor_profiles: vec![EditorProfile { name: "Vim".into(), program: "vim".into() }],
+                sync: SyncSettings { minutes: 5 },
+                notify: NotifySettings { commits: false, pulls: false, issues: false },
+            },
+            oauth: OAuthSettings { github_client_id: some("a"), gitlab_client_id: some("b") },
+            hosting: HostingSettings {
+                github_base_url: some("https://a.invalid"),
+                gitlab_base_url: some("https://b.invalid"),
+                azure_organization: some("example"),
+            },
+            jira: JiraSettings { site_url: some("https://c.invalid"), email: some("ada@example.com") },
+            trello: TrelloSettings { api_key: some("key") },
+        }
+    }
+
+    /// The way to every field, the sections and those within lists too.
+    fn ways(value: &toml::Value, way: &[String], all: &mut Vec<Vec<String>>) {
+        let within: Vec<(String, &toml::Value)> = match value {
+            toml::Value::Table(table) => table.iter().map(|(key, value)| (key.clone(), value)).collect(),
+            toml::Value::Array(list) => {
+                list.iter().enumerate().map(|(at, one)| (at.to_string(), one)).collect()
+            }
+            _ => return,
+        };
+        for (key, inner) in within {
+            let way = [way, &[key]].concat();
+            if value.is_table() {
+                all.push(way.clone());
+            }
+            ways(inner, &way, all);
+        }
+    }
+
+    fn without(value: &toml::Value, way: &[String]) -> toml::Value {
+        let mut left = value.clone();
+        let (last, before) = way.split_last().unwrap();
+        let mut at = &mut left;
+        for key in before {
+            at = match at {
+                toml::Value::Array(list) => &mut list[key.parse::<usize>().unwrap()],
+                table => &mut table[key.as_str()],
+            };
+        }
+        at.as_table_mut().unwrap().remove(last);
+        left
+    }
+
+    #[test]
+    fn a_field_that_is_missing_costs_nothing_else() {
+        let all = toml::Value::try_from(all_filled()).unwrap();
+        let mut fields = Vec::new();
+        ways(&all, &[], &mut fields);
+        assert!(fields.len() > 50, "{fields:?}");
+        for way in fields {
+            let left = without(&all, &way);
+            let read: Settings = toml::from_str(&toml::to_string(&left).unwrap())
+                .unwrap_or_else(|error| panic!("without {}: {error}", way.join(".")));
+            let read = toml::Value::try_from(read).unwrap();
+            assert_ne!(read, all, "{} has its default", way.join("."));
+            assert_eq!(without(&read, &way), left, "without {}", way.join("."));
+        }
     }
 
     #[test]
