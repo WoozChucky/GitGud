@@ -51,7 +51,7 @@ impl Choice {
         cx: &mut Context<V>,
     ) -> Self {
         let (options, value) = now(cx);
-        let select = cx.new(|cx| Select::new(label.clone(), options, &value, cx).wide());
+        let select = cx.new(|cx| Select::new(label.clone(), options, &value, cx).fill());
         let chosen = cx.subscribe_in(&select, window, move |this, select, _: &SelectEvent, window, cx| {
             choose(this, select.read(cx).value(), window, cx);
         });
@@ -60,7 +60,7 @@ impl Choice {
 
     pub fn follow(&self, cx: &mut App) {
         let (options, value) = (self.now)(cx);
-        self.select.update(cx, |select, cx| select.set(options, &value, cx));
+        self.select.update(cx, |select, cx| select.set_options(options, &value, cx));
     }
 
     pub fn row(&self, cx: &App) -> SettingRow {
