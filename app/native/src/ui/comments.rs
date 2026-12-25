@@ -272,7 +272,10 @@ impl Render for Comments {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow(cx);
         let tokens = tokens(cx);
-        let hint = |text: SharedString| div().text_color(tokens.fg_dim).child(text);
+        let hint = |id: &'static str, text: SharedString| {
+            let line = div().id(id).test_support().role(Role::Label).aria_label(text.clone());
+            line.text_color(tokens.fg_dim).child(text)
+        };
         let is_empty = self.comments.as_ref().is_some_and(Vec::is_empty) && self.sent.is_empty();
         let sent = self.sent.iter().filter(|(_, comment, _)| !self.has_come(comment));
         let all = self.comments.iter().flatten().map(|(comment, text)| (comment, text));
@@ -287,7 +290,7 @@ impl Render for Comments {
                 .border_1()
                 .border_color(tokens.border)
                 .rounded(tokens.radius_sm)
-                .child(hint(head.into()).mb(px(4.)).text_size(px(12.)))
+                .child(hint("head", head.into()).mb(px(4.)).text_size(px(12.)))
                 .child(text.clone())
         });
         let count = self.comments.as_ref().filter(|_| self.has_more).map(Vec::len);
@@ -296,8 +299,7 @@ impl Render for Comments {
                 0 => cx.t("common.olderComments"),
                 _ => texts(cx).with("common.moreComments", &[("n", &count)]).into(),
             };
-            let line = div().id("more").test_support().role(Role::Label).aria_label(text.clone());
-            line.child(hint(text))
+            hint("more", text)
         });
         let is_sending = self.draft.read(cx).is_sending(cx);
         let send = Button::new("send", self.texts.send.clone())
@@ -308,15 +310,9 @@ impl Render for Comments {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .children(self.error.clone().map(|error| {
-                hint(error.clone()).id("error").test_support().role(Role::Status).aria_label(error)
-            }))
+            .children(self.error.clone().map(|error| hint("error", error)))
             .children(more)
-            .when(is_empty && !self.has_more, |this| {
-                let none = self.texts.empty.clone();
-                let line = div().id("empty").test_support().role(Role::Label).aria_label(none.clone());
-                this.child(line.child(hint(none)))
-            })
+            .when(is_empty && !self.has_more, |this| this.child(hint("empty", self.texts.empty.clone())))
             .children(comments)
             .child(draft_row(&self.draft).child(send))
     }

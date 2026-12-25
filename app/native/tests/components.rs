@@ -1194,6 +1194,19 @@ fn what_was_sent_stays_until_a_later_list_is_there(cx: &mut TestAppContext) {
     assert_eq!(labels(&mut ui, Role::Paragraph), ["first"], "an old answer that comes late");
 }
 
+#[gpui_kit::test]
+fn a_screen_reader_hears_who_wrote_a_comment_and_what_went_wrong(cx: &mut TestAppContext) {
+    let (mut ui, page) = talk(cx);
+    let heads = labels(&mut ui, Role::Label);
+    assert!(heads.len() == 1 && heads[0].starts_with("ada · "), "{heads:?}");
+    list(&mut ui, &page, Moment::now(), Vec::new());
+    assert_eq!(labels(&mut ui, Role::Label), ["None"]);
+    let view = page.read_with(ui.cx, |page, _| page.thing.comments.clone().unwrap());
+    view.update(ui.cx, |view, cx| view.fail("The server is asleep.", cx));
+    ui.wait(10);
+    assert_eq!(labels(&mut ui, Role::Label), ["The server is asleep.", "None"]);
+}
+
 /// The server gives the newest ones only.
 #[gpui_kit::test]
 fn a_long_discussion_says_that_there_is_more(cx: &mut TestAppContext) {
