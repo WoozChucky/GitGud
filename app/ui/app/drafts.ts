@@ -22,8 +22,10 @@ export type DraftState = {
   replaced: Message | null;
   /** From the press of the button to the end of the commit. */
   committing: boolean;
+  /** The message of Git for the merge, revert or cherry-pick that waits. */
+  suggested: string | null;
 };
-const EMPTY: DraftState = { draft: EMPTY_DRAFT, writing: null, replaced: null, committing: false };
+const EMPTY: DraftState = { draft: EMPTY_DRAFT, writing: null, replaced: null, committing: false, suggested: null };
 
 /** Followed by the repository's path. */
 const KEY = 'gg.draft.';
@@ -55,6 +57,20 @@ export class Drafts {
     this.update(path, { draft: draft.amend && head ? { ...draft, head } : draft });
   }
   setCommitting(path: string, committing: boolean): void { this.update(path, { committing }); }
+  /** What Git has prepared for the merge, revert or cherry-pick that waits; null
+   * when nothing does. It goes into an empty box, once: who clears it wants
+   * another one. When the operation is over, or it is the turn of the next
+   * commit, it goes again, unless something was changed in it. */
+  suggest(path: string, prepared: string | null): void {
+    const message = prepared === null ? null : joinMessage(splitMessage(prepared));
+    const { suggested, writing, draft } = this.get(path);
+    if (message === suggested) return;
+    const own = joinMessage(draft) !== (suggested ?? '') && joinMessage(draft) !== '';
+    const next = own ? null : message !== null && !draft.amend && !writing ? splitMessage(message) : { summary: '', description: '' };
+    const changes = next !== null && joinMessage(next) !== joinMessage(draft);
+    this.update(path, { suggested: message, ...(changes && { draft: { ...draft, ...next } }) });
+  }
+
   /** After a commit with the message `sent`. What was typed since then stays,
    * and so does signing off: a habit, not part of one message. */
   committed(path: string, sent: Message): void {

@@ -6,14 +6,15 @@ use std::collections::{HashMap, HashSet};
 
 use gpui::{point, px, App, Bounds, Entity, PathPromptOptions, Pixels, Point, Task, Window};
 use gud_app::external::{open_in_browser, ExternalTarget};
-use gud_git::StatusReport;
+use gud_git::ops::How;
+use gud_git::{StatusReport, Stopped, StoppedKind};
 use gud_ui_core::changes::{Change, Discard};
 use gud_ui_core::menus::{delete_remote_branch, Action, Entry, ResetMode, Start};
 use gud_ui_core::repo::{after_pull, find_stash, AfterPull, Operation, Push, RemoteCheckout, Review};
-use gud_ui_core::{t, Label};
+use gud_ui_core::{stopped, t, Label};
 
 use super::flow::{self, Ended, Flow};
-use super::{now, settings, tell, tell_error, AppModel, RepoState};
+use super::{drafts, now, settings, tell, tell_error, AppModel, RepoState};
 use crate::hosting::create_pull;
 use crate::overlay::{self, FormField, Menu, MenuItem, PromptDialog};
 use crate::texts::{texts, Translate as _};
@@ -793,35 +794,46 @@ async fn rebase(flow: &mut Flow, base: String) {
     flow.say(ended, done);
 }
 
-/// Something that stopped and waits: a rebase or a cherry-pick.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Stopped {
-    Rebase,
-    CherryPick,
-}
+// ---- what stopped ----
 
 pub fn go_on(repo: &Entity<RepoState>, what: Stopped, window: &mut Window, cx: &mut App) {
     flow::start(repo, window, cx, async move |flow| {
-        let work = move |core: gud_app::Core, path| async move {
-            match what {
-                Stopped::Rebase => core.repo_rebase_continue(path).await,
-                Stopped::CherryPick => core.repo_cherry_pick_continue(path).await,
+        let path = flow.read(|repo| repo.path().to_owned());
+        let draft = flow.with(|cx| drafts(cx).read(cx).get(&path).clone());
+        if let Some(question) = stopped::before_continue(&what, &draft) {
+            if !flow.ask(question).await {
+                return;
             }
-        };
+        }
+        let work =
+            move |core: gud_app::Core, path| async move { core.repo_stopped_continue(path, what.kind).await };
         let ended = flow.run(Operation::Continue, work).await;
         flow.say(ended, None);
     });
 }
 
-pub fn abort(repo: &Entity<RepoState>, what: Stopped, window: &mut Window, cx: &mut App) {
+/// Goes back to where it began, or leaves the commit out that it waits with. It
+/// asks before, and names the work that is in no commit.
+pub fn end(repo: &Entity<RepoState>, kind: StoppedKind, how: How, window: &mut Window, cx: &mut App) {
     flow::start(repo, window, cx, async move |flow| {
+        let look =
+            move |core: gud_app::Core, path| async move { core.repo_stopped_loses(path, kind, how).await };
+        let Some(losses) = flow.get(look).await else { return };
+        let (question, warnings) = stopped::before_end(kind, how, &losses);
+        // To leave out a commit of which nothing is left takes nothing away.
+        let is_asked = how == How::Abort || !losses.is_nothing();
+        if is_asked && !flow.ask_with(question, warnings).await {
+            return;
+        }
+        let agreed = Some(losses.seen);
+        let operation = if how == How::Abort { Operation::Abort } else { Operation::Skip };
         let work = move |core: gud_app::Core, path| async move {
-            match what {
-                Stopped::Rebase => core.repo_rebase_abort(path).await,
-                Stopped::CherryPick => core.repo_cherry_pick_abort(path).await,
+            match how {
+                How::Abort => core.repo_stopped_abort(path, kind, agreed).await,
+                How::Skip => core.repo_stopped_skip(path, kind, agreed).await,
             }
         };
-        let ended = flow.run(Operation::Abort, work).await;
+        let ended = flow.run(operation, work).await;
         flow.say(ended, None);
     });
 }

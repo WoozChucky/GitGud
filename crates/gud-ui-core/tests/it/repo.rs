@@ -237,6 +237,7 @@ mod operations {
             InteractiveRebase,
             CherryPick,
             Continue,
+            Skip,
             Abort,
             Revert,
             Reset,

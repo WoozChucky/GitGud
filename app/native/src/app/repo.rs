@@ -12,10 +12,8 @@ use std::time::Instant;
 use futures::channel::oneshot;
 use gpui::{prelude::*, SharedString};
 use gud_app::{Core, ProfileId};
-use gud_git::ops::cherry::CherryPickStatus;
 use gud_git::ops::conflicts::ConflictFile;
-use gud_git::ops::rebase::RebaseStatus;
-use gud_git::ops::RepoFiles;
+use gud_git::ops::{RepoFiles, Stopped};
 use gud_git::{
     BranchInfo, GraphFeed, GraphRow, RemoteBranchInfo, RemoteInfo, StashEntry, StatusReport, SubmoduleInfo,
     TagInfo, WorktreeInfo,
@@ -41,8 +39,8 @@ pub struct Data {
     pub history: Option<Arc<GraphModel>>,
     pub branches: Option<Arc<Vec<BranchInfo>>>,
     pub conflicts: Arc<Vec<ConflictFile>>,
-    pub rebase: Option<Arc<RebaseStatus>>,
-    pub cherry_pick: Option<Arc<CherryPickStatus>>,
+    /// In it None when no merge, revert, cherry-pick or rebase waits.
+    pub stopped: Option<Arc<Option<Stopped>>>,
     // Only read while the repository is in front.
     pub remotes: Option<Arc<Vec<RemoteInfo>>>,
     pub remote_branches: Option<Arc<Vec<RemoteBranchInfo>>>,
@@ -53,6 +51,11 @@ pub struct Data {
 }
 
 impl Data {
+    /// The merge, revert, cherry-pick or rebase that waits.
+    pub fn stopped(&self) -> Option<&Stopped> {
+        self.stopped.as_deref()?.as_ref()
+    }
+
     /// For the menus of `gud-ui-core`.
     pub fn facts<'a>(&'a self, hidden: &'a [String]) -> Facts<'a> {
         fn list<T>(list: &Option<Arc<Vec<T>>>) -> &[T] {
@@ -80,8 +83,7 @@ impl Data {
             && same(&self.history, &other.history)
             && same(&self.branches, &other.branches)
             && Arc::ptr_eq(&self.conflicts, &other.conflicts)
-            && same(&self.rebase, &other.rebase)
-            && same(&self.cherry_pick, &other.cherry_pick)
+            && same(&self.stopped, &other.stopped)
             && same(&self.remotes, &other.remotes)
             && same(&self.remote_branches, &other.remote_branches)
             && same(&self.tags, &other.tags)
@@ -458,10 +460,10 @@ impl RepoState {
 
     fn has_overview(&mut self, read: Result<(Data, bool), String>, cx: &mut Context<Self>) {
         match read {
-            Ok((Data { status, branches, conflicts, rebase, cherry_pick, .. }, _)) => {
+            Ok((Data { status, branches, conflicts, stopped, .. }, _)) => {
                 self.set_error(None, cx);
                 let now = self.data.clone();
-                self.set_data(Data { status, branches, conflicts, rebase, cherry_pick, ..now }, cx);
+                self.set_data(Data { status, branches, conflicts, stopped, ..now }, cx);
             }
             Err(error) => self.set_error(Some(error), cx),
         }
@@ -635,8 +637,8 @@ async fn read_overview(core: Core, path: String, old: Data) -> Result<(Data, boo
         status: Some(kept(old.status, new.status)),
         branches: Some(kept(old.branches, new.branches)),
         conflicts: kept(Some(old.conflicts), new.conflicts),
-        rebase: new.rebase.map(|new| kept(old.rebase, new)),
-        cherry_pick: new.cherry_pick.map(|new| kept(old.cherry_pick, new)),
+        // None can also mean that it could not be read.
+        stopped: (new.complete || new.stopped.is_some()).then(|| kept(old.stopped, new.stopped)),
         ..Data::default()
     };
     Ok((data, new.complete))

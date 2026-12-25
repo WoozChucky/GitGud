@@ -43,6 +43,7 @@ const invoke = (async (command: string, { path, profile, ...args }: Record<strin
   expect(profile).toBe(command.startsWith('ai_') ? 'work' : undefined);
   expect(path).toBe(command === 'pick_file' ? undefined : PATH);
   if (command === 'repo_status') return { entries: [] }; // looking changes nothing
+  if (command === 'repo_stopped') return null;
   did.push(command + named(args));
   return command in answers ? answers[command] : never;
 }) as Backend['invoke'];
@@ -123,7 +124,7 @@ it('are the same in the native interface', async () => {
 
 it('calls and refreshes operations as the native interface does', async () => {
   const { workspace, commands } = open({ name: 'operations', branch: 'main', branches: [{ name: 'x', oid: '1' }], remotes: [{ name: 'origin', url: 'U' }], remoteBranches: ['origin/x'] });
-  Object.assign(answers, { commit_message: 'M', ai_recompose_commit_message: 'M', pick_file: 'F' });
+  Object.assign(answers, { commit_message: 'M', ai_recompose_commit_message: 'M', pick_file: 'F', repo_stopped_loses: { files: [], commits: [], not_kept: [], seen: '' } });
   const [x, stash, file] = [workspace.repo(PATH)!.branches![0], { index: 'stash@{0}', oid: '1', subject: 'S' }, toEntry({ Untracked: { path: 'a' } })!];
   const pick = (items: MenuItem[], label: string) => items.find(item => item.label === label)!;
   const hunk = { header: '', lines: [] } as never;
@@ -136,7 +137,8 @@ it('calls and refreshes operations as the native interface does', async () => {
     DeleteBranch: () => commands.deleteBranch(PATH, 'x'), DeleteRemoteBranch: () => commands['deleteRemoteBranch'](PATH, workspace.repo(PATH)!.remoteBranches![0]),
     DeleteBothBranches: () => commands['deleteRemoteBranch'](PATH, workspace.repo(PATH)!.remoteBranches![0], 'x'),
     Merge: () => commands['merge'](PATH, 'x', 'x'), Rebase: () => commands['rebaseOnto'](PATH, 'x'), InteractiveRebase: () => commands['rebaseInteractive'](PATH, 'x'),
-    CherryPick: () => commands.cherryPick(PATH, '1'), Continue: () => commands.continueOperation(PATH, 'rebase'), Abort: () => commands.abortOperation(PATH, 'rebase'),
+    CherryPick: () => commands.cherryPick(PATH, '1'), Continue: () => commands.continueOperation(PATH, { kind: 'rebase' } as never),
+    Skip: () => commands.endOperation(PATH, 'revert', 'skip'), Abort: () => commands.endOperation(PATH, 'rebase', 'abort'),
     Revert: () => commands['revert'](PATH, '1', []), Reset: () => commands['reset'](PATH, '1', 'soft'),
     Stage: () => commands.stage(PATH, [file]), Unstage: () => commands.unstage(PATH, [file]),
     StageHunk: () => commands.applyHunk(PATH, { path: 'a', side: 'unstaged' }, 0, hunk), UnstageHunk: () => commands.applyHunk(PATH, { path: 'a', side: 'staged' }, 0, hunk),

@@ -15,6 +15,9 @@ export type CommitComposerProps = {
   /** Name of the AI provider in use; null when none is set up. */
   ai: string | null;
   writing: boolean;
+  /** The commit ends a merge. That can have taken everything from ours, and other
+   * changes are no part of it. */
+  merging: boolean;
   /** A commit is under way, which may outlive this box. */
   committing: boolean;
   canUndo: boolean;
@@ -30,12 +33,12 @@ export type CommitComposerProps = {
 };
 
 export function CommitComposer(props: CommitComposerProps) {
-  const { t, draft, staged, unstaged, ai, writing, committing, onDraft } = props;
+  const { t, draft, staged, unstaged, ai, writing, committing, merging, onDraft } = props;
   const hasMessage = draft.summary.trim() !== '';
   // Amending may change only the message.
-  const stageFirst = !staged && unstaged > 0 && !draft.amend;
+  const stageFirst = !staged && unstaged > 0 && !draft.amend && !merging;
   const something = staged > 0 || stageFirst || draft.amend;
-  const ready = hasMessage && something && !committing;
+  const ready = hasMessage && (something || merging) && !committing;
 
   async function toggleAmend(amend: boolean) {
     onDraft({ amend });

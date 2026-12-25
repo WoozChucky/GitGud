@@ -188,6 +188,7 @@ pub enum Operation {
     InteractiveRebase,
     CherryPick,
     Continue,
+    Skip,
     Abort,
     Revert,
     Reset,
@@ -247,6 +248,7 @@ impl Operation {
             Operation::InteractiveRebase => t("tabs.branches.rebase"),
             Operation::CherryPick => t("tabs.commits.cherryPick"),
             Operation::Continue => t("common.continue"),
+            Operation::Skip => t("merge.stopped.skip"),
             Operation::Abort => t("common.abort"),
             Operation::Revert => t("menu.revertCommit"),
             Operation::Reset => t("menu.reset"),
@@ -296,6 +298,7 @@ impl Operation {
             | Operation::InteractiveRebase
             | Operation::CherryPick
             | Operation::Continue
+            | Operation::Skip
             | Operation::Revert => Some(t("toasts.stoppedOnConflicts")),
             _ => None,
         }

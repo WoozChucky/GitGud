@@ -12,12 +12,12 @@ use std::sync::Arc;
 use gpui::{div, prelude::*, px, App, Context, Entity, Subscription, Window};
 use gpui_base::input::InputEvent;
 use gpui_base::TestSupportExt as _;
-use gud_git::StatusReport;
+use gud_git::{StatusReport, Stopped};
 use gud_ui_core::changes::{split, to_stage, Change};
 use gud_ui_core::composer::{self, Files};
 use gud_ui_core::drafts::CommitDraft;
 use gud_ui_core::repo::{head, Failure, Operation};
-use gud_ui_core::t;
+use gud_ui_core::{stopped, t};
 
 use crate::app::flow::{self, Ended};
 use crate::app::{drafts, settings, tell_error, RepoState};
@@ -38,8 +38,10 @@ pub struct Composer {
     repo: Entity<RepoState>,
     summary: Entity<TextField>,
     description: Entity<TextArea>,
-    /// The last status this looked at, and how many files it has to commit.
+    /// The last status this looked at, what waited then, and how many files there
+    /// were to commit.
     status: Option<Arc<StatusReport>>,
+    stopped: Option<Arc<Option<Stopped>>>,
     files: Files,
     /// How many lines of the description there is room for.
     rows: usize,
@@ -94,6 +96,7 @@ impl Composer {
             summary,
             description,
             status: None,
+            stopped: None,
             files: Files::default(),
             rows: ROWS.0,
             _changes: changes,
@@ -143,14 +146,22 @@ impl Composer {
         if is_committing && self.status.is_some() {
             return;
         }
-        let Some(status) = self.repo.read(cx).data().status.clone() else { return };
-        if self.status.as_ref().is_some_and(|old| Arc::ptr_eq(old, &status)) {
+        let data = self.repo.read(cx).data();
+        let (Some(status), stopped) = (data.status.clone(), data.stopped.clone()) else { return };
+        let path = self.repo.read(cx).path().to_owned();
+        // What could not be read has not ended.
+        if let Some(waits) = stopped.as_deref().filter(|_| !is_committing) {
+            let message = waits.as_ref().and_then(stopped::message);
+            drafts(cx).update(cx, |drafts, cx| drafts.suggest(&path, message, cx));
+        }
+        let is_same = |old: &Arc<StatusReport>| Arc::ptr_eq(old, &status);
+        if self.status.as_ref().is_some_and(is_same) && self.stopped == stopped {
             return;
         }
-        self.files = Files::from(&split(&status));
+        self.files = Files::new(&split(&status), stopped.as_deref().and_then(Option::as_ref));
         self.status = Some(status.clone());
+        self.stopped = stopped;
         cx.notify();
-        let path = self.repo.read(cx).path().to_owned();
         if !is_committing && drafts(cx).read(cx).get(&path).amend {
             let moved = drafts(cx).update(cx, |drafts, cx| {
                 drafts.change(cx, |drafts| match drafts.follow_head(&path, &status) {
@@ -210,10 +221,16 @@ impl Composer {
         let Some(status) = self.status.clone() else { return };
         // No other file is staged than those the button speaks of, whatever
         // changes meanwhile.
-        let said = to_stage_first(&draft, &status).unwrap_or_default();
+        let stopped = self.stopped.as_deref().cloned().flatten();
+        let said = to_stage_first(&draft, &status, stopped.as_ref()).unwrap_or_default();
         let questions = composer::questions(&draft, Some(&status), Some(&settings(cx).confirm));
-        let pressed =
-            Pressed { draft, head: Head::of(&status), said, known: self.repo.read(cx).known_failures() };
+        let pressed = Pressed {
+            draft,
+            head: Head::of(&status),
+            stopped,
+            said,
+            known: self.repo.read(cx).known_failures(),
+        };
         self.repo.update(cx, |repo, cx| repo.set_committing(true, cx));
         flow::start(&self.repo, window, cx, async move |flow| {
             commit(flow, pressed, questions).await;
@@ -225,8 +242,12 @@ impl Composer {
 }
 
 /// All that is not staged, when nothing is.
-fn to_stage_first(draft: &CommitDraft, status: &StatusReport) -> Option<Vec<String>> {
-    let wanted = composer::stage_first(draft, &Files::from(&split(status)));
+fn to_stage_first(
+    draft: &CommitDraft,
+    status: &StatusReport,
+    stopped: Option<&Stopped>,
+) -> Option<Vec<String>> {
+    let wanted = composer::stage_first(draft, &Files::new(&split(status), stopped));
     wanted.then(|| to_stage(status.entries.iter().filter_map(Change::of))).flatten()
 }
 
@@ -235,6 +256,8 @@ struct Pressed {
     draft: CommitDraft,
     /// What was checked out.
     head: Head,
+    /// What waited for it, such as a merge.
+    stopped: Option<Stopped>,
     /// All that the button may stage by itself.
     said: Vec<String>,
     /// How many failures the user knew of.
@@ -326,12 +349,19 @@ async fn prepare(flow: &mut flow::Flow, pressed: &Pressed) -> Result<(), Option<
     }
     let read = |core: gud_app::Core, path| async move { core.repo_status(path).await };
     let mut status = flow.ask_core(read).await?;
-    let first = to_stage_first(&pressed.draft, &status).map(|mut paths| {
+    let waits = flow.ask_core(|core, path| async move { core.repo_stopped(path).await }).await?;
+    let place = |stopped: &Option<Stopped>| stopped.as_ref().map(|of| (of.kind, of.oid.clone()));
+    if place(&waits) != place(&pressed.stopped) {
+        // It would become another commit than the user has seen.
+        return Err(Some(flow.with(|cx| cx.t("merge.stopped.changed").into())));
+    }
+    let first = to_stage_first(&pressed.draft, &status, waits.as_ref()).map(|mut paths| {
         let said: HashSet<&String> = pressed.said.iter().collect();
         paths.retain(|path| said.contains(path));
         paths
     });
-    let is_ready = composer::ready(&pressed.draft, &Files::from(&split(&status)), false).is_ok();
+    let is_ready =
+        composer::ready(&pressed.draft, &Files::new(&split(&status), waits.as_ref()), false).is_ok();
     if !is_ready || first.as_ref().is_some_and(Vec::is_empty) {
         return Err(Some(flow.with(|cx| cx.t("toasts.stagedChanged").into())));
     }

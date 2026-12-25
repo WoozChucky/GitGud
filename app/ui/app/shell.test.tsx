@@ -1436,7 +1436,7 @@ describe('commits and shortcuts', () => {
   });
 
   it('shows a stopped rebase with its conflicts, and continues only without them', async () => {
-    fake.parts.rebase = () => ({ in_progress: true, head_name: 'refs/heads/main' });
+    fake.parts.stopped = () => ({ kind: 'rebase', oid: '1', theirs: { branch: 'main' }, message: '' });
     fake.state.conflicts = [{ xy: 'UU', path: 'x.ts', worktree: 'x', binary: false, has_markers: true, has_base: true, has_ours: true, has_theirs: true }];
     await act(() => app.workspace.refresh('/src/alpha'));
     expect($('.conflict-path').textContent).toBe('x.ts');
@@ -3278,7 +3278,7 @@ describe('what is sent with an account', () => {
     ['a pull', 'pull_repo', () => app.commands.pull(alpha)],
     ['a push', 'push_repo', () => app.commands.push(alpha)],
     ['pushing the tags', 'repo_push_tags', () => app.commands.pushTags(alpha)],
-    ['giving up a rebase', 'repo_rebase_abort', () => app.commands.abortOperation(alpha, 'rebase')],
+    ['going on with a rebase', 'repo_stopped_continue', () => app.commands.continueOperation(alpha, { kind: 'rebase' } as never)],
     ['staging', 'stage_files', () => app.commands.stage(alpha, [{ path: 'b.txt', kind: 'untracked', label: '+', xy: '??' }])],
   ];
   it.each(doings)('%s waits while another profile is being opened, is dropped then, and that is told', async (_, command, run) => {

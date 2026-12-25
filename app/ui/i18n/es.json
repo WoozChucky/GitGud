@@ -294,6 +294,31 @@
       "link": "Es un enlace o está en una carpeta que lo es.",
       "submodule": "Es un submódulo: elige uno de los dos commits.",
       "noConflict": "Git ya no tiene ningún conflicto para él."
+    },
+    "stopped": {
+      "merging": "Fusión de {name}",
+      "reverting": "Reversión de {oid}",
+      "revertingMore": "Reversión de varios commits",
+      "pickingMore": "Cherry-pick de varios commits",
+      "more": "Los commits siguientes están esperando",
+      "empty": "De este commit no queda nada que añadir",
+      "skip": "Omitir",
+      "skipTitle": "Dejar fuera este commit y seguir",
+      "abortMerge": "¿Abortar la fusión?",
+      "abortRevert": "¿Abortar la reversión?",
+      "abortPick": "¿Abortar el cherry-pick?",
+      "abortRebase": "¿Abortar el rebase?",
+      "abortHint": "Todo vuelve a estar como antes de empezar.",
+      "skipAsk": "¿Omitir este commit?",
+      "skipHint": "Sus cambios quedan fuera y siguen los commits posteriores.",
+      "kept": "Este trabajo también desaparece. GitGud guarda una copia durante 30 días, y el registro de problemas (Ajustes, General) dice cómo recuperarla:\n{files}",
+      "ignored": "Git ignora estos archivos y los reemplazaría. También están en la copia, durante 30 días, contengan lo que contengan:\n{files}",
+      "tooLarge": "Son demasiado grandes para la copia y se pierden para siempre:\n{files}",
+      "repository": "Son repositorios propios, no están en la copia y se pierden para siempre:\n{files}",
+      "name": "Git no puede guardar estos nombres, así que no están en la copia y se pierden para siempre:\n{files}",
+      "otherMessage": "¿Usar el mensaje de Git?",
+      "otherMessageHint": "El cuadro del commit tiene otro mensaje. Continuar usa el que ha preparado Git:\n{message}\n\nPara usar el tuyo, cancela y haz el commit con el botón que hay debajo del cuadro.",
+      "changed": "No se ha hecho ningún commit: ahora hay otra operación en curso aquí."
     }
   },
   "conflictModal": {

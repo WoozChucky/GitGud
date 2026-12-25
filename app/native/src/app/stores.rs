@@ -33,6 +33,15 @@ impl DraftStore {
         self.change(cx, |drafts| (drafts.edit(path, change), ()));
     }
 
+    /// Called with every look at the repository, so only a change draws anything.
+    pub fn suggest(&mut self, path: &str, message: Option<&str>, cx: &mut Context<Self>) {
+        let save = self.0.suggest(path, message);
+        if save.is_some() {
+            memory::set(save, cx);
+            cx.notify();
+        }
+    }
+
     /// For everything else [`Drafts`] can do: it gives back what to remember,
     /// and an answer.
     pub fn change<R>(

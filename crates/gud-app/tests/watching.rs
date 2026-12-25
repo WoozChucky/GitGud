@@ -249,7 +249,7 @@ async fn all_but_files(core: &Core, repo: &Path) -> String {
     assert!(read.complete && lists.complete);
     let submodules = core.repo_submodules(path()).await.unwrap();
     let graph = core.repo_graph(path(), None, None).await.unwrap();
-    format!("{:#?}", (read.branches, read.rebase, read.cherry_pick, lists, submodules, graph))
+    format!("{:#?}", (read.branches, read.stopped, lists, submodules, graph))
 }
 
 /// Does something and answers whether only files are told to have changed. If

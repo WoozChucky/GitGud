@@ -17,6 +17,7 @@ Rebase | Rebase | all | Stopped on conflicts. Resolve them in the right panel.
 InteractiveRebase | Interactive rebase | all | Stopped on conflicts. Resolve them in the right panel.
 CherryPick | Cherry-pick | all | Stopped on conflicts. Resolve them in the right panel.
 Continue | Continue | all | Stopped on conflicts. Resolve them in the right panel.
+Skip | Skip | all | Stopped on conflicts. Resolve them in the right panel.
 Abort | Abort | all
 Revert | Revert commit | all | Stopped on conflicts. Resolve them in the right panel.
 Reset | Reset | all

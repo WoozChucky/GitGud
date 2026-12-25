@@ -9,6 +9,7 @@ use gpui::{
 };
 use gpui_base::{Scrollbar, TestSupportExt as _};
 use gud_git::ops::conflicts::ConflictFile;
+use gud_git::StoppedKind;
 use gud_ui_core::repo::Operation;
 use gud_ui_core::t;
 
@@ -64,7 +65,7 @@ impl ConflictsView {
             cx.notify();
         }
         let data = self.repo.read(cx).data();
-        let is_rebase = data.rebase.as_ref().is_some_and(|rebase| rebase.in_progress);
+        let is_rebase = data.stopped().is_some_and(|stopped| stopped.kind == StoppedKind::Rebase);
         if Arc::ptr_eq(&self.files, &data.conflicts) && self.is_rebase == is_rebase {
             return;
         }

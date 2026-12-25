@@ -67,7 +67,7 @@ fn has_all(model: &Entity<AppModel>, cx: &mut TestAppContext) -> bool {
     model.read_with(cx, |model, cx| {
         model.active().is_some_and(|repo| {
             let data = repo.read(cx).data();
-            data.stashes.is_some() && data.graph.is_some() && data.rebase.is_some()
+            data.stashes.is_some() && data.graph.is_some() && data.stopped.is_some()
         })
     })
 }

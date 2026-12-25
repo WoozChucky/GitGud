@@ -51,9 +51,6 @@ pub struct Stopped {
     pub theirs: Named,
     /// What Git would write into the commit, without its remarks.
     pub message: String,
-    /// Nothing is staged, so the commit would be empty. A merge can be committed
-    /// all the same: it took everything from ours.
-    pub is_empty: bool,
 }
 
 /// What is going on, before anything more is asked.
@@ -150,15 +147,10 @@ pub(super) async fn find(exec: &GitExecutor, repo: &Path) -> Result<Option<Found
 pub async fn stopped(exec: &GitExecutor, repo: &Path) -> Result<Option<Stopped>, GitError> {
     let Some(found) = find(exec, repo).await? else { return Ok(None) };
     let words = found.words();
-    let is_empty = async {
-        let staged = exec.run(repo, &["diff-index", "--cached", "--quiet", "HEAD"]).await?;
-        Ok(staged.code == Some(0))
-    };
     let sides = sides(exec, repo, &found, &words);
-    let (message, is_empty, (ours, theirs)) =
-        tokio::try_join!(without_remarks(exec, repo, &words), is_empty, sides)?;
+    let (message, (ours, theirs)) = tokio::try_join!(without_remarks(exec, repo, &words), sides)?;
     let Found { kind, oid, .. } = found;
-    Ok(Some(Stopped { kind, oid, ours, theirs, message, is_empty }))
+    Ok(Some(Stopped { kind, oid, ours, theirs, message }))
 }
 
 /// The user may have chosen another sign for remarks, which Git knows.

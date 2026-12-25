@@ -321,3 +321,47 @@ fn printing_a_draft_does_not_tell_what_is_in_it() {
     let printed = format!("{drafts:?} {:?} {save:?}", drafts.get("/secret"));
     assert!(!printed.contains("secret"), "{printed}");
 }
+
+// ---- what Git has prepared ----
+
+#[test]
+fn a_prepared_message_never_replaces_an_own_one() {
+    let mut drafts = Drafts::default();
+    assert!(drafts.suggest("a", Some("Merge branch 'x'\n\nwith more\n")).is_some());
+    assert_eq!(drafts.get("a").message(), "Merge branch 'x'\n\nwith more");
+    // Who clears the box wants another one.
+    let _ = drafts.edit("a", |draft| (draft.summary, draft.description) = Default::default());
+    assert!(drafts.suggest("a", Some("Merge branch 'x'\n\nwith more\n")).is_none());
+    let _ = drafts.edit("a", |draft| draft.summary = "Mine".into());
+    assert!(drafts.suggest("a", Some("Another")).is_none());
+    assert!(drafts.suggest("a", None).is_none());
+    assert_eq!(drafts.get("a").message(), "Mine");
+}
+
+#[test]
+fn a_prepared_message_goes_with_its_operation() {
+    let mut drafts = Drafts::default();
+    let _ = drafts.suggest("a", Some("First"));
+    let save = drafts.suggest("a", Some("Second")).unwrap();
+    assert_eq!(
+        (drafts.get("a").message().as_str(), save.value["summary"].as_str()),
+        ("Second", Some("Second"))
+    );
+    assert!(drafts.suggest("a", None).unwrap().value.is_null());
+    assert_eq!(drafts.get("a").message(), "");
+    // It was changed, so it is an own one now.
+    let _ = drafts.suggest("a", Some("Third"));
+    let _ = drafts.edit("a", |draft| draft.description = "because".into());
+    let _ = drafts.suggest("a", None);
+    assert_eq!(drafts.get("a").message(), "Third\n\nbecause");
+}
+
+#[test]
+fn a_prepared_message_waits_for_the_ai_and_for_amending() {
+    let mut drafts = Drafts::default();
+    let request = drafts.start_writing("a");
+    assert!(drafts.suggest("a", Some("Prepared")).is_none());
+    assert!(matches!(drafts.finish_writing("a", request, Some("Written")), Written::Text(_)));
+    let _ = drafts.amend("b", true, Some("1"));
+    assert!(drafts.suggest("b", Some("Prepared")).is_none());
+}

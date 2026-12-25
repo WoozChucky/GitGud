@@ -103,6 +103,31 @@
       "link": "É uma ligação, ou está numa pasta que o é.",
       "submodule": "É um submódulo: escolha um dos dois commits.",
       "noConflict": "O Git já não tem nenhum conflito para ele."
+    },
+    "stopped": {
+      "merging": "Merge de {name} em curso",
+      "reverting": "Reversão de {oid} em curso",
+      "revertingMore": "Reversão de vários commits em curso",
+      "pickingMore": "Cherry-pick de vários commits em curso",
+      "more": "Os commits seguintes estão à espera",
+      "empty": "Deste commit não sobra nada para adicionar",
+      "skip": "Saltar",
+      "skipTitle": "Deixar este commit de fora e continuar",
+      "abortMerge": "Abortar o merge?",
+      "abortRevert": "Abortar a reversão?",
+      "abortPick": "Abortar o cherry-pick?",
+      "abortRebase": "Abortar o rebase?",
+      "abortHint": "Tudo volta a estar como antes de começar.",
+      "skipAsk": "Saltar este commit?",
+      "skipHint": "As alterações dele ficam de fora e seguem-se os commits posteriores.",
+      "kept": "Este trabalho também desaparece. O GitGud guarda uma cópia durante 30 dias, e o registo de problemas (Definições, Geral) diz como a recuperar:\n{files}",
+      "ignored": "O Git ignora estes ficheiros e iria substituí-los. Também ficam na cópia, durante 30 dias, contenham o que contiverem:\n{files}",
+      "tooLarge": "São demasiado grandes para a cópia e perdem-se para sempre:\n{files}",
+      "repository": "São repositórios próprios, não ficam na cópia e perdem-se para sempre:\n{files}",
+      "name": "O Git não consegue guardar estes nomes, por isso não ficam na cópia e perdem-se para sempre:\n{files}",
+      "otherMessage": "Usar a mensagem do Git?",
+      "otherMessageHint": "A caixa do commit tem outra mensagem. Continuar usa a que o Git preparou:\n{message}\n\nPara usar a sua, cancele e faça o commit com o botão por baixo da caixa.",
+      "changed": "Nenhum commit foi feito: agora há outra operação em curso aqui."
     }
   },
   "conflictModal": {

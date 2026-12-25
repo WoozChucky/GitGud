@@ -272,12 +272,12 @@ fn what_could_not_be_read_is_read_again(cx: &mut TestAppContext) {
         assert_eq!(repo.read_with(cx, |repo, _| repo.error().map(|e| e.to_string())), None, "{command}");
     }
 
-    // Status and branches are there, but not what stops a rebase.
+    // Status and branches are there, but not what waits.
     git.fails("rev-parse --absolute-git-dir");
     read(Scope::All, cx);
-    repo.read_with(cx, |repo, _| assert!(repo.data().rebase.is_none() && repo.error().is_none()));
+    repo.read_with(cx, |repo, _| assert!(repo.data().stopped.is_none() && repo.error().is_none()));
     git.fails("");
-    reads.told(false, before, 1, "without what stops a rebase", cx);
+    reads.told(false, before, 1, "without what waits", cx);
 
     // A change of files is as good a reason, when something is missing.
     git.fails("worktree");

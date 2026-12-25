@@ -13,6 +13,7 @@ mod menus;
 mod news;
 mod notices;
 mod repo;
+mod stopped;
 mod sync;
 mod tabs;
 mod texts;

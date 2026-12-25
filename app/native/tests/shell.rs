@@ -697,13 +697,14 @@ fn a_stopped_rebase_has_a_way_on_and_a_way_back(cx: &mut TestAppContext) {
     let is_stopped = |cx: &mut TestAppContext| {
         model.read_with(cx, |model, cx| {
             let repo = model.active().unwrap().read(cx);
-            repo.data().rebase.as_ref().is_some_and(|rebase| rebase.in_progress)
+            repo.data().stopped().is_some()
         })
     };
     until(ui.cx, "it is seen", is_stopped);
     assert_eq!(ui.find("Continue").disabled(), Some(true), "one file is in conflict");
     ui.click("Abort");
-    assert!(!ui.is_open(), "it is not asked about, as on the web");
+    shows(&mut ui, "it asks", |ui| ui.has("Abort the rebase?"));
+    ui.press("enter");
     until(ui.cx, "it is over", |cx| !is_stopped(cx));
     assert_eq!(git(&path, &["log", "-1", "--format=%s"]), "Side");
 }

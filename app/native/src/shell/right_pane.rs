@@ -5,12 +5,15 @@ use gpui::{
     div, prelude::*, px, AnyElement, Context, Entity, ScrollHandle, SharedString, Subscription, Window,
 };
 use gpui_base::{Scrollbar, TestSupportExt as _};
+use gud_git::ops::How;
 use gud_ui_core::changes::split;
+use gud_ui_core::composer::Files;
+use gud_ui_core::stopped::{self, Next};
 
 use super::guard::Guard;
 use super::parts::{pane_head, pane_title};
 use super::repo_view::filling;
-use crate::app::actions::{self, Stopped};
+use crate::app::actions;
 use crate::app::RepoState;
 use crate::assist;
 use crate::changes::{ChangesView, CommitView, ConflictsView, LEAST_BOTH};
@@ -84,33 +87,33 @@ impl RightPane {
         cx.notify();
     }
 
-    /// A stopped rebase or cherry-pick, with the way forward and the way out.
+    /// What stopped, with the way forward and the way out.
     fn banner(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
         let repo = self.repo.read(cx);
         let data = repo.data();
+        let what = data.stopped()?.clone();
+        let files = data.status.as_ref().map(|status| Files::from(&split(status))).unwrap_or_default();
+        let next = stopped::next(&what, &files);
         let texts = texts(cx);
-        let rebase = data.rebase.as_ref().filter(|rebase| rebase.in_progress);
-        let pick = data.cherry_pick.as_ref().filter(|pick| pick.in_progress);
-        let (what, text) = if let Some(rebase) = rebase {
-            let branch = rebase.head_name.as_deref().unwrap_or_default();
-            let branch = branch.strip_prefix("refs/heads/").unwrap_or(branch);
-            (Stopped::Rebase, texts.with("tabs.branches.rebasing", &[("branch", &branch)]))
-        } else {
-            let oid = pick?.picked_oid.as_deref().unwrap_or_default();
-            let oid = oid.get(..7).unwrap_or(oid);
-            (Stopped::CherryPick, texts.with("tabs.changes.cherryPicking", &[("oid", &oid)]))
-        };
-        let conflicts = data.conflicts.len();
-        let left = match conflicts {
-            0 => cx.t("tabs.changes.readyToContinue"),
-            n => texts.with("tabs.changes.conflictsLeft", &[("n", &n)]).into(),
-        };
+        let text: SharedString = stopped::title(&what).text(&texts).into();
+        let hint = stopped::hint(&what, next).text(&texts);
+        let kind = what.kind;
         let is_busy = repo.operations().is_any();
         let (go_on, abort) = (self.repo.clone(), self.repo.clone());
+        let forward = match next {
+            Next::Skip => Button::new("skip", cx.t("merge.stopped.skip"))
+                .tooltip(cx.t("merge.stopped.skipTitle"))
+                .on_click(move |_, window, cx| actions::end(&go_on, kind, How::Skip, window, cx)),
+            _ => Button::new("continue", cx.t("common.continue"))
+                .tooltip(cx.t("common.continueTitle"))
+                .on_click(move |_, window, cx| actions::go_on(&go_on, what.clone(), window, cx)),
+        };
+        let can_go_on = !matches!(next, Next::Solve(_)) && !is_busy;
         let tokens = tokens(cx);
         Some(
             div()
                 .id("operation-banner")
+                .test_support()
                 .role(gpui::Role::Status)
                 .aria_label(text.clone())
                 .relative()
@@ -132,20 +135,14 @@ impl RightPane {
                         .flex_col()
                         .gap(px(2.))
                         .child(div().font_weight(gpui::FontWeight::BOLD).child(text))
-                        .child(div().text_color(tokens.fg_dim).child(left)),
+                        .child(div().text_color(tokens.fg_dim).child(hint)),
                 )
-                .child(
-                    Button::new("continue", cx.t("common.continue"))
-                        .kind(ButtonKind::Primary)
-                        .tooltip(cx.t("common.continueTitle"))
-                        .disabled(conflicts > 0 || is_busy)
-                        .on_click(move |_, window, cx| actions::go_on(&go_on, what, window, cx)),
-                )
+                .child(forward.kind(ButtonKind::Primary).disabled(!can_go_on))
                 .child(
                     Button::new("abort", cx.t("common.abort"))
                         .kind(ButtonKind::Danger)
                         .disabled(is_busy)
-                        .on_click(move |_, window, cx| actions::abort(&abort, what, window, cx)),
+                        .on_click(move |_, window, cx| actions::end(&abort, kind, How::Abort, window, cx)),
                 ),
         )
     }

@@ -188,7 +188,8 @@ The tests are in `settings.rs` unless another file is named.
 | `repo.failure` | The words of Git, or better ones, and a way on: stash first, combine after a diverged pull, force; after a no nothing more is said | `model.rs`: `a_checkout_in_the_way_of_changes_offers_to_stash_them`, `a_refusal_of_git_is_asked_about_and_a_no_is_enough`, `a_merge_that_stops_says_where_to_go_on`; `core/repo.rs`: `a_diverged_pull_offers_to_combine_or_says_why_it_stopped`; `core/menus.rs`: `a_refusal_of_git_leads_to_a_second_question` |
 | `repo.stash` | Pop, apply and delete take the stash that was meant, also when others came or went meanwhile | `model.rs`: `a_stash_is_the_one_that_was_meant` |
 | `repo.push` | Publishes a branch the first time, then goes where it follows | `core/repo.rs`: `publishes_a_branch_the_first_time`, `goes_where_the_branch_follows` |
-| `repo.stopped` | A stopped rebase or cherry-pick can go on or be aborted, without a question | `shell.rs`: `a_stopped_rebase_has_a_way_on_and_a_way_back`; pair: `stopped` |
+| `repo.stopped` | A merge, revert, cherry-pick or rebase that waits has a banner. It goes on, is left out when nothing is left of it, or is aborted after a question that names what goes with it; ended elsewhere, the banner goes by itself | `stopped.rs`, with the same tests in `stopped.test.tsx` |
+| `repo.prepared` | The message that Git has prepared is in the box, never over an own one, and goes with its operation | `the_message_of_the_merge_is_there_but_never_over_an_own_one`, `gud-ui-core`: `drafts.rs` |
 | `repo.forms` | Branch, tag, remote, worktree, stash, patch; an error stays in the form | `model.rs`: `a_form_makes_a_branch_and_shows_why_it_cannot`; pair: `branch`; the others by hand |
 | `repo.panes` | The widths are the same for all repositories, and remembered | `shell.rs`: `the_width_of_a_pane_is_remembered` |
 | `repo.terminal` | Only the repository in front gets a terminal, the first time it is seen with the panel open | `shell.rs`: `only_what_is_in_front_gets_a_terminal` |
@@ -340,9 +341,9 @@ Tests are in `changes.rs`.
 | `conflicts.rebase` | The hint says which side is which, and that a rebase swaps them; theirs is then the own commit | `a_rebase_says_that_theirs_is_the_own_commit` |
 | `conflicts.busy` | A row waits while its conflict is being solved, and can be used again when Git refused | `a_conflict_waits_while_it_is_being_solved`, `a_conflict_can_be_solved_after_git_refused` |
 | `conflicts.tool` | A message says that the merge tool was started | `a_merge_tool_is_started` |
-| `conflicts.edit` | A conflict is merged in an editor; Ctrl+Enter saves, and the text stays when that fails | `a_conflict_is_merged_by_hand`, `what_cannot_be_saved_stays_in_the_editor` |
-| `conflicts.replace` | Saving asks before it replaces a file that was changed or solved elsewhere; a no keeps the text and the file | `the_editor_asks_before_it_replaces_the_work_of_others` |
-| `conflicts.form` | Line ends and the byte order mark of the file stay | `src/changes/conflicts.rs`: `a_file_keeps_its_line_ends_and_its_mark` |
+| `conflicts.edit` | A conflict is solved in GitGud, with the keyboard too; half of it can be saved, and the text stays when that fails | `merge.rs`: `a_conflict_is_solved_block_by_block`, `single_lines_of_both_sides_are_taken`, `half_done_work_is_saved_and_goes_on_later`, `the_text_stays_when_saving_fails`, `the_keyboard_reaches_everything` |
+| `conflicts.replace` | Saving asks before it replaces a file that was changed or solved elsewhere; a no keeps the text and the file | `merge.rs`: `solved_elsewhere_meanwhile_is_asked_and_keeps_the_text` |
+| `conflicts.form` | Line ends and the byte order mark of the file stay | `merge.rs`: `line_ends_and_mark_stay` |
 
 ## Code
 
@@ -379,8 +380,6 @@ Tests are in `changes.rs`.
 | `code.blame` | The commit of each line; pressing it goes there, or says that it is not read | `code.rs`: `a_file_is_shown_whole_and_with_its_commits`, `a_commit_that_is_not_read_is_said`; look |
 | `code.ruler` | The strip over the scrollbar has the changes of a diff, what was found and the caret, also those in hidden lines, at the height of their bar. A press goes to the nearest of them, beside the marks it is one on the scrollbar. Worked out when the rows, the search or the height change, never while scrolling | `src/code/ruler.rs`; `src/code/pane.rs`: `a_click_goes_there`, `scrolling_computes_nothing`, `the_strip_follows_what_is_shown_and_found`; look |
 | `code.speed` | A file of 50,000 lines is there within 0.3 s and scrolls at the speed of the screen; one with nothing in common after about a second | measured in a release build on 24 December 2026: shown 67 to 93 ms after Git answered; at most 5 ms of work for a frame while scrolling, 11 ms when every line changed |
-
-Not there yet: the editor for conflicts.
 
 ## Terminal
 

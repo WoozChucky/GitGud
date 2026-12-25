@@ -12,7 +12,7 @@ fn draft(summary: &str, amend: bool) -> CommitDraft {
 }
 
 fn files(staged: usize, unstaged: usize, conflicted: usize) -> Files {
-    Files { staged, unstaged, conflicted }
+    Files { staged, unstaged, conflicted, is_merge: false }
 }
 
 #[test]
@@ -43,6 +43,23 @@ fn it_is_ready_with_a_message_and_something_to_commit() {
     assert_eq!(ready(&draft(" \n", false), files(1, 0, 0), false), Err(Blocked::NoMessage));
     assert_eq!(ready(&draft("x", false), files(0, 0, 0), false), Err(Blocked::Nothing));
     assert_eq!(ready(&draft("x", false), files(1, 0, 0), true), Err(Blocked::Committing));
+}
+
+/// A merge that took everything from ours has nothing staged and is a commit all
+/// the same. What else is changed must not get into it unseen.
+#[test]
+fn a_merge_is_committed_without_other_changes() {
+    let texts = Texts::new("en");
+    let merge =
+        |staged, unstaged, conflicted| Files { is_merge: true, ..files(staged, unstaged, conflicted) };
+    for files in [merge(0, 0, 0), merge(0, 3, 0)] {
+        assert_eq!(ready(&draft("x", false), &files, false), Ok(()));
+        assert!(!stage_first(&draft("x", false), &files));
+        assert_eq!(label(&draft("x", false), &files).text(&texts), "Commit");
+        assert_eq!(scope(&draft("x", false), &files), None);
+    }
+    assert_eq!(ready(&draft("x", false), &merge(0, 0, 1), false), Err(Blocked::Conflicts(1)));
+    assert_eq!(ready(&draft("", false), &merge(0, 0, 0), false), Err(Blocked::NoMessage));
 }
 
 /// Git refuses to commit while a file is in conflict, so the button does not

@@ -10,7 +10,8 @@ import { isStaged, isUnstaged, namesOn, splitChanges } from './changes';
 import { copyText } from './clipboard';
 import { joinMessage, type Drafts } from './drafts';
 import { branchUrl, commitUrl, pullRequestUrl, splitRemoteRef } from './links';
-import type { Branch, ConflictFile, GraphRow, OpOutput, Remote, RemoteBranch, StashEntry, Status, Submodule, Tag, UiSettings, Worktree } from './types';
+import type { Branch, ConflictFile, GraphRow, Losses, OpOutput, Remote, RemoteBranch, StashEntry, Status, Stopped, Submodule, Tag, UiSettings, Worktree } from './types';
+import { askBeforeContinue, askBeforeEnd, losesNothing, type How } from './stopped';
 import { failureReason, type Notify, type OperationOptions, type Workspace } from './workspace';
 
 /** A branch name as it is typed: git allows no spaces. */
@@ -243,9 +244,28 @@ export class Commands {
       done: this.t('toasts.cherryPicked', { oid: short(oid) }), conflict: this.t('toasts.stoppedOnConflicts'),
     });
 
-  continueOperation = (path: string, kind: 'rebase' | 'cherry_pick') =>
-    this.operate(path, this.t('common.continue'), `repo_${kind}_continue`, {}, { conflict: this.t('toasts.stoppedOnConflicts') });
-  abortOperation = (path: string, kind: 'rebase' | 'cherry_pick') => this.operate(path, this.t('common.abort'), `repo_${kind}_abort`);
+  continueOperation = async (path: string, stopped: Stopped): Promise<boolean> => {
+    const question = askBeforeContinue(stopped, this.context.drafts.get(path).draft, this.context.t());
+    if (question && !await this.confirm(question)) return false;
+    return this.operate(path, this.t('common.continue'), 'repo_stopped_continue', { kind: stopped.kind }, { conflict: this.t('toasts.stoppedOnConflicts') });
+  };
+  /** Goes back to where it began, or leaves the commit out that it waits with.
+   * Asks before, and names the work that is in no commit. */
+  endOperation = async (path: string, kind: Stopped['kind'], how: How): Promise<boolean> => {
+    const stays = this.workspace.sameProfile();
+    let losses: Losses;
+    try { losses = await this.invoke<Losses>('repo_stopped_loses', { path, kind, how }); }
+    catch (error) { this.fail(error); return false; }
+    // To leave out a commit of which nothing is left takes nothing away.
+    if ((how === 'abort' || !losesNothing(losses)) && !await this.confirm(askBeforeEnd(kind, how, losses, this.context.t()))) return false;
+    if (!await stays()) {
+      this.notify(this.t('toasts.otherProfile'), true);
+      return false;
+    }
+    const agreed = losses.seen;
+    return how === 'abort' ? this.operate(path, this.t('common.abort'), 'repo_stopped_abort', { kind, agreed })
+      : this.operate(path, this.t('merge.stopped.skip'), 'repo_stopped_skip', { kind, agreed }, { conflict: this.t('toasts.stoppedOnConflicts') });
+  };
 
   private revert = async (path: string, oid: string, parents: string[]): Promise<void> => {
     const isMerge = parents.length > 1;
@@ -781,7 +801,7 @@ export class Commands {
     const { drafts, workspace } = this.context;
     const { draft } = drafts.get(path);
     const before = workspace.indexChanges(path), stays = workspace.sameProfile();
-    const status = this.repo(path)?.status;
+    const status = this.repo(path)?.status, waited = this.repo(path)?.stopped ?? null;
     if (!draft.summary.trim()) {
       this.notify(this.t('toasts.commitEmpty'), true);
       return false;
@@ -805,11 +825,14 @@ export class Commands {
       const failed = before.find(change => change.failure !== null);
       if (failed) throw this.t('toasts.notCommitted', { reason: failureReason(failed.failure!) });
       let now = await read();
+      // It would become another commit than the user has seen.
+      const waits = await this.invoke<Stopped | null>('repo_stopped', { path });
+      if (waits?.kind !== waited?.kind || waits?.oid !== waited?.oid) throw this.t('merge.stopped.changed');
       if (!draft.amend) {
         const { staged, unstaged } = splitChanges(now);
         const said = new Set(all.map(entry => entry.path));
         const paths = staged.length ? [] : namesOn(unstaged.filter(entry => said.has(entry.path)), 'unstaged');
-        if (!staged.length && !paths.length) throw this.t('toasts.stagedChanged');
+        if (!staged.length && !paths.length && waits?.kind !== 'merge') throw this.t('toasts.stagedChanged');
         if (paths.length) {
           await this.invoke('stage_files', { path, paths });
           now = await read();

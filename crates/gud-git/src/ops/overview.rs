@@ -6,10 +6,9 @@ use std::path::Path;
 use serde::Serialize;
 
 use super::branch::{branches, BranchInfo};
-use super::cherry::{cherry_pick_status, CherryPickStatus};
 use super::conflicts::{conflict_files, ConflictFile};
-use super::rebase::{rebase_status, RebaseStatus};
 use super::status::{status, StatusReport};
+use super::stopped::{stopped, Stopped};
 use crate::executor::{GitError, GitExecutor};
 
 /// All that a change of files in the folder or of the index can change.
@@ -30,9 +29,9 @@ pub struct Overview {
     pub status: StatusReport,
     pub branches: Vec<BranchInfo>,
     pub conflicts: Vec<ConflictFile>,
-    /// None when it could not be read, as with the next.
-    pub rebase: Option<RebaseStatus>,
-    pub cherry_pick: Option<CherryPickStatus>,
+    /// The merge, revert, cherry-pick or rebase that waits. It may have some when
+    /// there is none here and not everything is `complete`.
+    pub stopped: Option<Stopped>,
     /// Nothing is missing because it could not be read.
     pub complete: bool,
 }
@@ -40,22 +39,14 @@ pub struct Overview {
 /// Fails when there is no status or there are no branches.
 pub async fn overview(exec: &GitExecutor, repo: &Path) -> Result<Overview, GitError> {
     let exec = &exec.once();
-    // These two only look where the Git folder is and what a mark in it names.
-    let plain = &exec.plain();
     let must = async { tokio::try_join!(status(exec, repo), branches(exec, repo)) };
-    let (must, conflicts, rebase, cherry_pick) = tokio::join!(
-        must,
-        conflict_files(exec, repo),
-        rebase_status(plain, repo),
-        cherry_pick_status(plain, repo),
-    );
+    let (must, conflicts, stopped) = tokio::join!(must, conflict_files(exec, repo), stopped(exec, repo));
     let (status, branches) = must?;
     Ok(Overview {
         status,
         branches,
-        complete: conflicts.is_ok() && rebase.is_ok() && cherry_pick.is_ok(),
+        complete: conflicts.is_ok() && stopped.is_ok(),
         conflicts: conflicts.unwrap_or_default(),
-        rebase: rebase.ok(),
-        cherry_pick: cherry_pick.ok(),
+        stopped: stopped.unwrap_or_default(),
     })
 }

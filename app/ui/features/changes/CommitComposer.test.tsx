@@ -17,7 +17,7 @@ function Harness({ start }: { start: CommitDraft }) {
 beforeEach(() => {
   host = createHost();
   props = {
-    t, staged: 1, unstaged: 0, onCommit: vi.fn(), committing: false,
+    t, staged: 1, unstaged: 0, onCommit: vi.fn(), committing: false, merging: false,
     ai: 'openai', writing: false, canUndo: false, onWrite: vi.fn(), onStopWriting: vi.fn(), onUndoWriting: vi.fn(), onSetUpAi: vi.fn(),
     onLoadHead: vi.fn(async () => 'Previous subject\n\nPrevious body'),
   };

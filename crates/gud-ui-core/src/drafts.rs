@@ -111,6 +111,8 @@ struct State {
     replaced: Option<Message>,
     /// The AI's message, when something was typed while it was written.
     offered: Option<Message>,
+    /// The message of Git for the merge, revert or cherry-pick that waits.
+    suggested: Option<String>,
 }
 
 /// What became of an answer of the AI.
@@ -227,6 +229,26 @@ impl Drafts {
             return None;
         }
         self.edit(path, |draft| draft.set_message(Message::default()))
+    }
+
+    /// What Git has prepared for the merge, revert or cherry-pick that waits; None
+    /// when nothing does. It goes into an empty box, once: who clears it wants
+    /// another one. When the operation is over, or it is the turn of the next
+    /// commit, it goes again, unless something was changed in it.
+    pub fn suggest(&mut self, path: &str, message: Option<&str>) -> Option<Save> {
+        let message = message.map(|message| split_message(message).join());
+        let state = self.state_mut(path);
+        if state.suggested == message {
+            return None;
+        }
+        let last = std::mem::replace(&mut state.suggested, message.clone());
+        let forgotten = last.and_then(|last| self.forget_message(path, &last));
+        let state = self.state(path);
+        let is_free = state.draft.message().is_empty() && !state.draft.amend && state.writing.is_none();
+        let written = message
+            .filter(|_| is_free)
+            .and_then(|message| self.edit(path, |draft| draft.set_message(split_message(&message))));
+        written.or(forgotten)
     }
 
     // ---- committing ----

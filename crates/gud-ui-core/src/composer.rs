@@ -1,6 +1,6 @@
 //! The box in which a commit is written.
 
-use gud_git::StatusReport;
+use gud_git::{StatusReport, Stopped, StoppedKind};
 use gud_store::ConfirmSettings;
 
 use crate::changes::Split;
@@ -17,6 +17,8 @@ pub struct Files {
     pub unstaged: usize,
     /// Not in the other two.
     pub conflicted: usize,
+    /// The commit ends a merge.
+    pub is_merge: bool,
 }
 
 impl From<&Split> for Files {
@@ -26,14 +28,23 @@ impl From<&Split> for Files {
             staged: without(split.staged.len()),
             unstaged: without(split.unstaged.len()),
             conflicted: split.conflicted,
+            is_merge: false,
         }
     }
 }
 
+impl Files {
+    pub fn new(split: &Split, stopped: Option<&Stopped>) -> Self {
+        let is_merge = stopped.is_some_and(|stopped| stopped.kind == StoppedKind::Merge);
+        Files { is_merge, ..Files::from(split) }
+    }
+}
+
 /// Nothing is staged, so the commit takes everything. Amending may change only
-/// the message.
+/// the message, and a merge can have taken everything from ours: other changes
+/// are no part of it.
 pub fn stage_first(draft: &CommitDraft, files: &Files) -> bool {
-    files.staged == 0 && files.unstaged > 0 && !draft.amend
+    files.staged == 0 && files.unstaged > 0 && !draft.amend && !files.is_merge
 }
 
 /// Why the button waits.
@@ -63,7 +74,7 @@ pub fn ready(draft: &CommitDraft, files: &Files, committing: bool) -> Result<(),
         Err(Blocked::Conflicts(files.conflicted))
     } else if draft.summary.trim().is_empty() {
         Err(Blocked::NoMessage)
-    } else if scope(draft, files).is_none() {
+    } else if scope(draft, files).is_none() && !files.is_merge {
         Err(Blocked::Nothing)
     } else {
         Ok(())
@@ -90,7 +101,7 @@ pub fn scope(draft: &CommitDraft, files: &Files) -> Option<&'static str> {
         Some("amend")
     } else if files.staged > 0 {
         Some("staged")
-    } else if files.unstaged > 0 {
+    } else if stage_first(draft, files) {
         Some("all")
     } else {
         None

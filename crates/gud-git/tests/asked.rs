@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use gud_git::ops::{self, branch, cherry, conflicts, rebase, stash, status, tag, worktree};
-use gud_git::{CommandWatcher, GitExecutor};
+use gud_git::ops::{self, branch, conflicts, stash, status, tag, worktree};
+use gud_git::{CommandWatcher, GitExecutor, StoppedKind};
 use tempfile::TempDir;
 
 #[derive(Debug, Default)]
@@ -72,8 +72,7 @@ async fn agrees(what: &str, repo: &Path) {
     assert_eq!((&read.status, &files.status), (&status, &status), "{what}");
     assert_eq!((&read.conflicts, &files.conflicts), (&conflicts, &conflicts), "{what}");
     assert_eq!(read.branches, branch::branches(exec, repo).await.unwrap(), "{what}");
-    assert_eq!(read.rebase, Some(rebase::rebase_status(exec, repo).await.unwrap()), "{what}");
-    assert_eq!(read.cherry_pick, Some(cherry::cherry_pick_status(exec, repo).await.unwrap()), "{what}");
+    assert_eq!(read.stopped, ops::stopped(exec, repo).await.unwrap(), "{what}");
     assert!(read.complete, "{what}");
     let current = read.branches.iter().find(|branch| branch.is_current).map(|branch| branch.name.clone());
     let (oid, name) = tokio::join!(ops::head_commit_oid(exec, repo), ops::head_branch(exec, repo));
@@ -134,12 +133,12 @@ async fn one_answer_for_all_is_the_same_as_each_by_itself() {
     assert!(!try_git(&repo, &["cherry-pick", "main"]).0);
     agrees("a cherry-pick with conflicts", &repo).await;
     let read = ops::overview(&GitExecutor::system(), &repo).await.unwrap();
-    assert!(read.conflicts.len() == 1 && read.cherry_pick.unwrap().in_progress);
+    assert!(read.conflicts.len() == 1 && read.stopped.unwrap().kind == StoppedKind::CherryPick);
     git(&repo, &["cherry-pick", "--abort"]);
     assert!(!try_git(&repo, &["rebase", "-q", "main"]).0);
     agrees("a rebase with conflicts", &repo).await;
     let read = ops::overview(&GitExecutor::system(), &repo).await.unwrap();
-    assert!(read.conflicts.len() == 1 && read.rebase.unwrap().in_progress);
+    assert!(read.conflicts.len() == 1 && read.stopped.unwrap().kind == StoppedKind::Rebase);
     git(&repo, &["rebase", "--abort"]);
     git(&repo, &["stash", "clear"]);
     agrees("without stashes", &repo).await;
@@ -270,7 +269,7 @@ async fn what_could_not_be_read_is_told() {
     let read = ops::overview(&failing(&tmp, "ls-files"), &repo).await.unwrap();
     assert_eq!(read, ops::Overview { conflicts: vec![], complete: false, ..whole.clone() });
     let read = ops::overview(&failing(&tmp, "rev-parse"), &repo).await.unwrap();
-    assert_eq!(read, ops::Overview { rebase: None, cherry_pick: None, complete: false, ..whole });
+    assert_eq!(read, ops::Overview { stopped: None, complete: false, ..whole });
     assert!(ops::overview(&failing(&tmp, "status"), &repo).await.is_err());
 }
 

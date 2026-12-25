@@ -22,6 +22,7 @@ pub mod menus;
 pub mod news;
 pub mod notices;
 pub mod repo;
+pub mod stopped;
 pub mod sync;
 pub mod tabs;
 pub mod trackers;

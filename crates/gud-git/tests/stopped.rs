@@ -41,7 +41,6 @@ async fn each_stopped_operation_is_known_and_ends() {
             world.stop(kind);
             let found = stopped(repo).await.unwrap();
             assert_eq!((found.kind, found.oid.as_ref()), (kind, Some(&world.feature)));
-            assert!(!found.is_empty);
             let title = match kind {
                 Merge => "Merge branch 'feature'",
                 Revert => "Revert \"Change it all\"",
@@ -123,9 +122,8 @@ async fn a_pick_or_revert_that_became_empty_can_be_skipped() {
             git(repo, &["checkout", "-q", "feature", "--", "new.txt"]);
             git(repo, &["rm", "-q", "-f", "gone.txt"]);
         }
-        assert!(!stopped(repo).await.unwrap().is_empty, "a conflict is something");
         solve(repo, ResolveStrategy::Ours).await;
-        assert!(stopped(repo).await.unwrap().is_empty, "{kind:?}");
+        assert_eq!(git(repo, &["diff", "--cached", "--name-only"]), "", "{kind:?}");
         let run = go_on(&exec(), repo, kind).await.unwrap();
         assert_ne!(run.code, Some(0), "Git does not commit nothing");
 
@@ -154,7 +152,7 @@ async fn several_picks_wait_for_each_other() {
     // Committed by hand, so the next one waits and is not there yet.
     git(repo, &["commit", "-q", "-m", "By hand"]);
     let found = stopped(repo).await.unwrap();
-    assert_eq!((found.kind, found.oid, found.is_empty), (CherryPick, None, true));
+    assert_eq!((found.kind, found.oid), (CherryPick, None));
     ends(go_on(&exec(), repo, CherryPick).await);
     assert_eq!(git(repo, &["log", "--format=%s", &format!("{main}..")]), "Later\nBy hand");
     assert_eq!(stopped(repo).await, None);
@@ -172,8 +170,7 @@ async fn a_merge_that_took_only_ours_can_be_committed() {
         git(repo, &["checkout", "-q", "main"]);
         world.stop(Merge);
         solve(repo, ResolveStrategy::Ours).await;
-        let found = stopped(repo).await.unwrap();
-        assert!(found.is_empty);
+        assert_eq!(git(repo, &["diff", "--cached", "--name-only"]), "");
         if by_hand {
             ends(gud_git::commit(&exec(), repo, "In my words", &CommitOptions::default()).await);
         } else {

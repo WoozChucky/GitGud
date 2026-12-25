@@ -103,6 +103,31 @@
       "link": "It is a link, or in a folder that is one.",
       "submodule": "It is a submodule: choose one of the two commits.",
       "noConflict": "Git has no conflict for it any more."
+    },
+    "stopped": {
+      "merging": "Merging {name}",
+      "reverting": "Reverting {oid}",
+      "revertingMore": "Reverting several commits",
+      "pickingMore": "Cherry-picking several commits",
+      "more": "The next commits are waiting",
+      "empty": "Nothing is left of this commit to add",
+      "skip": "Skip",
+      "skipTitle": "Leave this commit out and go on",
+      "abortMerge": "Abort the merge?",
+      "abortRevert": "Abort the revert?",
+      "abortPick": "Abort the cherry-pick?",
+      "abortRebase": "Abort the rebase?",
+      "abortHint": "Everything goes back to where it was before it began.",
+      "skipAsk": "Skip this commit?",
+      "skipHint": "Its changes are left out, and the commits after it follow.",
+      "kept": "This work goes with it. GitGud keeps a copy for 30 days, and the problem log (Settings, General) says how to get it back:\n{files}",
+      "ignored": "Git ignores these and would replace them. They are in the copy too, for 30 days, whatever they contain:\n{files}",
+      "tooLarge": "These are too large for the copy and are lost for good:\n{files}",
+      "repository": "These are repositories of their own, are not in the copy and are lost for good:\n{files}",
+      "name": "Git cannot store these names, so they are not in the copy and are lost for good:\n{files}",
+      "otherMessage": "Use the message from Git?",
+      "otherMessageHint": "The commit box has another message. Continue uses the one that Git has prepared:\n{message}\n\nTo use yours, cancel and commit with the button below the box.",
+      "changed": "Nothing was committed: something else is in progress here by now."
     }
   },
   "conflictModal": {

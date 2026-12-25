@@ -5,8 +5,8 @@ import { OTHER_PROFILE } from '../shared/refusals';
 import { locate } from './changes';
 import { Store } from './store';
 import type {
-  Branch, CherryPickStatus, ConflictFile, GraphFeed, GraphRow, OpOutput, RebaseStatus, Remote, RemoteBranch,
-  StashEntry, Status, Submodule, Tag, Worktree,
+  Branch, ConflictFile, GraphFeed, GraphRow, OpOutput, Remote, RemoteBranch,
+  StashEntry, Status, Stopped, Submodule, Tag, Worktree,
 } from './types';
 import { uiState } from './ui-state';
 
@@ -85,8 +85,7 @@ export type RepoState = {
   worktrees: Worktree[] | null;
   submodules: Submodule[] | null;
   conflicts: ConflictFile[];
-  rebase: RebaseStatus;
-  cherryPick: CherryPickStatus;
+  stopped: Stopped | null;
   /** Newest commits requested; doubles when scrolling reaches the end. */
   window: number;
   maybeMore: boolean;
@@ -110,7 +109,7 @@ export type RepoState = {
 
 /** What `repo_overview` and `repo_lists` answer. `complete` is false when
  * something could not be read, which then counts as not there. */
-type Overview = { status: Status; branches: Branch[]; conflicts: ConflictFile[]; rebase: RebaseStatus; cherry_pick: CherryPickStatus; complete: boolean };
+type Overview = { status: Status; branches: Branch[]; conflicts: ConflictFile[]; stopped: Stopped | null; complete: boolean };
 type Lists = { remotes: Remote[]; remote_branches: RemoteBranch[]; tags: Tag[]; stashes: StashEntry[]; worktrees: Worktree[]; complete: boolean };
 
 export type CommandLog = { title: string; output: string; failed: boolean };
@@ -186,7 +185,7 @@ function readHidden(path: string): string[] {
 function newRepo(path: string): RepoState {
   return {
     status: null, feed: null, branches: null, remotes: null, remoteBranches: null, tags: null, stashes: null,
-    worktrees: null, submodules: null, conflicts: [], rebase: null, cherryPick: null,
+    worktrees: null, submodules: null, conflicts: [], stopped: null,
     window: GRAPH_WINDOW, maybeMore: false, loadingMore: false,
     selection: { kind: 'wip' }, commitFile: null, changedFile: null,
     viewMode: uiState.get(VIEW_KEY + path) === 'tree' ? 'tree' : 'path',
@@ -433,12 +432,13 @@ export class Workspace {
         this.update(path, { error: read.error });
         return false;
       }
-      const { status, branches, conflicts, rebase, cherry_pick: cherryPick, complete } = read.value;
+      const { status, branches, conflicts, stopped, complete } = read.value;
       const error = 'error' in history ? history.error : null, feed = 'error' in history ? null : history.value;
       // More was loaded meanwhile, perhaps before what this one has seen.
       if (feed && repo && repo.window !== limit) continue;
       this.update(path, current => ({
-        status, branches, conflicts, rebase, cherryPick, error,
+        status, branches, conflicts, error,
+        stopped: stopped ?? (complete ? null : current.stopped), // what could not be read has not ended
         ...(feed && { feed, maybeMore: feed.rows.length >= limit, selection: reselect(current.selection, feed) }),
         changedFile: current.changedFile && locate(status, current.changedFile),
       }));

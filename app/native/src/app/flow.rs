@@ -359,8 +359,8 @@ impl Flow {
         self.ask_with(question, None).await
     }
 
-    /// With another paragraph below, such as what would be lost.
-    pub async fn ask_with(&mut self, question: Question, warning: Option<Label>) -> bool {
+    /// With other paragraphs below, such as what would be lost.
+    pub async fn ask_with(&mut self, question: Question, warnings: impl IntoIterator<Item = Label>) -> bool {
         if !self.profile.holds() {
             return false;
         }
@@ -368,7 +368,7 @@ impl Flow {
             let texts = texts(cx);
             let Question { title, message, yes, danger } = question;
             let mut message = message.text(&texts);
-            if let Some(warning) = warning {
+            for warning in warnings {
                 message = format!("{message}\n\n{}", warning.text(&texts));
             }
             let mut dialog = ConfirmDialog::new(title.text(&texts)).message(message);

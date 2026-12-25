@@ -177,11 +177,11 @@ describe('what cannot be read', () => {
 
   it('does not hide that a rebase has stopped when it is the history', async () => {
     fake.state.conflicts = [{ xy: 'UU', path: 'x.ts' }];
-    fake.parts.rebase = () => ({ in_progress: true, head_name: 'refs/heads/main' });
+    fake.parts.stopped = () => ({ kind: 'rebase' });
     const graph = fake.handlers.repo_graph;
     fake.handlers.repo_graph = () => { throw 'bad object'; };
     await workspace.refresh(PATH);
-    expect(repo()).toMatchObject({ error: 'bad object', conflicts: [{ path: 'x.ts' }], rebase: { in_progress: true } });
+    expect(repo()).toMatchObject({ error: 'bad object', conflicts: [{ path: 'x.ts' }], stopped: { kind: 'rebase' } });
     expect(repo().feed!.rows).toHaveLength(3);
     fake.handlers.repo_graph = graph;
     expect([await again(), repo().error]).toEqual([1, null]);

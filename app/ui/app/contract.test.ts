@@ -61,12 +61,11 @@ const TRACKERS = ['jira', 'trello'];
 const COMPOSED: Record<string, string[]> = {
   '*_connect': [...HOSTS, ...TRACKERS], '*_disconnect': [...HOSTS, ...TRACKERS], '*_token_status': [...HOSTS, ...TRACKERS],
   '*_status': TRACKERS, '*_issue': TRACKERS, '*_list_comments': TRACKERS, '*_add_comment': TRACKERS,
-  'repo_*_continue': ['rebase', 'cherry_pick'], 'repo_*_abort': ['rebase', 'cherry_pick'],
 };
 
 /** Words that look like the name of a command and are none. */
 const OTHER_WORDS = [
-  'cherry_pick', 'default_branch_commit', 'delete_remote_force', 'detached_head_commit', 'diff_tool', 'git_email', 'git_name', 'merge_tool', 'request_changes',
+  'cherry_pick', 'default_branch_commit', 'delete_remote_force', 'detached_head_commit', 'diff_tool', 'git_email', 'git_name', 'in_the_way', 'merge_tool', 'request_changes', 'too_large',
 ];
 
 test('every command the interface asks for exists', () => {
