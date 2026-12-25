@@ -1,6 +1,7 @@
 //! What this program is, and where to say something about it.
 
 use gpui::{div, prelude::*, px, App, Context, FocusHandle, Window};
+use gpui_base::{SelectableText, TestSupportExt as _};
 use gud_ui_core::links;
 
 use super::parts::simple_dialog;
@@ -35,6 +36,10 @@ impl Render for About {
             None => "GitGud".to_owned(),
         };
         let system = about.map(|about| about.system.clone()).unwrap_or_default();
+        // For a report of a problem.
+        let copied = |id, text: String, at| {
+            SelectableText::new(id, text).document_order(at).selection_color(tokens.accent_selection)
+        };
         let head = div()
             .flex()
             .items_center()
@@ -42,12 +47,24 @@ impl Render for About {
             .child(div().flex_none().rounded(tokens.radius_lg).bg(tokens.bg).child(Logo))
             .child(
                 div()
+                    .id("version")
+                    .test_support()
                     .min_w_0()
                     .flex()
                     .flex_col()
                     .gap(px(2.))
-                    .child(div().text_size(px(16.)).font_weight(gpui::FontWeight::BOLD).child(name))
-                    .child(div().text_size(tokens.text_md).text_color(tokens.fg_dim).child(system)),
+                    .child(
+                        div()
+                            .text_size(px(16.))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .child(copied("name", name, 0)),
+                    )
+                    .child(
+                        div()
+                            .text_size(tokens.text_md)
+                            .text_color(tokens.fg_dim)
+                            .child(copied("system", system, 1)),
+                    ),
             );
         let report_form = format!("{}/issues/new", links::PROJECT);
         let feature = links::FEATURE_REQUEST.split('?').next().unwrap_or_default().to_owned();

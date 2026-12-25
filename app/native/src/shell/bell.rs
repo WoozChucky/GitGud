@@ -4,7 +4,7 @@ use gpui::{
     deferred, div, prelude::*, px, App, Context, Entity, FocusHandle, KeyDownEvent, MouseDownEvent, Role,
     ScrollHandle, SharedString, Subscription, Window,
 };
-use gpui_base::{Scrollbar, TestSupportExt as _};
+use gpui_base::{Scrollbar, SelectableText, TestSupportExt as _};
 use gud_ui_core::history::SettingsTab;
 use gud_ui_core::notices::{Facts, Notice};
 
@@ -126,6 +126,15 @@ impl Bell {
             None if is_error => cx.t("notices.error"),
             None => "GitGud".into(),
         };
+        let leads_nowhere = is_error || matches!(notice.facts, Facts::Kept { .. });
+        // Where a press leads somewhere it cannot select too.
+        let said = match leads_nowhere {
+            true => SelectableText::new("said", text.clone())
+                .in_paint_order()
+                .selection_color(tokens.accent_selection)
+                .into_any_element(),
+            false => text.clone().into_any_element(),
+        };
         let at = notice.at.div_euclid(1000);
         let head = div()
             .flex()
@@ -151,13 +160,14 @@ impl Bell {
             .child(
                 div()
                     .id("text")
+                    .test_support()
                     .max_h(tokens.text_md * 9.)
                     .overflow_y_scroll()
                     .line_height(gpui::relative(1.45))
-                    .child(text.clone()),
+                    .child(said),
             )
             .children(self.bring_back(notice, cx));
-        let body = if !is_error && !matches!(notice.facts, Facts::Kept { .. }) {
+        let body = if !leads_nowhere {
             let mut press = Press::new("follow", text);
             let of = notice.clone();
             press.on_click =

@@ -1218,6 +1218,43 @@ fn the_bell_keeps_what_went_wrong(cx: &mut TestAppContext) {
     assert_eq!(ui.focused(), ["Notifications"]);
 }
 
+fn copied(ui: &mut Ui, from: Point<Pixels>, to: Point<Pixels>) -> Option<String> {
+    ui.with(|window, cx| window.pointer_down(from, MouseButton::Left, cx));
+    ui.with(|window, cx| window.pointer_move(to, Some(MouseButton::Left), cx));
+    ui.with(|window, cx| window.pointer_up(to, MouseButton::Left, cx));
+    ui.press("ctrl-c");
+    ui.cx.read_from_clipboard().and_then(|item| item.text())
+}
+
+#[gpui_kit::test]
+fn an_error_behind_the_bell_can_be_copied(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let (mut ui, _) = start(&place, &[&path], cx);
+    ui.with(|_, cx| gitgud_native::app::tell_error("It did not work.", cx));
+    ui.click("Notifications");
+    let text = ui.with(|window, _| window.find("text").bounds());
+    let (from, to) = (text.origin + point(px(1.), px(5.)), text.top_right() + point(px(-1.), px(5.)));
+    assert_eq!(copied(&mut ui, from, to).as_deref(), Some("It did not work."));
+    ui.press("escape");
+    assert_eq!(ui.focused(), ["Notifications"], "it closes as before");
+}
+
+#[gpui_kit::test]
+fn the_version_can_be_copied(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    until(ui.cx, "it is known", |cx| model.read_with(cx, |model, _| model.about().is_some()));
+    let about = model.read_with(ui.cx, |model, _| model.about().cloned()).unwrap();
+    ui.click(&format!("v{}", about.version));
+    let version = ui.with(|window, _| window.find("version").bounds());
+    let from = version.origin + point(px(1.), px(5.));
+    let to = version.bottom_right() - point(px(1.), px(5.));
+    let text = copied(&mut ui, from, to).unwrap();
+    assert_eq!(text.lines().collect::<Vec<_>>(), [&format!("GitGud {}", about.version), &about.system]);
+}
+
 #[gpui_kit::test]
 fn the_width_of_a_pane_is_remembered(cx: &mut TestAppContext) {
     let place = Place::new(cx);
