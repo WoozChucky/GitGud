@@ -176,7 +176,18 @@ impl CreatePull {
     ) where
         Fut: Future<Output = Result<T, String>> + Send + 'static,
     {
-        let (answer, profile) = (self.core.run(work), self.profile.clone());
+        self.wait_for(self.core.run(work), ticket, done, window, cx);
+    }
+
+    fn wait_for<T: 'static>(
+        &self,
+        answer: impl Future<Output = Result<T, String>> + 'static,
+        ticket: Ticket,
+        done: impl FnOnce(&mut Self, Result<T, String>, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let profile = self.profile.clone();
         cx.spawn_in(window, async move |this, cx| {
             let answer = answer.await;
             if ticket.holds() && profile.holds() {
@@ -230,14 +241,13 @@ impl CreatePull {
     }
 
     fn fetch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let path = self.path.clone();
-        let work = |core: Core| async move { core.fetch_in_background(path).await };
+        let fetched = AppModel::get(cx).read(cx).fetch_in_background(self.path.clone());
         let done =
             |this: &mut Self, done: Result<bool, String>, window: &mut Window, cx: &mut Context<Self>| {
                 let fetched = if done == Ok(true) { Fetched::Done } else { Fetched::Failed };
                 this.route(|form| form.set_fetched(fetched), window, cx);
             };
-        self.ask(Ticket::always(), work, done, window, cx);
+        self.wait_for(fetched, Ticket::always(), done, window, cx);
     }
 
     /// Changes from where or into what, and looks for its commits.

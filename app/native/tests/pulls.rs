@@ -1182,6 +1182,29 @@ fn a_merge_is_fetched_also_when_a_fetch_is_running(cx: &mut TestAppContext) {
     until(ui.cx, "its commit", |_| commit.exists());
 }
 
+/// It would take the logins of that one.
+#[gpui_kit::test]
+fn a_merge_is_not_fetched_for_the_next_profile(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let other = place.other_profile_at(&host, "github", cx);
+    let (mut ui, model, path) = detailed(&place, &host, cx);
+    host.answers("PUT", MERGE, 200, json!({ "merged": true }));
+    first_look(&mut ui, &model, &path);
+    let mirror = place.mirror(&path);
+    git(&mirror, &["branch", "merged"]);
+    let commit = std::path::Path::new(&path).join(".git/refs/remotes/mirror/merged");
+    let core = model.read_with(ui.cx, |model, _| model.bridge().core().clone());
+    let running = runtime().block_on(core.remote_turn(&path));
+    ui.click("Merge");
+    ui.press("enter");
+    shows(&mut ui, "that it is merged", |ui| ui.has("PR #1 merged."));
+    ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile(&other, cx)));
+    until(ui.cx, "the other profile", |cx| model.read_with(cx, |model, _| !model.is_switching()));
+    drop(running);
+    wait(ui.cx, 2500);
+    assert!(!commit.exists());
+}
+
 #[gpui_kit::test]
 fn the_card_follows_the_list(cx: &mut TestAppContext) {
     let (place, host) = (Place::new(cx), Host::start());

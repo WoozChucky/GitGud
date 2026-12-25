@@ -515,19 +515,22 @@ const BETWEEN: Duration = Duration::from_secs(1);
 /// What was merged at the host is a new commit there. It is fetched as by
 /// itself, if the user lets GitGud do that.
 fn look_for_it(repo: &Entity<RepoState>, cx: &mut App) {
-    let (core, path) = (repo.read(cx).bridge().core().clone(), repo.read(cx).path().to_owned());
-    let (of, fetches, profile) = (path.clone(), settings(cx).sync.minutes > 0, ticket(cx));
+    let path = repo.read(cx).path().to_owned();
+    let (fetches, profile) = (settings(cx).sync.minutes > 0, ticket(cx));
     cx.spawn(async move |cx| {
         if fetches {
             // Without the network it comes the next time. What talks to the
             // remotes already may have begun before the merge.
             for _ in 0..TRIES {
-                let of = of.clone();
-                let fetched = core.run(move |core| async move { core.fetch_in_background(of).await });
+                let of = path.clone();
+                let fetched = cx.update(|cx| AppModel::get(cx).read(cx).fetch_in_background(of));
                 if fetched.await != Ok(false) {
                     break;
                 }
                 cx.background_executor().timer(BETWEEN).await;
+                if !profile.holds() {
+                    return; // it would take the logins of the next one
+                }
             }
         }
         if profile.holds() {
