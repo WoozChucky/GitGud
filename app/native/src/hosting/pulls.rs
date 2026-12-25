@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
     div, prelude::*, px, AnyElement, App, Context, Entity, FocusHandle, Hsla, Pixels, Role, SharedString,
@@ -506,6 +507,11 @@ impl Panel for PullsPanel {
     }
 }
 
+/// How often it is tried to fetch what was merged: longer than a fetch in the
+/// background can take.
+const TRIES: u32 = 120;
+const BETWEEN: Duration = Duration::from_secs(1);
+
 /// What was merged at the host is a new commit there. It is fetched as by
 /// itself, if the user lets GitGud do that.
 fn look_for_it(repo: &Entity<RepoState>, cx: &mut App) {
@@ -513,8 +519,16 @@ fn look_for_it(repo: &Entity<RepoState>, cx: &mut App) {
     let (of, fetches, profile) = (path.clone(), settings(cx).sync.minutes > 0, ticket(cx));
     cx.spawn(async move |cx| {
         if fetches {
-            // Without the network it comes the next time.
-            let _ = core.run(move |core| async move { core.fetch_in_background(of).await }).await;
+            // Without the network it comes the next time. What talks to the
+            // remotes already may have begun before the merge.
+            for _ in 0..TRIES {
+                let of = of.clone();
+                let fetched = core.run(move |core| async move { core.fetch_in_background(of).await });
+                if fetched.await != Ok(false) {
+                    break;
+                }
+                cx.background_executor().timer(BETWEEN).await;
+            }
         }
         if profile.holds() {
             cx.update(|cx| {

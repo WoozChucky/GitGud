@@ -1110,6 +1110,11 @@ fn what_is_being_merged_is_not_asked_about(cx: &mut TestAppContext) {
     assert!(!ui.is_open());
 }
 
+/// GitGud fetches by itself soon after the start, and then not for minutes.
+fn first_look(ui: &mut Ui, model: &Entity<AppModel>, path: &str) {
+    until(ui.cx, "the first look", |cx| model.read_with(cx, |model, _| model.last_look(path).is_some()));
+}
+
 /// The commit of the merge is at the host. Whether GitGud goes there by itself
 /// is up to the user, but it always looks at what is here.
 #[gpui_kit::test]
@@ -1121,6 +1126,13 @@ fn after_a_merge_the_repository_is_fetched_and_read(cx: &mut TestAppContext) {
         settings.save().unwrap();
         let (mut ui, model, path) = detailed(&place, &host, cx);
         host.answers("PUT", MERGE, 200, json!({ "merged": true }));
+        if minutes > 0 {
+            first_look(&mut ui, &model, &path);
+        }
+        let mirror = place.mirror(&path);
+        git(&mirror, &["branch", "from-elsewhere"]);
+        let is_fetched =
+            || std::path::Path::new(&path).join(".git/refs/remotes/mirror/from-elsewhere").exists();
         // Nobody watches the folder of another worktree.
         let beside = place.path("beside");
         git(&path, &["worktree", "add", "-q", "-b", "beside", &beside]);
@@ -1135,15 +1147,38 @@ fn after_a_merge_the_repository_is_fetched_and_read(cx: &mut TestAppContext) {
         std::fs::remove_dir_all(&beside).unwrap();
         wait(ui.cx, 1000);
         assert!(has(&mut ui, false), "nobody has looked");
-        let mirror = place.mirror(&path);
-        git(&mirror, &["branch", "from-elsewhere"]);
-        let is_fetched =
-            || std::path::Path::new(&path).join(".git/refs/remotes/mirror/from-elsewhere").exists();
         ui.click("Merge");
         ui.press("enter");
         shows(&mut ui, "it is read again", |ui| has(ui, true));
-        assert_eq!(is_fetched(), minutes > 0, "{minutes}");
+        if minutes > 0 {
+            // What it brings is a reason to read, too.
+            until(ui.cx, "it is fetched", |_| is_fetched());
+        } else {
+            wait(ui.cx, 300);
+            assert!(!is_fetched());
+        }
     }
+}
+
+/// That one has begun before the merge, and does not bring its commit.
+#[gpui_kit::test]
+fn a_merge_is_fetched_also_when_a_fetch_is_running(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let (mut ui, model, path) = detailed(&place, &host, cx);
+    host.answers("PUT", MERGE, 200, json!({ "merged": true }));
+    first_look(&mut ui, &model, &path);
+    let mirror = place.mirror(&path);
+    git(&mirror, &["branch", "merged"]);
+    let commit = std::path::Path::new(&path).join(".git/refs/remotes/mirror/merged");
+    let core = model.read_with(ui.cx, |model, _| model.bridge().core().clone());
+    let running = runtime().block_on(core.remote_turn(&path));
+    ui.click("Merge");
+    ui.press("enter");
+    shows(&mut ui, "that it is merged", |ui| ui.has("PR #1 merged."));
+    wait(ui.cx, 500);
+    assert!(!commit.exists());
+    drop(running);
+    until(ui.cx, "its commit", |_| commit.exists());
 }
 
 #[gpui_kit::test]
