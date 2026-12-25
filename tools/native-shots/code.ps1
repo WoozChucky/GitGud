@@ -29,7 +29,10 @@
         Click 'Back to the graph'; Click 'Commits'; Press Home; Press ArrowDown; See 'Count more than one'; Click 'till.ts'; Wait 1000
     }
     'code-brackets'    = { Click 'File'; Wait 700; Click-At 512, 266; Wait 700 }
-    'code-sticky'      = { Press PageDown; Wait 700 }
+    'code-column'      = { Pull-Middle 430, 246 470, 386; Wait 500 }
+    # Beside the first line of the method, where the arrow is.
+    'code-folded'      = { Click-At 311, 219; Wait 700 }
+    'code-sticky'      = { Click-At 311, 219; Click-At 512, 266; Press PageDown; Wait 700 }
     'code-blame'       = { Click 'Blame'; Wait 1000 }
     'terminal'         = { Click 'Terminal'; Wait 3500 }
     'terminal-small'   = { Resize 900 600; Wait 700 }

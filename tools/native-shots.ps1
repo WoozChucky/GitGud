@@ -279,6 +279,21 @@ function Click-At([double[]]$Place, [string]$Button = 'left') {
     Wait 250
 }
 
+# With the middle button, which selects a column in code.
+function Pull-Middle([double[]]$From, [double[]]$To) {
+    if ($Program -eq 'web') {
+        foreach ($step in ('mouseMoved', $From), ('mousePressed', $From), ('mouseMoved', $To), ('mouseReleased', $To)) {
+            $event = @{ type = $step[0]; x = $step[1][0]; y = $step[1][1]; button = 'middle'; buttons = 4; clickCount = 1 }
+            [void](Send-Page 'Input.dispatchMouseEvent' $event)
+        }
+    } else {
+        foreach ($step in (0x200, 0, $From), (0x207, 16, $From), (0x200, 16, $To), (0x208, 0, $To)) {
+            [Shots]::Mouse($Window, $step[0], $step[1], $step[2][0], $step[2][1]); Wait 60
+        }
+    }
+    Wait 250
+}
+
 # Until nothing moves any more, except what turns for ever, and that is drawn.
 function Wait-Drawn {
     if ($Program -eq 'web') {
