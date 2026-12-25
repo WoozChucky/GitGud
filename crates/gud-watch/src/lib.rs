@@ -1,13 +1,12 @@
-//! Debounced filesystem watching for a single repo working tree.
+//! Debounced filesystem watching for a single repository's working tree.
 //!
-//! `spawn()` starts a recursive notify watch on `path` and invokes
-//! `on_change` at most once per *quiet period*: the callback fires after
-//! `quiet` has elapsed with no further relevant events. Irrelevant events
-//! (access-only kinds, git's own bookkeeping under the top-level `.git`,
-//! notify errors) never trigger it and never extend the window.
+//! `spawn()` invokes `on_change` once `quiet` has elapsed with no further
+//! relevant events, or after [`LONGEST_WAIT`] when they do not end. Irrelevant
+//! events (access-only kinds, git's own bookkeeping, notify errors) never
+//! trigger it and never extend the window.
 //!
 //! Why not `notify-debouncer-mini` (what notify 9's docs suggest)? Those
-//! pull in async runtimes; a ~40-line std-thread debounce keeps this crate
+//! pull in async runtimes; a small std-thread debounce keeps this crate
 //! dependency-light (only `notify`), deterministic, and unit-testable.
 //!
 //! Verified against notify 9.0.1 / notify-types 2.3.1 registry source: event
@@ -28,6 +27,13 @@ use notify::{Event, EventKind, EventKindMask, RecursiveMode, Watcher};
 /// Default debounce quiet period: fire once the tree has been quiet this
 /// long after the last relevant event.
 pub const DEFAULT_QUIET: Duration = Duration::from_millis(500);
+
+/// A build or a download may write for minutes without a quiet moment. What
+/// happens meanwhile is shown after this long, and then after twice as long
+/// each time up to [`MOST_PATIENT`]: a refresh reads a large repository for
+/// a second or more, and somebody is waiting for that build.
+pub const LONGEST_WAIT: Duration = Duration::from_secs(2);
+const MOST_PATIENT: Duration = Duration::from_secs(16);
 
 /// What the debounce thread waits for. It sleeps until something comes: a
 /// program that nobody uses should not be woken to ask whether it may stop.
@@ -78,59 +84,81 @@ pub fn spawn(
         let _ = events.send(Message::Event(event)); // nobody listens any more
     })?;
     watcher.watch(&path, RecursiveMode::Recursive)?;
-
+    let debounce = Debounce { rx, _watcher: watcher, root: path, quiet, on_change };
     let handle = std::thread::Builder::new()
         .name("gud-watch".to_string())
-        .spawn(move || debounce_loop(watcher, rx, quiet, path, on_change))
+        .spawn(move || debounce.run())
         .map_err(|e| notify::Error::generic(&format!("spawn gud-watch thread: {e}")))?;
 
     Ok(FsWatcher { messages, handle: Some(handle) })
 }
 
-/// Consume events from `rx`, invoking `fire` once the tree has been quiet
-/// for `quiet` (relevant events extend the deadline; irrelevant ones are
-/// consumed without extending it). Returns early on stop/disconnect.
-fn debounce_loop(
-    _watcher: notify::RecommendedWatcher, // kept alive: dropping it ends the watch
+struct Debounce<F> {
     rx: mpsc::Receiver<Message>,
-    quiet: Duration,
+    _watcher: notify::RecommendedWatcher, // kept alive: dropping it ends the watch
     root: PathBuf,
-    on_change: impl Fn(),
-) {
-    while let Ok(Message::Event(event)) = rx.recv() {
-        // An error is ignored like an irrelevant event. An overflow is none, but
-        // an event that says to look at everything again.
-        let is_change = event.is_ok_and(|event| is_relevant(&root, &event));
-        if is_change && !drain_until_quiet(&rx, quiet, &root, &on_change) {
-            return;
+    quiet: Duration,
+    on_change: F,
+}
+
+/// The watcher was stopped.
+struct Stopped;
+
+impl<F: Fn()> Debounce<F> {
+    /// Returns on stop.
+    fn run(self) {
+        let mut longest = LONGEST_WAIT;
+        while let Ok(is_change) = self.hear(self.rx.recv().unwrap_or(Message::Stop)) {
+            if !is_change {
+                continue;
+            }
+            match self.settle(longest) {
+                Ok(is_quiet) => longest = patience(longest, is_quiet),
+                Err(Stopped) => return,
+            }
+            (self.on_change)();
+        }
+    }
+
+    /// Holds a deadline of `now + quiet`; each relevant event pushes it out,
+    /// but not further than `longest`. False when that has cut it short.
+    fn settle(&self, longest: Duration) -> Result<bool, Stopped> {
+        let start = Instant::now();
+        let (mut deadline, last) = (start + self.quiet, start + longest.max(self.quiet));
+        loop {
+            let now = Instant::now();
+            if now >= deadline.min(last) {
+                return Ok(deadline <= last);
+            }
+            match self.rx.recv_timeout(deadline.min(last) - now) {
+                Ok(message) => {
+                    if self.hear(message)? {
+                        deadline = Instant::now() + self.quiet;
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {} // loop re-checks the deadline
+                Err(RecvTimeoutError::Disconnected) => return Err(Stopped),
+            }
+        }
+    }
+
+    /// Whether this is a relevant event. An error is none: the watch of a folder
+    /// has ended. (An overflow is no error, but an event that says to look at
+    /// everything again.)
+    fn hear(&self, message: Message) -> Result<bool, Stopped> {
+        match message {
+            Message::Stop => Err(Stopped),
+            Message::Event(event) => Ok(event.is_ok_and(|event| is_relevant(&self.root, &event))),
         }
     }
 }
 
-/// Drain phase: hold a deadline of `now + quiet`; each relevant event
-/// pushes it out. Fires `on_change` when the deadline passes. False when the
-/// watcher was stopped before.
-fn drain_until_quiet(
-    rx: &mpsc::Receiver<Message>,
-    quiet: Duration,
-    root: &Path,
-    on_change: &dyn Fn(),
-) -> bool {
-    let mut deadline = Instant::now() + quiet;
-    loop {
-        let now = Instant::now();
-        if now >= deadline {
-            on_change();
-            return true;
-        }
-        match rx.recv_timeout(deadline - now) {
-            Ok(Message::Event(Ok(event))) if is_relevant(root, &event) => {
-                deadline = Instant::now() + quiet;
-            }
-            Ok(Message::Event(_)) => {} // irrelevant / error: consumed, deadline unchanged
-            Err(RecvTimeoutError::Timeout) => {} // loop re-checks the deadline
-            Ok(Message::Stop) | Err(RecvTimeoutError::Disconnected) => return false,
-        }
+/// How long to wait the next time, after a wait that ended quietly or was cut
+/// short.
+fn patience(last: Duration, is_quiet: bool) -> Duration {
+    match is_quiet {
+        true => LONGEST_WAIT,
+        false => (last * 2).min(MOST_PATIENT),
     }
 }
 
@@ -325,6 +353,37 @@ mod tests {
         assert!(is_relevant(root, &rescan));
         // CORE kind with no paths → refresh conservatively.
         assert!(is_relevant(root, &create_no_path()));
+    }
+
+    #[test]
+    fn patience_grows_to_an_end_and_starts_again() {
+        let mut last = LONGEST_WAIT;
+        let mut next = |is_quiet| {
+            last = patience(last, is_quiet);
+            last.as_secs()
+        };
+        assert_eq!([next(false), next(false), next(false), next(false), next(true)], [4, 8, 16, 16, 2]);
+    }
+
+    #[test]
+    fn an_error_does_not_end_the_thread() {
+        let (messages, rx) = mpsc::channel();
+        let (told, hears) = mpsc::channel();
+        let debounce = Debounce {
+            rx,
+            _watcher: notify::recommended_watcher(|_| {}).unwrap(),
+            root: "/repo".into(),
+            quiet: Duration::from_millis(50),
+            on_change: move || told.send(()).unwrap(),
+        };
+        let thread = std::thread::spawn(move || debounce.run());
+        messages.send(Message::Event(Err(notify::Error::generic("no longer")))).unwrap();
+        messages.send(Message::Event(Ok(create("/repo/a.txt")))).unwrap();
+        messages.send(Message::Event(Err(notify::Error::generic("again")))).unwrap();
+        hears.recv_timeout(Duration::from_secs(5)).expect("the change after the error is told");
+        assert!(hears.recv_timeout(Duration::from_millis(200)).is_err(), "an error is no change");
+        messages.send(Message::Stop).unwrap();
+        thread.join().unwrap();
     }
 
     fn create_no_path() -> Event {

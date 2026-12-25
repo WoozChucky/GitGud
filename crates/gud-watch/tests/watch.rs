@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use gud_watch::{spawn, DEFAULT_QUIET};
+use gud_watch::{spawn, DEFAULT_QUIET, LONGEST_WAIT};
 
 fn temp_dir(tag: &str) -> PathBuf {
     let mut p = std::env::temp_dir();
@@ -124,6 +124,66 @@ fn a_file_written_in_place_and_a_renamed_folder_in_git_are_noticed() {
     assert!(is_noticed(), "a folder of branches has another name");
 
     watcher.stop();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Writes a file every 20 ms for this long.
+fn write_for(dir: &std::path::Path, time: Duration) {
+    let start = Instant::now();
+    let mut count = 0;
+    while start.elapsed() < time {
+        count += 1;
+        fs::write(dir.join("busy.txt"), count.to_string()).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn what_goes_on_is_told_once_after_it_or_after_a_while() {
+    let dir = temp_dir("busy");
+    let (tx, rx) = mpsc::channel();
+    let quiet = Duration::from_millis(300);
+    let watcher = spawn(dir.clone(), quiet, move || {
+        let _ = tx.send(Instant::now());
+    })
+    .unwrap();
+
+    write_for(&dir, LONGEST_WAIT / 2);
+    let end = Instant::now();
+    let told = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(told + Duration::from_millis(100) > end + quiet, "each change postpones it");
+    assert!(rx.recv_timeout(quiet * 2).is_err(), "and it comes once");
+
+    let start = Instant::now();
+    write_for(&dir, LONGEST_WAIT * 4);
+    let told: Vec<_> = rx.try_iter().map(|told| told - start).collect();
+    // After 2 s, and then 4 s later. Not every 2 s: a refresh is work too.
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(told[0] >= LONGEST_WAIT && told[0] < LONGEST_WAIT * 3 / 2, "{told:?}");
+    rx.recv_timeout(Duration::from_secs(5)).expect("the last change is told too");
+
+    // It was quiet, so the next build does not have to wait for longer.
+    assert!(rx.recv_timeout(quiet * 2).is_err());
+    write_for(&dir, LONGEST_WAIT * 3 / 2);
+    assert_eq!(rx.try_iter().count(), 1);
+
+    watcher.stop();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn who_stops_watching_hears_nothing_more() {
+    let dir = temp_dir("drop");
+    let (tx, rx) = mpsc::channel();
+    let watcher = spawn(dir.clone(), Duration::from_secs(1), move || {
+        let _ = tx.send(());
+    })
+    .unwrap();
+    fs::write(dir.join("a.txt"), "a").unwrap();
+    std::thread::sleep(Duration::from_millis(300)); // it has heard of it by now
+    drop(watcher);
+    // The thread has ended with its callback, long before the second is over.
+    assert_eq!(rx.recv_timeout(Duration::from_millis(500)), Err(mpsc::RecvTimeoutError::Disconnected));
     let _ = fs::remove_dir_all(&dir);
 }
 

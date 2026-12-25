@@ -153,6 +153,8 @@ of a repository or the id of a profile where it is about one.
   HEAD of other worktrees (`is_state` in `gud-watch`). So commits made in a
   terminal appear. That only works because every git command sets
   `GIT_OPTIONAL_LOCKS=0`; otherwise each refresh would trigger the next.
+- A refresh comes half a second after the last change. While changes do not end,
+  as during a build, it comes after 2 s, then 4, 8 and 16 s.
 - Staging, unstaging and discarding reread status and conflicts only
   (`changes: 'files'`); everything else rereads the whole repository.
 - Settings, integrations included, belong to the profile, never to a repository.
