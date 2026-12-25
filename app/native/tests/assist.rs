@@ -13,7 +13,7 @@ use common::whole::{is_read, shows, start};
 use common::Ui;
 use gitgud_native::app::{self, AppModel, Page, RepoState};
 use gitgud_native::assist;
-use gpui_kit::test::TestQueryExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{Entity, Role, TestAppContext};
 use gud_store::ai::ProviderConfig;
 use gud_store::ProfileDraft;
@@ -187,6 +187,45 @@ fn closing_it_ends_the_request(cx: &mut TestAppContext) {
     ui.click("Stop writing");
     until(ui.cx, "nobody waits", |_| provider.try_recv() == Ok("gone"));
     assert!(ui.has(WRITE) && draft(&mut ui, &path).is_empty());
+}
+
+/// The dialog is open long before, with the keyboard on its button.
+#[gpui_kit::test]
+fn an_explanation_is_said_and_scrolls_by_keyboard(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let text = format!("It was **slow**.\n\n- one\n\n{}", "More of it.\n\n".repeat(400));
+    let _host = host_with(&text);
+    let path = place.repo("shop");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    explain(&mut ui, &model, "One");
+    shows(&mut ui, "the answer", |ui| ui.has("Copy"));
+    let said = |ui: &mut Ui| {
+        let said = ui.elements().into_iter().filter(|one| one.role() == Some(Role::Status));
+        said.filter_map(|one| one.label().map(str::to_owned)).collect::<Vec<_>>()
+    };
+    shows(&mut ui, "it is said", |ui| {
+        said(ui).iter().any(|text| text.starts_with("It was slow.\none\nMore of it."))
+    });
+    assert!(said(&mut ui).iter().all(|text| text.chars().count() <= 2001), "but not for minutes");
+
+    assert_eq!(ui.focused(), ["Close"]);
+    let is_at = |ui: &mut Ui| {
+        let answer = ui.with(|window, _| window.find("answer").bounds().top());
+        let first = ui.elements().into_iter().find(|one| one.label() == Some("It was slow."));
+        first.map(|first| f32::from(answer - first.bounds().top()))
+    };
+    let start = is_at(&mut ui).unwrap();
+    for key in ["pagedown", "end"] {
+        ui.press(key);
+        assert_eq!(is_at(&mut ui), None, "{key}: the first line is out of view");
+    }
+    ui.press("home");
+    assert_eq!(is_at(&mut ui), Some(start));
+    // Space presses the button, and scrolls the text when that has the keyboard.
+    ui.press("shift-tab");
+    ui.press("shift-tab");
+    ui.press("space");
+    assert!(dialogs(&mut ui) == 1 && is_at(&mut ui).is_none());
 }
 
 #[gpui_kit::test]

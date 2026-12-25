@@ -195,6 +195,35 @@ fn a_comment_that_was_not_sent_is_there_again(cx: &mut TestAppContext) {
     assert_eq!(host.count("POST", &comments_of(12)), 2);
 }
 
+/// The dialog opens with the keyboard on its text.
+#[gpui_kit::test]
+fn an_issue_scrolls_by_keyboard(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let path = place.repo_at(&host, "github");
+    let mut long = issue(12, "One");
+    long["body"] = json!("A line.\n\n".repeat(100));
+    lists(&host, &[long]);
+    host.answers("GET", &comments_of(12), 200, json!([]));
+    let (mut ui, _) = listed(&place, &path, cx);
+    ui.resize(1000., 700.);
+    ui.click("#12 One");
+    until(ui.cx, "the comments", |_| host.count("GET", &comments_of(12)) == 1);
+    wait(ui.cx, 100);
+    let top = |ui: &mut Ui| f32::from(ui.find(PLACEHOLDER).bounds().top());
+    let mut moves = |key: &str| {
+        let before = top(&mut ui);
+        ui.press(key);
+        before - top(&mut ui)
+    };
+    assert_eq!((moves("down"), moves("down"), moves("up")), (40., 40., -40.));
+    let page = moves("pagedown");
+    assert!(page > 200., "{page}");
+    assert_eq!((moves("space"), moves("shift-space"), moves("pageup")), (page, -page, -page));
+    let end = moves("end");
+    assert!(end > page, "{end}");
+    assert_eq!(moves("home"), -40. - end);
+}
+
 #[gpui_kit::test]
 fn an_issue_becomes_a_branch(cx: &mut TestAppContext) {
     let (place, host) = (Place::new(cx), Host::start());

@@ -21,6 +21,7 @@ mod order;
 pub mod pictures;
 mod placed;
 mod press;
+mod scroll_keys;
 mod select;
 mod setting;
 mod splitter;
@@ -63,6 +64,7 @@ pub use press::{
     is_by_keyboard, is_ringed, lit_when, outline, ring, row_ring, steady, tooltip, with_focus, Paint, Press,
     Pressed, Shown,
 };
+pub use scroll_keys::scroll_by_key;
 pub use select::{Select, SelectEvent, SelectOption};
 pub use setting::{SettingRow, SettingSection, SettingText};
 pub use splitter::{PaneSize, PaneSizeEvent, Side, Splitter};

@@ -136,6 +136,11 @@ impl Markdown {
         &self.text
     }
 
+    /// What it says without its signs, up to so many letters.
+    pub fn said(&self, longest: usize) -> SharedString {
+        self.sheet.as_ref().map(|sheet| sheet.said(longest)).unwrap_or_default()
+    }
+
     /// How high it was in the last picture, whatever of it could be seen.
     pub fn height(&self) -> Pixels {
         self.sheet.as_ref().map_or(px(0.), |sheet| sheet.height())

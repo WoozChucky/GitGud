@@ -111,6 +111,25 @@ impl Sheet {
         self.heights.borrow().total
     }
 
+    pub fn said(&self, longest: usize) -> SharedString {
+        let mut said = String::new();
+        let mut left = longest;
+        for text in self.lines.lines.iter().flat_map(Line::texts).filter(|text| !text.trim().is_empty()) {
+            if !said.is_empty() {
+                said.push('\n');
+                left = left.saturating_sub(1);
+            }
+            let from = said.len();
+            said.extend(text.chars().take(left));
+            left -= said[from..].chars().count();
+            if left == 0 {
+                said.push('…');
+                break;
+            }
+        }
+        said.into()
+    }
+
     fn scroll(&self, id: ElementId) -> ScrollHandle {
         self.scrolls.borrow_mut().entry(id).or_default().clone()
     }

@@ -12,7 +12,10 @@ use crate::app::{actions, flow, AppModel, RepoState};
 use crate::overlay::{self, title, Modal, ModalId};
 use crate::texts::{error_text, Translate as _};
 use crate::theme::tokens;
-use crate::ui::{one_line, visible, Button, Live, Markdown, Spinner};
+use crate::ui::{is_ringed, one_line, ring, scroll_by_key, visible, Button, Live, Markdown, Spinner};
+
+/// More of an answer is not said by itself. All of it can be read.
+const LONGEST_SAID: usize = 2000;
 
 /// Shows what changed in `target`, `commit:<oid>` or `range:<from>..<to>`.
 /// `subject` is what the user knows it by.
@@ -40,6 +43,8 @@ struct Explanation {
     answer: Answer,
     id: ModalId,
     close: FocusHandle,
+    /// Of the answer, which scrolls.
+    text: FocusHandle,
     scroll: ScrollHandle,
     /// Goes with the dialog, and the request with it.
     _request: Task<()>,
@@ -87,6 +92,7 @@ fn show(
                 answer: Answer::Waiting,
                 id: ModalId::NONE,
                 close: cx.focus_handle(),
+                text: cx.focus_handle().tab_stop(true),
                 scroll: ScrollHandle::new(),
                 _request: request,
                 // It is about a repository of this profile.
@@ -169,20 +175,31 @@ impl Render for Explanation {
             Answer::Text(text) => {
                 // The head and the buttons stay in view.
                 let most = window.viewport_size().height * 0.82 - px(150.);
+                // The dialog was opened long before, so nobody would notice.
+                let said = text.read(cx).said(LONGEST_SAID);
+                let said = (!said.is_empty()).then(|| {
+                    let said = div().id("said").test_support().role(Role::Status).aria_label(said);
+                    Live::polite(said.absolute().size_0())
+                });
                 div()
                     .relative()
+                    .children(said)
                     .child(
                         field()
                             .id("answer")
                             .test_support()
                             .role(Role::Document)
                             .aria_label(self.title.clone())
+                            .track_focus(&self.text)
                             .max_h(most)
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)
                             .child(text.clone()),
                     )
                     .child(Scrollbar::vertical(&self.scroll))
+                    .when(is_ringed(&self.text, window, cx), |this| {
+                        this.child(ring(0., tokens.radius_sm, cx))
+                    })
                     .into_any_element()
             }
         };
@@ -198,6 +215,13 @@ impl Render for Explanation {
             .track_focus(&self.close)
             .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)));
         div()
+            // Also while a button has the keyboard, for that is where it begins.
+            .on_key_down(cx.listener(|this, event, window, cx| {
+                let with_space = this.text.is_focused(window);
+                if scroll_by_key(event, with_space, &this.scroll, window) {
+                    cx.stop_propagation();
+                }
+            }))
             .flex()
             .flex_col()
             .gap(px(14.))
