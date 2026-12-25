@@ -80,6 +80,51 @@ describe('issue list', () => {
   });
 });
 
+describe('an issue that somebody else changes', () => {
+  const lists = (open: Issue[], closed: () => Issue[] | Promise<Issue[]>) => {
+    handlers.repo_issues = args => (args as { stateFilter: string }).stateFilter === 'open' ? open : closed();
+  };
+  const status = () => texts('#issue-facts dd')[0];
+
+  it('says that it was closed, and keeps what is written', async () => {
+    await render();
+    await openFirst();
+    await type($<HTMLTextAreaElement>('#issue-comment-input'), 'half a thou');
+    // Only not listed any more: nobody can say why.
+    lists([issue(7)], () => []);
+    await render({ poll: 1 });
+    expect(calls('repo_issues').at(-1)).toEqual({ host: at, stateFilter: 'closed', limit: 100 });
+    expect(status()).toBe('tabs.pulls.stateOpen');
+    lists([issue(7)], () => [issue(12, { state: 'closed' })]);
+    await render({ poll: 2 });
+    expect(status()).toBe('tabs.pulls.stateClosed');
+    expect(shell.toast).toHaveBeenCalledTimes(1);
+    expect(String(shell.toast.mock.calls[0][0])).toContain('tabs.issues.nowClosed');
+    expect($<HTMLTextAreaElement>('#issue-comment-input').value).toBe('half a thou');
+    // It is known now, and not asked for again.
+    const asked = calls('repo_issues').length;
+    await render({ poll: 3 });
+    expect(calls('repo_issues')).toHaveLength(asked + 1);
+    expect(status()).toBe('tabs.pulls.stateClosed');
+    lists([issue(12)], () => []);
+    await render({ poll: 4 });
+    expect(status()).toBe('tabs.pulls.stateOpen');
+  });
+
+  it('does not open its dialog again when the answer is late', async () => {
+    await render();
+    await openFirst();
+    const late = deferred<Issue[]>();
+    lists([issue(7)], () => late.promise);
+    await render({ poll: 1 });
+    await press($('#issue-body'), 'Escape');
+    await act(async () => late.resolve([issue(12, { state: 'closed' })]));
+    await settle();
+    expect($('#issue-dialog')).toBeNull();
+    expect(shell.toast).not.toHaveBeenCalled();
+  });
+});
+
 describe('hover card', () => {
   it('shows the description formatted, with readable labels', async () => {
     await render();

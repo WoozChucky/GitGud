@@ -6,16 +6,17 @@ use gpui::{
 };
 use gpui_base::{Scrollbar, SelectableText, TestSupportExt as _};
 use gud_app::hosting::Host;
-use gud_integrations::{Comment, Discussion, Issue, UserRef};
+use gud_app::Core;
+use gud_integrations::{Comment, Discussion, Issue, IssueState, UserRef};
 use gud_markdown::Breaks;
 use gud_ui_core::hosting::{issue_branch, Provider};
 
-use super::issues::{assignees, status};
+use super::issues::{assignees, status, LIMIT};
 use super::loading;
-use crate::app::{actions, AppModel, DraftKey, Moment, RepoState};
+use crate::app::{actions, tell, AppModel, DraftKey, Moment, RepoState};
 use crate::bridge::{Bridge, Epoch};
 use crate::overlay::{self, Modal, ModalId};
-use crate::texts::{error_text, Translate as _};
+use crate::texts::{error_text, texts, Translate as _};
 use crate::theme::tokens;
 use crate::ui::{
     label_chips, one_line, scroll_by_key, time_ago, Avatar, Button, ButtonKind, CommentTexts, Commented,
@@ -43,6 +44,8 @@ pub struct IssueDialog {
     /// They are there, or it is told why not.
     has_comments: bool,
     questions: Epoch,
+    /// Looking for the issue among the others.
+    searches: Epoch,
     id: ModalId,
     /// What scrolls has the keyboard at first.
     text: FocusHandle,
@@ -109,6 +112,7 @@ impl IssueDialog {
             comments,
             has_comments: false,
             questions: Epoch::default(),
+            searches: Epoch::default(),
             id: ModalId::NONE,
             text: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
@@ -131,17 +135,53 @@ impl IssueDialog {
         window.defer(cx, move |window, cx| overlay::close_modal(id, window, cx));
     }
 
-    /// The list came again. None when this one is not in it any more: it stays
-    /// as it was.
-    pub fn follow(&mut self, issue: Option<Issue>, cx: &mut Context<Self>) {
-        if let Some(issue) = issue {
-            if issue.body != self.issue.body {
-                self.body = body(&issue, cx);
-            }
-            self.issue = issue;
+    /// The list with those in the state `listed` came again. None when this one
+    /// is not in it any more: somebody may have closed it.
+    pub fn follow(&mut self, issue: Option<Issue>, listed: IssueState, cx: &mut Context<Self>) {
+        self.searches.end();
+        match issue {
+            Some(issue) => self.show(issue, cx),
+            None if self.issue.state == listed => self.search(cx),
+            None => {}
         }
         self.load(cx);
         cx.notify();
+    }
+
+    fn show(&mut self, issue: Issue, cx: &mut Context<Self>) {
+        if issue.body != self.issue.body {
+            self.body = body(&issue, cx);
+        }
+        if issue.state != self.issue.state {
+            let key = match issue.state {
+                IssueState::Closed => "tabs.issues.nowClosed",
+                IssueState::Open => "tabs.issues.nowOpen",
+            };
+            let text = texts(cx).with(key, &[("number", &issue.number)]);
+            tell(text, cx);
+        }
+        self.issue = issue;
+        cx.notify();
+    }
+
+    /// Among those in the other state. When it is not there either, nobody knows
+    /// what became of it, and it stays as it was.
+    fn search(&mut self, cx: &mut Context<Self>) {
+        let repo = self.repo.read(cx);
+        let ticket = self.searches.next().and_also(repo.ticket());
+        let (bridge, host, number) = (repo.bridge().clone(), self.host.clone(), self.issue.number);
+        let state = match self.issue.state {
+            IssueState::Open => "closed",
+            IssueState::Closed => "open",
+        };
+        let done = move |this: &mut Self, others: Result<Vec<Issue>, String>, cx: &mut Context<Self>| {
+            let found = others.unwrap_or_default().into_iter().find(|issue| issue.number == number);
+            if let Some(issue) = found {
+                this.show(issue, cx);
+            }
+        };
+        let work = move |core: Core| async move { core.repo_issues(host, state.into(), Some(LIMIT)).await };
+        bridge.call(ticket, work, done, cx);
     }
 
     fn load(&mut self, cx: &mut Context<Self>) {

@@ -644,7 +644,9 @@
       "reporter": "Reporter",
       "noDescription": "No description.",
       "comments": "Comments",
-      "createBranchTitle": "Create a branch named after this issue"
+      "createBranchTitle": "Create a branch named after this issue",
+      "nowClosed": "#{number} was closed meanwhile.",
+      "nowOpen": "#{number} was opened again meanwhile."
     },
     "jira": {
       "all": "All",

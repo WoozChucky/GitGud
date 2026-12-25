@@ -24,7 +24,7 @@ use crate::ui::{
 };
 
 /// How many the host is asked for.
-const LIMIT: u32 = 100;
+pub(super) const LIMIT: u32 = 100;
 
 /// Which of them are listed: the name of the core, and what the user reads.
 const STATES: [(IssueState, &str, &str); 2] = [
@@ -176,11 +176,13 @@ impl IssuesPanel {
             let host = list.host().cloned();
             let known = |number| self.rows.iter().find(|row| row.issue.number == number);
             let issue = known(dialog.read(cx).number()).map(|row| row.issue.clone());
+            let listed = STATES.get(self.state).map_or(IssueState::Open, |(state, ..)| *state);
+            let is_read = list.list().items().is_some();
             dialog.update(cx, |dialog, cx| {
                 if host.as_ref() != Some(dialog.host()) {
                     dialog.close(window, cx);
-                } else if is_new {
-                    dialog.follow(issue, cx);
+                } else if is_new && is_read {
+                    dialog.follow(issue, listed, cx);
                 }
             });
         }

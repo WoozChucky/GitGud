@@ -52,6 +52,23 @@ function RepoIssues({ shell, repoPath, active, state, search, revision, poll, on
   const there = host && repoKey(host);
   useEffect(() => setSelected(null), [there]); // the same number is another issue there
   const items = view.kind === 'items' ? view.items : [];
+  useEffect(() => {
+    if (!selected || !host || view.kind !== 'items') return;
+    const show = (issue: Issue) => {
+      if (issue.state !== selected.state) shell.toast(t(issue.state === 'closed' ? 'tabs.issues.nowClosed' : 'tabs.issues.nowOpen', { number: issue.number }));
+      setSelected(issue);
+    };
+    const is = (issue: Issue) => issue.number === selected.number;
+    const listed = items.find(is);
+    if (listed) return show(listed);
+    if (selected.state !== state) return;
+    // Somebody may have closed it. When it is not among those either, nobody
+    // knows what became of it.
+    let live = true;
+    shell.invoke<Issue[]>('repo_issues', { host, stateFilter: state === 'open' ? 'closed' : 'open', limit: LIMIT })
+      .then(others => { const other = others.find(is); if (live && other) show(other); }, () => {});
+    return () => { live = false; };
+  }, [loaded, selected?.number]);
   const found = items.filter(issue => matchesQuery(search, '#' + issue.number, issue.title, issue.author.login,
     issue.kind ?? '', issue.status ?? '', ...issue.assignees.map(user => user.login), ...issue.labels.map(label => label.name)));
 

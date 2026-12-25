@@ -644,7 +644,9 @@
       "reporter": "Criada por",
       "noDescription": "Sem descrição.",
       "comments": "Comentários",
-      "createBranchTitle": "Criar uma branch com o nome desta issue"
+      "createBranchTitle": "Criar uma branch com o nome desta issue",
+      "nowClosed": "Entretanto, a #{number} foi fechada.",
+      "nowOpen": "Entretanto, a #{number} foi reaberta."
     },
     "jira": {
       "all": "Todas",

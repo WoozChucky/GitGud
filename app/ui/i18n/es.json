@@ -668,7 +668,9 @@
       "reporter": "Autor",
       "noDescription": "Sin descripción.",
       "comments": "Comentarios",
-      "createBranchTitle": "Crear una rama con el nombre de este issue"
+      "createBranchTitle": "Crear una rama con el nombre de este issue",
+      "nowClosed": "Mientras tanto se cerró #{number}.",
+      "nowOpen": "Mientras tanto se reabrió #{number}."
     },
     "jira": {
       "all": "Todas",

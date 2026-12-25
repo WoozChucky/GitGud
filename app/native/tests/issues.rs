@@ -270,6 +270,66 @@ fn news_reach_the_dialog_and_leave_what_is_written(cx: &mut TestAppContext) {
     assert_eq!((dialogs(&mut ui), count(&mut ui, "issues").as_deref()), (1, Some("1")));
 }
 
+/// Codeberg asks for open and closed ones at different addresses.
+fn cb_list(state: &str) -> String {
+    format!("/codeberg/repos/example/shop/issues?type=issues&state={state}&sort=recentupdate&limit=50&page=1")
+}
+
+fn cb_issue(number: u64, title: &str, state: &str) -> Value {
+    json!({
+        "number": number, "title": title, "state": state, "body": "", "user": { "login": "ana" },
+        "labels": [], "assignees": [], "html_url": format!("https://codeberg.invalid/{number}"),
+        "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
+    })
+}
+
+/// The list has only open ones, so it vanishes from there.
+#[gpui_kit::test]
+fn an_issue_that_somebody_closes_says_so(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let path = place.repo_at(&host, "codeberg");
+    host.answers(
+        "GET",
+        &cb_list("open"),
+        200,
+        json!([cb_issue(12, "One", "open"), cb_issue(13, "Two", "open")]),
+    );
+    host.answers("GET", "/codeberg/repos/example/shop/issues/12/comments", 200, json!([]));
+    let (mut ui, model) = listed(&place, &path, cx);
+    assert!(has(&mut ui, 12), "{:?}", host.requests());
+    let poll = |ui: &mut Ui| ui.with(|_, cx| model.update(cx, |model, cx| model.look_for_news(cx)));
+    let is_closed = |ui: &mut Ui| tree(ui).contains("Status: Closed");
+    ui.click("#12 One");
+    ui.click(PLACEHOLDER);
+    ui.write("Mine");
+    assert!(tree(&mut ui).contains("Status: Open"));
+
+    // Only not listed any more: nobody can say why.
+    host.answers("GET", &cb_list("open"), 200, json!([cb_issue(13, "Two", "open")]));
+    host.answers("GET", &cb_list("closed"), 200, json!([]));
+    poll(&mut ui);
+    until(ui.cx, "it is looked for", |_| host.count("GET", &cb_list("closed")) == 1);
+    wait(ui.cx, 50);
+    assert!(!is_closed(&mut ui) && dialogs(&mut ui) == 1);
+
+    host.answers("GET", &cb_list("closed"), 200, json!([cb_issue(12, "One", "closed")]));
+    poll(&mut ui);
+    shows(&mut ui, "it is closed", is_closed);
+    shows(&mut ui, "it is told", |ui| tree(ui).contains("#12 was closed meanwhile."));
+    assert_eq!(ui.find(PLACEHOLDER).value(), Some("Mine"));
+    // It is known now, and not asked for again.
+    let asked = host.count("GET", &cb_list("closed"));
+    poll(&mut ui);
+    until(ui.cx, "it is asked again", |_| host.count("GET", &cb_list("open")) >= 4);
+    wait(ui.cx, 50);
+    assert_eq!(host.count("GET", &cb_list("closed")), asked);
+    assert!(is_closed(&mut ui));
+
+    host.answers("GET", &cb_list("open"), 200, json!([cb_issue(12, "One", "open")]));
+    poll(&mut ui);
+    shows(&mut ui, "it is open again", |ui| !is_closed(ui));
+}
+
 #[gpui_kit::test]
 fn sending_and_switching_the_account_does_not_send_to_the_other(cx: &mut TestAppContext) {
     let (place, host) = (Place::new(cx), Host::start());
