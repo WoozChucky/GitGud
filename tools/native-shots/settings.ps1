@@ -8,7 +8,7 @@
         Click 'Switch profile'; Click 'New profile…'; Enter-Text 'Pictures'; Press Enter
         See 'Clone…'; Wait 700; Click 'Settings'; Click 'Profile'; See 'Git identity'; Wait 500
     }
-    'settings-general'  = { Click 'General'; See 'Look for news'; Wait 500 }
+    'settings-general'  = { Click 'General'; See 'Language'; Wait 500 }
     'settings-edit'     = { Click 'Edit'; Wait 500 }
     'settings-tools'    = { Click 'External tools'; Wait 700 }
     'settings-ai'       = { Click 'AI'; See 'Providers'; Wait 500 }
