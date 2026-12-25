@@ -1758,7 +1758,11 @@ describe('moving a tab', () => {
     await pointer('pointermove', x, y);
   };
   /** What a browser makes of letting go where the button went down. */
-  const letGo = async (x: number, y = 20, over: Element = strip()) => { await pointer('pointerup', x, y); await click(over); };
+  const letGo = (x: number, y = 20, over: Element = strip()) => act(async () => {
+    // Without a pause: a timer that runs in between would come after the click.
+    strip().dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, pointerId: 1, clientX: x, clientY: y, buttons: 0 }));
+    over.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+  });
   /** The line that shows where the tab lands, as the tab behind it, or the last one. */
   const line = () => {
     if (!$('.tab-line')) return null;
