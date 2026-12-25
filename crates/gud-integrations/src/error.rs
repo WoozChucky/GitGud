@@ -77,7 +77,8 @@ pub(crate) fn snippet(body: &str) -> String {
 }
 
 /// GitHub explains itself in `errors`, GitLab in a `message` that may be a list
-/// or an object of lists, Bitbucket in `error.message`, the others in `message`.
+/// or an object of lists, Bitbucket in `error.message`, Jira in `errorMessages`
+/// and in `errors` by field, the others in `message`.
 fn message_in(answer: &serde_json::Value) -> Option<String> {
     use serde_json::Value;
     fn texts(value: &Value) -> Vec<String> {
@@ -103,7 +104,13 @@ fn message_in(answer: &serde_json::Value) -> Option<String> {
             .map(String::from)
             .collect::<Vec<_>>()
     });
-    [detailed.unwrap_or_default(), texts(&answer["message"]), texts(&answer["error"])]
+    let sentences = [&answer["errorMessages"], &answer["errors"]].into_iter().flat_map(|part| match part {
+        Value::Object(fields) => fields.values().flat_map(texts).collect(),
+        Value::Array(_) => texts(part),
+        _ => Vec::new(),
+    });
+    let of_jira = if answer["errorMessages"].is_array() { sentences.collect() } else { Vec::new() };
+    [detailed.unwrap_or_default(), of_jira, texts(&answer["message"]), texts(&answer["error"])]
         .into_iter()
         .find(|found| !found.is_empty())
         .map(|found| found.join("; "))
@@ -177,6 +184,14 @@ mod tests {
             (
                 r#"{"type":"error","error":{"message":"There are no changes to be pulled"}}"#,
                 "There are no changes to be pulled",
+            ),
+            (
+                r#"{"errorMessages":["It appears that you don't have permission."],"errors":{}}"#,
+                "It appears that you don't have permission.",
+            ),
+            (
+                r#"{"errorMessages":[],"errors":{"resolution":"Resolution is required."}}"#,
+                "Resolution is required.",
             ),
             (r#"{"count":1}"#, r#"{"count":1}"#),
             ("<html>", "<html>"),
