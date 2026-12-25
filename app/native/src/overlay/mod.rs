@@ -22,6 +22,7 @@ use futures::channel::oneshot;
 use gpui::{div, prelude::*, App, Entity, FocusHandle, Global, Subscription, WeakEntity, Window};
 
 pub use confirm::{ConfirmDialog, PromptDialog};
+pub(crate) use form::error_box;
 pub use form::{FormDialog, FormField, FormValues};
 pub use menu::{Menu, MenuItem};
 pub(crate) use modal::{actions, title};

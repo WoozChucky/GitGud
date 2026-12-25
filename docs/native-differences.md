@@ -143,3 +143,4 @@ repositories of an account when cloning, and checking the spelling of a commit m
 - **An open pull request stays open** when the list cannot be read again. What is read in the background and fails leaves what was there.
 - **After a merge** GitGud fetches quietly, so that the graph has it. Not when looking for new commits is switched off.
 - **When the question about a merge is closed**, the keyboard is back on its button.
+- **In the form for a new pull request** a branch cannot be merged into itself.

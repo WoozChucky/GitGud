@@ -479,7 +479,7 @@ impl FormView {
     }
 }
 
-fn error_box(error: SharedString, cx: &App) -> Live<impl Element + use<>> {
+pub(crate) fn error_box(error: SharedString, cx: &App) -> Live<impl Element + use<>> {
     let tokens = tokens(cx);
     let text = gpui_base::SelectableText::new("text", error.clone());
     Live::assertive(
