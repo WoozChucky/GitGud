@@ -8,7 +8,7 @@ use gpui::{
 use gud_app::Event;
 
 use crate::app::{actions, tell, tell_error, AppModel};
-use crate::texts::{error_text, texts, Translate as _};
+use crate::texts::{error_text, texts, words, Translate as _, Words};
 use crate::theme::tokens;
 use crate::ui::{Button, ButtonKind, FieldEvent, Icon, IconName, Live, Spinner, TextField};
 
@@ -42,9 +42,10 @@ impl ClonePanel {
         let model = AppModel::get(cx);
         let (url, parent, folder) = {
             let core = model.read(cx).bridge().core().clone();
-            let labels = [cx.t("repoDialog.url"), cx.t("repoDialog.parent"), cx.t("repoDialog.folder")];
-            let [url, parent, folder] = labels;
-            let mut field = |label: SharedString, value: String, hint: &'static str| {
+            let url = words(|cx| cx.t("repoDialog.url"));
+            let parent = words(|cx| cx.t("repoDialog.parent"));
+            let folder = words(|cx| cx.t("repoDialog.folder"));
+            let mut field = |label: Words, value: String, hint: &'static str| {
                 cx.new(|cx| {
                     let field = TextField::new(label, window, cx).placeholder(hint, window, cx);
                     field.set_text(value, window, cx);

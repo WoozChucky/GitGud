@@ -18,7 +18,7 @@ use super::in_sight;
 use super::press::{is_by_keyboard, outline, Shown};
 use crate::overlay::{self, Menu, MenuItem};
 use crate::soon::{self, After};
-use crate::texts::Translate as _;
+use crate::texts::{Translate as _, Words};
 use crate::theme::tokens;
 
 actions!(field, [OpenMenu]);
@@ -68,7 +68,8 @@ type Transform = Rc<dyn Fn(&str) -> String>;
 
 /// What both kinds of field have besides their text.
 struct Look {
-    label: SharedString,
+    label: Words,
+    placeholder: Words,
     disabled: bool,
     /// With larger text, and more room above and below it.
     large: bool,
@@ -84,9 +85,10 @@ struct Look {
 }
 
 impl Look {
-    fn new(label: impl Into<SharedString>, cx: &mut App) -> Self {
+    fn new(label: impl Into<Words>, cx: &mut App) -> Self {
         Self {
             label: label.into(),
+            placeholder: "".into(),
             disabled: false,
             large: false,
             outlined: false,
@@ -110,13 +112,23 @@ macro_rules! field {
 
         impl $name {
             pub fn placeholder(
-                self,
-                text: impl Into<SharedString>,
+                mut self,
+                text: impl Into<Words>,
                 window: &mut Window,
                 cx: &mut Context<Self>,
             ) -> Self {
-                self.state.update(cx, |state, cx| state.set_placeholder(text, window, cx));
+                self.set_placeholder(text, window, cx);
                 self
+            }
+
+            pub fn set_placeholder(
+                &mut self,
+                text: impl Into<Words>,
+                window: &mut Window,
+                cx: &mut Context<Self>,
+            ) {
+                self.look.placeholder = text.into();
+                self.look.hold_place(&self.state, window, cx);
             }
 
             pub fn shown(mut self, shown: Shown) -> Self {
@@ -198,7 +210,7 @@ field!(TextField, InputState);
 
 impl TextField {
     /// `label` is its name for screen readers.
-    pub fn new(label: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(label: impl Into<Words>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = cx.new(|cx| InputState::new(window, cx));
         prepare(&state, cx);
         let events = cx.subscribe_in(&state, window, |this, _, event, window, cx| match event {
@@ -300,7 +312,7 @@ pub struct TextArea {
 field!(TextArea, TextareaState);
 
 impl TextArea {
-    pub fn new(label: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(label: impl Into<Words>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = cx.new(|cx| TextareaState::new(window, cx));
         prepare(&state, cx);
         let events = cx.subscribe_in(&state, window, |this, _, event, _, cx| match event {
@@ -411,6 +423,19 @@ fn edit_menu<M: InputModeKind>(
 }
 
 impl Look {
+    /// The placeholder in the language of now.
+    fn hold_place<M: InputModeKind>(
+        &self,
+        state: &Entity<InputBaseState<M>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let text = self.placeholder.get(cx);
+        if *state.read(cx).presentation().placeholder() != text {
+            state.update(cx, |state, cx| state.set_placeholder(text, window, cx));
+        }
+    }
+
     /// The frame around the text.
     fn frame<M: InputModeKind>(
         &self,
@@ -420,13 +445,14 @@ impl Look {
         window: &mut Window,
         cx: &mut App,
     ) -> InputBase {
+        self.hold_place(state, window, cx);
         let tokens = tokens(cx);
         let field = state.read(cx).presentation();
         let focused = self.shown == Shown::Focused
             || (!self.disabled && state.read(cx).has_selection_focus(window, cx));
         let placeholder = Some(field.placeholder().clone()).filter(|text| !text.is_empty());
         let accessibility = InputAccessibility::new(Some(role))
-            .with_label(Some(self.label.clone()))
+            .with_label(Some(self.label.get(cx)))
             .with_placeholder(placeholder)
             .with_value_exposed(!field.is_masked());
         state.update(cx, |state, _| state.set_accessibility(accessibility));
@@ -523,11 +549,11 @@ impl Render for TextArea {
 /// command has printed. Long lines are broken.
 pub struct ReadText {
     state: Entity<TextareaState>,
-    label: SharedString,
+    label: Words,
 }
 
 impl ReadText {
-    pub fn new(label: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(label: impl Into<Words>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let state = cx.new(|cx| TextareaState::new(window, cx));
         prepare(&state, cx);
         state.update(cx, |state, cx| state.set_readonly(true, cx));
@@ -554,7 +580,7 @@ impl Render for ReadText {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = tokens(cx);
         let accessibility =
-            InputAccessibility::new(Some(Role::MultilineTextInput)).with_label(Some(self.label.clone()));
+            InputAccessibility::new(Some(Role::MultilineTextInput)).with_label(Some(self.label.get(cx)));
         self.state.update(cx, |state, _| {
             state.set_accessibility(accessibility);
             state.set_editor_paddings(Edges { top: px(10.), right: px(14.), bottom: px(10.), left: px(14.) });

@@ -10,6 +10,7 @@ use gpui_base::{A11yDisabledExt as _, TestSupportExt as _};
 use super::press::{outline, Shown};
 use super::{letter, Icon, IconName, TypeAhead};
 use crate::overlay::{self, Menu, MenuItem};
+use crate::texts::Words;
 use crate::theme::tokens;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,7 +35,7 @@ const BESIDE: f32 = 12. + 13. + 12. + 2. + 2.;
 /// One of several options, which open below it. As wide as the longest one, as
 /// far as there is room.
 pub struct Select {
-    label: SharedString,
+    label: Words,
     options: Vec<SelectOption>,
     /// None only with a placeholder.
     chosen: Option<usize>,
@@ -61,7 +62,7 @@ impl Focusable for Select {
 
 impl Select {
     pub fn new(
-        label: impl Into<SharedString>,
+        label: impl Into<Words>,
         options: Vec<SelectOption>,
         value: &str,
         cx: &mut Context<Self>,
@@ -247,7 +248,7 @@ impl Render for Select {
             .id("select")
             .test_support()
             .role(Role::ComboBox)
-            .aria_label(self.label.clone())
+            .aria_label(self.label.get(cx))
             .aria_value(now.clone())
             .aria_expanded(self.open)
             .relative()

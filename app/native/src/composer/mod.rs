@@ -23,7 +23,7 @@ use crate::app::flow::{self, Ended};
 use crate::app::{drafts, settings, tell_error, RepoState};
 use crate::assist::write_button;
 use crate::changes::{says, Compact};
-use crate::texts::{texts, Translate as _};
+use crate::texts::{texts, words, Translate as _};
 use crate::theme::tokens;
 use crate::ui::{mono, tooltip, Checkbox, FieldEvent, TextArea, TextField};
 
@@ -49,11 +49,11 @@ pub struct Composer {
 impl Composer {
     pub fn new(repo: &Entity<RepoState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let summary = cx.new(|cx| {
-            let name = cx.t("tabs.changes.commitPlaceholder");
+            let name = words(|cx| cx.t("tabs.changes.commitPlaceholder"));
             TextField::new(name.clone(), window, cx).in_panel().placeholder(name, window, cx)
         });
         let description = cx.new(|cx| {
-            let name = cx.t("tabs.changes.descPlaceholder");
+            let name = words(|cx| cx.t("tabs.changes.descPlaceholder"));
             TextArea::new(name.clone(), window, cx).in_panel().placeholder(name, window, cx)
         });
         let (line, text) = (summary.read(cx).state().clone(), description.read(cx).state().clone());

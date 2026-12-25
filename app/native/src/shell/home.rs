@@ -11,7 +11,7 @@ use gud_ui_core::tabs::repo_name;
 
 use super::repo_dialog::{self, Tab};
 use crate::app::{actions as act, AppModel};
-use crate::texts::{texts, Translate as _};
+use crate::texts::{texts, words, Translate as _};
 use crate::theme::tokens;
 use crate::ui::{
     caps, tab_list, tooltip, Button, ButtonKind, EmptyState, FieldEvent, Icon, IconName, Press, Spinner,
@@ -155,7 +155,7 @@ pub struct Finder {
 impl Finder {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let model = AppModel::get(cx);
-        let label = cx.t("welcome.searchPh");
+        let label = words(|cx| cx.t("welcome.searchPh"));
         let query = cx.new(|cx| {
             TextField::new(label.clone(), window, cx).placeholder(label, window, cx).room_for_icon()
         });

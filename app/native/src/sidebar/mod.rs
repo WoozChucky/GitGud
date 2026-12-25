@@ -29,7 +29,7 @@ use crate::app::{actions as act, AppModel, Data, RepoEvent, RepoState};
 use crate::bridge::Epoch;
 use crate::memory;
 use crate::overlay::{self, Menu};
-use crate::texts::Translate as _;
+use crate::texts::{words, Translate as _};
 use crate::theme::tokens;
 use crate::ui::{tooltip, FieldEvent, Icon, IconName, Press, TextField};
 
@@ -169,7 +169,7 @@ fn activation(data: &Data, section: Section, index: usize) -> Option<Action> {
 
 impl SidebarView {
     pub fn new(repo: &Entity<RepoState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let label = cx.t("sidebar.filterPlaceholder");
+        let label = words(|cx| cx.t("sidebar.filterPlaceholder"));
         let filter = cx.new(|cx| {
             TextField::new(label.clone(), window, cx).placeholder(label, window, cx).room(26., 26.)
         });

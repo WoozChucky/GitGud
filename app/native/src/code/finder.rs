@@ -17,7 +17,7 @@ use super::pane::{Pane, Selection};
 use super::sheet::{Place, Sheet, NONE};
 use super::words::{fill, say, Word};
 use crate::overlay::{open_menu, Menu, MenuItem};
-use crate::texts::Translate as _;
+use crate::texts::{words, Translate as _};
 use crate::theme::tokens;
 use crate::ui::{mono, FieldEvent, IconButton, IconName, Press, TextField};
 
@@ -255,16 +255,15 @@ impl Pane {
             Some(bar) if bar.asks == asks => bar.field.clone(),
             _ => {
                 let field = cx.new(|cx| {
-                    let field = TextField::new(
-                        say(if asks == Asks::Text { Word::Find } else { Word::GoToLine }, cx),
-                        window,
-                        cx,
-                    );
+                    let name = if asks == Asks::Text { Word::Find } else { Word::GoToLine };
+                    let field = TextField::new(words(move |cx| say(name, cx)), window, cx);
                     let of = self.side().unwrap_or(Side::New);
                     let total = self.sheet().map_or(0, |sheet| sheet.text(of).len());
                     let hint = match asks {
-                        Asks::Text => say(Word::Find, cx),
-                        Asks::Line => fill(Word::LineNumber, &[("total", total.to_string())], cx),
+                        Asks::Text => words(|cx| say(Word::Find, cx)),
+                        Asks::Line => {
+                            words(move |cx| fill(Word::LineNumber, &[("total", total.to_string())], cx))
+                        }
                     };
                     field.placeholder(hint, window, cx)
                 });

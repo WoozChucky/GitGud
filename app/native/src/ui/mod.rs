@@ -67,7 +67,7 @@ pub use press::{
 };
 pub use scroll_keys::scroll_by_key;
 pub use select::{Select, SelectEvent, SelectOption};
-pub use setting::{SettingRow, SettingSection, SettingText};
+pub use setting::{paragraph, SettingRow, SettingSection, SettingText};
 pub use splitter::{PaneSize, PaneSizeEvent, Side, Splitter};
 pub use sticky::Sticky;
 pub use tab_list::{tab_list, TabRows};

@@ -1,5 +1,6 @@
 //! What GitGud says, in the language of the user.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{App, Global, SharedString};
@@ -47,6 +48,40 @@ pub fn error_text(error: &str, cx: &App) -> SharedString {
         NEW_COMMITS => cx.t("toasts.newCommits"),
         UNKNOWN_COMMITS => cx.t("toasts.unknownCommits"),
         _ => error.to_owned().into(),
+    }
+}
+
+/// A text of what stays while the language changes, such as the name of a field.
+/// It is looked up whenever it is drawn.
+#[derive(Clone)]
+pub struct Words(Rc<dyn Fn(&App) -> SharedString>);
+
+/// `words(|cx| cx.t("common.cancel"))`. Any other text is one as it is.
+pub fn words(text: impl Fn(&App) -> SharedString + 'static) -> Words {
+    Words(Rc::new(text))
+}
+
+impl Words {
+    pub fn get(&self, cx: &App) -> SharedString {
+        (self.0)(cx)
+    }
+}
+
+impl From<SharedString> for Words {
+    fn from(text: SharedString) -> Self {
+        words(move |_| text.clone())
+    }
+}
+
+impl From<String> for Words {
+    fn from(text: String) -> Self {
+        SharedString::from(text).into()
+    }
+}
+
+impl From<&'static str> for Words {
+    fn from(text: &'static str) -> Self {
+        SharedString::from(text).into()
     }
 }
 

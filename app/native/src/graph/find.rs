@@ -14,7 +14,7 @@ use gud_graph::geometry::ROW_HEIGHT;
 use gud_graph::GraphModel;
 
 use super::{GraphView, Row};
-use crate::texts::Translate as _;
+use crate::texts::{words, Translate as _};
 use crate::theme::tokens;
 use crate::ui::{FieldEvent, IconButton, IconName, Live, TextField};
 
@@ -170,7 +170,7 @@ impl Find {
 impl GraphView {
     pub(super) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.find.is_none() {
-            let label = cx.t("tabs.commits.findPlaceholder");
+            let label = words(|cx| cx.t("tabs.commits.findPlaceholder"));
             let field = cx.new(|cx| TextField::new(label.clone(), window, cx).placeholder(label, window, cx));
             // The field itself does not tell Enter from Shift+Enter.
             let state = field.read(cx).state().clone();

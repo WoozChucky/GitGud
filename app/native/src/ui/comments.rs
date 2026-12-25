@@ -13,7 +13,7 @@ use gud_markdown::Breaks;
 use super::comment_rows::{CommentRows, Frames};
 use super::{one_line, time_ago, Button, FieldEvent, Markdown, TextArea};
 use crate::app::{unsent, DraftKey, Moment, Unsent};
-use crate::texts::{texts, Translate as _};
+use crate::texts::{texts, Translate as _, Words};
 use crate::theme::tokens;
 
 /// A field for a text that stays until it was sent. Its text cannot be changed
@@ -35,12 +35,7 @@ impl Focusable for DraftArea {
 
 impl DraftArea {
     /// `label` is what the empty field says.
-    pub fn new(
-        key: DraftKey,
-        label: impl Into<SharedString>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(key: DraftKey, label: impl Into<Words>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let label = label.into();
         let unsent = unsent(cx);
         let text = unsent.read(cx).text(&key);

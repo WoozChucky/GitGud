@@ -12,7 +12,7 @@ use gud_ui_core::updates;
 
 use crate::app::{actions, AppModel};
 use crate::dates;
-use crate::texts::{texts, Translate as _};
+use crate::texts::{texts, words, Translate as _};
 use crate::theme::{tokens, LINE_MONO};
 use crate::ui::{lit_when, tooltip, Icon, IconButton, IconName, Press, ReadText, Spinner};
 
@@ -228,7 +228,7 @@ pub struct OutputPanel {
 
 impl OutputPanel {
     pub fn new(model: &Entity<AppModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let label = cx.t("statusbar.output");
+        let label = words(|cx| cx.t("statusbar.output"));
         let mut this = Self {
             model: model.clone(),
             text: cx.new(|cx| ReadText::new(label, window, cx)),

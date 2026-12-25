@@ -10,7 +10,14 @@ use gpui::{
 use super::{FieldEvent, TextArea, TextField};
 use crate::app;
 use crate::bridge::Ticket;
+use crate::texts::Words;
 use crate::theme::tokens;
+
+/// Text that explains something, which screen readers find too.
+pub fn paragraph(text: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
+    let text = text.into();
+    div().id(text.clone()).role(gpui::Role::Paragraph).aria_label(text.clone()).child(text)
+}
 
 /// Settings that belong together, below a heading.
 #[derive(IntoElement)]
@@ -53,7 +60,7 @@ impl RenderOnce for SettingSection {
             .child(self.title);
         let hint = self
             .hint
-            .map(|hint| div().mb(px(10.)).line_height(relative(1.5)).text_color(tokens.fg_dim).child(hint));
+            .map(|hint| paragraph(hint).mb(px(10.)).line_height(relative(1.5)).text_color(tokens.fg_dim));
         div().mb(px(28.)).child(title).children(hint).children(self.children)
     }
 }
@@ -95,7 +102,7 @@ impl RenderOnce for SettingRow {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = tokens(cx);
         let hint = self.hint.map(|hint| {
-            div().text_size(tokens.text_md).line_height(relative(1.4)).text_color(tokens.fg_dim).child(hint)
+            paragraph(hint).text_size(tokens.text_md).line_height(relative(1.4)).text_color(tokens.fg_dim)
         });
         let label = div().flex_none().w(px(200.)).pt(px(6.)).child(self.label).when_some(
             self.focus,
@@ -125,6 +132,7 @@ pub struct SettingText {
     /// What is stored.
     value: SharedString,
     save: Save,
+    required: bool,
     /// Whoever typed it meant the profile of then.
     ticket: Ticket,
     _changes: Vec<Subscription>,
@@ -142,16 +150,16 @@ impl Focusable for SettingText {
 impl SettingText {
     /// `save` gets the text without blanks around it.
     pub fn new(
-        label: impl Into<SharedString>,
+        label: impl Into<Words>,
         value: impl Into<SharedString>,
         save: impl Fn(String, &mut App) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let field = cx.new(|cx| TextField::new(label, window, cx));
-        let enter = cx.subscribe(&field, |this: &mut Self, _, event, cx| {
+        let enter = cx.subscribe_in(&field, window, |this: &mut Self, _, event, window, cx| {
             if *event == FieldEvent::Submit {
-                this.save(cx);
+                this.save(window, cx);
             }
         });
         Self::with(Field::Line(field), enter, value.into(), save, window, cx)
@@ -159,16 +167,16 @@ impl SettingText {
 
     /// With several lines. Enter begins another one.
     pub fn area(
-        label: impl Into<SharedString>,
+        label: impl Into<Words>,
         value: impl Into<SharedString>,
         save: impl Fn(String, &mut App) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let field = cx.new(|cx| TextArea::new(label, window, cx).rows(3));
-        let enter = cx.subscribe(&field, |this: &mut Self, _, event, cx| {
+        let enter = cx.subscribe_in(&field, window, |this: &mut Self, _, event, window, cx| {
             if *event == FieldEvent::Submit {
-                this.save(cx);
+                this.save(window, cx);
             }
         });
         Self::with(Field::Area(field), enter, value.into(), save, window, cx)
@@ -186,11 +194,12 @@ impl SettingText {
             field,
             value: value.clone(),
             save: Rc::new(save),
+            required: false,
             ticket: app::ticket(cx),
             _changes: Vec::new(),
         };
         this.show(value, window, cx);
-        let left = cx.on_blur(&this.focus_handle(cx), window, |this, _, cx| this.save(cx));
+        let left = cx.on_blur(&this.focus_handle(cx), window, |this, window, cx| this.save(window, cx));
         // The page can go while the keyboard is still here.
         let gone = cx.on_release(|this, cx| {
             if let Some((save, text)) = this.changed(cx) {
@@ -201,22 +210,21 @@ impl SettingText {
         this
     }
 
-    pub fn placeholder(
-        self,
-        text: impl Into<SharedString>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let text = text.into();
-        match &self.field {
-            Field::Line(field) => field.update(cx, |field, cx| {
-                field.state().update(cx, |state, cx| state.set_placeholder(text, window, cx));
-            }),
-            Field::Area(field) => field.update(cx, |field, cx| {
-                field.state().update(cx, |state, cx| state.set_placeholder(text, window, cx));
-            }),
-        }
+    pub fn placeholder(self, text: impl Into<Words>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        self.set_placeholder(text, window, cx);
         self
+    }
+
+    pub fn set_placeholder(&self, text: impl Into<Words>, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.field {
+            Field::Line(field) => field.update(cx, |field, cx| field.set_placeholder(text, window, cx)),
+            Field::Area(field) => field.update(cx, |field, cx| field.set_placeholder(text, window, cx)),
+        }
+    }
+
+    /// Nothing is never saved: what is stored comes back instead.
+    pub fn set_required(&mut self, required: bool) {
+        self.required = required;
     }
 
     pub fn text(&self, cx: &App) -> SharedString {
@@ -248,15 +256,18 @@ impl SettingText {
 
     fn changed(&self, cx: &App) -> Option<(Save, String)> {
         let text = self.text(cx).trim().to_owned();
-        (text != *self.value && self.ticket.holds()).then(|| (self.save.clone(), text))
+        (text != *self.value && !(self.required && text.is_empty()) && self.ticket.holds())
+            .then(|| (self.save.clone(), text))
     }
 
-    fn save(&mut self, cx: &mut Context<Self>) {
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((save, text)) = self.changed(cx) {
             // Leaving it after Enter is not another change.
             self.value = text.clone().into();
             cx.defer(move |cx| save(text, cx));
         }
+        // Without the blanks around it.
+        self.show(self.value.clone(), window, cx);
     }
 }
 
