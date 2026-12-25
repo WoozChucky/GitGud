@@ -3,6 +3,7 @@
 mod common;
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use common::Ui;
 use gitgud_native::soon;
@@ -12,8 +13,9 @@ use gitgud_native::ui::{
 };
 use gpui_kit::test::{TestInput, TestQueryExt};
 use gpui_kit::{
-    div, point, prelude::*, px, AnyElement, App, Bounds, Context, ElementInputHandler, Entity, FocusHandle,
-    Focusable, Render, Role, Subscription, TestAppContext, UniformListScrollHandle, Window,
+    div, point, prelude::*, px, AnyElement, App, Bounds, Context, ElementInputHandler, Entity,
+    EntityInputHandler as _, FocusHandle, Focusable, KeyDownEvent, KeyUpEvent, Keystroke, PlatformInput,
+    Render, Role, Subscription, TestAppContext, UniformListScrollHandle, Window,
 };
 
 type Draw<T> = fn(&T, &mut Window, &mut Context<Page<T>>) -> AnyElement;
@@ -209,15 +211,50 @@ fn the_window_is_drawn_right_after_keys_and_clicks(cx: &mut TestAppContext) {
             Button::new("a", "Press").on_click(press).into_any_element()
         },
     );
+    ui.with(|_, cx| soon::paint_with(|| true, cx));
     let asked = |ui: &mut Ui| ui.with(|_, cx| soon::asked(cx));
-    let before = asked(&mut ui);
-    ui.press("x");
-    assert_eq!(asked(&mut ui), before + 1);
     ui.click("Press");
-    assert_eq!(asked(&mut ui), before + 3, "once when it goes down, once when it goes up");
+    assert_eq!(asked(&mut ui), 2, "once when it goes down, once when it goes up");
     assert_eq!(log(&mut ui, &page), ["pressed"]);
     ui.move_to(point(px(300.), px(300.)));
-    assert_eq!(asked(&mut ui), before + 3, "a moving mouse is no question");
+    assert_eq!(asked(&mut ui), 2, "a moving mouse is no question");
+
+    ui.press("tab");
+    for key in ["space", "enter"] {
+        let keystroke = Keystroke::parse(key).unwrap();
+        std::thread::sleep(Duration::from_millis(30)); // keys do not come faster
+        let before = asked(&mut ui);
+        let down =
+            KeyDownEvent { keystroke: keystroke.clone(), is_held: false, prefer_character_input: false };
+        ui.send(PlatformInput::KeyDown(down), 0);
+        let down = asked(&mut ui);
+        ui.send(PlatformInput::KeyUp(KeyUpEvent { keystroke }), 0);
+        assert_eq!((down, asked(&mut ui)), (before + 1, before + 2), "{key} presses it when it goes up");
+        assert_eq!(log(&mut ui, &page), ["pressed"]);
+    }
+    let before = asked(&mut ui);
+    ui.send(PlatformInput::KeyUp(KeyUpEvent { keystroke: Keystroke::parse("a").unwrap() }), 0);
+    assert_eq!(asked(&mut ui), before, "a letter does nothing when it goes up");
+}
+
+/// An input method sends no key that GitGud hears of.
+#[gpui_kit::test]
+fn what_an_input_method_writes_is_drawn_at_once(cx: &mut TestAppContext) {
+    let (mut ui, page) = field(cx, |field, _, _| field);
+    ui.with(|_, cx| soon::paint_with(|| true, cx));
+    let state = page.read_with(ui.cx, |page, cx| page.thing.read(cx).state().clone());
+    for (text, is_finished) in [("k", false), ("か", false), ("か", true)] {
+        std::thread::sleep(Duration::from_millis(30));
+        let before = ui.with(|_, cx| soon::asked(cx));
+        ui.with(|window, cx| {
+            state.update(cx, |state, cx| match is_finished {
+                true => state.replace_text_in_range(None, text, window, cx),
+                false => state.replace_and_mark_text_in_range(None, text, None, window, cx),
+            });
+        });
+        assert_eq!(ui.with(|_, cx| soon::asked(cx)), before + 1, "{text}");
+    }
+    assert_eq!(text(&mut ui, &page), "か");
 }
 
 #[gpui_kit::test]

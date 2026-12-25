@@ -951,6 +951,7 @@ impl EntityInputHandler for ScreenView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        soon::draw(After::Key, cx); // there may have been no key
         if !self.composing.is_empty() {
             self.composing.clear();
             cx.notify();
@@ -970,6 +971,7 @@ impl EntityInputHandler for ScreenView {
     ) {
         self.composing = text.to_owned();
         cx.notify();
+        soon::draw(After::Key, cx);
     }
 
     fn bounds_for_range(

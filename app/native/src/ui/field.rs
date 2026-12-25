@@ -16,6 +16,7 @@ use gpui_base::input::{
 
 use super::press::{is_by_keyboard, outline, Shown};
 use crate::overlay::{self, Menu, MenuItem};
+use crate::soon::{self, After};
 use crate::texts::Translate as _;
 use crate::theme::tokens;
 
@@ -343,9 +344,23 @@ impl TextArea {
 }
 
 /// The parts of a field that never change.
-fn prepare<M: InputModeKind, V>(state: &Entity<InputBaseState<M>>, cx: &mut Context<V>) {
+fn prepare<M: InputModeKind, V: 'static>(state: &Entity<InputBaseState<M>>, cx: &mut Context<V>) {
     let tokens = tokens(cx);
     let field = state.downgrade();
+    // An input method writes without a key that GitGud hears of. What it has not
+    // finished yet is no change of the text.
+    let write = cx.subscribe(state, |_, _, event, cx| {
+        if matches!(event, InputEvent::Change) {
+            soon::draw(After::Key, cx);
+        }
+    });
+    let compose = cx.observe(state, |_, state, cx| {
+        if state.read(cx).is_composing() {
+            soon::draw(After::Key, cx);
+        }
+    });
+    write.detach();
+    compose.detach();
     state.update(cx, |state, _| {
         state.set_editor_style(InputEditorStyle {
             foreground: tokens.fg,

@@ -5,7 +5,7 @@ use gpui::{div, prelude::*, AnyView, Context, Entity, FocusHandle, Focusable, Su
 use gpui_base::Root;
 
 use crate::overlay::{self, Overlay};
-use crate::soon;
+use crate::soon::{self, After};
 use crate::theme::tokens;
 
 /// The content of the window has this name for key bindings, but not while a
@@ -72,6 +72,12 @@ impl Render for Frame {
         // GPUI starts every frame white, so this has to reach every edge.
         crate::ui::text(cx)
             .key_context(CONTEXT)
+            .capture_key_up(|event, _, cx| {
+                // A letter does nothing when it goes up, and has the name it writes.
+                if event.keystroke.key.chars().count() > 1 {
+                    soon::draw(After::Click, cx);
+                }
+            })
             .relative()
             .size_full()
             .overflow_hidden()

@@ -565,10 +565,28 @@ fn what_a_shell_says_is_drawn_at_once(cx: &mut TestAppContext) {
         typed.with(|view, _, _| view.wake.unbounded_send(()).unwrap());
         typed.with(|_, _, cx| soon::asked(cx)) - before
     };
-    typed.with(|view, window, cx| view.show(window, cx));
+    typed.with(|view, window, cx| {
+        soon::paint_with(|| true, cx);
+        view.show(window, cx);
+    });
     assert_eq!(asked_after(&mut typed), 1);
     typed.with(|view, _, cx| view.hide(cx));
     assert_eq!(asked_after(&mut typed), 0, "nobody sees it");
+}
+
+#[gpui_kit::test]
+fn what_an_input_method_writes_is_drawn_at_once(cx: &mut TestAppContext) {
+    let mut typed = Typed::new(cx);
+    typed.with(|_, _, cx| soon::paint_with(|| true, cx));
+    for is_finished in [false, true] {
+        std::thread::sleep(Duration::from_millis(30)); // keys do not come faster
+        let before = typed.with(|_, _, cx| soon::asked(cx));
+        typed.with(|view, window, cx| match is_finished {
+            true => view.replace_text_in_range(None, "か", window, cx),
+            false => view.replace_and_mark_text_in_range(None, "か", None, window, cx),
+        });
+        assert_eq!(typed.with(|_, _, cx| soon::asked(cx)), before + 1);
+    }
 }
 
 #[gpui_kit::test]

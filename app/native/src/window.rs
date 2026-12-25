@@ -74,10 +74,11 @@ impl Native {
     }
 
     /// Windows asks for that once no message waits any more. This itself sends
-    /// none, so it may be called at any time.
-    pub(crate) fn needs_paint(self) {
+    /// none, so it may be called at any time. For a window that is gone Windows
+    /// says yes as well, although it does nothing.
+    pub(crate) fn needs_paint(self) -> bool {
         // SAFETY: no pointers but the handle; none means all of the window.
-        unsafe { InvalidateRect(self.0 as HWND, std::ptr::null(), 0) };
+        unsafe { InvalidateRect(self.0 as HWND, std::ptr::null(), 0) != 0 }
     }
 
     fn come_to_the_front(self) {
@@ -242,4 +243,37 @@ fn after_frames(count: u32, done: oneshot::Sender<()>, window: &mut Window) {
             let _ = done.send(()); // it took too long, and nobody waits
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use windows_sys::Win32::Graphics::Gdi::{GetUpdateRect, ValidateRect};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+    };
+
+    use super::*;
+
+    #[test]
+    fn windows_is_asked_to_have_a_window_painted() {
+        let none = std::ptr::null_mut();
+        let class = windows_sys::w!("STATIC");
+        let (outside, extra) = (-32000, WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW);
+        // SAFETY: a class of Windows itself, and pointers that may be null.
+        let window = unsafe {
+            let style = WS_POPUP | WS_VISIBLE;
+            CreateWindowExW(extra, class, class, style, outside, outside, 9, 9, none, none, none, none.cast())
+        };
+        assert!(!window.is_null());
+        let native = Native(window as isize);
+        // SAFETY: the window is there, and the rectangle may be null.
+        let is_waiting = || unsafe { GetUpdateRect(window, std::ptr::null_mut(), 0) } != 0;
+        // SAFETY: as above.
+        unsafe { ValidateRect(window, std::ptr::null()) };
+        assert!(!is_waiting());
+        assert!(native.needs_paint());
+        assert!(is_waiting());
+        // SAFETY: it belongs to this thread.
+        unsafe { DestroyWindow(window) };
+    }
 }

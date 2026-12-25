@@ -6,6 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use common::place::{until, Place};
 use common::Ui;
@@ -84,12 +85,12 @@ fn an_answer_only_arrives_while_it_is_for_something(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn an_answer_is_drawn_at_once(cx: &mut TestAppContext) {
+fn an_answer_and_what_the_core_says_are_drawn_at_once(cx: &mut TestAppContext) {
     let place = Place::new(cx);
     let model = place.model(cx);
     let (ui, _) = Ui::open(cx, |_, cx| Nothing(cx.focus_handle()));
     let cx = ui.cx;
-    let before = cx.update(|cx| soon::asked(cx));
+    cx.update(|cx| soon::paint_with(|| true, cx));
     let answered = Rc::new(Cell::new(false));
     let done = answered.clone();
     model.update(cx, |model, cx| {
@@ -97,7 +98,16 @@ fn an_answer_is_drawn_at_once(cx: &mut TestAppContext) {
         bridge.call(Ticket::always(), |_| async { Ok(()) }, move |_, _, _| done.set(true), cx);
     });
     until(cx, "the answer is there", |_| answered.get());
-    assert!(cx.update(|cx| soon::asked(cx)) > before);
+    assert_eq!(cx.update(|cx| soon::asked(cx)), 1);
+
+    let heard = Rc::new(Cell::new(false));
+    let hear = heard.clone();
+    let _events = cx.update(|cx| cx.subscribe(&model, move |_, _: &Event, _| hear.set(true)));
+    let events = model.read_with(cx, |model, _| model.bridge().core().events().clone());
+    std::thread::sleep(Duration::from_millis(30)); // no flood
+    events.send(Event::TerminalExit { id: "t".into() });
+    until(cx, "the event is there", |_| heard.get());
+    assert_eq!(cx.update(|cx| soon::asked(cx)), 2);
 }
 
 #[gpui_kit::test]
