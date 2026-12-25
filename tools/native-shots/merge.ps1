@@ -34,13 +34,16 @@ function global:Start-Merge {
     Git $stopped checkout -q main
     Add-Commit $stopped 'main.rs' (& $lines "    count(1);`n    count(2);`n    count(3);" '    let text = "short";' '    three(3);') 'Count to three'
     & git.exe -C $stopped merge 'feature/greeting' *> $null
+    # Begun to solve it: work that aborting would throw away.
+    [IO.File]::AppendAllText((Join-Path $stopped 'main.rs'), "// own work`n")
     See 'main.rs'
     Wait 2000
 }
 
 [ordered]@{
     'merge-rebase' = { Click 'stopped'; See 'Continue'; Wait 700; Open-Conflict }
-    'merge'        = { Press Escape; Start-Merge; Open-Conflict }
+    'merge-abort'  = { Press Escape; Start-Merge; Click 'Abort'; See 'Cancel' }
+    'merge'        = { Press Escape; Open-Conflict }
     'merge-ticked' = { Press-Native 0x28 2; Press-Native 0x20; Press-Native 0x27; Press-Native 0x20; Press-Native 0x76; Press-Native 0x20 }
     'merge-small'  = { Resize 900 600 }
 }
