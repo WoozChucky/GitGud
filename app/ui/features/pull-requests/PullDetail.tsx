@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { CommentBox, CommentList } from '../../shared/Comments';
 import { isAhead, type Discussion, type Host, type PullRequest, type UserRef } from '../../shared/hosting';
 import { Markdown } from '../../shared/Markdown';
+import { UNKNOWN_COMMITS } from '../../shared/refusals';
 import { openUrl, type Shell } from '../../shared/shell';
 import { aboutPull, useUnsent } from '../../shared/unsent';
 import { useAsync } from '../../shared/useAsync';
@@ -38,23 +39,40 @@ export type PullDetailProps = {
   onMerged: () => void;
   /** The host said no to a merge or a review: somebody else may have changed it. */
   onRefused: () => void;
+  /** The host was asked how it is now. */
+  onNow: (pr: PullRequest) => void;
 };
 
 /** Mounted per PR: drafts, choices and pending requests never carry over. */
-export function PullDetail({ shell, host, pr, revision, onSelect, onMerged, onRefused }: PullDetailProps) {
+export function PullDetail({ shell, host, pr, revision, onSelect, onMerged, onRefused, onNow }: PullDetailProps) {
   const { t } = shell;
   const keys = PROVIDERS[host.provider];
   const [method, setMethod] = useState<MergeMethod>('merge');
   const [merging, setMerging] = useState(false);
+  const detail = useRef<HTMLDivElement>(null);
   const [openedAt] = useState(pr.head_commit);
   const [commentRevision, setCommentRevision] = useState(0);
   const comments = useAsync(() => shell.invoke<Discussion>('repo_pr_comments', { host, number: pr.number }), [revision, commentRevision]);
   const open = pr.state === 'open';
   const methods = (['merge', 'squash', 'rebase'] as const).filter(name => name !== 'rebase' || keys.canRebase);
 
+  /** With the commits the host says are in it, if the list did not say. */
+  async function known(): Promise<PullRequest | null> {
+    if (pr.head_commit) return pr;
+    const now = await shell.invoke<PullRequest>('repo_pr', { host, number: pr.number });
+    if (!detail.current) return null; // it is not shown any more
+    onNow(now);
+    if (now.state !== 'open') return null;
+    if (now.head_commit) return now;
+    shell.toast(UNKNOWN_COMMITS, true);
+    return null;
+  }
   async function merge() {
+    if (merging) return;
     setMerging(true);
     try {
+      const pr = await known();
+      if (!pr) return;
       const accepted = await shell.confirm({
         title: t('modal.mergePullRequest'),
         message: t(keys.confirmMerge, { number: pr.number, title: pr.title, label: t(MERGE_LABELS[method].sentence) }),
@@ -63,6 +81,8 @@ export function PullDetail({ shell, host, pr, revision, onSelect, onMerged, onRe
       if (!accepted) return;
       await shell.invoke('repo_pr_merge', { host, number: pr.number, method, head: pr.head_commit });
       shell.toast(t('toasts.prMerged', { number: pr.number }));
+      // It closes, and the keyboard goes on from the list.
+      if (detail.current?.contains(document.activeElement)) detail.current.closest<HTMLElement>('#pulls-panel')?.focus();
       onMerged();
     } catch (error) {
       shell.toast(String(error), true);
@@ -82,7 +102,7 @@ export function PullDetail({ shell, host, pr, revision, onSelect, onMerged, onRe
     return true;
   }
 
-  return <div id="pr-detail">
+  return <div id="pr-detail" ref={detail}>
     <div id="pr-detail-head">
       <span className="pulls-badge">#{pr.number}</span>
       <strong>{pr.title}</strong>
@@ -93,14 +113,14 @@ export function PullDetail({ shell, host, pr, revision, onSelect, onMerged, onRe
         <select id="pr-merge-method" title={t('tabs.pulls.mergeStrategy')} value={method} onChange={event => setMethod(event.target.value as MergeMethod)}>
           {methods.map(name => <option value={name} key={name}>{t(MERGE_LABELS[name].option)}</option>)}
         </select>
-        <button id="btn-pr-merge" title={t(keys.mergeTitle)} disabled={merging} onClick={() => void merge()}>{t('tabs.pulls.merge')}</button>
+        <button id="btn-pr-merge" title={t(keys.mergeTitle)} aria-disabled={merging} onClick={() => void merge()}>{t('tabs.pulls.merge')}</button>
       </>}
       <button id="btn-pr-open" title={t('tabs.pulls.openTitle')} onClick={() => openUrl(shell, pr.url)}>{t(keys.openOn)}</button>
     </div>
     {open && isAhead(pr, openedAt) && <p id="pr-new-commits" className="hint" role="status">{t('tabs.pulls.newCommits')}</p>}
     {pr.body.trim() && <div id="pr-description"><Markdown text={pr.body} onLink={url => openUrl(shell, url)} breaks/></div>}
     {open && keys.hasStacks && <StackSection {...{ shell, host, pr, revision, onSelect }}/>}
-    {open && keys.hasReviews && <ReviewSection {...{ shell, host, pr, revision, onRefused }}/>}
+    {open && keys.hasReviews && <ReviewSection {...{ shell, host, pr, revision, onRefused, onNow }}/>}
     <CommentList id="pr-comments" comments={comments} emptyText={t('tabs.pulls.noComments')} shell={shell} onLink={url => openUrl(shell, url)}/>
     <CommentBox rowId="pr-comment-row" inputId="pr-comment-input" buttonId="btn-pr-comment" about={aboutPull(host, pr.number)}
       placeholder={t('tabs.pulls.commentPlaceholder')} label={t('tabs.pulls.comment')} onSubmit={comment}/>
@@ -132,17 +152,26 @@ function StackSection({ shell, host, pr, revision, onSelect }: SectionProps & { 
   </div>;
 }
 
-function ReviewSection({ shell, host, pr, revision, onRefused }: SectionProps & { onRefused: () => void }) {
+function ReviewSection({ shell, host, pr, revision, onRefused, onNow }: SectionProps & Pick<PullDetailProps, 'onRefused' | 'onNow'>) {
   const { t } = shell;
   const [submitted, setSubmitted] = useState(0);
   const { text: draft, sending, write, send } = useUnsent(aboutPull(host, pr.number) + '\0review');
   const { data: reviews, error } = useAsync(() => shell.invoke<Review[]>('repo_pr_reviews', { host, number: pr.number }), [revision, submitted]);
 
+  /** The host takes a review of commits that are not the newest any more. */
+  async function lookAfter(head: string | null) {
+    let now: PullRequest;
+    // The review is there. How the rest is now can wait for the next list.
+    try { now = await shell.invoke<PullRequest>('repo_pr', { host, number: pr.number }); } catch { return; }
+    if (isAhead(now, head)) shell.toast(t('toasts.reviewOutdated'));
+    onNow(now);
+  }
   const submit = (event: ReviewEvent) => send(async body => {
     try {
       await shell.invoke('repo_pr_review', { host, number: pr.number, reviewState: event, body, head: pr.head_commit });
       setSubmitted(current => current + 1);
       shell.toast(t('toasts.reviewSubmitted', { state: t(REVIEW_STATES[SUBMITTED_STATE[event]].label) }));
+      void lookAfter(pr.head_commit);
     } catch (failure) {
       shell.toast(String(failure), true);
       onRefused();

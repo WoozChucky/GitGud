@@ -10,13 +10,14 @@ use gpui::{
     SharedString, Subscription, Task, Window,
 };
 use gpui_base::TestSupportExt as _;
+use gud_app::account::UNKNOWN_COMMITS;
 use gud_app::hosting::Host;
 use gud_integrations::{Comment, Discussion, PrStack, PrState, PullRequest, Review, ReviewState};
 use gud_markdown::Breaks;
 use gud_ui_core::hosting::Provider;
 
 use crate::app::actions::open_web;
-use crate::app::{tell, ticket, unsent, DraftKey, Moment, RepoState, Sent, Unsent};
+use crate::app::{tell, tell_error, ticket, unsent, DraftKey, Moment, RepoState, Sent, Unsent};
 use crate::bridge::{Bridge, Epoch};
 use crate::overlay::ConfirmDialog;
 use crate::texts::{error_text, texts, Translate as _};
@@ -29,6 +30,7 @@ use crate::ui::{
 // ---- what is written to the host ----
 
 /// All of it goes to the host the pull request was read from.
+#[derive(Clone)]
 struct Writes {
     bridge: Bridge,
     host: Host,
@@ -53,6 +55,13 @@ impl Writes {
             core.repo_pr_review(host, number, review.name().to_owned(), body, head).await
         });
         cx.spawn(async move |_| sent.await)
+    }
+
+    /// How it is there now.
+    fn now(&self, cx: &App) -> Task<Result<PullRequest, String>> {
+        let (host, number) = (self.host.clone(), self.number);
+        let asked = self.bridge.core().run(|core| async move { core.repo_pr(host, number).await });
+        cx.spawn(async move |_| asked.await)
     }
 
     fn comment(&self, body: String, cx: &App) -> Task<Result<Comment, String>> {
@@ -140,11 +149,12 @@ impl<T> Part<T> {
 pub struct Wanted(pub PullRequest);
 
 /// What a host said to a merge or a review.
-#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Said {
     Merged,
     /// Somebody else may have changed it meanwhile.
     No,
+    /// It was asked how it is now.
+    Now(Box<PullRequest>),
 }
 
 /// Gets the number of what it is about, also when that is not shown any more.
@@ -168,6 +178,8 @@ pub struct PullDetail {
     comment_questions: Epoch,
     /// While it is on its way it cannot be merged again, wherever it is shown.
     merge: DraftKey,
+    /// It is asked first which commits are in it.
+    is_looking: bool,
     unsent: Entity<Unsent>,
     on_said: OnSaid,
     _changes: Vec<Subscription>,
@@ -245,6 +257,7 @@ impl PullDetail {
             comments,
             comment_questions: Epoch::default(),
             merge,
+            is_looking: false,
             unsent,
             on_said: Rc::new(on_said),
             _changes: changes,
@@ -392,9 +405,50 @@ impl PullDetail {
         METHODS.iter().find(|(name, ..)| method == *name).map(|(.., label)| *label)
     }
 
-    /// Asks, and merges what the question was about.
+    /// Whether it is known which commits are in it.
+    fn is_known(pull: &PullRequest) -> bool {
+        pull.head_commit.as_ref().is_some_and(|head| !head.is_empty())
+    }
+
     fn merge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_merging(cx) {
+        if self.is_merging(cx) || self.is_looking {
+            return;
+        }
+        if Self::is_known(&self.pull) {
+            return self.ask_and_merge(window, cx);
+        }
+        // A host may need a moment after it was made, and a list may leave it out.
+        self.is_looking = true;
+        cx.notify();
+        let (now, number, profile) = (self.writes(cx).now(cx), self.pull.number, ticket(cx));
+        let on_said = self.on_said.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let now = now.await;
+            let is_shown = this.update(cx, |this, cx| {
+                this.is_looking = false;
+                cx.notify();
+            });
+            if is_shown.is_err() || !profile.holds() {
+                return;
+            }
+            let _ = cx.update(|_, cx| match now {
+                Ok(pull) => {
+                    let has_no_head = pull.state == PrState::Open && !Self::is_known(&pull);
+                    on_said(number, Said::Now(Box::new(pull)), cx);
+                    if has_no_head {
+                        tell_error(UNKNOWN_COMMITS, cx);
+                    }
+                }
+                Err(error) => tell_error(error, cx),
+            });
+            let _ = this.update_in(cx, |this, window, cx| this.ask_and_merge(window, cx));
+        })
+        .detach();
+    }
+
+    /// Asks, and merges what the question was about.
+    fn ask_and_merge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_open() || !Self::is_known(&self.pull) {
             return;
         }
         let method = self.method.read(cx).value();
@@ -429,12 +483,30 @@ impl PullDetail {
 
     fn submit(&mut self, review: Judgement, window: &mut Window, cx: &mut Context<Self>) {
         let (writes, profile) = (self.writes(cx), ticket(cx));
+        let (on_said, after) = (self.on_said.clone(), writes.clone());
         let send = self.heard(move |text, cx: &mut App| writes.review(review, text, cx));
         let then = move |_: Review, cx: &mut App| {
-            if profile.holds() {
-                let state = cx.t(review_state(review.state()).1);
-                tell(texts(cx).with("toasts.reviewSubmitted", &[("state", &state)]), cx);
+            if !profile.holds() {
+                return;
             }
+            let state = cx.t(review_state(review.state()).1);
+            tell(texts(cx).with("toasts.reviewSubmitted", &[("state", &state)]), cx);
+            // The host takes one of commits that are not the newest any more.
+            let now = after.now(cx);
+            cx.spawn(async move |cx| {
+                // Without an answer it stays as it was until the next list.
+                let Ok(now) = now.await else { return };
+                if !profile.holds() {
+                    return;
+                }
+                cx.update(|cx| {
+                    if now.is_ahead_of(after.head.as_deref()) {
+                        tell(cx.t("toasts.reviewOutdated"), cx);
+                    }
+                    on_said(after.number, Said::Now(Box::new(now)), cx);
+                });
+            })
+            .detach();
         };
         self.review.update(cx, |draft, cx| draft.send(send, then, window, cx));
     }
@@ -444,7 +516,7 @@ impl PullDetail {
     fn actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let row = div().flex().flex_wrap().items_center().gap(px(8.));
         let row = if self.is_open() {
-            let is_merging = self.is_merging(cx);
+            let is_busy = self.is_merging(cx) || self.is_looking;
             let method = div()
                 .id("method")
                 .max_w_full()
@@ -452,9 +524,10 @@ impl PullDetail {
                 .child(self.method.clone());
             let merge = Button::new("merge", cx.t("tabs.pulls.merge"))
                 .tooltip(cx.t(self.provider.merge_title))
-                .disabled(is_merging || self.label(cx).is_none())
+                // While it merges it only does nothing: it would lose the keyboard.
+                .disabled(self.label(cx).is_none())
                 .on_click(cx.listener(|this, _, window, cx| this.merge(window, cx)));
-            row.child(method).child(if is_merging { merge.busy() } else { merge })
+            row.child(method).child(if is_busy { merge.busy() } else { merge })
         } else {
             row
         };

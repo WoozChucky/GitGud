@@ -10,7 +10,7 @@ use gud_integrations::{
 };
 use serde::Serialize;
 
-use crate::account::NEW_COMMITS;
+use crate::account::{NEW_COMMITS, UNKNOWN_COMMITS};
 use crate::hosting::{provider_key, provider_name, Host};
 use crate::{Core, ProfileId};
 
@@ -60,8 +60,10 @@ impl Core {
             _ => MergeMethod::Merge,
         };
         let adapter = self.at(&host)?;
+        // Without it the host would merge whatever is there, seen or not.
+        let head = head.filter(|head| !head.is_empty()).ok_or(UNKNOWN_COMMITS)?;
         self.to_the_end(async move {
-            let merged = adapter.merge_pr(host.repo(), number, method, head.as_deref()).await;
+            let merged = adapter.merge_pr(host.repo(), number, method, Some(&head)).await;
             merged.map_err(|error| match error {
                 IntegrationsError::NewCommits => NEW_COMMITS.into(),
                 error => error.to_string(),

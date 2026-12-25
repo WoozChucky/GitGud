@@ -1,6 +1,8 @@
 /* ---- pull requests ---- */
 
 #pulls-panel { display: flex; flex-direction: column; height: 100%; }
+/* It has the keyboard when what had it is gone. */
+#pulls-panel:focus { outline: none; }
 
 /* These panels live in the narrow sidebar: control rows wrap, never clip. */
 #pulls-head {

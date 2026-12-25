@@ -284,6 +284,7 @@ impl PullsPanel {
                 Said::Merged => this.merged(&of, number, cx),
                 Said::No if this.is_it(&of, number) => this.look(cx),
                 Said::No => {}
+                Said::Now(pull) => this.follow_one(&of, *pull, cx),
             });
         };
         let (repo, pull) = (self.repo.clone(), open.row.pull.clone());

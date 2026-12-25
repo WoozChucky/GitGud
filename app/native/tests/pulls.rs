@@ -26,7 +26,7 @@ fn pull(number: u64, title: &str) -> Value {
     json!({
         "number": number, "title": title, "state": "open", "draft": false, "body": "",
         "user": { "login": "ana", "avatar_url": "" },
-        "head": { "ref": "topic" }, "base": { "ref": "main" },
+        "head": { "ref": "topic", "sha": "aaa" }, "base": { "ref": "main" },
         "html_url": format!("https://github.invalid/example/shop/pull/{number}"),
         "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
     })
@@ -47,7 +47,7 @@ fn known(number: u64, title: &str) -> PullRequest {
         url: format!("https://github.invalid/example/shop/pull/{number}"),
         labels: Vec::new(),
         body: String::new(),
-        head_commit: None,
+        head_commit: Some("aaa".into()),
     }
 }
 
@@ -480,6 +480,42 @@ fn merging_asks_and_reloads_list_and_repository(cx: &mut TestAppContext) {
     assert_eq!(written(&host), [format!("PUT {MERGE}")]);
     let sent = host.requests().into_iter().find(|request| request.method == "PUT").unwrap();
     assert_eq!(sent.json()["merge_method"], "squash");
+}
+
+/// Only with the keyboard, from the button to what comes after.
+#[gpui_kit::test]
+fn the_keyboard_goes_on_after_a_merge(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let (mut ui, ..) = detailed(&place, &host, cx);
+    host.answers("PUT", MERGE, 405, json!({ "message": "not mergeable" }));
+    ui.click("Merge strategy");
+    ui.press("escape");
+    let has_it = |ui: &mut Ui| ui.focused().last().cloned();
+    ui.press("tab");
+    assert_eq!(has_it(&mut ui).as_deref(), Some("Merge"));
+    for (tries, status) in [(1, 405), (2, 200)] {
+        let gate = host.holds(MERGE);
+        ui.press("enter");
+        assert!(ui.is_open(), "it asks");
+        ui.press("enter");
+        until(ui.cx, "it is sent", |_| host.count("PUT", MERGE) == tries);
+        wait(ui.cx, 50);
+        assert_eq!(has_it(&mut ui).as_deref(), Some("Merge"), "while it is sent");
+        ui.press("enter");
+        assert!(!ui.is_open(), "once is enough");
+        if status == 200 {
+            host.answers("GET", PULLS, 200, json!([]));
+        }
+        gate.open();
+        if status == 405 {
+            shows(&mut ui, "why not", |ui| last_error(ui).is_some());
+            assert_eq!(has_it(&mut ui).as_deref(), Some("Merge"), "it can be tried again");
+            host.answers("PUT", MERGE, 200, json!({ "merged": true }));
+        }
+    }
+    shows(&mut ui, "it is not in the list any more", |ui| count(ui, "pulls").as_deref() == Some("0"));
+    ui.press("tab");
+    assert_eq!(has_it(&mut ui).as_deref(), Some("Open"), "the keyboard goes on from here");
 }
 
 /// Many in a small window.
@@ -1347,6 +1383,61 @@ fn commits_nobody_has_seen_are_not_merged(cx: &mut TestAppContext) {
     ui.click("Approve");
     until(ui.cx, "the review", |_| host.count("POST", REVIEWS) == 1);
     assert_eq!(sent(&host, "commit_id"), ["ccc"]);
+}
+
+/// The host takes a review of commits that are not the newest by now.
+#[gpui_kit::test]
+fn a_review_of_older_commits_says_so(cx: &mut TestAppContext) {
+    const OLDER: &str = "Your review is about older commits: there are new ones by now.";
+    let (place, host) = (Place::new(cx), Host::start());
+    let (mut ui, ..) = detailed(&place, &host, cx);
+    host.answers("POST", REVIEWS, 200, review("APPROVED", ""));
+    let asked = host.count("GET", ONE);
+    ui.click("Approve");
+    shows(&mut ui, "that it is there", |ui| ui.has("Review submitted — Approved."));
+    until(ui.cx, "it is looked at", |_| host.count("GET", ONE) == asked + 1);
+    wait(ui.cx, 100);
+    assert!(!ui.has(OLDER), "nothing has changed");
+
+    let mut now = pull(1, "One, and more");
+    now["head"]["sha"] = "bbb".into();
+    host.answers("GET", ONE, 200, now);
+    ui.click("Approve");
+    shows(&mut ui, "that there are new ones", |ui| ui.has(OLDER));
+    shows(&mut ui, "how it is now", |ui| ui.has("#1 One, and more"));
+    assert!(ui.has("There are new commits since this was opened."));
+}
+
+/// Some hosts need a moment to tell it, and a list may not have it.
+#[gpui_kit::test]
+fn nothing_is_merged_whose_commits_are_not_known(cx: &mut TestAppContext) {
+    const WHY: &str = "Nothing was merged, because the host does not say which commits are in it right now. Try again in a moment.";
+    let mut unknown = pull(1, "One");
+    unknown["head"].as_object_mut().unwrap().remove("sha");
+    let (place, host) = (Place::new(cx), Host::start());
+    let (mut ui, ..) = listed(&place, &host, json!([unknown.clone()]), cx);
+    answers_parts(&host);
+    host.answers("GET", ONE, 200, unknown);
+    host.answers("PUT", MERGE, 200, json!({ "merged": true }));
+    ui.resize(1400., 1600.);
+    ui.click("#1 One");
+    shows(&mut ui, "its parts", |ui| ui.has(REVIEW));
+    ui.click("Merge");
+    shows(&mut ui, "why not", |ui| last_error(ui).as_deref() == Some(WHY));
+    assert!(!ui.is_open());
+
+    host.answers("GET", ONE, 200, pull(1, "One as it is"));
+    let gate = host.holds(ONE);
+    ui.click("Merge");
+    ui.click("Merge");
+    gate.open();
+    shows(&mut ui, "the question", |ui| ui.is_open());
+    assert!(ui.has("#1 One as it is"), "what is merged is what is shown");
+    assert_eq!(written(&host), [""; 0]);
+    ui.press("enter");
+    until(ui.cx, "it is sent", |_| host.count("PUT", MERGE) == 1);
+    let sent = host.requests().into_iter().find(|request| request.method == "PUT").unwrap();
+    assert_eq!(sent.json()["sha"], "aaa");
 }
 
 /// The list of those that are open has it no longer.

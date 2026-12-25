@@ -25,6 +25,8 @@ pub const OTHER_PROFILE: &str = "nothing was done: another profile is active now
 pub const OTHER_ACCOUNT: &str = "nothing was done: this account is not connected any more";
 /// The same when a pull request is not what the user has seen any more.
 pub const NEW_COMMITS: &str = "nothing was merged: there are new commits";
+/// Or when nobody can say whether it is.
+pub const UNKNOWN_COMMITS: &str = "nothing was merged: the host does not say which commits are in it";
 
 /// The profile an interface shows. That it is the active one is only certain
 /// after [`Core::account`].

@@ -33,9 +33,9 @@ button {
   cursor: pointer;
   transition: background var(--transition-fast), border-color var(--transition-fast);
 }
-button:hover:not(:disabled) { border-color: var(--accent); background: var(--btn-bg-hover); }
-button:active:not(:disabled) { background: var(--btn-bg-active); }
-button:disabled { opacity: 0.45; cursor: default; }
+button:hover:not(:disabled, [aria-disabled="true"]) { border-color: var(--accent); background: var(--btn-bg-hover); }
+button:active:not(:disabled, [aria-disabled="true"]) { background: var(--btn-bg-active); }
+button:is(:disabled, [aria-disabled="true"]) { opacity: 0.45; cursor: default; }
 
 .btn-primary { border-color: var(--accent); background: var(--accent); color: var(--on-accent); font-weight: var(--fw-semibold); }
 .btn-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 88%, white 12%); }

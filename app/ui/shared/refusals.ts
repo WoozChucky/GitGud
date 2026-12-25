@@ -20,9 +20,12 @@ export const OF_THE_ACTIVE_PROFILE: ReadonlySet<string> = new Set([
 
 /** The same when a pull request is not what the user has seen any more. */
 export const NEW_COMMITS = 'nothing was merged: there are new commits';
+/** Or when nobody can say whether it is. */
+export const UNKNOWN_COMMITS = 'nothing was merged: the host does not say which commits are in it';
 
 const WORDS: Record<string, string> = {
   [OTHER_PROFILE]: 'toasts.otherProfile', [OTHER_ACCOUNT]: 'toasts.otherAccount', [NEW_COMMITS]: 'toasts.newCommits',
+  [UNKNOWN_COMMITS]: 'toasts.unknownCommits',
 };
 
 /** The same in the user's language; every other error as it is. */

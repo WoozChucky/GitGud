@@ -35,7 +35,11 @@ export function PullsPanel({ shell, repoPath, active, revision, poll, jump, onCo
   const [selected, setSelected] = useState<Selected | null>(null);
   useEffect(() => { if (jump) setSelected({ ...jump, isLed: true }); }, [jump]);
 
-  return <div id="pulls-panel">
+  // Its answer can come when another one is open, here or in another tab.
+  const merged = (host: Host, { number }: PullRequest) => setSelected(current =>
+    current && current.pr.number === number && repoKey(current.host) === repoKey(host) ? null : current);
+
+  return <div id="pulls-panel" tabIndex={-1}>
     <div id="pulls-head">
       <Toggle id="pulls-state-toggle" className="pulls-state" value={state} onChange={next => { setState(next); setSelected(null); }}
         options={(['open', 'merged', 'closed'] as const).map(value => ({ value, label: t(STATE_KEYS[value]) }))}/>
@@ -44,7 +48,7 @@ export function PullsPanel({ shell, repoPath, active, revision, poll, jump, onCo
     </div>
     {repoPath !== null && <RepoPulls key={repoPath + '\0' + state} {...{ shell, repoPath, active, poll, state, search, onCount }}
       revision={revision + reload} onSearch={setSearch} onRetry={() => setReload(current => current + 1)}
-      selected={selected?.repoPath === repoPath ? selected : null} onSelect={next => setSelected(next && { repoPath, ...next, isLed: false })}/>}
+      selected={selected?.repoPath === repoPath ? selected : null} onSelect={next => setSelected(next && { repoPath, ...next, isLed: false })} onMerged={merged}/>}
   </div>;
 }
 
@@ -55,7 +59,8 @@ type Selected = PullJump & { isLed: boolean };
 function RepoPulls(props: {
   shell: Shell; repoPath: string; active: boolean; revision: number; poll: number; state: PullState;
   search: string; onSearch: (search: string) => void; onRetry: () => void;
-  selected: Selected | null; onSelect: (next: { host: Host; pr: PullRequest } | null) => void; onCount: (count: number | null) => void;
+  selected: Selected | null; onSelect: (next: { host: Host; pr: PullRequest } | null) => void;
+  onMerged: (host: Host, pr: PullRequest) => void; onCount: (count: number | null) => void;
 }) {
   const { shell, state, selected, search } = props;
   const { t } = shell;
@@ -88,7 +93,8 @@ function RepoPulls(props: {
   useEffect(() => {
     if (!loaded) return;
     // A list has it as it is now. Without it, it was closed or merged, or never was one of these.
-    if (listed) setLooked(null); else void look();
+    if (listed || looked?.pr.number !== shown?.pr.number) setLooked(null);
+    if (!listed) void look();
   }, [loaded]);
   const matches = (pr: PullRequest) => matchesQuery(search, '#' + pr.number, pr.title, pr.author.login);
   // Prefer the refreshed copy; its state or title may have changed.
@@ -107,7 +113,7 @@ function RepoPulls(props: {
       {view.kind !== 'error' && rows.map(pr => <Fragment key={pr.number}>
         <PullRow pr={pr} selected={pr === detail} shell={shell} onClick={() => props.onSelect(pr !== detail && host ? { host, pr } : null)}/>
         {pr === detail && host && <PullDetail pr={pr} host={host} shell={shell}
-          revision={loaded} onSelect={pr => props.onSelect({ host, pr })} onMerged={() => { props.onSelect(null); props.onRetry(); }} onRefused={() => void look()}/>}
+          revision={loaded} onSelect={pr => props.onSelect({ host, pr })} onMerged={() => { props.onMerged(host, pr); props.onRetry(); }} onRefused={() => void look()} onNow={pr => setLooked({ host, pr })}/>}
       </Fragment>)}
       {items.length > 0 && !items.some(matches) && <EmptyState icon="search" title={t('tabs.pulls.noMatch')} hint={t('tabs.pulls.noMatchHint')} compact/>}
     </div>

@@ -4,6 +4,7 @@ import { mount } from '../../mount';
 import { $, click, createHost, deferred, fakeShell, settle, texts, type, type Handler } from '../../test-utils';
 import type { Host, PullRequest } from '../../shared/hosting';
 import type { Provider } from '../../shared/providers';
+import { UNKNOWN_COMMITS } from '../../shared/refusals';
 import { forgetUnsent } from '../../shared/unsent';
 import { FocusFeed } from './FocusFeed';
 import { PullsPanel, type PullsPanelProps } from './PullsPanel';
@@ -166,6 +167,106 @@ describe('pull request detail', () => {
     await settle();
     expect($('#pr-detail')).toBeNull();
     expect(calls('repo_pulls')).toHaveLength(2);
+  });
+  it('keeps the keyboard while it merges, and has it in the list afterwards', async () => {
+    const merging = deferred<void>();
+    handlers.repo_pr_merge = () => merging.promise;
+    await render();
+    await open();
+    const button = $<HTMLButtonElement>('#btn-pr-merge');
+    button.focus();
+    await click(button);
+    // A button that is disabled gives it away.
+    expect([button.disabled, button.getAttribute('aria-disabled')]).toEqual([false, 'true']);
+    expect(document.activeElement).toBe(button);
+    await act(async () => merging.resolve());
+    await settle();
+    expect($('#pr-detail')).toBeNull();
+    expect(document.activeElement).toBe($('#pulls-panel'));
+    // Who is somewhere else stays there.
+    await open();
+    $('#btn-pulls-refresh').focus();
+    await click($('#btn-pr-merge'));
+    await settle();
+    expect(document.activeElement).toBe($('#btn-pulls-refresh'));
+  });
+  it('leaves what was opened meanwhile when a merge answers late', async () => {
+    const elsewhere = async (merging: { resolve: (value: void) => void }) => {
+      await open();
+      await act(async () => merging.resolve());
+      await settle();
+      expect($('#pr-detail-head strong').textContent).toBe('PR 1');
+    };
+    // `origin` is another repository by now.
+    let merging = deferred<void>();
+    handlers.repo_pr_merge = () => merging.promise;
+    await render();
+    await open();
+    await click($('#btn-pr-merge'));
+    handlers.integrations_status = () => ({ provider: 'github', repo: null, has_token: true, host: at('other') });
+    await render({ poll: 1 });
+    await elsewhere(merging);
+    // Another tab is in front.
+    merging = deferred<void>();
+    await click($('#btn-pr-merge'));
+    handlers.integrations_status = provider('github');
+    await render({ repoPath: '/b' });
+    await elsewhere(merging);
+    // Another one of the same list.
+    merging = deferred<void>();
+    await click($('#btn-pr-merge'));
+    await open(1);
+    await act(async () => merging.resolve());
+    await settle();
+    expect($('#pr-detail-head strong').textContent).toBe('PR 2');
+  });
+  it('says when a review was about older commits', async () => {
+    handlers.repo_pr_review = () => null;
+    handlers.repo_pr = () => { throw 'offline'; };
+    await render();
+    await open();
+    await click($('#btn-review-approve'));
+    await settle();
+    expect(shell.toast.mock.calls).toEqual([['toasts.reviewSubmitted {"state":"tabs.pulls.stateApproved"}']]);
+    handlers.repo_pr = () => pull(1, { head_commit: 'bbb', title: 'Now' });
+    await click($('#btn-review-approve'));
+    await settle();
+    expect(calls('repo_pr')).toEqual([{ host: at('a'), number: 1 }, { host: at('a'), number: 1 }]);
+    expect(shell.toast).toHaveBeenLastCalledWith('toasts.reviewOutdated');
+    expect([$('#pr-detail-head strong').textContent, $('#pr-new-commits') !== null]).toEqual(['Now', true]);
+    shell.toast.mockClear();
+    await click($('#btn-review-approve'));
+    await settle();
+    expect(calls('repo_pr_review').at(-1)).toMatchObject({ head: 'bbb' });
+    expect(shell.toast).toHaveBeenCalledOnce();
+  });
+  it('merges nothing whose commits are not known', async () => {
+    handlers.repo_pulls = () => [pull(1, { head_commit: null })];
+    handlers.repo_pr = () => pull(1, { head_commit: null });
+    handlers.repo_pr_merge = () => null;
+    await render();
+    await open();
+    await click($('#btn-pr-merge'));
+    await settle();
+    expect(shell.toast.mock.calls).toEqual([[UNKNOWN_COMMITS, true]]);
+    expect(shell.confirm).not.toHaveBeenCalled();
+    handlers.repo_pr = () => pull(1, { head_commit: 'bbb', title: 'Now' });
+    shell.confirm.mockResolvedValue(false);
+    await click($('#btn-pr-merge'));
+    await settle();
+    expect(shell.confirm).toHaveBeenLastCalledWith(expect.objectContaining({ message: expect.stringContaining('"title":"Now"') }));
+    expect($('#pr-detail-head strong').textContent).toBe('Now');
+    shell.confirm.mockResolvedValue(true);
+    await click($('#btn-pr-merge'));
+    await settle();
+    expect(calls('repo_pr_merge')).toEqual([{ host: at('a'), number: 1, method: 'merge', head: 'bbb' }]);
+    // It was merged meanwhile.
+    handlers.repo_pr = () => pull(1, { head_commit: 'bbb', state: 'merged' });
+    await open();
+    await click($('#btn-pr-merge'));
+    await settle();
+    expect(shell.confirm).toHaveBeenCalledTimes(2);
+    expect($('#btn-pr-merge')).toBeNull();
   });
   it('shows how it is by now when a merge or a review is refused', async () => {
     for (const button of ['#btn-pr-merge', '#btn-review-approve']) {

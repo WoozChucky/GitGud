@@ -12,7 +12,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use common::{git, text, until, Events};
-use gud_app::account::{NEW_COMMITS, OTHER_ACCOUNT, OTHER_PROFILE};
+use gud_app::account::{NEW_COMMITS, OTHER_ACCOUNT, OTHER_PROFILE, UNKNOWN_COMMITS};
 use gud_app::addresses::{set_addresses, Addresses};
 use gud_app::remotes::RemoteOpOutput;
 use gud_app::sign_in::{GitHubAddresses, GitLabAddresses};
@@ -303,11 +303,30 @@ async fn a_merge_is_sent_although_nobody_waits_any_more() {
 
     let caller = tokio::spawn({
         let core = core.clone();
-        async move { core.repo_pr_merge(host, 7, "squash".into(), None).await }
+        async move { core.repo_pr_merge(host, 7, "squash".into(), Some("abc".into())).await }
     });
     let (head, _connection) = request(&server).await;
     abandon(caller).await;
     assert!(head.starts_with("PUT /api/v3/repos/o/r/pulls/7/merge "), "{head}");
+}
+
+/// Whatever is there would be merged, seen or not.
+#[tokio::test]
+async fn nothing_is_merged_without_a_commit_that_was_seen() {
+    let (_turn, core, _) = fresh().await;
+    let (server, address) = listen().await;
+    let id = add_profile(&core, "Merging");
+    core.switch_profile(id.clone()).unwrap();
+    core.hosting_set_server(active(&core), "github".into(), address.clone()).unwrap();
+    core.store_token(&Vault::new(&id), "github", "the-token").unwrap();
+    let repo = repo_at(&address);
+    let host = core.integrations_status(active(&core), text(repo.path())).await.unwrap().host.unwrap();
+    for unknown in [None, Some(String::new())] {
+        let merge = core.repo_pr_merge(host.clone(), 7, "merge".into(), unknown);
+        let merged = tokio::time::timeout(Duration::from_secs(5), merge).await.expect("it asked the host");
+        assert_eq!(merged, Err(UNKNOWN_COMMITS.to_owned()));
+    }
+    drop(server);
 }
 
 /// The interfaces know this one by its words.
