@@ -136,6 +136,9 @@ Tests are in `overlay.rs`.
 | `page.behind` | Behind a page a terminal goes on, and is there again as it was | `terminal.rs`: `the_terminal_keeps_running_behind_a_page` |
 | `focus.offered` | Focus can be opened when there are repositories | `shell.rs`: `focus_is_not_offered_without_repositories` |
 | `clone.url` | A clone takes the name from the address and opens when it is done; in another profile it only says so; a press beside the dialog does not lose what is typed for it | `shell.rs`: `a_clone_opens_when_it_is_done`, `how_a_clone_ended_is_told_in_the_next_profile_too`, `a_press_beside_the_dialog_only_loses_what_was_not_typed`; `src/shell/clone.rs`; pair: `clone`, `clone-typed` |
+| `clone.from` | The place used last is there again; the button of a host leads to its repositories; an answer for another place does not count | `settings.rs`: `the_last_source_is_remembered`, `the_button_of_a_host_opens_its_repositories`, `an_answer_for_the_last_source_does_not_count` |
+| `clone.account` | The repositories of an account by their owners, those that are private marked, 200 of them, and all of them by typing | `settings.rs`: `repositories_of_an_account_are_filtered`, `private_ones_are_marked`, `the_list_says_when_there_are_more_than_200`; pair: `clone-account` |
+| `clone.azure` | A token of Azure DevOps from an old GitGud asks for its organization | `settings.rs`: `an_old_azure_token_asks_for_the_organization` |
 
 ## Settings
 
@@ -154,6 +157,12 @@ The tests are in `settings.rs` unless another file is named.
 | `settings.tools` | Shells that exist, those that do not are marked, or one that is typed; the external editor, and whether VS Code is there without one; tools for merges and differences | `shells_that_exist_are_offered_and_an_own_one_can_be_typed`, `a_missing_editor_is_said`; pair: `settings-tools` |
 | `settings.editors` | Named editors are added, ordered and removed; one without a name and a program is not kept | `editors_are_added_ordered_and_removed`, `an_empty_editor_is_not_saved` |
 | `settings.ai` | Providers with a preset or without, the first one is used at once; the key is never shown again, and stays when its field is empty; a model of its own for each task, also one the provider does not name; instructions with their lines | `a_preset_fills_the_form`, `the_first_provider_is_used`, `a_saved_key_is_never_shown_and_stays_when_the_field_is_empty`, `each_task_can_have_its_own_model`, `the_instructions_keep_their_lines`, `deleting_the_active_one_leaves_none`; pair: `settings-ai` |
+| `settings.hosts` | Five hosts and two trackers with the fields each needs; the token is tried first, never shown and never in an error; the rest of the window knows at once; disconnecting asks; what was typed for one profile is never stored in another | `each_service_is_connected_with_its_own_fields`, `a_token_that_is_refused_stays_out_of_the_error`, `the_sidebar_knows_at_once`, `disconnecting_asks`, `what_is_typed_for_a_profile_is_not_stored_in_another`; pair: `settings-accounts` |
+| `settings.server` | A server of one's own for GitHub and GitLab | `another_server_needs_its_own_token` |
+| `settings.remembered` | What Git was answered, without the secrets, and each can be forgotten | `a_remembered_login_is_forgotten` |
+| `signin.wait` | Signing in with the browser shows the code and waits, can be tried again, and is over when its window closes, also right after it began | `sign_in_shows_the_code_and_waits`, `a_sign_in_that_fails_can_be_tried_again`, `closing_the_window_of_the_sign_in_cancels_it` |
+| `signin.profile` | One that ends after another profile was chosen does not count for that one | `a_sign_in_that_ends_after_a_profile_switch_does_not_count` |
+| `signin.client` | The app to sign in with is asked for once | `without_a_client_id_it_is_asked_for` |
 
 ## A repository
 

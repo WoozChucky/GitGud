@@ -809,3 +809,700 @@ fn deleting_the_active_one_leaves_none(cx: &mut TestAppContext) {
     assert_eq!((providers(&core).len(), Vault::new("default").ai_key("openai")), (0, None));
     assert_eq!(value(&mut ui, "Active provider"), "(none — AI disabled)");
 }
+
+// ---- the accounts ----
+
+const TOKEN: &str = "only-a-test-token";
+
+/// The page once it knows what is connected, with every service at `host`.
+fn at_accounts<'a>(
+    place: &Place,
+    host: &Host,
+    open: &[&str],
+    cx: &'a mut TestAppContext,
+) -> (Ui<'a>, Entity<AppModel>, Core) {
+    set_addresses(host.addresses());
+    let (mut ui, model) = start(place, open, cx);
+    ui.resize(1000., 1600.);
+    show(&mut ui, SettingsTab::Integrations);
+    shows(&mut ui, "what is connected", |ui| ui.has("GitHub"));
+    let core = core(&model, &mut ui);
+    (ui, model, core)
+}
+
+/// What the card of a service says.
+fn about(ui: &mut Ui, service: &str) -> String {
+    ui.find(service).description().unwrap_or_default().replace('\u{a0}', " ")
+}
+
+fn token(provider: &str) -> Option<String> {
+    Vault::new("default").token(provider)
+}
+
+fn toast(ui: &mut Ui, text: &str) {
+    shows(ui, text, |ui| self::text(ui).contains(text));
+}
+
+fn own_servers(host: &Host) {
+    let mut settings = Settings::load().unwrap();
+    let address = Some(host.address().to_owned());
+    settings.change(|s| s.hosting.github_base_url = address.clone()).unwrap();
+    settings.change(|s| s.hosting.gitlab_base_url = address).unwrap();
+}
+
+#[gpui_kit::test]
+fn each_service_is_connected_with_its_own_fields(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = Host::start();
+    host.answers("GET", "/api/v3/user", 200, json!({ "login": "ada" }));
+    host.answers("GET", "/api/v4/user", 200, json!({ "username": "ada" }));
+    host.answers("GET", "/bitbucket/user", 200, json!({ "display_name": "ada" }));
+    host.answers("GET", "/codeberg/user", 200, json!({ "login": "ada" }));
+    host.answers(
+        "GET",
+        "/azure/contoso/_apis/connectionData",
+        200,
+        json!({ "user": { "displayName": "ada" } }),
+    );
+    host.answers("GET", "/rest/api/2/myself", 200, json!({ "name": "ada" }));
+    host.answers("GET", "/trello/members/me", 200, json!({ "username": "ada" }));
+    own_servers(&host);
+    // The organization is that of what is open.
+    let repo = place.repo("shop");
+    git(&repo, &["remote", "add", "origin", "https://dev.azure.com/contoso/project/_git/shop"]);
+    let (mut ui, _, core) = at_accounts(&place, &host, &[&repo], cx);
+    for (id, name, provider, label, page) in [
+        ("github", "GitHub", "github", "Personal access token", "https://github.com/settings/tokens"),
+        (
+            "gitlab",
+            "GitLab",
+            "gitlab",
+            "Personal access token",
+            "https://gitlab.com/-/user_settings/personal_access_tokens",
+        ),
+        (
+            "bitbucket",
+            "Bitbucket",
+            "bitbucket",
+            "API token",
+            "https://id.atlassian.com/manage-profile/security/api-tokens",
+        ),
+        (
+            "azure",
+            "Azure DevOps",
+            "azure-devops",
+            "Personal access token",
+            "https://dev.azure.com/contoso/_usersSettings/tokens",
+        ),
+        (
+            "codeberg",
+            "Codeberg",
+            "codeberg",
+            "Access token",
+            "https://codeberg.org/user/settings/applications",
+        ),
+        (
+            "jira",
+            "Jira",
+            "jira",
+            "API token or personal access token",
+            "https://id.atlassian.com/manage-profile/security/api-tokens",
+        ),
+        ("trello", "Trello", "trello", "User token", "https://trello.com/app-key"),
+    ] {
+        assert!(about(&mut ui, name).starts_with("Not connected."), "{name}");
+        click_card(&mut ui, id, "Connect");
+        let title = format!("Connect to {name}");
+        shows(&mut ui, &title, |ui| ui.has(&title));
+        match id {
+            "azure" => assert_eq!(value(&mut ui, "Organization"), "contoso"),
+            "jira" => {
+                fill(&mut ui, "Site URL", host.address());
+                fill(&mut ui, "Account email", "ada@example.com");
+            }
+            "trello" => fill(&mut ui, "API key", "the-key"),
+            _ => {}
+        }
+        assert_eq!(ui.find(label).role(), Some(Role::PasswordInput));
+        let create = ui.elements().into_iter().filter_map(|one| one.label().map(str::to_owned));
+        let create =
+            { create }.find(|label| label.starts_with("Create a") || label.starts_with("Get an")).unwrap();
+        ui.opened();
+        ui.click(&create);
+        until(ui.cx, "the page for tokens", |_| true);
+        shows(&mut ui, "the page for tokens", |ui| ui.opened() == [page]);
+        ui.click(label);
+        ui.write(&format!(" {TOKEN} "));
+        assert!(!text(&mut ui).contains(TOKEN));
+        send(&mut ui, "Connect");
+        toast(&mut ui, &format!("Connected to {name} as ada."));
+        shows(&mut ui, name, |ui| about(ui, name).starts_with("Connected"));
+        assert_eq!(token(provider).as_deref(), Some(TOKEN), "{name}");
+        assert!(!text(&mut ui).contains(TOKEN));
+    }
+    assert_eq!(about(&mut ui, "Jira"), format!("Connected · {}", host.address()));
+    assert_eq!(core.jira_status(active(&core)).unwrap().email.as_deref(), Some("ada@example.com"));
+    assert_eq!(core.trello_status(active(&core)).unwrap().api_key.as_deref(), Some("the-key"));
+    assert_eq!(core.azure_organization(active(&core)).unwrap().as_deref(), Some("contoso"));
+}
+
+#[gpui_kit::test]
+fn a_token_that_is_refused_stays_out_of_the_error(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = Host::start();
+    // It says what it was sent.
+    let body = json!({ "message": format!("bad {TOKEN} for the-key") });
+    host.answers("GET", "/codeberg/user", 422, body.clone());
+    host.answers("GET", "/trello/members/me", 422, body);
+    let (mut ui, _, _) = at_accounts(&place, &host, &[], cx);
+    click_card(&mut ui, "codeberg", "Connect");
+    ui.write(TOKEN);
+    click_last(&mut ui, "Connect");
+    shows(&mut ui, "why not", |ui| text(ui).contains("bad … for the-key"));
+    assert!(!text(&mut ui).contains(TOKEN));
+    assert!(errors(&mut ui).is_empty());
+    assert_eq!(token("codeberg"), None);
+    // What was typed is still there: another answer is enough.
+    host.answers("GET", "/codeberg/user", 200, json!({ "login": "ada" }));
+    send(&mut ui, "Connect");
+    shows(&mut ui, "it is connected", |ui| about(ui, "Codeberg") == "Connected");
+    assert_eq!(token("codeberg").as_deref(), Some(TOKEN));
+
+    click_card(&mut ui, "trello", "Connect");
+    ui.write("the-key");
+    ui.click("User token");
+    ui.write(TOKEN);
+    click_last(&mut ui, "Connect");
+    shows(&mut ui, "why not", |ui| text(ui).contains("bad … for …"));
+}
+
+#[gpui_kit::test]
+fn the_sidebar_knows_at_once(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = Host::start();
+    host.answers("GET", "/codeberg/user", 200, json!({ "login": "ada" }));
+    let (mut ui, model, _) = at_accounts(&place, &host, &[], cx);
+    let revision = |ui: &mut Ui| model.read_with(ui.cx, |model, _| model.revision());
+    let before = revision(&mut ui);
+    click_card(&mut ui, "codeberg", "Connect");
+    ui.write(TOKEN);
+    send(&mut ui, "Connect");
+    assert_eq!(revision(&mut ui), before + 1);
+    shows(&mut ui, "it is connected", |ui| about(ui, "Codeberg") == "Connected");
+    click_card(&mut ui, "codeberg", "Disconnect");
+    ui.press("tab");
+    ui.tab_to("Disconnect");
+    ui.press("enter");
+    shows(&mut ui, "it is not any more", |ui| about(ui, "Codeberg") == "Not connected.");
+    assert_eq!(revision(&mut ui), before + 2);
+}
+
+#[gpui_kit::test]
+fn disconnecting_asks(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = Host::start();
+    place.connected_to(&host, "trello");
+    let (mut ui, _, _) = at_accounts(&place, &host, &[], cx);
+    assert!(!ui.has("Clone…"), "nothing to clone there");
+    click_card(&mut ui, "trello", "Disconnect");
+    assert!(ui.has("Disconnect Trello?"));
+    assert!(text(&mut ui).contains("The stored token is deleted from this PC."));
+    ui.press("escape");
+    wait(ui.cx, 50);
+    assert_eq!(token("trello").as_deref(), Some("the-token"));
+    click_card(&mut ui, "trello", "Disconnect");
+    ui.press("tab");
+    ui.tab_to("Disconnect");
+    ui.press("enter");
+    shows(&mut ui, "it is gone", |ui| about(ui, "Trello") == "Not connected.");
+    assert_eq!(token("trello"), None);
+}
+
+#[gpui_kit::test]
+fn what_is_typed_for_a_profile_is_not_stored_in_another(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = Host::start();
+    host.answers("GET", "/codeberg/user", 200, json!({ "login": "ada" }));
+    let (mut ui, model, _) = at_accounts(&place, &host, &[], cx);
+    click_card(&mut ui, "codeberg", "Connect");
+    ui.write(TOKEN);
+    new_profile(&mut ui, &model, "Work");
+    click_last(&mut ui, "Connect");
+    shows(&mut ui, "why not", |ui| {
+        text(ui).contains("Nothing was sent or changed, because another profile is active by now.")
+    });
+    assert_eq!(ui.find("Access token").role(), Some(Role::PasswordInput), "it is still there");
+    let stored = ["default", "work"].map(|id| Vault::new(id).token("codeberg"));
+    assert_eq!((stored, host.requests().len()), ([None, None], 0));
+}
+
+#[gpui_kit::test]
+fn another_server_needs_its_own_token(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (host, other) = (Host::start(), Host::start());
+    place.connected_to(&host, "gitlab");
+    let (mut ui, model, core) = at_accounts(&place, &host, &[], cx);
+    let at_host = format!("Connected · {}", host.address());
+    assert_eq!(about(&mut ui, "GitLab"), at_host);
+    let revision = |ui: &mut Ui| model.read_with(ui.cx, |model, _| model.revision());
+    let before = revision(&mut ui);
+    // The same again is no change.
+    click_card(&mut ui, "gitlab", "Server…");
+    assert!(text(&mut ui).contains(&format!("\"{}\"", host.address())));
+    ui.press("enter");
+    wait(ui.cx, 50);
+    assert!(!ui.is_open());
+
+    let ask = |ui: &mut Ui, address: &str| {
+        click_card(ui, "gitlab", "Server…");
+        ui.press("ctrl-a");
+        ui.write(address);
+        ui.press("enter");
+        shows(ui, "the question", |ui| ui.has("Change the server of GitLab?"));
+    };
+    ask(&mut ui, other.address());
+    ui.press("escape");
+    wait(ui.cx, 50);
+    assert_eq!((about(&mut ui, "GitLab"), revision(&mut ui)), (at_host.clone(), before));
+    // What is no address changes nothing, and deletes nothing.
+    ask(&mut ui, "ftp://nowhere");
+    ui.press("tab");
+    ui.tab_to("Continue");
+    ui.press("enter");
+    shows(&mut ui, "why not", |ui| errors(ui).len() == 1);
+    assert_eq!((about(&mut ui, "GitLab"), token("gitlab").is_some()), (at_host, true));
+    ask(&mut ui, other.address());
+    ui.press("tab");
+    ui.tab_to("Continue");
+    ui.press("enter");
+    let there = format!("Not connected. · {}", other.address());
+    shows(&mut ui, "it is the other one", |ui| about(ui, "GitLab") == there);
+    assert_eq!((token("gitlab"), other.requests().len()), (None, 0), "that one never gets the token");
+    assert!(!inside(&mut ui, "gitlab", "Sign in with browser"), "it is only for gitlab.com");
+
+    click_card(&mut ui, "gitlab", "Server…");
+    ui.press("ctrl-a");
+    ui.press("delete");
+    ui.press("enter");
+    shows(&mut ui, "none", |ui| about(ui, "GitLab") == "Not connected.");
+    assert!(core.hosting_servers(active(&core)).unwrap().gitlab.is_none());
+    assert!(inside(&mut ui, "gitlab", "Sign in with browser"));
+}
+
+#[gpui_kit::test]
+fn a_remembered_login_is_forgotten(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = Host::start();
+    let mut settings = Settings::load().unwrap();
+    settings
+        .change(|s| {
+            s.note_remembered("u", "https://git.example.com");
+            s.note_remembered("pw", "https://git.example.com");
+            s.note_remembered("p", "C:/keys/id_ed25519");
+        })
+        .unwrap();
+    let (mut ui, _, core) = at_accounts(&place, &host, &[], cx);
+    let kinds = ["Username", "Password", "Passphrase"];
+    let said = |ui: &mut Ui| {
+        ui.elements().iter().filter_map(|one| one.description().map(str::to_owned)).collect::<Vec<_>>()
+    };
+    shows(&mut ui, "all three", |ui| kinds.iter().all(|kind| said(ui).iter().any(|said| said == kind)));
+    ui.click("Forget C:/keys/id_ed25519");
+    shows(&mut ui, "it is gone", |ui| !ui.has("Forget C:/keys/id_ed25519"));
+    assert_eq!(core.get_settings().unwrap().remembered.len(), 2);
+    for _ in 0..2 {
+        click_the(&mut ui, "Forget https://git.example.com", |_| true);
+        wait(ui.cx, 50);
+    }
+    shows(&mut ui, "nothing is left", |ui| text(ui).contains("Nothing is remembered."));
+    assert!(core.get_settings().unwrap().remembered.is_empty());
+}
+
+// ---- signing in with the browser ----
+
+/// GitHub with an app of the profile, and with a code.
+fn github(place: &Place) -> Host {
+    let host = Host::start();
+    let mut settings = Settings::load().unwrap();
+    settings.change(|s| s.oauth.github_client_id = Some("the-app".into())).unwrap();
+    let _ = place;
+    host.answers("POST", "/login/device/code", 200, json!({
+        "device_code": "the-device", "user_code": "ABCD-1234", "verification_uri": "https://github.com/login/device",
+        "expires_in": 900, "interval": 0,
+    }));
+    host.answers(
+        "POST",
+        "/login/oauth/access_token",
+        200,
+        json!({ "error": "authorization_pending", "interval": 0 }),
+    );
+    host.answers("GET", "/user", 200, json!({ "login": "ada" }));
+    host
+}
+
+fn approve(host: &Host) {
+    host.answers(
+        "POST",
+        "/login/oauth/access_token",
+        200,
+        json!({ "access_token": TOKEN, "token_type": "bearer" }),
+    );
+}
+
+fn is_signing_in(core: &Core) -> bool {
+    !core.busy().is_empty()
+}
+
+const BROWSER: &str = "Sign in with browser";
+const COPY: &str = "Copy code and open GitHub";
+
+#[gpui_kit::test]
+fn sign_in_shows_the_code_and_waits(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = github(&place);
+    let gate = host.holds("/login/device/code");
+    let (mut ui, _, core) = at_accounts(&place, &host, &[], cx);
+    click_card(&mut ui, "github", BROWSER);
+    assert!(text(&mut ui).contains("Contacting GitHub…"));
+    assert_eq!(ui.focused(), ["Cancel"]);
+    gate.open();
+    shows(&mut ui, "the code", |ui| ui.has("ABCD-1234"));
+    assert!(text(&mut ui).contains("Waiting for your approval…"));
+    assert_eq!(ui.focused(), [COPY]);
+    ui.press("enter");
+    shows(&mut ui, "the page", |ui| ui.opened() == ["https://github.com/login/device"]);
+    let copied = ui.cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some("ABCD-1234"));
+    assert!(ui.has("ABCD-1234"), "it stays until it is approved");
+    approve(&host);
+    toast(&mut ui, "Connected to GitHub as ada.");
+    shows(&mut ui, "it is connected", |ui| about(ui, "GitHub") == "Connected");
+    assert!(!ui.is_open() && !is_signing_in(&core));
+    assert_eq!(token("github").as_deref(), Some(TOKEN));
+}
+
+#[gpui_kit::test]
+fn a_sign_in_that_fails_can_be_tried_again(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = github(&place);
+    host.answers("POST", "/login/device/code", 404, json!({ "message": "no such app" }));
+    let (mut ui, _, core) = at_accounts(&place, &host, &[], cx);
+    click_card(&mut ui, "github", BROWSER);
+    shows(&mut ui, "that it failed", |ui| ui.has("Retry"));
+    assert_eq!((ui.focused(), is_signing_in(&core)), (vec!["Retry".into()], false));
+    ui.click("App settings on GitHub");
+    shows(&mut ui, "the page", |ui| ui.opened() == ["https://github.com/settings/developers"]);
+    ui.press("tab");
+    ui.tab_to("Change client ID…");
+    ui.press("enter");
+    assert_eq!((value(&mut ui, "OAuth client ID").as_str(), ui.has("Retry")), ("the-app", false));
+    ui.write("another-app");
+    ui.press("enter");
+    shows(&mut ui, "that it failed", |ui| ui.has("Retry"));
+    let asked = host.requests().pop().unwrap().body;
+    assert!(asked.contains("another-app"), "{asked}");
+    drop(host);
+    ui.press("escape");
+    assert!(!ui.is_open());
+}
+
+#[gpui_kit::test]
+fn closing_the_window_of_the_sign_in_cancels_it(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = github(&place);
+    let (mut ui, _, core) = at_accounts(&place, &host, &[], cx);
+    click_card(&mut ui, "github", BROWSER);
+    shows(&mut ui, "the code", |ui| ui.has("ABCD-1234"));
+    assert!(is_signing_in(&core));
+    ui.press("escape");
+    until(ui.cx, "it is cancelled", |_| !is_signing_in(&core));
+    approve(&host);
+    wait(ui.cx, 200);
+    assert_eq!((token("github"), about(&mut ui, "GitHub").as_str()), (None, "Not connected."));
+
+    // Also right after it began.
+    let gate = host.holds("/login/device/code");
+    click_card(&mut ui, "github", BROWSER);
+    ui.press("escape");
+    gate.open();
+    wait(ui.cx, 200);
+    assert_eq!((token("github"), is_signing_in(&core), ui.is_open()), (None, false, false));
+}
+
+#[gpui_kit::test]
+fn a_sign_in_that_ends_after_a_profile_switch_does_not_count(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = github(&place);
+    let (mut ui, model, core) = at_accounts(&place, &host, &[], cx);
+    click_card(&mut ui, "github", BROWSER);
+    shows(&mut ui, "the code", |ui| ui.has("ABCD-1234"));
+    // It is approved, and only the name of the account is not known yet.
+    let gate = host.holds("/user");
+    approve(&host);
+    until(ui.cx, "the name is asked for", |_| host.count("GET", "/user") > 0);
+    new_profile(&mut ui, &model, "Work");
+    let before = model.read_with(ui.cx, |model, _| model.revision());
+    gate.open();
+    until(ui.cx, "it is over", |_| !is_signing_in(&core));
+    wait(ui.cx, 100);
+    assert!(!ui.is_open());
+    assert_eq!(Vault::new("work").token("github"), None);
+    assert_eq!(model.read_with(ui.cx, |model, _| model.revision()), before);
+    assert!(!text(&mut ui).contains("Connected to GitHub"));
+    show(&mut ui, SettingsTab::Integrations);
+    shows(&mut ui, "what is connected", |ui| ui.has("GitHub"));
+    assert_eq!(about(&mut ui, "GitHub"), "Not connected.");
+}
+
+#[gpui_kit::test]
+fn without_a_client_id_it_is_asked_for(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = github(&place);
+    let mut settings = Settings::load().unwrap();
+    settings.change(|s| s.oauth.github_client_id = None).unwrap();
+    let (mut ui, _, core) = at_accounts(&place, &host, &[], cx);
+    click_card(&mut ui, "github", BROWSER);
+    assert!(text(&mut ui).contains("Create an OAuth app on GitHub"));
+    assert_eq!(ui.find("Continue").disabled(), Some(true));
+    ui.click("Create an OAuth app…");
+    shows(&mut ui, "the page", |ui| ui.opened() == ["https://github.com/settings/developers"]);
+    ui.click("OAuth client ID");
+    ui.write(" the-app ");
+    ui.press("enter");
+    shows(&mut ui, "the code", |ui| ui.has("ABCD-1234"));
+    assert_eq!(core.oauth_client_ids(active(&core)).unwrap().github.as_deref(), Some("the-app"));
+    ui.press("escape");
+    // From now on it is known.
+    click_card(&mut ui, "github", BROWSER);
+    shows(&mut ui, "the code", |ui| ui.has("ABCD-1234"));
+}
+
+// ---- cloning from an account ----
+
+fn repo(name: &str, private: bool, description: Option<&str>) -> serde_json::Value {
+    let url = format!("https://git.example.com/{name}.git");
+    json!({ "full_name": name, "clone_url": url, "private": private, "description": description })
+}
+
+const FILTER: &str = "Filter your repositories";
+const REPOS: &str = "/api/v3/user/repos";
+
+/// The dialog, looking at this source.
+fn cloning<'a>(
+    place: &Place,
+    host: &Host,
+    source: &str,
+    cx: &'a mut TestAppContext,
+) -> (Ui<'a>, Entity<AppModel>, Core) {
+    set_addresses(host.addresses());
+    let (mut ui, model) = start(place, &[], cx);
+    ui.click("Clone…");
+    ui.click(source);
+    let core = core(&model, &mut ui);
+    (ui, model, core)
+}
+
+/// What can be picked, from the top.
+fn listed(ui: &mut Ui) -> Vec<String> {
+    let of = ElementId::from("account-repos");
+    let elements = ui.elements().into_iter().filter(|one| one.path().contains(&of));
+    elements
+        .filter(|one| one.role() == Some(Role::Button))
+        .filter_map(|one| one.label().map(Into::into))
+        .collect()
+}
+
+#[gpui_kit::test]
+fn repositories_of_an_account_are_filtered(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = Host::start();
+    place.connected_to(&host, "github");
+    let (from, parent) = (place.repo("shop"), place.path("clones"));
+    std::fs::create_dir(&parent).unwrap();
+    let mut shop = repo("ada/shop", false, Some("Sells\u{202e} things"));
+    shop["clone_url"] = json!(from);
+    host.answers(
+        "GET",
+        REPOS,
+        200,
+        json!([shop, repo("org/site", false, None), repo("ada/tools", false, None)]),
+    );
+    let gate = host.holds(REPOS);
+    let (mut ui, model, _) = cloning(&place, &host, "GitHub", cx);
+    assert!(text(&mut ui).contains("Looking for repositories…"));
+    gate.open();
+    shows(&mut ui, "they are there", |ui| ui.has(FILTER));
+    assert_eq!(ui.focused(), [FILTER]);
+    assert_eq!(listed(&mut ui), ["shop Sells<U+202E> things", "tools", "site"], "by their owners");
+    ui.write("ORG/");
+    assert_eq!(listed(&mut ui), ["site"]);
+    ui.press("enter");
+    assert!(ui.is_open(), "nothing is picked");
+    assert_eq!(value(&mut ui, "Folder name"), "");
+    fill(&mut ui, FILTER, "nowhere");
+    assert!(listed(&mut ui).is_empty() && text(&mut ui).contains("No repositories match"));
+
+    fill(&mut ui, FILTER, "shop");
+    ui.click("shop Sells<U+202E> things");
+    assert_eq!(ui.find("shop Sells<U+202E> things").checked(), Some(true));
+    assert_eq!(value(&mut ui, "Folder name"), "shop");
+    // Asking again keeps what was typed and picked.
+    let gate = host.holds(REPOS);
+    ui.click("Refresh the list");
+    assert_eq!((listed(&mut ui).len(), ui.find("Refresh the list").disabled()), (1, Some(true)));
+    gate.open();
+    shows(&mut ui, "it is there again", |ui| ui.find("Refresh the list").disabled() != Some(true));
+    assert_eq!((value(&mut ui, FILTER).as_str(), host.count("GET", REPOS)), ("shop", 2));
+    assert_eq!(ui.find("shop Sells<U+202E> things").checked(), Some(true));
+    fill(&mut ui, "Clone into", &parent);
+    ui.click(FILTER);
+    ui.press("enter");
+    until(ui.cx, "it is open", |cx| {
+        model.read_with(cx, |model, _| model.tabs().active().is_some_and(|path| path.ends_with("shop")))
+    });
+    assert!(std::path::Path::new(&parent).join("shop/a.txt").exists());
+}
+
+#[gpui_kit::test]
+fn private_ones_are_marked(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = Host::start();
+    place.connected_to(&host, "github");
+    host.answers(
+        "GET",
+        REPOS,
+        200,
+        json!([repo("ada/one", true, Some("Mine")), repo("ada/two", false, None)]),
+    );
+    let (mut ui, _, _) = cloning(&place, &host, "GitHub", cx);
+    shows(&mut ui, "they are there", |ui| ui.has(FILTER));
+    assert_eq!(listed(&mut ui), ["one private Mine", "two"]);
+}
+
+#[gpui_kit::test]
+fn the_list_says_when_there_are_more_than_200(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = Host::start();
+    place.connected_to(&host, "github");
+    let some = |from: usize, to: usize| -> Vec<_> {
+        (from..to).map(|at| repo(&format!("ada/number-{at}"), false, None)).collect()
+    };
+    host.answers("GET", REPOS, 200, json!(some(0, 100)));
+    for page in 1..3 {
+        let path = format!("{REPOS}?sort=pushed&per_page=100&page={page}");
+        host.answers("GET", &path, 200, json!(some(page * 100 - 100, page * 100)));
+    }
+    let last = format!("{REPOS}?sort=pushed&per_page=100&page=3");
+    host.answers("GET", &last, 200, json!(some(200, 250)));
+    let (mut ui, _, _) = cloning(&place, &host, "GitHub", cx);
+    shows(&mut ui, "they are there", |ui| ui.has(FILTER));
+    assert!(listed(&mut ui).len() < 40, "only what can be seen is drawn: {:?}", listed(&mut ui).len());
+    ui.press("tab");
+    ui.press("shift-tab");
+    let list = ui
+        .elements()
+        .into_iter()
+        .find(|one| one.path().last() == Some(&ElementId::from("account-repos")))
+        .unwrap();
+    for _ in 0..40 {
+        ui.wheel(list.bounds().center(), -400.);
+    }
+    assert!(text(&mut ui).contains("50 more. Type to narrow the list."));
+    fill(&mut ui, FILTER, "number-249");
+    assert_eq!(listed(&mut ui), ["number-249"]);
+}
+
+#[gpui_kit::test]
+fn the_last_source_is_remembered(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = Host::start();
+    let (mut ui, model, _) = cloning(&place, &host, "GitLab", cx);
+    shows(&mut ui, "that there is no account", |ui| ui.has("Connect to GitLab"));
+    assert!(text(&mut ui).contains("Connect your account to pick from your GitLab repositories here."));
+    ui.press("escape");
+    ui.click("Clone…");
+    assert_eq!(ui.find("GitLab").selected(), Some(true));
+    shows(&mut ui, "that there is no account", |ui| ui.has("Connect to GitLab"));
+    ui.click("Connect to GitLab");
+    assert!(!ui.is_open());
+    let page = model.read_with(ui.cx, |model, _| model.page());
+    assert_eq!(page, Page::Settings(SettingsTab::Integrations));
+    ui.press("escape");
+    ui.click("Clone…");
+    ui.click("URL");
+    assert_eq!(ui.focused(), ["Repository URL"]);
+    ui.press("escape");
+    ui.click("Clone…");
+    assert_eq!(ui.focused(), ["Repository URL"]);
+}
+
+#[gpui_kit::test]
+fn an_old_azure_token_asks_for_the_organization(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = Host::start();
+    place.connected_to(&host, "azure-devops");
+    let there = json!({ "value": [{ "id": "1", "name": "shop", "remoteUrl": "https://dev.azure.com/contoso/web/_git/shop",
+        "project": { "id": "2", "name": "web", "visibility": "private" } }] });
+    host.answers("GET", "/azure/contoso/_apis/git/repositories", 200, there);
+    host.answers(
+        "GET",
+        "/azure/contoso/_apis/connectionData",
+        200,
+        json!({ "user": { "displayName": "ada" } }),
+    );
+    host.answers("GET", "/azure/other/_apis/connectionData", 401, json!({}));
+    let (mut ui, _, core) = cloning(&place, &host, "Azure DevOps", cx);
+    shows(&mut ui, "the question", |ui| ui.has("Organization"));
+    assert_eq!(
+        (ui.focused(), ui.find("Show repositories").disabled()),
+        (vec!["Organization".into()], Some(true))
+    );
+    ui.write("other");
+    ui.press("enter");
+    shows(&mut ui, "that it is another one", |ui| {
+        text(ui).contains("did not accept this token for the organization")
+    });
+    assert_eq!(value(&mut ui, "Organization"), "other");
+    fill(&mut ui, "Organization", " https://dev.azure.com/contoso ");
+    ui.press("enter");
+    shows(&mut ui, "they are there", |ui| ui.has(FILTER));
+    assert_eq!((ui.focused(), listed(&mut ui)), (vec![FILTER.into()], vec!["shop private".into()]));
+    assert_eq!(core.azure_organization(active(&core)).unwrap().as_deref(), Some("contoso"));
+}
+
+#[gpui_kit::test]
+fn the_button_of_a_host_opens_its_repositories(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = Host::start();
+    place.connected_to(&host, "codeberg");
+    host.answers("GET", "/codeberg/user/repos", 200, json!([repo("ada/one", false, None)]));
+    let (mut ui, _, _) = at_accounts(&place, &host, &[], cx);
+    assert!(!inside(&mut ui, "github", "Clone…"));
+    click_card(&mut ui, "codeberg", "Clone…");
+    shows(&mut ui, "they are there", |ui| ui.has(FILTER));
+    assert_eq!(listed(&mut ui), ["one"]);
+}
+
+#[gpui_kit::test]
+fn an_answer_for_the_last_source_does_not_count(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = Host::start();
+    place.connected_to(&host, "codeberg");
+    place.connected_to(&host, "github");
+    host.answers("GET", "/codeberg/user/repos", 200, json!([repo("ada/late", false, None)]));
+    host.answers("GET", REPOS, 500, json!({ "message": "not today" }));
+    let gate = host.holds("/codeberg/user/repos");
+    let (mut ui, _, _) = cloning(&place, &host, "Codeberg", cx);
+    until(ui.cx, "it is asked", |_| host.count("GET", "/codeberg/user/repos") == 1);
+    ui.click("GitHub");
+    shows(&mut ui, "that it failed", |ui| ui.has("Retry"));
+    gate.open();
+    wait(ui.cx, 200);
+    assert!(ui.has("Retry") && text(&mut ui).contains("not today"));
+    host.answers("GET", REPOS, 200, json!([repo("ada/one", false, None)]));
+    // Whoever is somewhere else by then stays there.
+    ui.click("Retry");
+    ui.click("Clone into");
+    shows(&mut ui, "they are there", |ui| ui.has(FILTER));
+    assert_eq!((ui.focused(), listed(&mut ui)), (vec!["Clone into".into()], vec!["one".into()]));
+}

@@ -3,8 +3,11 @@
 mod ai;
 mod edit;
 mod general;
+mod integrations;
 mod parts;
 mod profile;
+mod remembered;
+mod sign_in;
 mod tools;
 
 use gpui::{
@@ -17,10 +20,10 @@ use gud_ui_core::history::SettingsTab;
 use self::ai::AiTab;
 use self::edit::EditTab;
 use self::general::GeneralTab;
+use self::integrations::IntegrationsTab;
 use self::profile::ProfileTab;
 use self::tools::ToolsTab;
 use crate::app::{AppModel, Page};
-use crate::hosting::not_yet;
 use crate::shell::about;
 use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
@@ -76,15 +79,7 @@ fn made(tab: SettingsTab, window: &mut Window, cx: &mut App) -> AnyView {
         SettingsTab::Edit => cx.new(EditTab::new).into(),
         SettingsTab::Tools => cx.new(|cx| ToolsTab::new(window, cx)).into(),
         SettingsTab::Ai => cx.new(|cx| AiTab::new(window, cx)).into(),
-        _ => cx.new(|_| NotYet).into(),
-    }
-}
-
-struct NotYet;
-
-impl Render for NotYet {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        not_yet(IconName::Sliders)
+        SettingsTab::Integrations => cx.new(|cx| IntegrationsTab::new(window, cx)).into(),
     }
 }
 

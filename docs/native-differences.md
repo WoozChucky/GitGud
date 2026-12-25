@@ -35,8 +35,7 @@ differs is a mistake.
 - **Ctrl+Tab in Focus** goes to the repository that was in front.
 - **When another program keeps the clipboard**, GitGud says that nothing was copied. The web interface says nothing.
 
-Not there yet, so disabled or left out: the settings, repositories of an account
-when cloning, and checking the spelling of a commit message.
+Not there yet, so left out: checking the spelling of a commit message.
 
 ## Settings and profiles
 
@@ -46,6 +45,13 @@ when cloning, and checking the spelling of a commit message.
 - **An editor that is added** has the keyboard in its first field, and each field of the list has a name of its own for screen readers.
 - **Whether VS Code was found** is said once that is known, not before.
 - **A new AI provider with the name of another one** is refused. In the web interface it takes the place of that one, and gets its key.
+- **Changing the server** of a host that is connected asks first and deletes the token, which was made for the last server. The web interface sends it to the new one.
+- **Signing in with the browser** is not offered while a host has a server of one's own: it only knows github.com and gitlab.com, and the server would get a token that is not its own.
+- **A token, key or password** is taken out of an error, also when the server repeats it.
+- **Another profile** closes the window of a sign-in and cancels it.
+- **"Copy code and open"** opens the page also when another program keeps the clipboard, which it says.
+- **The code to type** has no room between its letters: GPUI cannot do that.
+- **The filter of the repositories to clone** only gets the keyboard when nobody has gone on to another field.
 - **Explanations** are read by screen readers as text of their own, and a card with its name and what is below it.
 
 ## What servers and the AI write
