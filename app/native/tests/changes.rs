@@ -1549,7 +1549,11 @@ fn a_discard_is_seen_from_its_beginning(cx: &mut TestAppContext) {
     ui.wait(100);
     assert!(weak.upgrade().is_some());
     let_on(&path);
-    until(ui.cx, "it is discarded", |_| read(&path, "b.slow") == "one\n");
+    // Git takes the file away before it writes it again.
+    let file = std::path::Path::new(&path).join("b.slow");
+    until(ui.cx, "it is discarded", |_| {
+        std::fs::read_to_string(&file).is_ok_and(|text| text.replace("\r\n", "\n") == "one\n")
+    });
     until(ui.cx, "the tab is forgotten", |_| weak.upgrade().is_none());
 }
 
