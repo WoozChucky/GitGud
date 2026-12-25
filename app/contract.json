@@ -1033,7 +1033,7 @@
         "number": "u64"
       },
       "kind": "async",
-      "returns": "Result<(), String>"
+      "returns": "Result<MergeOutcome, String>"
     },
     "repo_pr_review": {
       "args": {
@@ -1684,7 +1684,10 @@
         "explain_model": "Option<String>",
         "providers": "Vec<ProviderConfig>",
         "user_instructions": "String"
-      }
+      },
+      "serde": [
+        "default"
+      ]
     },
     "BackgroundFetch": {
       "fields": {
@@ -1805,7 +1808,10 @@
       "fields": {
         "name": "String",
         "program": "String"
-      }
+      },
+      "serde": [
+        "default"
+      ]
     },
     "EndedOutput": {
       "fields": {
@@ -2022,6 +2028,15 @@
         "work": "Work"
       }
     },
+    "MergeOutcome": {
+      "serde": [
+        "rename_all = \"lowercase\""
+      ],
+      "variants": {
+        "Merged": {},
+        "Queued": {}
+      }
+    },
     "MergeText": {
       "variants": {
         "NotAsText": {
@@ -2221,7 +2236,10 @@
         "default_model": "Option<String>",
         "models": "Vec<String>",
         "name": "String"
-      }
+      },
+      "serde": [
+        "default"
+      ]
     },
     "PullCommits": {
       "fields": {
@@ -2295,7 +2313,10 @@
       "fields": {
         "kind": "String",
         "target": "String"
-      }
+      },
+      "serde": [
+        "default"
+      ]
     },
     "RemoteBranchInfo": {
       "fields": {
