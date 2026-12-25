@@ -152,6 +152,37 @@ async fn a_token_goes_to_the_profile_that_asked() {
     assert_eq!((status.connected, status.site_url), (true, Some(address)));
 }
 
+/// The native interface asks from a thread of its own, and goes on at once.
+#[tokio::test]
+async fn what_is_asked_for_a_profile_never_uses_the_accounts_of_another() {
+    let (_turn, core, _) = fresh().await;
+    let (server, address) = listen().await;
+    let asked = active(&core);
+    let other = add_profile(&core, "Chosen at once");
+    core.hosting_set_server(asked.clone(), "github".into(), address).unwrap();
+    let connect = |token: &'static str| {
+        let asked = asked.clone();
+        core.run(move |core| async move { core.github_connect(asked, token.into()).await })
+    };
+
+    let first = connect("the-token");
+    let (head, connection) = request(&server).await;
+    assert!(head.contains("Bearer the-token"), "{head}");
+    let next = other.clone();
+    let switched = core.run_ordered(move |core| core.switch_profile(next));
+    let late = connect("late");
+    let profile = asked.clone();
+    let late_server =
+        core.run_ordered(move |core| core.hosting_set_server(profile, "github".into(), "".into()));
+    soon(switched).await.unwrap();
+    assert_eq!(soon(late).await, Err(OTHER_PROFILE.into()));
+    assert_eq!(soon(late_server).await, Err(OTHER_PROFILE.into()));
+    answer(connection, r#"{ "login": "octocat" }"#).await;
+    assert_eq!(soon(first).await, Ok("octocat".into()));
+    assert_eq!(Vault::new(asked.as_str()).token("github").as_deref(), Some("the-token"));
+    assert_eq!(Vault::new(&other).token("github"), None);
+}
+
 #[tokio::test]
 async fn a_token_for_a_profile_that_was_deleted_is_not_stored() {
     let (_turn, core, _) = fresh().await;
