@@ -140,6 +140,16 @@ fn the_arrows_load_the_change_where_they_stop(cx: &mut TestAppContext) {
     }
     shows(&mut ui, "the last one", |ui| change(ui).contains("text 1"));
     assert_eq!(calls(&path, "call"), 1);
+    // From one end to the other.
+    let chosen = |ui: &mut Ui| {
+        let all = ui.elements();
+        let chosen = all.iter().filter(|one| one.selected() == Some(true)).filter_map(|one| one.label());
+        chosen.filter(|label| label.contains("HEAD@")).map(str::to_owned).collect::<Vec<_>>()
+    };
+    for (key, entry) in [("home", "HEAD@{0} commit: Add 4"), ("end", "HEAD@{4} commit (initial): First")] {
+        ui.press(key);
+        assert_eq!(chosen(&mut ui), [entry], "{key}");
+    }
     // The mouse says at once what it wants.
     let at = entry(&mut ui, "commit: Add 3").bounds().center();
     ui.click_at(at);
@@ -226,6 +236,22 @@ fn what_happens_meanwhile_is_added(cx: &mut TestAppContext) {
         chosen.iter().filter_map(|one| one.label()).filter(|it| it.contains("HEAD@")).collect();
     assert!(matches!(chosen[..], [one] if one.contains("HEAD@{1} commit: Second")), "{chosen:?}");
     assert!(change(&mut ui).contains("of the second"), "it stays");
+}
+
+/// HEAD moves without going to another commit.
+#[gpui_kit::test]
+fn a_branch_at_the_same_commit_is_an_entry_too(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("shop");
+    git(&path, &["branch", "topic"]);
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = model.read_with(ui.cx, |model, _| model.active().cloned().unwrap());
+    until(ui.cx, "all is read", |cx| repo.read_with(cx, |repo, _| repo.data().branches.is_some()));
+    open(&mut ui, &model);
+    shows(&mut ui, "it is there", |ui| has_entry(ui, "HEAD@{0}"));
+    git(&path, &["checkout", "-q", "topic"]);
+    ui.with(|_, cx| repo.update(cx, |repo, cx| drop(repo.refresh(Scope::All, cx))));
+    shows(&mut ui, "the new one", |ui| has_entry(ui, "HEAD@{0} checkout: moving from main to topic"));
 }
 
 /// The next profile has other repositories.

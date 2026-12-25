@@ -79,13 +79,14 @@ fn refs(repo: &RepoState) -> Vec<SelectOption> {
     std::iter::once(SelectOption::new("", "HEAD")).chain(branches).collect()
 }
 
-/// HEAD, and what each branch points at.
-type Places = (Option<String>, Vec<(String, String)>);
+/// HEAD with its branch, and what each branch points at.
+type Places = ([Option<String>; 2], Vec<(String, String)>);
 
 /// None while they are read: that nothing is known yet is no change.
 fn places(repo: &RepoState) -> Option<Places> {
     let data = repo.data();
-    let head = head(data.status.as_ref()?).map(str::to_owned);
+    let status = data.status.as_ref()?;
+    let head = [head(status).map(str::to_owned), status.branch.clone()];
     let branches = data.branches.as_ref()?.iter();
     Some((head, branches.map(|branch| (branch.name.clone(), branch.oid.clone())).collect()))
 }
