@@ -23,7 +23,7 @@ use super::screen_view::{how_it_ended, preview, Early, ScreenView};
 use super::texts::ENGLISH;
 use crate::clipboard::Busy;
 use crate::frame::Frame;
-use crate::{overlay, shell, texts, ui};
+use crate::{overlay, shell, soon, texts, ui};
 
 struct Typed<'a> {
     cx: &'a mut TestAppContext,
@@ -555,6 +555,20 @@ fn the_cursor_shows_at_once_that_the_focus_is_back(cx: &mut TestAppContext) {
     typed.press("escape");
     assert_eq!(typed.caret(), Caret::Solid);
     assert!(count.load(Ordering::Relaxed) > 0, "nobody draws it");
+}
+
+#[gpui_kit::test]
+fn what_a_shell_says_is_drawn_at_once(cx: &mut TestAppContext) {
+    let mut typed = Typed::new(cx);
+    let asked_after = |typed: &mut Typed| {
+        let before = typed.with(|_, _, cx| soon::asked(cx));
+        typed.with(|view, _, _| view.wake.unbounded_send(()).unwrap());
+        typed.with(|_, _, cx| soon::asked(cx)) - before
+    };
+    typed.with(|view, window, cx| view.show(window, cx));
+    assert_eq!(asked_after(&mut typed), 1);
+    typed.with(|view, _, cx| view.hide(cx));
+    assert_eq!(asked_after(&mut typed), 0, "nobody sees it");
 }
 
 #[gpui_kit::test]

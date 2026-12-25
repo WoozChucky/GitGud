@@ -15,6 +15,7 @@ use gpui_base::{A11yDisabledExt as _, ObservedElement, TestSupportExt as _};
 
 use super::{in_sight, Anchor};
 use crate::overlay;
+use crate::soon::{self, After};
 use crate::theme::tokens;
 
 pub type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
@@ -374,6 +375,7 @@ pub(crate) fn watch_mouse() -> impl IntoElement {
     let listen = |_, (), window: &mut Window, _: &mut App| {
         window.on_mouse_event(|event: &MouseDownEvent, phase, window, cx| {
             if phase == DispatchPhase::Capture {
+                soon::draw(After::Click, cx);
                 let moves = cx.global_mut::<Moves>();
                 if std::mem::take(&mut moves.by_keyboard) | moves.placed.take().is_some() {
                     window.refresh(); // wherever the ring is
@@ -390,7 +392,11 @@ pub(crate) fn watch_mouse() -> impl IntoElement {
             }
         });
         window.on_mouse_event(|_: &MouseUpEvent, phase, window, cx| {
-            if phase == DispatchPhase::Capture && release(cx) && !window.last_input_was_touch() {
+            if phase != DispatchPhase::Capture {
+                return;
+            }
+            soon::draw(After::Click, cx);
+            if release(cx) && !window.last_input_was_touch() {
                 window.defer(cx, wait_again);
             }
         });

@@ -27,6 +27,7 @@ pub mod overlay;
 pub mod problems;
 pub mod shell;
 pub mod sidebar;
+pub mod soon;
 pub mod start;
 pub mod terminal;
 pub mod texts;

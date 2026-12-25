@@ -5,6 +5,7 @@ use gpui::{div, prelude::*, AnyView, Context, Entity, FocusHandle, Focusable, Su
 use gpui_base::Root;
 
 use crate::overlay::{self, Overlay};
+use crate::soon;
 use crate::theme::tokens;
 
 /// The content of the window has this name for key bindings, but not while a
@@ -36,6 +37,7 @@ impl Frame {
         let focus = content.focus_handle(cx);
         focus.focus(window, cx);
         let overlay = Overlay::new(cx);
+        soon::init(window, cx);
         let frame = cx.new(|cx| {
             // What had the focus is no longer there, or can no longer have it.
             // The keyboard must not fall behind a dialog then.

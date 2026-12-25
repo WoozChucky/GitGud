@@ -15,6 +15,8 @@ use gpui::{App, Context, Entity};
 use gud_app::{Core, CoreOptions, CoreTask, Event, EventSink};
 use tokio::runtime::Handle;
 
+use crate::soon::{self, After};
+
 /// Something that can be over while an answer is still on its way: a profile, a
 /// repository, one opening of it, or the latest question of a kind.
 ///
@@ -161,6 +163,7 @@ impl Bridge {
             if receiver.update(cx, |receiver, cx| receive(receiver, events, cx)).is_err() {
                 return;
             }
+            cx.update(|cx| soon::draw(After::News, cx));
         })
         .detach();
     }
@@ -205,6 +208,7 @@ fn answer<V: 'static, T: 'static>(
         // Nothing runs between this look and the update.
         if ticket.holds() {
             let _ = this.update(cx, |this, cx| done(this, result, cx));
+            cx.update(|cx| soon::draw(After::News, cx));
         }
     })
     .detach();

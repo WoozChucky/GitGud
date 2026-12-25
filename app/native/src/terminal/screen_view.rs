@@ -31,6 +31,7 @@ use crate::app::{actions, settings, tell_error};
 use crate::clipboard;
 use crate::overlay::{self, Menu, MenuItem};
 use crate::shell::is_never_for_a_shell;
+use crate::soon::{self, After};
 use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
 use crate::ui::mono;
@@ -279,6 +280,7 @@ impl ScreenView {
         }
         if self.is_visible {
             cx.notify();
+            soon::draw(After::News, cx);
         }
     }
 

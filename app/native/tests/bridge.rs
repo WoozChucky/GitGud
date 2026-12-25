@@ -2,18 +2,36 @@
 
 mod common;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use common::place::{until, Place};
+use common::Ui;
 use gitgud_native::app::AppModel;
 use gitgud_native::bridge::Ticket;
-use gpui_kit::{Entity, TestAppContext};
+use gitgud_native::soon;
+use gpui_kit::{
+    div, App, Context, Entity, FocusHandle, Focusable, IntoElement, Render, TestAppContext, Window,
+};
 use gud_app::Event;
 use gud_store::ProfileDraft;
 use tokio::sync::oneshot;
+
+struct Nothing(FocusHandle);
+
+impl Focusable for Nothing {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.0.clone()
+    }
+}
+
+impl Render for Nothing {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
 
 fn open(model: &Entity<AppModel>, path: &str, cx: &mut TestAppContext) {
     model.update(cx, |model, cx| model.open(path, cx));
@@ -63,6 +81,23 @@ fn an_answer_only_arrives_while_it_is_for_something(cx: &mut TestAppContext) {
     until(cx, "all commands run", |_| ran.load(Ordering::SeqCst) == 4 && answers.borrow().len() == 3);
     answers.borrow_mut().sort_unstable();
     assert_eq!(*answers.borrow(), ["open tab", "opened again", "whole program"]);
+}
+
+#[gpui_kit::test]
+fn an_answer_is_drawn_at_once(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let model = place.model(cx);
+    let (ui, _) = Ui::open(cx, |_, cx| Nothing(cx.focus_handle()));
+    let cx = ui.cx;
+    let before = cx.update(|cx| soon::asked(cx));
+    let answered = Rc::new(Cell::new(false));
+    let done = answered.clone();
+    model.update(cx, |model, cx| {
+        let bridge = model.bridge().clone();
+        bridge.call(Ticket::always(), |_| async { Ok(()) }, move |_, _, _| done.set(true), cx);
+    });
+    until(cx, "the answer is there", |_| answered.get());
+    assert!(cx.update(|cx| soon::asked(cx)) > before);
 }
 
 #[gpui_kit::test]

@@ -5,6 +5,7 @@ mod common;
 use std::rc::Rc;
 
 use common::Ui;
+use gitgud_native::soon;
 use gitgud_native::ui::{
     Button, Checkbox, FieldEvent, FileTree, HoverCard, IconButton, IconName, PaneSize, PaneSizeEvent, Press,
     Segment, Select, SelectEvent, SelectOption, Side, SortedFiles, Splitter, TextArea, TextField, ToggleRow,
@@ -196,6 +197,27 @@ fn field(
 
 fn text(ui: &mut Ui, page: &Entity<Page<Entity<TextField>>>) -> String {
     ui.with(|_, cx| page.read(cx).thing.read(cx).text(cx).to_string())
+}
+
+#[gpui_kit::test]
+fn the_window_is_drawn_right_after_keys_and_clicks(cx: &mut TestAppContext) {
+    let (mut ui, page) = open(
+        cx,
+        |_, _| ((), Vec::new()),
+        |_, _, cx| {
+            let press = cx.listener(|page, _, _, _| page.log.push("pressed".into()));
+            Button::new("a", "Press").on_click(press).into_any_element()
+        },
+    );
+    let asked = |ui: &mut Ui| ui.with(|_, cx| soon::asked(cx));
+    let before = asked(&mut ui);
+    ui.press("x");
+    assert_eq!(asked(&mut ui), before + 1);
+    ui.click("Press");
+    assert_eq!(asked(&mut ui), before + 3, "once when it goes down, once when it goes up");
+    assert_eq!(log(&mut ui, &page), ["pressed"]);
+    ui.move_to(point(px(300.), px(300.)));
+    assert_eq!(asked(&mut ui), before + 3, "a moving mouse is no question");
 }
 
 #[gpui_kit::test]

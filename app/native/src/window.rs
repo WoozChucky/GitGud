@@ -5,7 +5,8 @@
 //! that Windows treats it as visible but does not show it; a hidden window is
 //! not drawn at all.
 //!
-//! What sends messages to the window (everything here but the attributes) must
+//! What sends messages to the window (everything here but the attributes and
+//! `needs_paint`) must
 //! not be called while GPUI is being updated: it could not answer them. So
 //! these functions are for the time between two updates.
 
@@ -23,6 +24,7 @@ use gud_app::placement::Placement;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK, DWMWA_USE_IMMERSIVE_DARK_MODE};
+use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetCapture;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetWindowPlacement, SetForegroundWindow, SetWindowPlacement, ShowWindow, SW_HIDE, SW_SHOWMAXIMIZED,
@@ -40,10 +42,10 @@ const PATIENCE: Duration = Duration::from_secs(10);
 
 /// A window of ours, by its `HWND`. When it is gone, all of this does nothing.
 #[derive(Clone, Copy)]
-struct Native(isize);
+pub(crate) struct Native(isize);
 
 impl Native {
-    fn of(window: &Window) -> Option<Self> {
+    pub(crate) fn of(window: &Window) -> Option<Self> {
         match HasWindowHandle::window_handle(window).ok()?.as_raw() {
             RawWindowHandle::Win32(handle) => Some(Self(handle.hwnd.get())),
             _ => None,
@@ -69,6 +71,13 @@ impl Native {
     fn show(self, how: i32) {
         // SAFETY: no pointers but the handle.
         unsafe { ShowWindow(self.0 as HWND, how) };
+    }
+
+    /// Windows asks for that once no message waits any more. This itself sends
+    /// none, so it may be called at any time.
+    pub(crate) fn needs_paint(self) {
+        // SAFETY: no pointers but the handle; none means all of the window.
+        unsafe { InvalidateRect(self.0 as HWND, std::ptr::null(), 0) };
     }
 
     fn come_to_the_front(self) {
