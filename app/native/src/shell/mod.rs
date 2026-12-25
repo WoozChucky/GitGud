@@ -42,7 +42,9 @@ use top_bar::TopBar;
 
 use crate::app::{AppModel, Page};
 use crate::focus::FocusView;
+use crate::frame;
 use crate::memory;
+use crate::overlay;
 use crate::settings::SettingsView;
 use crate::ui::{PaneSize, PaneSizeEvent, Side};
 
@@ -252,7 +254,7 @@ impl Shell {
         }
         let had_keyboard = self.above_focus.contains_focused(window, cx);
         if self.above.is_none() {
-            self.before = window.focused(cx);
+            self.before = overlay::before(cx).or_else(|| window.focused(cx));
         }
         self.above = match page {
             Page::Repositories => None,
@@ -270,10 +272,23 @@ impl Shell {
             }
             Page::Focus => Some(Above::Focus(Guard::new(FocusView::new, window, cx))),
         };
-        // It is drawn first. A dialog or the bell keeps the keyboard.
+        // It is drawn first. A dialog or the bell keeps the keyboard, and leaves
+        // it to the page that is there in the end.
         let next = match &self.above {
-            Some(above) => Some(above.focus(cx)),
-            None => self.before.take().filter(|_| had_keyboard),
+            Some(above) => {
+                let focus = above.focus(cx);
+                frame::come_home_to(Some(focus.clone()), cx);
+                overlay::return_to(&focus, cx);
+                Some(focus)
+            }
+            None => {
+                let (now, later) = match self.before.take() {
+                    before if had_keyboard => (before, None),
+                    before => (None, before),
+                };
+                frame::come_home_once(later, cx);
+                now
+            }
         };
         if let Some(next) = next {
             let bell = self.bell.clone();

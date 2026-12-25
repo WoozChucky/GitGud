@@ -1459,6 +1459,57 @@ fn escape_closes_the_settings(cx: &mut TestAppContext) {
     assert_eq!(page(&mut ui, &model), Page::Focus);
 }
 
+/// What is behind a dialog can change while it is open.
+#[gpui_kit::test]
+fn the_keyboard_finds_the_page_that_came_behind_a_dialog(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (a, b) = (place.repo("a"), place.repo("b"));
+    let (mut ui, model) = start(&place, &[&a, &b], cx);
+    ui.tab_to("a");
+    let through_dialog = |ui: &mut Ui, change: &dyn Fn(&mut Ui)| {
+        ui.press("ctrl-o");
+        assert!(ui.is_open());
+        change(ui);
+        assert!(ui.is_open());
+        ui.press("escape");
+        assert!(!ui.is_open());
+        ui.with(|_, _| ());
+    };
+    through_dialog(&mut ui, &|ui| show(ui, &model, SETTINGS));
+    assert_eq!(ui.focused(), ["Exit settings"]);
+    through_dialog(&mut ui, &|ui| ui.with(|_, cx| model.update(cx, |model, cx| model.close_settings(cx))));
+    assert_eq!(ui.focused(), ["a"], "as if there had been no dialog");
+
+    // The page that it was opened from is gone, and so is the tab before.
+    show(&mut ui, &model, SETTINGS);
+    through_dialog(&mut ui, &|ui| {
+        ui.with(|_, cx| {
+            model.update(cx, |model, cx| {
+                model.close_settings(cx);
+                model.close(&a, cx);
+            });
+        });
+    });
+    show(&mut ui, &model, SETTINGS);
+    ui.press("escape");
+    assert_eq!(page(&mut ui, &model), Page::Repositories, "keys still arrive");
+}
+
+/// With Shift it is another key, which some programs of Windows use.
+#[gpui_kit::test]
+fn only_escape_alone_closes_the_settings(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    show(&mut ui, &model, SETTINGS);
+    for key in ["shift-escape", "ctrl-escape", "alt-escape"] {
+        ui.press(key);
+        assert_eq!(page(&mut ui, &model), SETTINGS, "{key}");
+    }
+    ui.press("escape");
+    assert_eq!(page(&mut ui, &model), Page::Repositories);
+}
+
 #[gpui_kit::test]
 fn focus_is_not_offered_without_repositories(cx: &mut TestAppContext) {
     let place = Place::new(cx);

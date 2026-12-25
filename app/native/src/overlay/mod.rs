@@ -69,6 +69,13 @@ struct Current(WeakEntity<Overlay>);
 impl Global for Current {}
 
 impl Overlay {
+    fn front(&self) -> usize {
+        match self.prompts.len() {
+            0 => layer::MODAL * self.modals.len(),
+            prompts => layer::PROMPT + layer::MODAL * prompts,
+        }
+    }
+
     pub fn new(cx: &mut App) -> Entity<Self> {
         let overlay = cx.new(|_| Self::default());
         cx.set_global(Current(overlay.downgrade()));
@@ -108,6 +115,33 @@ pub(crate) fn is_menu_open(cx: &App) -> bool {
     current(cx).is_some_and(|overlay| overlay.read(cx).menu.is_some())
 }
 
+/// What gets the keyboard when all dialogs are closed. None without a dialog.
+pub(crate) fn before(cx: &App) -> Option<FocusHandle> {
+    let overlay = current(cx)?.read(cx);
+    match overlay.modals.first() {
+        Some(modal) => modal.before.clone(),
+        None => overlay.before_prompts.clone().filter(|_| !overlay.prompts.is_empty()),
+    }
+}
+
+/// Another page came behind the dialogs, and gets the keyboard after them.
+pub(crate) fn return_to(focus: &FocusHandle, cx: &mut App) {
+    let Some(overlay) = current(cx) else { return };
+    overlay.update(cx, |overlay, _| {
+        if let Some(modal) = overlay.modals.first_mut() {
+            modal.before = Some(focus.clone());
+        } else if !overlay.prompts.is_empty() {
+            overlay.before_prompts = Some(focus.clone());
+        }
+    });
+}
+
+/// The layer of the dialog in front, or that of the window. What belongs to
+/// something with the keyboard is that much higher.
+pub(crate) fn front(cx: &App) -> usize {
+    current(cx).map_or(0, |overlay| overlay.read(cx).front())
+}
+
 /// Shows a menu instead of the one that may be open. The number is for
 /// [`update_menu`].
 pub fn open_menu(menu: Menu, window: &mut Window, cx: &mut App) -> u64 {
@@ -115,11 +149,7 @@ pub fn open_menu(menu: Menu, window: &mut Window, cx: &mut App) -> u64 {
     let Some(overlay) = current(cx) else { return 0 };
     overlay.update(cx, |overlay, cx| {
         let id = overlay.next();
-        let below = match overlay.prompts.len() {
-            0 => layer::MODAL * overlay.modals.len(),
-            prompts => layer::PROMPT + layer::MODAL * prompts,
-        };
-        let layer = below + layer::MENU;
+        let layer = overlay.front() + layer::MENU;
         overlay.menu = Some(OpenMenu::new(id, layer, menu, window, cx));
         cx.notify();
         id

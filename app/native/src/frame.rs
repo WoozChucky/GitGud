@@ -1,7 +1,9 @@
 //! What is in the window whatever it shows: the content, and above it what
 //! floats.
 
-use gpui::{div, prelude::*, AnyView, Context, Entity, FocusHandle, Focusable, Subscription, Window};
+use gpui::{
+    div, prelude::*, AnyView, App, Context, Entity, FocusHandle, Focusable, Global, Subscription, Window,
+};
 use gpui_base::Root;
 
 use crate::overlay::{self, Overlay};
@@ -15,6 +17,34 @@ pub const WORKSPACE: &str = "Workspace";
 
 /// Around everything that is drawn.
 const CONTEXT: &str = "Frame";
+
+/// See [`come_home_to`].
+#[derive(Default)]
+struct Home {
+    focus: Option<FocusHandle>,
+    is_once: bool,
+}
+
+impl Global for Home {}
+
+/// Where the keyboard goes when what had it is gone, such as what a dialog was
+/// opened from: into the page that is shown by now. Without one, or when that is
+/// gone too, the outermost element of the content gets it.
+pub fn come_home_to(focus: Option<FocusHandle>, cx: &mut App) {
+    cx.set_global(Home { focus, is_once: false });
+}
+
+/// The same for the next time only.
+pub fn come_home_once(focus: Option<FocusHandle>, cx: &mut App) {
+    cx.set_global(Home { focus, is_once: true });
+}
+
+/// `gone` had it.
+fn home(gone: Option<&FocusHandle>, cx: &mut App) -> Option<FocusHandle> {
+    let home = cx.default_global::<Home>();
+    let focus = if home.is_once { home.focus.take() } else { home.focus.clone() };
+    focus.filter(|focus| gone != Some(focus))
+}
 
 pub struct Frame {
     content: AnyView,
@@ -42,7 +72,8 @@ impl Frame {
             // What had the focus is no longer there, or can no longer have it.
             // The keyboard must not fall behind a dialog then.
             let lost = cx.on_focus_lost(window, |this: &mut Self, window, cx| {
-                overlay::focus(cx).unwrap_or_else(|| this.focus.clone()).focus(window, cx);
+                let next = overlay::focus(cx).or_else(|| home(None, cx));
+                next.unwrap_or_else(|| this.focus.clone()).focus(window, cx);
             });
             Self { content: content.into(), overlay, focus, _lost: lost }
         });
@@ -65,7 +96,7 @@ impl Render for Frame {
                 // Only what is drawn has the contexts around it.
                 let is_there = window.context_stack().iter().any(|context| context.contains(CONTEXT));
                 if is_same && !is_there && !overlay::is_open(cx) {
-                    focus.focus(window, cx);
+                    home(focused.as_ref(), cx).unwrap_or(focus).focus(window, cx);
                 }
             });
         }
