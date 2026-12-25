@@ -120,6 +120,10 @@ struct Inner {
     not_loaded: Mutex<Option<String>>,
     /// Another GitGud has the settings now, see `let_go`.
     let_go: AtomicBool,
+    /// The interface waited in vain for the last of its changes to be saved.
+    not_awaited: AtomicBool,
+    /// Whether this run has left the mark of `save_all`.
+    marked: AtomicBool,
     /// The folder of the program, where Git's helpers are.
     helpers: PathBuf,
     /// Git without its helpers. Shares its scope with the one below.
@@ -347,6 +351,8 @@ impl Core {
             damaged: Mutex::new(damaged.into_iter().map(Damaged::new).collect()),
             not_loaded: Mutex::new(not_loaded),
             let_go: AtomicBool::new(false),
+            not_awaited: AtomicBool::new(false),
+            marked: AtomicBool::new(false),
             profiles: Mutex::new(profiles),
             clones: Mutex::new(HashMap::new()),
             sign_in: Mutex::new(None),
@@ -578,13 +584,29 @@ impl Core {
 
     /// Tries a last time to save what could not be, before the settings of the
     /// active profile are gone.
-    pub(crate) fn save_unsaved(&self, active: &mut Settings) {
+    /// False when it failed again.
+    pub(crate) fn save_unsaved(&self, active: &mut Settings) -> bool {
         if self.unsaved().is_empty() {
-            return;
+            return true;
         }
-        if let Err(e) = self.change_settings(active, |_| ()) {
+        let saved = self.change_settings(active, |_| ());
+        if let Err(e) = &saved {
             eprintln!("GitGud: some settings could not be saved: {e}");
         }
+        saved.is_ok()
+    }
+
+    /// For the interface, before it ends: whether it had to go on without the
+    /// answer that the last changes of tabs or settings are saved.
+    pub fn is_not_awaited(&self, not_awaited: bool) {
+        self.0.not_awaited.store(not_awaited, Ordering::SeqCst);
+    }
+
+    /// Whether anything may be lost although all was tried. `saved` is what is
+    /// known otherwise. The first value is whether this run said so before.
+    pub(crate) fn mark(&self, saved: bool) -> (bool, bool) {
+        let is_behind = !saved || self.0.not_awaited.load(Ordering::SeqCst);
+        (self.0.marked.swap(is_behind, Ordering::SeqCst), is_behind)
     }
 
     /// Others are the active ones from now on, so nothing is left to save.

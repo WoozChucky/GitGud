@@ -284,6 +284,69 @@ async fn tabs_that_could_not_be_saved_are_saved_later() {
     assert_eq!(saved(&work), None);
 }
 
+/// What the file says to the next start about tabs and settings.
+fn is_marked() -> bool {
+    let file = std::fs::read(common::config().join("ui-state.json")).unwrap_or_default();
+    let state: serde_json::Value = serde_json::from_slice(&file).unwrap_or_default();
+    state["values"]["gg.unsaved"] == true
+}
+
+#[tokio::test]
+async fn what_could_not_be_saved_at_the_end_is_told_at_the_next_start() {
+    let _turn = turn().await;
+    let (core, _) = common::core();
+    let home = core.list_profiles().unwrap().active;
+    let file = common::config().join("settings.toml");
+    let _ = std::fs::remove_file(&file);
+    std::fs::create_dir(&file).unwrap(); // in the place of the file
+    core.set_session(session("C:/home"), home).unwrap_err();
+    core.save_all().unwrap(); // tabs are no reason to stay
+    assert!(is_marked());
+
+    // GitGud went on after all, and it can be saved now.
+    std::fs::remove_dir(&file).unwrap();
+    core.shutdown();
+    assert!(!is_marked());
+
+    // The interface did not wait for the last of it.
+    core.is_not_awaited(true);
+    core.shutdown();
+    assert!(is_marked());
+    // Nobody has told of it yet, so the end of another run leaves it there.
+    common::core().0.shutdown();
+    assert!(is_marked());
+    core.is_not_awaited(false);
+    core.shutdown();
+    assert!(!is_marked());
+}
+
+/// A disk that does not answer has the settings, or only the list of profiles,
+/// for ever. Nobody is kept in GitGud by that.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_that_hangs_is_told_at_the_next_start() {
+    let _turn = turn().await;
+    let (core, _) = common::core();
+    let home = core.list_profiles().unwrap().active;
+    let (go_on, wait) = std::sync::mpsc::channel::<()>();
+    let (begun, begins) = std::sync::mpsc::channel();
+    let hanging = core.clone();
+    let hangs = std::thread::spawn(move || {
+        hanging.update_settings(&home, |_| {
+            begun.send(()).unwrap();
+            let _ = wait.recv();
+        })
+    });
+    begins.recv().unwrap();
+    let start = std::time::Instant::now();
+    core.save_all().unwrap();
+    assert!(is_marked());
+    assert!(start.elapsed().as_secs() < 5, "{:?}", start.elapsed());
+    drop(go_on);
+    hangs.join().unwrap().unwrap();
+    core.save_all().unwrap();
+    assert!(!is_marked());
+}
+
 /// Opens a settings file the way a virus scanner does: nobody else gets at it.
 #[cfg(windows)]
 fn locked(name: &str) -> std::fs::File {
