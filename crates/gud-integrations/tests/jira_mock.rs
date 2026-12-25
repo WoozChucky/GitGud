@@ -388,6 +388,55 @@ async fn list_comments_requests_created_order_and_parses() {
     assert!(r.path.contains("maxResults=100"), "{}", r.path);
 }
 
+/// The comments with these numbers, of so many.
+fn page(numbers: std::ops::RangeInclusive<usize>, total: usize) -> Canned {
+    let start = numbers.start() - 1;
+    let comments: Vec<_> =
+        numbers.map(|id| serde_json::json!({ "id": id.to_string(), "body": format!("No. {id}") })).collect();
+    let body =
+        serde_json::json!({ "startAt": start, "maxResults": 100, "total": total, "comments": comments });
+    ok(body.to_string().leak())
+}
+
+fn ends(found: &gud_integrations::Discussion) -> (usize, &str, &str, bool) {
+    let id = |comment: Option<&gud_integrations::Comment>| comment.unwrap().id.clone().leak() as &str;
+    (found.comments.len(), id(found.comments.first()), id(found.comments.last()), found.has_more)
+}
+
+#[tokio::test]
+async fn all_pages_of_comments_are_read() {
+    // A server of one's own may give fewer than it was asked for.
+    let (base, mut rx) =
+        mock_server(vec![page(1..=100, 230), page(101..=150, 230), page(151..=230, 230)]).await;
+    let found = server(&base).list_comments("GUD-7").await.unwrap();
+    assert_eq!(ends(&found), (230, "1", "230", false));
+    for start in ["startAt=0&", "startAt=100&", "startAt=150&"] {
+        let path = format!("{}&", rx.recv().await.unwrap().path);
+        assert!(path.contains(start), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn of_very_many_comments_the_newest_are_read() {
+    let mut pages = vec![page(1..=100, 1203)];
+    pages.extend((704..=1203).step_by(100).map(|first| page(first..=(first + 99).min(1203), 1203)));
+    let (base, mut rx) = mock_server(pages).await;
+    let found = server(&base).list_comments("GUD-7").await.unwrap();
+    assert_eq!(ends(&found), (500, "704", "1203", true));
+    rx.recv().await.unwrap();
+    let second = rx.recv().await.unwrap().path;
+    assert!(second.contains("startAt=703"), "{second}");
+}
+
+#[tokio::test]
+async fn a_page_of_comments_that_fails_is_no_shorter_list() {
+    let (base, _rx) = mock_server(vec![page(1..=100, 150)]).await;
+    assert!(server(&base).list_comments("GUD-7").await.is_err());
+    // Some were deleted meanwhile.
+    let (base, _rx) = mock_server(vec![page(1..=100, 150), ok(r#"{"comments":[],"total":100}"#)]).await;
+    assert_eq!(server(&base).list_comments("GUD-7").await.unwrap().comments.len(), 100);
+}
+
 /// What Jira Cloud answers for a comment, by its documentation.
 const CLOUD_COMMENT: &str = r#"{"id":"10003","created":"2026-12-21T08:00:00.000+0000",
   "author":{"accountId":"5b10abc","displayName":"Mia","avatarUrls":{}},

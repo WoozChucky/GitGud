@@ -441,8 +441,21 @@ async fn list_comments_reverses_to_oldest_first() {
     assert_eq!(r.method, "GET");
     assert!(r.path.starts_with("/cards/card1/actions?"), "{}", r.path);
     assert!(r.path.contains("filter=commentCard"), "{}", r.path);
-    assert!(r.path.contains("limit=100"), "{}", r.path);
+    // One more than are shown, to know whether there are more. Trello gives up to 1000.
+    assert!(r.path.contains("limit=501"), "{}", r.path);
     assert_key_token(&r);
+}
+
+#[tokio::test]
+async fn of_very_many_comments_the_newest_stay() {
+    let all: Vec<_> = (1..=501)
+        .rev()
+        .map(|id| serde_json::json!({ "id": format!("a{id}"), "date": "", "data": { "text": "hi" } }))
+        .collect();
+    let (base, _rx) = mock_server(vec![ok(serde_json::json!(all).to_string().leak())]).await;
+    let found = adapter(&base).list_comments("card1").await.unwrap();
+    let (first, last) = (&found.comments[0].id, &found.comments[499].id);
+    assert_eq!((first.as_str(), last.as_str(), found.has_more), ("a2", "a501", true));
 }
 
 #[tokio::test]

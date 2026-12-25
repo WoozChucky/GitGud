@@ -29,7 +29,7 @@ use crate::error::{snippet, IntegrationsError};
 use crate::html::html_to_markdown;
 use crate::models::{
     AccountRepo, Comment, Discussion, Issue, IssueState, Label, MergeMethod, NewPullRequest, PrState,
-    PullRequest, RepoInfo, RepoRef, UserRef,
+    PullRequest, RepoInfo, RepoRef, UserRef, MAX_COMMENTS,
 };
 
 /// Azure DevOps Services REST API root. Every repo call hangs off
@@ -55,6 +55,9 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 /// Page cap per list request (`$top`) — same precedent as the
 /// GitHub/GitLab/Bitbucket adapters (no pagination loop).
 const MAX_PER_PAGE: u64 = 100;
+
+/// Pages of comments that are read at most, whatever comes with them.
+const MAX_COMMENT_PAGES: usize = 10;
 
 /// Percent-encode a query component / path segment (RFC3986 unreserved
 /// set kept, plus `$` so `$top`/`$skip` stay literal). Project names may
@@ -559,9 +562,13 @@ impl AzWorkItem {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct AzWorkItemComments {
     #[serde(default)]
     comments: Vec<AzWorkItemComment>,
+    /// Finds the next page. Its address, which comes too, is not used.
+    #[serde(default)]
+    continuation_token: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -935,19 +942,26 @@ impl HostingAdapter for AzureDevOpsAdapter {
         repo: &RepoRef,
         number: u64,
     ) -> Result<Discussion, IntegrationsError> {
-        let query = [("order", "asc"), ("$top", "200"), ("api-version", COMMENTS_VERSION)]
-            .map(|(k, v)| (k.to_string(), v.to_string()));
-        let page: AzWorkItemComments = self
-            .wit(
-                reqwest::Method::GET,
-                repo,
-                &format!("workItems/{number}/comments"),
-                &query,
-                None,
-                &format!("comments on work item {number}"),
-            )
-            .await?;
-        Ok(page.comments.into_iter().filter(|c| !c.is_deleted).map(work_item_comment).collect())
+        let (path, what) =
+            (format!("workItems/{number}/comments"), format!("comments on work item {number}"));
+        let mut query = [("order", "desc"), ("$top", "200"), ("api-version", COMMENTS_VERSION)]
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .to_vec();
+        let mut comments = Vec::new();
+        let mut next = None;
+        for _ in 0..MAX_COMMENT_PAGES {
+            query.truncate(3);
+            query.extend(next.take().map(|token| ("continuationToken".to_string(), token)));
+            let page: AzWorkItemComments =
+                self.wit(reqwest::Method::GET, repo, &path, &query, None, &what).await?;
+            comments.extend(page.comments.into_iter().filter(|c| !c.is_deleted).map(work_item_comment));
+            next = page.continuation_token.filter(|token| !token.is_empty());
+            if next.is_none() || comments.len() > MAX_COMMENTS {
+                break;
+            }
+        }
+        comments.reverse();
+        Ok(Discussion::newest(comments, next.is_some()))
     }
 
     async fn add_issue_comment(

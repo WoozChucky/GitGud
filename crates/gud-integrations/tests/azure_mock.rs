@@ -521,8 +521,8 @@ async fn closed_work_items_quote_their_states_and_may_be_none() {
 #[tokio::test]
 async fn work_item_comments_have_their_own_endpoint() {
     let (base, mut rx) = mock_server(vec![
-        ok(r#"{"comments":[{"id":1,"text":"<div>Hi <i>all</i></div>","createdBy":{"displayName":"Ann"},"createdDate":"2026-01-01T00:00:00Z"},
-              {"id":2,"text":"gone","isDeleted":true},{"commentId":3,"text":"**md** <T>","format":"markdown"}]}"#),
+        ok(r#"{"comments":[{"commentId":3,"text":"**md** <T>","format":"markdown"},{"id":2,"text":"gone","isDeleted":true},
+              {"id":1,"text":"<div>Hi <i>all</i></div>","createdBy":{"displayName":"Ann"},"createdDate":"2026-01-01T00:00:00Z"}]}"#),
         ok(r#"{"commentId":4,"text":"a &lt; b<br>c"}"#),
     ])
     .await;
@@ -535,10 +535,44 @@ async fn work_item_comments_have_their_own_endpoint() {
     let path = rx.recv().await.unwrap().path;
     assert_eq!(
         path,
-        "/myorg/myproject/_apis/wit/workItems/5/comments?order=asc&$top=200&api-version=7.1-preview.4"
+        "/myorg/myproject/_apis/wit/workItems/5/comments?order=desc&$top=200&api-version=7.1-preview.4"
     );
     assert_eq!(a.add_issue_comment(&repo(), 5, "a < b\nc").await.unwrap().body, "a < b\nc");
     assert!(rx.recv().await.unwrap().body.contains("a &lt; b<br>c"));
+}
+
+/// These comments, newest first, and the mark by which the next ones are found.
+fn work_item_page(numbers: std::ops::RangeInclusive<usize>, next: Option<&str>) -> Canned {
+    let comments: Vec<_> = numbers.rev().map(|id| serde_json::json!({ "id": id, "text": "hi" })).collect();
+    let body = serde_json::json!({
+        "comments": comments, "continuationToken": next, "nextPage": next.map(|_| "https://elsewhere.invalid/steal"),
+    });
+    ok(body.to_string().leak())
+}
+
+#[tokio::test]
+async fn all_pages_of_work_item_comments_are_read() {
+    let (base, mut rx) =
+        mock_server(vec![work_item_page(201..=400, Some("a b&c")), work_item_page(1..=200, None)]).await;
+    let found = adapter(&base).list_issue_comments(&repo(), 5).await.unwrap();
+    let ids: Vec<_> = found.comments.iter().map(|comment| comment.id.parse::<usize>().unwrap()).collect();
+    assert_eq!((ids, found.has_more), (Vec::from_iter(1..=400), false));
+    assert!(!rx.recv().await.unwrap().path.contains("continuationToken"));
+    // Asked at the same place, whatever address comes with it.
+    let path = rx.recv().await.unwrap().path;
+    assert!(path.starts_with("/myorg/myproject/_apis/wit/workItems/5/comments?"), "{path}");
+    assert!(path.contains("continuationToken=a%20b%26c"), "{path}");
+}
+
+#[tokio::test]
+async fn of_very_many_work_item_comments_the_newest_are_read() {
+    let page = |first: usize| work_item_page(first..=first + 199, Some("more"));
+    let (base, _rx) = mock_server(vec![page(801), page(601), page(401)]).await;
+    let found = adapter(&base).list_issue_comments(&repo(), 5).await.unwrap();
+    let (first, last) = (&found.comments[0].id, &found.comments[499].id);
+    assert_eq!((first.as_str(), last.as_str(), found.has_more), ("501", "1000", true));
+    let (base, _rx) = mock_server(vec![page(801)]).await;
+    assert!(adapter(&base).list_issue_comments(&repo(), 5).await.is_err(), "no shorter list");
 }
 
 #[tokio::test]

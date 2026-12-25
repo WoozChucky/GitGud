@@ -23,17 +23,16 @@ use serde_json::Value;
 use crate::adapter::IssueTrackerAdapter;
 use crate::error::{snippet, IntegrationsError};
 use crate::models::{
-    Comment, Discussion, IssueQuery, IssueState, Label, StatusTransition, TrackerIssue, UserRef,
+    Comment, Discussion, IssueQuery, IssueState, Label, StatusTransition, TrackerIssue, UserRef, MAX_COMMENTS,
 };
 
 /// Single-page cap for board card lists (deviation 3: Trello returns
 /// whole boards; the adapter slices to `limit`).
 const MAX_PER_PAGE: usize = 1000;
 
-/// Comment page size for `list_comments` (single page; Trello's
-/// actions endpoint pages at 1000 by default — one page is plenty for
-/// a card discussion).
-const COMMENTS_PER_PAGE: u32 = 100;
+/// One more than are shown says whether there are more. Trello gives up to 1000
+/// at once, so that is a single page.
+const COMMENTS_PER_PAGE: usize = MAX_COMMENTS + 1;
 
 /// Azure/GitHub/Jira parity: sending a User-Agent keeps the traffic
 /// identifiable.
@@ -568,7 +567,7 @@ impl IssueTrackerAdapter for TrelloAdapter {
         let actions = raw.as_array().cloned().unwrap_or_default();
         let mut comments: Vec<Comment> = actions.iter().map(|a| self.action_to_comment(a)).collect();
         comments.reverse();
-        Ok(comments.into())
+        Ok(Discussion::newest(comments, false))
     }
 }
 

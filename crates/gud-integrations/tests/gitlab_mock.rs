@@ -344,6 +344,46 @@ async fn issue_comments_never_touch_a_merge_request_of_the_same_number() {
     assert_eq!(rx.recv().await.unwrap().path, "/projects/owner%2Frepo/issues/7/notes");
 }
 
+/// So many notes, newest first. One of `each` was written by a person.
+fn notes(numbers: std::ops::RangeInclusive<usize>, each: usize) -> Canned {
+    let note = |id: usize| {
+        let is_system = !id.is_multiple_of(each);
+        serde_json::json!({ "id": id, "body": "hi", "system": is_system, "created_at": "", "author": null })
+    };
+    let notes: Vec<_> = numbers.rev().map(note).collect();
+    ok(serde_json::json!(notes).to_string().leak())
+}
+
+#[tokio::test]
+async fn what_gitlab_writes_itself_leaves_no_comment_out() {
+    let pages = vec![notes(151..=250, 50), notes(51..=150, 50), notes(1..=50, 50)];
+    let (base, mut rx) = mock_server(pages).await;
+    let found = adapter(&base).list_issue_comments(&repo(), 7).await.unwrap();
+    let ids: Vec<_> = found.comments.iter().map(|comment| comment.id.as_str()).collect();
+    assert_eq!((ids, found.has_more), (vec!["50", "100", "150", "200", "250"], false));
+    for page in 1..=3 {
+        let path = rx.recv().await.unwrap().path;
+        assert!(path.contains("sort=desc") && path.ends_with(&format!("&page={page}")), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn of_very_many_comments_the_newest_are_read() {
+    // One came while they were read, so the last of a page comes again.
+    let mut pages = vec![notes(901..=1000, 1)];
+    pages.extend((1..=5).map(|page| notes(901 - page * 100 + 1..=1001 - page * 100, 1)));
+    let (base, _rx) = mock_server(pages).await;
+    let found = adapter(&base).list_issue_comments(&repo(), 7).await.unwrap();
+    let ids: Vec<_> = found.comments.iter().map(|comment| comment.id.parse::<usize>().unwrap()).collect();
+    assert_eq!((ids, found.has_more), (Vec::from_iter(501..=1000), true));
+}
+
+#[tokio::test]
+async fn a_page_of_comments_that_fails_is_no_shorter_list() {
+    let (base, _rx) = mock_server(vec![notes(101..=200, 1)]).await;
+    assert!(adapter(&base).list_issue_comments(&repo(), 7).await.is_err());
+}
+
 #[tokio::test]
 async fn list_comments_parses_history_oldest_first() {
     let (base, mut rx) = mock_server(vec![ok(

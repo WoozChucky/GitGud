@@ -33,7 +33,7 @@ use crate::adapter::IssueTrackerAdapter;
 use crate::adf;
 use crate::error::{snippet, IntegrationsError};
 use crate::models::{
-    Comment, Discussion, IssueQuery, IssueState, Label, StatusTransition, TrackerIssue, UserRef,
+    Comment, Discussion, IssueQuery, IssueState, Label, StatusTransition, TrackerIssue, UserRef, MAX_COMMENTS,
 };
 
 /// Fields requested on every issue read. Lean on purpose: no
@@ -47,8 +47,8 @@ const ISSUE_FIELDS: &str =
 /// cursor loop).
 const MAX_PER_PAGE: u64 = 100;
 
-/// Comment page size for `list_comments` (single page).
-const COMMENTS_PER_PAGE: u64 = 100;
+/// Comment page size for `list_comments`.
+const COMMENTS_PER_PAGE: usize = 100;
 
 /// Azure/GitHub parity: sending a User-Agent keeps the traffic
 /// identifiable.
@@ -557,31 +557,38 @@ impl IssueTrackerAdapter for JiraAdapter {
         Ok(comment)
     }
 
-    /// `GET /issue/{key}/comment?orderBy=created` — one page, created
-    /// order (the endpoint's default ordering is by id/relevance;
-    /// `orderBy=created` is the history read).
+    /// `GET /issue/{key}/comment?orderBy=created`, page after page. The first
+    /// one says how many there are; of very many only the end is read.
     async fn list_comments(&self, key: &str) -> Result<Discussion, IntegrationsError> {
         Self::validate_key(key)?;
         let key = key.trim();
-        let q = vec![
-            ("orderBy".to_string(), "created".to_string()),
-            ("maxResults".to_string(), COMMENTS_PER_PAGE.to_string()),
-        ];
-        let raw = self
-            .call(
-                reqwest::Method::GET,
-                &format!("/issue/{}/comment", qv(key)),
-                &q,
-                None,
-                &format!("comments of {key}"),
-            )
-            .await?;
-        let comments = raw.get("comments").and_then(Value::as_array).cloned().unwrap_or_default();
-        Ok(comments
-            .into_iter()
-            .filter_map(|v| serde_json::from_value::<JiraComment>(v).ok())
-            .map(|c| self.normalize_comment(c))
-            .collect())
+        let path = format!("/issue/{}/comment", qv(key));
+        let what = format!("comments of {key}");
+        let mut comments = Vec::new();
+        let (mut start, mut has_older) = (0, false);
+        loop {
+            let query = [
+                ("orderBy".to_string(), "created".to_string()),
+                ("startAt".to_string(), start.to_string()),
+                ("maxResults".to_string(), COMMENTS_PER_PAGE.to_string()),
+            ];
+            let raw = self.call(reqwest::Method::GET, &path, &query, None, &what).await?;
+            let total = raw.get("total").and_then(Value::as_u64).map(|total| total as usize);
+            if let Some(total) = total.filter(|total| start == 0 && *total > MAX_COMMENTS) {
+                (start, has_older) = (total - MAX_COMMENTS, true);
+                continue;
+            }
+            let page = raw.get("comments").and_then(Value::as_array).cloned().unwrap_or_default();
+            let count = page.len();
+            let page = page.into_iter().filter_map(|v| serde_json::from_value::<JiraComment>(v).ok());
+            comments.extend(page.map(|comment| self.normalize_comment(comment)));
+            start += count;
+            // A server can give fewer than it was asked for.
+            let is_last = total.map_or(count < COMMENTS_PER_PAGE, |total| start >= total);
+            if count == 0 || is_last {
+                return Ok(Discussion::newest(comments, has_older));
+            }
+        }
     }
 }
 
