@@ -295,7 +295,10 @@ impl Merge {
 
     /// The number of the line that `at` is in, from 0.
     fn line_of(&self, at: usize) -> usize {
-        self.text.as_bytes()[..at].iter().filter(|byte| **byte == b'\n').count()
+        // Counted in bytes, so that many are compared at once: this runs for
+        // every key, and the file may be long.
+        let count = |part: &[u8]| part.iter().map(|byte| u8::from(*byte == b'\n')).sum::<u8>();
+        self.text.as_bytes()[..at].chunks(255).map(|part| usize::from(count(part))).sum()
     }
 
     fn apply(&mut self, change: &Change, forward: bool) -> Edit {
