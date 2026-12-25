@@ -13,12 +13,13 @@ use common::{has_dictionary, Ui};
 use gitgud_native::app::{self, actions, flow, AppModel, RepoState};
 use gitgud_native::composer::Composer;
 use gitgud_native::shell::{self, Shell};
+use gitgud_native::ui::pictures::{self, PictureOf};
 use gitgud_native::ui::SCROLLBAR;
 use gitgud_native::{memory, texts};
 use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestInput, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     point, prelude::*, px, App, Bounds, Context, ElementId, ElementInputHandler, Entity, FocusHandle,
-    Focusable, MouseButton, Render, Role, ScrollDelta, TestAppContext, Window,
+    Focusable, MouseButton, Render, Role, ScrollDelta, Task, TestAppContext, Window,
 };
 use gud_app::Event;
 use gud_git::{StatusEntry, StatusReport};
@@ -2358,6 +2359,47 @@ fn a_commit_shows_its_message_and_files(cx: &mut TestAppContext) {
     assert_eq!(selected(&mut ui), Some(first));
     sees(&mut ui, "1 added");
     assert_eq!(files(&mut ui), ["A a.txt"]);
+}
+
+/// The one that the history has too, and only while the settings want pictures.
+#[gpui_kit::test]
+fn the_author_of_a_commit_has_a_picture(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.empty_repo("a");
+    let by = |name: &str| {
+        let author = format!("{name} <{name}@example.com>");
+        git(&path, &["commit", "-q", "--allow-empty", "--author", &author, "-m", name]);
+        git(&path, &["rev-parse", "HEAD"])
+    };
+    let (ada, bob) = (by("ada"), by("bob"));
+    many_commits(&path, 200); // so that the history shows neither
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let list = asked.clone();
+    cx.update(|cx| {
+        let load = move |of: PictureOf, _: &mut App| {
+            list.borrow_mut().push(of);
+            let pixel = image::Frame::new(image::RgbaImage::new(1, 1));
+            Task::ready(Some(std::sync::Arc::new(gpui_kit::RenderImage::new([pixel]))))
+        };
+        pictures::start(load, cx);
+    });
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    let of = |name: &str| PictureOf::Mail(format!("{name}@example.com").into());
+    let is_asked = |of: &PictureOf| asked.borrow().contains(of);
+    assert!(!is_asked(&of("ada")));
+    select(&mut ui, &repo, &ada);
+    ui.with(|_, _| ());
+    assert!(is_asked(&of("ada")));
+    let known = ui.cx.read(pictures::get).unwrap();
+    assert!(known.read_with(ui.cx, |known, _| known.picture(&of("ada")).is_some()));
+
+    ui.with(|_, cx| {
+        model.update(cx, |model, cx| model.change_settings(|ui| ui.display.graph_avatars = false, cx));
+    });
+    select(&mut ui, &repo, &bob);
+    ui.wait(500);
+    assert!(!is_asked(&of("bob")), "nobody is asked when they are switched off");
 }
 
 #[gpui_kit::test]

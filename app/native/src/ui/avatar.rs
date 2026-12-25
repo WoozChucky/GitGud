@@ -10,6 +10,7 @@ pub struct Avatar {
     of: PictureOf,
     letter: SharedString,
     size: f32,
+    accent: bool,
 }
 
 /// Waits for a picture, and is told about that one only.
@@ -21,7 +22,13 @@ struct Waiting {
 impl Avatar {
     pub fn new(of: PictureOf, name: &str, size: f32) -> Self {
         let letter = name.trim().chars().next().unwrap_or('?');
-        Self { of, letter: letter.to_uppercase().collect::<String>().into(), size }
+        Self { of, letter: letter.to_uppercase().collect::<String>().into(), size, accent: false }
+    }
+
+    /// The letter has the colours of a label in the history.
+    pub fn accent(mut self) -> Self {
+        self.accent = true;
+        self
     }
 
     /// Of a user of a host, who may have none.
@@ -58,6 +65,10 @@ impl RenderOnce for Avatar {
             None
         });
         let size = px(self.size);
+        let (ground, ink, letter) = match self.accent {
+            true => (tokens.ref_chip, tokens.accent, 0.4),
+            false => (tokens.bg_raised, tokens.fg_dim, 0.55),
+        };
         div()
             .flex_none()
             .size(size)
@@ -71,9 +82,9 @@ impl RenderOnce for Avatar {
                     this.child(img(picture).size(size).rounded_full().object_fit(ObjectFit::Cover))
                 }
                 None => this
-                    .bg(tokens.bg_raised)
-                    .text_color(tokens.fg_dim)
-                    .text_size(px((self.size * 0.55).round()))
+                    .bg(ground)
+                    .text_color(ink)
+                    .text_size(px((self.size * letter).round()))
                     .font_weight(tokens.semibold)
                     .child(self.letter),
             })

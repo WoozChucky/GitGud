@@ -4,9 +4,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui::{
-    div, list, prelude::*, px, AnyElement, Context, Entity, FocusHandle, FontWeight, KeyDownEvent,
-    KeyUpEvent, ListAlignment, ListState, MouseButton, MouseDownEvent, Role, SharedString, Subscription,
-    Window,
+    div, list, prelude::*, px, AnyElement, Context, Entity, FocusHandle, KeyDownEvent, KeyUpEvent,
+    ListAlignment, ListState, MouseButton, MouseDownEvent, Role, SharedString, Subscription, Window,
 };
 use gpui_base::{Scrollbar, SelectableText, TestSupportExt as _};
 use gud_git::ops::CommitDetails;
@@ -16,13 +15,14 @@ use gud_ui_core::drafts::{split_message, Message};
 use super::files::{Cursor, Does, Files, Hand, Key, Paths, Pressed, Step, MANY};
 use super::rows::{self, Letter, Marks};
 use super::Compact;
-use crate::app::RepoState;
+use crate::app::{AppModel, RepoState};
 use crate::bridge::Epoch;
 use crate::dates;
 use crate::shell::view_toggle;
 use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
-use crate::ui::{is_by_keyboard, mono, room_for_bar, tooltip, TreeRow, SCROLLBAR};
+use crate::ui::pictures::{self, PictureOf};
+use crate::ui::{is_by_keyboard, mono, room_for_bar, tooltip, Avatar, TreeRow, SCROLLBAR};
 
 /// The files of a commit with what happened to each.
 #[derive(Default)]
@@ -94,7 +94,8 @@ pub struct CommitView {
     list: ListState,
     /// Asked before the lines are made: then the list is busy.
     has_bar: bool,
-    _changes: [Subscription; 3],
+    has_pictures: bool,
+    _changes: [Subscription; 4],
 }
 
 /// How far the lines are drawn beyond what is in view.
@@ -107,6 +108,12 @@ impl CommitView {
             cx.observe(repo, |this, _, cx| this.follow(cx)),
             cx.on_focus(&focus, window, |this, _, cx| this.has_focus(cx)),
             cx.on_blur(&focus, window, |this, _, cx| this.show_waiting(cx)),
+            cx.observe(&AppModel::get(cx), |this, _, cx| {
+                let has_pictures = pictures::are_wanted(cx);
+                if std::mem::replace(&mut this.has_pictures, has_pictures) != has_pictures {
+                    cx.notify();
+                }
+            }),
         ];
         let mut this = Self {
             repo: repo.clone(),
@@ -124,6 +131,7 @@ impl CommitView {
             focus,
             list: ListState::new(2, ListAlignment::Top, OVERDRAW),
             has_bar: false,
+            has_pictures: pictures::are_wanted(cx),
             _changes: changes,
         };
         this.follow(cx);
@@ -318,8 +326,7 @@ impl CommitView {
                 )
             });
         let name = row.map_or("", |row| row.author_name.trim());
-        let initial =
-            name.chars().next().map_or_else(|| "?".to_owned(), |first| first.to_uppercase().to_string());
+        let mail = row.map(|row| row.author_email.clone()).unwrap_or_default();
         let authored = row.map(|row| {
             let when = dates::when(row.author_time, cx);
             SharedString::from(format!("{} {when}", cx.t("tabs.commits.authored")))
@@ -330,20 +337,7 @@ impl CommitView {
             .gap(px(10.))
             .px(px(14.))
             .pt(px(10.))
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(40.))
-                    .rounded_full()
-                    .bg(tokens.ref_chip)
-                    .text_color(tokens.accent)
-                    .text_size(px(16.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(initial),
-            )
+            .child(Avatar::new(PictureOf::Mail(mail.into()), name, 40.).accent())
             .child(
                 div()
                     .min_w_0()

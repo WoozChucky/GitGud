@@ -334,6 +334,7 @@ Tests are in `changes.rs`.
 | `composer.outlives` | A commit is finished while its tab closes or the profile changes, and its message is gone then | `a_commit_is_made_while_its_tab_closes_or_the_profile_changes` |
 | `commit.selected` | The right pane shows the commit that is selected in the history, or the changes. After a commit nothing is selected; a commit that is looked at stays so when others come, until it is gone | `the_history_and_the_right_pane_show_the_same` |
 | `commit.look` | Message, author, parents and files of a commit | by eye, next to the web interface |
+| `commit.picture` | The author has the picture that the history has too, or the first letter; nobody is asked when the settings do not want pictures | `the_author_of_a_commit_has_a_picture` |
 | `commit.files` | The files of a commit as paths or in folders, with the mouse and the keyboard; a parent leads to its commit | `a_commit_shows_its_message_and_files`, `the_files_of_a_large_commit_change_at_once` |
 | `commit.parents` | A merge has all of its parents | `a_merge_leads_to_both_of_its_parents` |
 | `commit.copy` | The message can be selected and copied | `the_message_of_a_commit_can_be_copied` |
