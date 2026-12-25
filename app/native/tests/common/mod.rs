@@ -107,6 +107,13 @@ impl<'a> Ui<'a> {
         result
     }
 
+    /// The same with the next picture, and without what other threads do for it.
+    pub fn at_once<R>(&mut self, act: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+        let result = self.cx.update_window(self.window, |_, window, cx| act(window, cx)).unwrap();
+        self.cx.update_window(self.window, |_, window, cx| window.render_frame(cx)).unwrap();
+        result
+    }
+
     fn settle(&mut self) {
         self.cx.run_until_parked();
         self.cx.update_window(self.window, |_, window, cx| window.render_frame(cx)).unwrap();

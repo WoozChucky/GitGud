@@ -2830,6 +2830,7 @@ dependencies = [
  "gud-integrations",
  "gud-ipc",
  "gud-markdown",
+ "gud-merge",
  "gud-repos",
  "gud-screen",
  "gud-store",

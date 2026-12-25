@@ -60,6 +60,7 @@ pub fn init(cx: &mut App) {
     home::init(cx);
     crate::graph::init(cx);
     crate::changes::init(cx);
+    crate::merge::init(cx);
     crate::composer::init(cx);
     crate::code::init(cx);
     crate::terminal::init(cx);

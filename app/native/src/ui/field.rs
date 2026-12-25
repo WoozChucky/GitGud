@@ -184,15 +184,7 @@ macro_rules! field {
             }
 
             fn open_menu(&mut self, _: &OpenMenu, window: &mut Window, cx: &mut Context<Self>) {
-                let state = self.state.clone();
-                let field = state.read(cx);
-                let at = field.cursor_layout().map_or_else(
-                    || field.input_bounds().origin,
-                    |(caret, line)| gpui::point(caret.left(), caret.top() + line),
-                );
-                let can = field.context_menu_capabilities();
-                let place = field.cursor();
-                window.defer(cx, move |window, cx| edit_menu(&state, can, place, at, window, cx));
+                open_edit_menu(&self.state, window, cx);
             }
         }
     };
@@ -366,7 +358,7 @@ impl TextArea {
 }
 
 /// The parts of a field that never change.
-fn prepare<M: InputModeKind, V: 'static>(state: &Entity<InputBaseState<M>>, cx: &mut Context<V>) {
+pub(crate) fn prepare<M: InputModeKind, V: 'static>(state: &Entity<InputBaseState<M>>, cx: &mut Context<V>) {
     let tokens = tokens(cx);
     let field = state.downgrade();
     // An input method writes without a key that GitGud hears of. What it has not
@@ -402,6 +394,23 @@ fn prepare<M: InputModeKind, V: 'static>(state: &Entity<InputBaseState<M>>, cx: 
             }
         }));
     });
+}
+
+/// The menu of a field at its caret, for the keyboard.
+pub(crate) fn open_edit_menu<M: InputModeKind>(
+    state: &Entity<InputBaseState<M>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let field = state.read(cx);
+    let at = field.cursor_layout().map_or_else(
+        || field.input_bounds().origin,
+        |(caret, line)| gpui::point(caret.left(), caret.top() + line),
+    );
+    let can = field.context_menu_capabilities();
+    let place = field.cursor();
+    let state = state.clone();
+    window.defer(cx, move |window, cx| edit_menu(&state, can, place, at, window, cx));
 }
 
 /// What the menu has for a word that is spelled wrong, at a byte of the text.
