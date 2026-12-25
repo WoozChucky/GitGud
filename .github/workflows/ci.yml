@@ -54,6 +54,12 @@ jobs:
             # `! grep` would not end this step.
             if grep -E 'test-hosts|memory-credentials|probe' <<< "$tree"; then exit 1; fi
           done
+          # Programs that go with them. They ask no server at all.
+          for program in gud-askpass gud-seqeditor gud-editor gud-unzip; do
+            tree=$(cargo tree -p $program -e no-dev --target x86_64-pc-windows-msvc -f '{p} [{f}]')
+            grep "^$program " <<< "$tree"
+            if grep -E 'test-hosts|test-feed|memory-credentials|gud-integrations|gud-update' <<< "$tree"; then exit 1; fi
+          done
 
   rust:
     name: Rust on Windows
