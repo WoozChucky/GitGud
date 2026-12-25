@@ -11,7 +11,7 @@ use gud_ui_core::history::SettingsTab;
 use super::clone::labelled;
 use super::parts::close_top;
 use crate::accounts::{self, Listing, Owner, Service};
-use crate::app::AppModel;
+use crate::app::{tell_error, AppModel};
 use crate::bridge::Epoch;
 use crate::overlay::error_box;
 use crate::texts::{texts, words, Translate as _};
@@ -152,6 +152,7 @@ impl AccountRepos {
 
     pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
         self.is_disabled = disabled;
+        self.check_pick(cx);
         cx.notify();
     }
 
@@ -173,12 +174,26 @@ impl AccountRepos {
                 this.is_busy = false;
                 this.is_naming = false;
                 this.state = listing.map_or_else(State::Failed, State::Known);
+                this.check_pick(cx);
                 this.fill(cx);
                 this.take_keyboard(window, cx);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// The list can be of another account now. Not while the picked one is
+    /// cloned: that may have to be tried again.
+    fn check_pick(&mut self, cx: &mut Context<Self>) {
+        let State::Known(listing) = &self.state else { return };
+        let is_there = match listing {
+            Listing::Repos(repos) => repos.iter().any(|repo| repo.clone_url == self.picked),
+            _ => false,
+        };
+        if !is_there && !self.picked.is_empty() && !self.is_disabled {
+            self.pick(String::new(), cx);
+        }
     }
 
     fn take_keyboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -212,13 +227,16 @@ impl AccountRepos {
         let named = self.owner.run(|core, profile| accounts::set_organization(core, profile, name), cx);
         cx.spawn_in(window, async move |this, cx| {
             let named = named.await;
-            let _ = this.update_in(cx, |this, window, cx| match named {
+            let shown = this.update_in(cx, |this, window, cx| match named.clone() {
                 Ok(()) => this.load(window, cx),
                 Err(error) => {
                     (this.is_naming, this.not_named) = (false, Some(error));
                     cx.notify();
                 }
             });
+            if let (Err(_), Err(error)) = (shown, named) {
+                let _ = cx.update(|_, cx| tell_error(error, cx)); // the dialog is closed
+            }
         })
         .detach();
     }
@@ -262,7 +280,7 @@ impl AccountRepos {
         let about = repo.description.as_deref().map(one_line);
         let private = repo.private.then(|| cx.t("repoDialog.private"));
         let said: Vec<_> =
-            [Some(name.clone()), private.clone(), about.clone()].into_iter().flatten().collect();
+            [Some(one_line(&repo.full_name)), private.clone(), about.clone()].into_iter().flatten().collect();
         let mut press = Press::new(("repo", at), said.join(" "));
         press.pressed = Some(is_picked);
         press.disabled = self.is_disabled;

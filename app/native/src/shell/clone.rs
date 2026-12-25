@@ -15,7 +15,7 @@ use crate::memory;
 use crate::overlay::error_box;
 use crate::texts::{texts, words, Translate as _, Words};
 use crate::theme::tokens;
-use crate::ui::{Button, ButtonKind, FieldEvent, Icon, IconName, Press, Spinner, TextField};
+use crate::ui::{one_line, Button, ButtonKind, FieldEvent, Icon, IconName, Press, Spinner, TextField};
 
 /// Where the last clone came from: "url" or the id of a host.
 const SOURCE: &str = "gg.clone.source";
@@ -144,7 +144,7 @@ impl ClonePanel {
     fn hear(&mut self, event: &Event, cx: &mut Context<Self>) {
         let Event::CloneProgress { id, line, percent } = event else { return };
         if let Some(job) = self.job.as_mut().filter(|job| job.id == *id) {
-            job.line = Some(line.clone().into());
+            job.line = Some(one_line(line));
             job.percent = *percent;
             cx.notify();
         }

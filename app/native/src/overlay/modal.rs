@@ -209,6 +209,7 @@ pub(crate) fn message(text: SharedString, cx: &App) -> impl IntoElement {
     paragraph(text).text_color(tokens(cx).fg_dim)
 }
 
+/// Too many for one line go on below it.
 pub(crate) fn actions() -> gpui::Div {
-    div().flex().justify_end().gap(px(8.))
+    div().flex().flex_wrap().justify_end().gap(px(8.))
 }
