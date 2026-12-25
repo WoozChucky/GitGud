@@ -386,13 +386,19 @@ impl PullDetail {
         self.unsent.read(cx).is_sending(&self.merge)
     }
 
+    /// What the question calls the way of merging, if one is chosen.
+    fn label(&self, cx: &App) -> Option<&'static str> {
+        let method = self.method.read(cx).value();
+        METHODS.iter().find(|(name, ..)| method == *name).map(|(.., label)| *label)
+    }
+
     /// Asks, and merges what the question was about.
     fn merge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_merging(cx) {
             return;
         }
         let method = self.method.read(cx).value();
-        let Some((.., label)) = METHODS.iter().find(|(name, ..)| method == *name) else { return };
+        let Some(label) = self.label(cx) else { return };
         let number = self.pull.number;
         let values: [(&str, &dyn std::fmt::Display); 3] =
             [("number", &number), ("title", &title(&self.pull, cx)), ("label", &cx.t(label))];
@@ -446,7 +452,7 @@ impl PullDetail {
                 .child(self.method.clone());
             let merge = Button::new("merge", cx.t("tabs.pulls.merge"))
                 .tooltip(cx.t(self.provider.merge_title))
-                .disabled(is_merging)
+                .disabled(is_merging || self.label(cx).is_none())
                 .on_click(cx.listener(|this, _, window, cx| this.merge(window, cx)));
             row.child(method).child(if is_merging { merge.busy() } else { merge })
         } else {
