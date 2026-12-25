@@ -2466,10 +2466,15 @@ describe('starting a pull request', () => {
     await click(button('Stop writing'));
     await act(async () => reply.resolve('Too late'));
     expect(field('title').value).toBe('closes #7');
+    // As for an empty answer.
+    fake.handlers.ai_generate_pull_request = () => { throw 'the AI answered with nothing'; };
+    await click(button('Write with AI'));
+    await settle();
+    expect([field('title').value, field('body').value]).toEqual(['closes #7', 'Across files']);
     fake.handlers.ai_generate_pull_request = () => 'Find text in files\n\nCloses #7';
     await click(button('Write with AI'));
     await settle();
-    expect(fake.calls('ai_generate_pull_request')[1]).toMatchObject({ branch: 'feat/search', into: 'main', draft: 'closes #7\n\nAcross files' });
+    expect(fake.calls('ai_generate_pull_request')[2]).toMatchObject({ branch: 'feat/search', into: 'main', draft: 'closes #7\n\nAcross files' });
     expect([field('title').value, field('body').value]).toEqual(['Find text in files', 'Closes #7']);
     await click(button('Undo'));
     expect(field('title').value).toBe('closes #7');

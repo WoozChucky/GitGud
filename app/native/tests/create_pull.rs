@@ -367,6 +367,22 @@ fn written_text_can_be_stopped_and_undone(cx: &mut TestAppContext) {
 
 /// As soon as there are settings to lead to, also while there is nothing to
 /// write about.
+/// It may only have thought, or answered with nothing but a title without one.
+#[gpui_kit::test]
+fn an_empty_text_replaces_nothing(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let path = repo(&place, &host, 2);
+    has_ai(&host);
+    writes(&host, "Title:");
+    let (mut ui, _) = opened(&place, &path, cx);
+    shows(&mut ui, "what is new", |ui| ui.has("Commits not in main yet: 2"));
+    ui.write("Mine");
+    ui.click("Write with AI");
+    shows(&mut ui, "why there is none", |ui| error(ui).is_some());
+    assert_eq!(value(&mut ui, TITLE), "Mine");
+    assert_eq!(saved(&mut ui, &path), Some(json!({ "title": "Mine", "body": "" })));
+}
+
 #[gpui_kit::test]
 fn without_a_provider_the_settings_are_offered(cx: &mut TestAppContext) {
     let (place, host) = (Place::new(cx), Host::start());
