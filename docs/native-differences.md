@@ -53,9 +53,10 @@ English until then), and checking the spelling of a commit message.
 ## Issues, tickets, news, the reflog and the AI
 
 - **A ticket or card opens below its line**, which stays in view, instead of at the end of the list.
-- **The reflog** goes on with the arrows, Home, End and the page keys, has the menu of a commit for each line, and gets the branches that are read later or are new. Its dates are written as Windows writes them, in the time zone of the computer.
+- **The reflog** goes on with the arrows, Home, End and the page keys, has the menu of a commit for each line, and gets the branches that are read later or are new. What happens while it is open is added, and the chosen line stays. Its dates are written as Windows writes them, in the time zone of the computer.
 - **The fields for project and text** of a tracker are as wide as the sidebar.
 - **An explanation that is closed** ends the request at the provider too.
+- **An explanation** is said to a screen reader without its signs, up to 2,000 letters, and scrolls with the arrows, the page keys, Home and End while its Close button has the keyboard.
 - **A message of the AI** never takes the place of what was typed while it was written: then it is offered, and one press uses it.
 - **A look for news** ends as soon as the window cannot be seen any more.
 
