@@ -319,20 +319,22 @@ async fn unstage_files(state: State<'_, Core>, path: String, paths: Vec<String>)
 #[tauri::command]
 async fn discard_files(
     state: State<'_, Core>,
+    profile: Option<ProfileId>,
     path: String,
     tracked: Vec<String>,
     untracked: Vec<String>,
 ) -> Result<(), String> {
-    state.discard_files(path, tracked, untracked).await
+    state.of(profile.as_ref())?.discard_files(path, tracked, untracked).await
 }
 
 #[tauri::command]
 async fn apply_patch(
     state: State<'_, Core>,
+    profile: Option<ProfileId>,
     path: String,
     patch_path: String,
 ) -> Result<RemoteOpOutput, String> {
-    state.apply_patch(path, patch_path).await
+    state.of(profile.as_ref())?.apply_patch(path, patch_path).await
 }
 
 #[tauri::command]
@@ -449,8 +451,13 @@ async fn delete_remote_branch(
 }
 
 #[tauri::command]
-async fn checkout_branch(state: State<'_, Core>, path: String, target: String) -> Result<(), String> {
-    state.checkout_branch(path, target).await
+async fn checkout_branch(
+    state: State<'_, Core>,
+    profile: Option<ProfileId>,
+    path: String,
+    target: String,
+) -> Result<(), String> {
+    state.of(profile.as_ref())?.checkout_branch(path, target).await
 }
 
 #[tauri::command]
@@ -649,8 +656,12 @@ async fn repo_rebase_continue(
 }
 
 #[tauri::command]
-async fn repo_rebase_abort(state: State<'_, Core>, path: String) -> Result<RemoteOpOutput, String> {
-    state.repo_rebase_abort(path).await
+async fn repo_rebase_abort(
+    state: State<'_, Core>,
+    profile: Option<ProfileId>,
+    path: String,
+) -> Result<RemoteOpOutput, String> {
+    state.of(profile.as_ref())?.repo_rebase_abort(path).await
 }
 
 #[tauri::command]
@@ -700,12 +711,13 @@ async fn repo_conflicts(state: State<'_, Core>, path: String) -> Result<Vec<ops:
 #[tauri::command]
 async fn repo_resolve_conflict(
     state: State<'_, Core>,
+    profile: Option<ProfileId>,
     path: String,
     file: String,
     strategy: String,
     content: Option<String>,
 ) -> Result<(), String> {
-    state.repo_resolve_conflict(path, file, strategy, content).await
+    state.of(profile.as_ref())?.repo_resolve_conflict(path, file, strategy, content).await
 }
 
 // ---- Phase 6 part 6c: external merge tool ----
@@ -762,15 +774,25 @@ async fn repo_cherry_pick_continue(
 }
 
 #[tauri::command]
-async fn repo_cherry_pick_abort(state: State<'_, Core>, path: String) -> Result<RemoteOpOutput, String> {
-    state.repo_cherry_pick_abort(path).await
+async fn repo_cherry_pick_abort(
+    state: State<'_, Core>,
+    profile: Option<ProfileId>,
+    path: String,
+) -> Result<RemoteOpOutput, String> {
+    state.of(profile.as_ref())?.repo_cherry_pick_abort(path).await
 }
 
 // ---- Commit context menu: reset + revert ----
 
 #[tauri::command]
-async fn repo_reset(state: State<'_, Core>, path: String, oid: String, mode: String) -> Result<(), String> {
-    state.repo_reset(path, oid, mode).await
+async fn repo_reset(
+    state: State<'_, Core>,
+    profile: Option<ProfileId>,
+    path: String,
+    oid: String,
+    mode: String,
+) -> Result<(), String> {
+    state.of(profile.as_ref())?.repo_reset(path, oid, mode).await
 }
 
 #[tauri::command]
@@ -843,19 +865,21 @@ async fn repo_stash_push(
 #[tauri::command]
 async fn repo_stash_apply(
     state: State<'_, Core>,
+    profile: Option<ProfileId>,
     path: String,
     index: String,
 ) -> Result<RemoteOpOutput, String> {
-    state.repo_stash_apply(path, index).await
+    state.of(profile.as_ref())?.repo_stash_apply(path, index).await
 }
 
 #[tauri::command]
 async fn repo_stash_pop(
     state: State<'_, Core>,
+    profile: Option<ProfileId>,
     path: String,
     index: String,
 ) -> Result<RemoteOpOutput, String> {
-    state.repo_stash_pop(path, index).await
+    state.of(profile.as_ref())?.repo_stash_pop(path, index).await
 }
 
 #[tauri::command]
@@ -1480,13 +1504,14 @@ async fn repo_worktree_list(
 #[tauri::command]
 async fn repo_worktree_add(
     state: State<'_, Core>,
+    profile: Option<ProfileId>,
     path: String,
     dir: String,
     branch: Option<String>,
     base: Option<String>,
     detach: bool,
 ) -> Result<RemoteOpOutput, String> {
-    state.repo_worktree_add(path, dir, branch, base, detach).await
+    state.of(profile.as_ref())?.repo_worktree_add(path, dir, branch, base, detach).await
 }
 
 #[tauri::command]

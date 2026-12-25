@@ -62,6 +62,9 @@ profile":
   which adds the profile that it shows to each of them (`OF_THE_ACTIVE_PROFILE`).
   Git works for that profile then, whichever is the active one, and a list of
   another profile is not changed.
+  A checkout or a reset is one of them too, because Git LFS may have to download
+  the files with a login. The rest is listed in `contract.test.ts`, so that a new
+  command cannot be forgotten.
 - None of them begins while another profile comes. Operations wait until it is known how that ends (`Flow::run_steps`,
   `Workspace.operate`): when it fails they go on, otherwise they are dropped and
   that is told. A clone, a background fetch, a favourite and opening a repository

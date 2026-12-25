@@ -856,6 +856,108 @@ async fn git_writes_under_the_name_of_the_profile_that_asked() {
     assert_eq!(core.of(Some(&ada)).err().as_deref(), Some(OTHER_PROFILE));
 }
 
+/// Everything that writes files out, and what has to happen to `src/a.txt`
+/// before. A filter such as that of Git LFS downloads them, with a login.
+fn writing_out(tmp: &TempDir) -> Vec<(OnRepository, &'static [&'static [&'static str]])> {
+    let patch = text(&tmp.path().join("a.patch"));
+    let copy = text(&tmp.path().join("copy"));
+    const STASH: &[&[&str]] = &[&["checkout", "-q", "topic", "--", "src/a.txt"], &["stash", "-q"]];
+    vec![
+        (of("checkout", |core, path| async move { core.checkout_branch(path, "topic".into()).await }), &[]),
+        (
+            of(
+                "reset",
+                |core, path| async move { core.repo_reset(path, "topic".into(), "hard".into()).await },
+            ),
+            &[],
+        ),
+        (
+            of("worktree", |core, path| async move {
+                core.repo_worktree_add(path, copy, None, Some("topic".into()), true).await.and_then(yes)
+            }),
+            &[],
+        ),
+        (
+            of("apply a stash", |core, path| async move {
+                core.repo_stash_apply(path, "stash@{0}".into()).await.and_then(yes)
+            }),
+            STASH,
+        ),
+        (
+            of("pop a stash", |core, path| async move {
+                core.repo_stash_pop(path, "stash@{0}".into()).await.and_then(yes)
+            }),
+            STASH,
+        ),
+        (
+            of(
+                "give up a rebase",
+                |core, path| async move { core.repo_rebase_abort(path).await.and_then(yes) },
+            ),
+            &[&["rebase", "topic"]],
+        ),
+        (
+            of("give up a cherry-pick", |core, path| async move {
+                core.repo_cherry_pick_abort(path).await.and_then(yes)
+            }),
+            &[&["cherry-pick", "topic"]],
+        ),
+        (
+            of("discard", |core, path| async move {
+                core.discard_files(path, vec!["src/a.txt".into()], vec![]).await
+            }),
+            &[&["checkout", "-q", "topic", "--", "src/a.txt"], &["reset", "-q"]],
+        ),
+        (of("patch", |core, path| async move { core.apply_patch(path, patch).await.and_then(yes) }), &[]),
+        (
+            of("conflict", |core, path| async move {
+                core.repo_resolve_conflict(path, "src/a.txt".into(), "theirs".into(), None).await
+            }),
+            &[&["merge", "topic"]],
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn git_writes_files_with_the_logins_of_the_profile_that_asked() {
+    let (_turn, core, _) = fresh().await;
+    let [ada, bob] = two_names(&core);
+    let count = writing_out(&TempDir::new().unwrap()).len();
+    for number in 0..count {
+        let tmp = TempDir::new().unwrap();
+        let repo = common::init_repo(&tmp);
+        for (branch, content) in [("topic", "theirs\n"), ("main", "ours\n")] {
+            git(&repo, &["checkout", "-q", "-B", branch, "main"]);
+            std::fs::write(repo.join("src/a.txt"), content).unwrap();
+            git(&repo, &["commit", "-q", "-am", branch]);
+            git(&repo, &["branch", "-q", "-f", &format!("{branch}-is"), branch]);
+            if branch == "topic" {
+                git(&repo, &["checkout", "-q", "main"]);
+            }
+        }
+        let patch = says(&repo, &["diff", "main", "topic"]);
+        std::fs::write(tmp.path().join("a.patch"), patch + "\n").unwrap();
+        let ((name, run), before) = writing_out(&tmp).swap_remove(number);
+        for args in before {
+            // Some of them stop at a conflict, which is what they are for.
+            let _ = std::process::Command::new("git").args(*args).current_dir(&repo).output().unwrap();
+        }
+        let log = tmp.path().join("log");
+        let filter = format!("echo ${{GUD_COMMAND_ID%/*}} >> '{}'; cat", text(&log).replace('\\', "/"));
+        std::fs::write(repo.join(".git/info/attributes"), "*.txt filter=who\n").unwrap();
+        git(&repo, &["config", "filter.who.smudge", &filter]);
+
+        core.switch_profile(ada.as_str().into()).unwrap();
+        let command = core.run(|core| run(core, text(&repo)));
+        core.switch_profile(bob.as_str().into()).unwrap();
+        soon(command).await.unwrap_or_else(|e| panic!("{name}: {e}"));
+        let mut whose: Vec<String> =
+            std::fs::read_to_string(&log).unwrap_or_default().lines().map(Into::into).collect();
+        whose.dedup();
+        assert_eq!(whose, [ada.as_str()], "{name}");
+    }
+}
+
 /// The name can be changed at any time, and counts from then on.
 #[tokio::test]
 async fn a_new_name_counts_for_what_is_asked_after_it() {

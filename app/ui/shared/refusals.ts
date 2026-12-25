@@ -12,6 +12,9 @@ export const OF_THE_ACTIVE_PROFILE: ReadonlySet<string> = new Set([
   'fetch_remote', 'pull_repo', 'push_repo', 'repo_push_head_to', 'repo_push_tags', 'delete_remote_branch', 'fetch_in_background',
   'repo_submodule_update', 'commit', 'repo_tag_create', 'repo_revert', 'repo_merge', 'repo_rebase_start', 'repo_rebase_onto', 'repo_rebase_continue',
   'repo_cherry_pick', 'repo_cherry_pick_continue', 'repo_stash_push',
+  // Files that are written out may have to be downloaded first, such as those of Git LFS.
+  'checkout_branch', 'repo_reset', 'repo_worktree_add', 'repo_stash_apply', 'repo_stash_pop', 'repo_rebase_abort', 'repo_cherry_pick_abort', 'discard_files',
+  'apply_patch', 'repo_resolve_conflict',
   'clone_repo', 'open_repo', 'add_favorite', 'remove_favorite', 'reorder_favorites', 'remove_recent',
 ]);
 

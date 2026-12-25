@@ -122,6 +122,29 @@ test('the interface tells every command that asks for it which profile shows', (
   expect([...refusals.OF_THE_ACTIVE_PROFILE].sort()).toEqual(asking.sort());
 });
 
+/** They work on a repository, but not with the name, the logins or the lists of a
+ * profile. Commands that write files out are not among them: a filter such as
+ * that of Git LFS may have to download them. */
+const FOR_ANY_PROFILE = [
+  // Only read.
+  'commit_file_sides', 'commit_file_statuses', 'commit_files', 'commit_message', 'commits_only_on', 'list_branches', 'list_remote_branches', 'list_remotes',
+  'pull_commits', 'repo_blame', 'repo_cherry_pick_status', 'repo_conflicts', 'repo_diff', 'repo_diff_hunks', 'repo_graph', 'repo_rebase_status', 'repo_reflog',
+  'repo_stash_list', 'repo_status', 'repo_submodules', 'repo_tags', 'repo_worktree_list', 'working_file_sides',
+  // Change what Git knows, and no files.
+  'add_remote', 'create_branch', 'delete_branch', 'remove_remote', 'rename_branch', 'repo_stash_drop', 'repo_tag_delete', 'repo_worktree_prune', 'repo_worktree_remove',
+  'set_remote_url', 'set_upstream', 'stage_files', 'stage_hunk', 'unstage_files', 'unstage_hunk',
+  // Start another program, or end what was open.
+  'close_repo', 'open_externally', 'open_file_in_editor', 'open_in_diff_tool', 'open_in_merge_tool', 'terminal_open',
+];
+
+test('every other command for a repository is told whom it is for', () => {
+  const silent = Object.keys(commands).filter(name => {
+    const { args } = commands[name];
+    return 'path' in args && !['profile', 'account', 'host'].some(whom => whom in args);
+  });
+  expect(silent.sort()).toEqual([...FOR_ANY_PROFILE].sort());
+});
+
 test('every event the interface listens to is sent', () => {
   const heard = [
     ...calls.flatMap(({ called, args }) => called === 'listen' ? [text(args[0])] : called === 'useSessionQueue' ? [text(args[1])] : []),

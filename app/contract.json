@@ -125,7 +125,8 @@
     "apply_patch": {
       "args": {
         "patchPath": "String",
-        "path": "String"
+        "path": "String",
+        "profile": "Option<ProfileId>"
       },
       "kind": "async",
       "returns": "Result<RemoteOpOutput, String>"
@@ -205,6 +206,7 @@
     "checkout_branch": {
       "args": {
         "path": "String",
+        "profile": "Option<ProfileId>",
         "target": "String"
       },
       "kind": "async",
@@ -368,6 +370,7 @@
     "discard_files": {
       "args": {
         "path": "String",
+        "profile": "Option<ProfileId>",
         "tracked": "Vec<String>",
         "untracked": "Vec<String>"
       },
@@ -910,7 +913,8 @@
     },
     "repo_cherry_pick_abort": {
       "args": {
-        "path": "String"
+        "path": "String",
+        "profile": "Option<ProfileId>"
       },
       "kind": "async",
       "returns": "Result<RemoteOpOutput, String>"
@@ -1082,7 +1086,8 @@
     },
     "repo_rebase_abort": {
       "args": {
-        "path": "String"
+        "path": "String",
+        "profile": "Option<ProfileId>"
       },
       "kind": "async",
       "returns": "Result<RemoteOpOutput, String>"
@@ -1132,7 +1137,8 @@
       "args": {
         "mode": "String",
         "oid": "String",
-        "path": "String"
+        "path": "String",
+        "profile": "Option<ProfileId>"
       },
       "kind": "async",
       "returns": "Result<(), String>"
@@ -1142,6 +1148,7 @@
         "content": "Option<String>",
         "file": "String",
         "path": "String",
+        "profile": "Option<ProfileId>",
         "strategy": "String"
       },
       "kind": "async",
@@ -1160,7 +1167,8 @@
     "repo_stash_apply": {
       "args": {
         "index": "String",
-        "path": "String"
+        "path": "String",
+        "profile": "Option<ProfileId>"
       },
       "kind": "async",
       "returns": "Result<RemoteOpOutput, String>"
@@ -1183,7 +1191,8 @@
     "repo_stash_pop": {
       "args": {
         "index": "String",
-        "path": "String"
+        "path": "String",
+        "profile": "Option<ProfileId>"
       },
       "kind": "async",
       "returns": "Result<RemoteOpOutput, String>"
@@ -1257,7 +1266,8 @@
         "branch": "Option<String>",
         "detach": "bool",
         "dir": "String",
-        "path": "String"
+        "path": "String",
+        "profile": "Option<ProfileId>"
       },
       "kind": "async",
       "returns": "Result<RemoteOpOutput, String>"
