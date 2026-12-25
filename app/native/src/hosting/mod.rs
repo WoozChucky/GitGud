@@ -190,9 +190,11 @@ pub fn notice(
             let hint = texts(cx).with(host.need_token, &[("owner", &owner), ("name", &name)]);
             let state = EmptyState::new(icon, cx.t(host.connect_title)).hint(hint);
             if settings::IS_THERE {
-                state.action("connect", cx.t(host.connect), |_, _, cx| {
-                    settings::open(SettingsTab::Integrations, cx);
-                })
+                state
+                    .action("connect", cx.t(host.connect), |_, _, cx| {
+                        settings::open(SettingsTab::Integrations, cx);
+                    })
+                    .tooltip(cx.t("tabs.pulls.connectTitle"))
             } else {
                 state
             }

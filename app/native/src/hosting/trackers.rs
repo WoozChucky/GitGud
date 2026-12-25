@@ -386,6 +386,7 @@ impl TrackerPanel {
                 EmptyState::new(icon, connect.clone())
                     .hint(hint)
                     .action("connect", connect, |_, _, cx| settings::open(SettingsTab::Integrations, cx))
+                    .tooltip(self.tracker.says("tabs.jira.connectTitle", "tabs.trello.connectTitle", cx))
                     .compact()
             }
             None if self.list.count() != Some(0) => return None,

@@ -12,12 +12,13 @@ pub struct EmptyState {
     title: SharedString,
     hint: Option<SharedString>,
     action: Option<(ElementId, SharedString, OnClick)>,
+    tooltip: Option<SharedString>,
     compact: bool,
 }
 
 impl EmptyState {
     pub fn new(icon: IconName, title: impl Into<SharedString>) -> Self {
-        Self { icon, title: title.into(), hint: None, action: None, compact: false }
+        Self { icon, title: title.into(), hint: None, action: None, tooltip: None, compact: false }
     }
 
     pub fn hint(mut self, hint: impl Into<SharedString>) -> Self {
@@ -32,6 +33,12 @@ impl EmptyState {
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.action = Some((id.into(), label.into(), Box::new(on_click)));
+        self
+    }
+
+    /// What its button says under the mouse.
+    pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(text.into());
         self
     }
 
@@ -51,6 +58,7 @@ impl RenderOnce for EmptyState {
         let action = self.action.map(|(id, label, on_click)| {
             let mut press = Press::new(id, label.clone());
             press.on_click = Some(on_click);
+            press.tooltip = self.tooltip;
             press
                 .element(1., tokens.radius_sm)
                 .mt(px(4.))

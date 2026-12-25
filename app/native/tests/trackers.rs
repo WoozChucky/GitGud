@@ -458,6 +458,8 @@ fn an_error_can_be_tried_again(cx: &mut TestAppContext) {
     shows(&mut ui, "the list", |ui| line(ui, "GUD-1").is_some());
 }
 
+/// Its button says where it leads.
+///
 /// The address of the site is missing, or its login was taken away while the
 /// section was open.
 #[gpui_kit::test]
@@ -469,7 +471,13 @@ fn connect_a_tracker_opens_the_integrations(cx: &mut TestAppContext) {
     fold(&mut ui, "jira", true);
     shows(&mut ui, "it is not connected", |ui| ui.has("Connect Jira…"));
     assert_eq!((count(&mut ui, "jira"), host.requests().len()), (None, 0));
-    ui.with(|window, cx| window.within("jira").click("connect", cx));
+    let at = ui.with(|window, _| window.within("jira").find("connect").bounds().center());
+    // After the press that opened the section.
+    ui.wait(1000);
+    ui.move_to(at);
+    ui.wait(1000);
+    assert_eq!(ui.tooltips(), ["Open Settings → Integrations"]);
+    ui.click_at(at);
     let page = model.read_with(ui.cx, |model, _| model.page());
     assert_eq!(page, Page::Settings(SettingsTab::Integrations));
 }
