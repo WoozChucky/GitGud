@@ -9,6 +9,7 @@ use common::Ui;
 use gitgud_native::app::{AppModel, Page};
 use gitgud_native::hosting::create_pull;
 use gitgud_native::{memory, settings};
+use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{Entity, TestAppContext};
 use gud_store::{ai::ProviderConfig, Settings};
 use gud_ui_core::history::SettingsTab;
@@ -93,6 +94,13 @@ fn opened<'a>(place: &Place, path: &str, cx: &'a mut TestAppContext) -> (Ui<'a>,
     open(&mut ui, &model);
     shows(&mut ui, "the form", |ui| ui.has(TITLE));
     (ui, model)
+}
+
+/// The commit message behind the form has the same button.
+fn has_it_written(ui: &mut Ui) {
+    let at =
+        ui.with(|window, _| window.within("create-pull").find_by_label("Write with AI").bounds().center());
+    ui.click_at(at);
 }
 
 fn value(ui: &mut Ui, field: &str) -> String {
@@ -342,7 +350,7 @@ fn written_text_can_be_stopped_and_undone(cx: &mut TestAppContext) {
     shows(&mut ui, "what is new", |ui| ui.has("Commits not in main yet: 2"));
     ui.write("Mine");
     let gate = host.holds(AI);
-    ui.click("Write with AI");
+    has_it_written(&mut ui);
     until(ui.cx, "it is asked", |_| host.count("POST", AI) == 1);
     let asked = sent(&host, AI)[0]["messages"].to_string();
     assert!(asked.contains("Branch: topic\\nInto: main\\n"), "{asked}");
@@ -352,7 +360,7 @@ fn written_text_can_be_stopped_and_undone(cx: &mut TestAppContext) {
     wait(ui.cx, 200);
     assert_eq!(value(&mut ui, TITLE), "Mine");
 
-    ui.click("Write with AI");
+    has_it_written(&mut ui);
     shows(&mut ui, "the text", |ui| value(ui, TITLE) == "Better");
     assert_eq!(value(&mut ui, TEXT), "Reasons");
     assert_eq!(saved(&mut ui, &path), Some(json!({ "title": "Better", "body": "Reasons" })));
@@ -360,7 +368,7 @@ fn written_text_can_be_stopped_and_undone(cx: &mut TestAppContext) {
     assert_eq!((value(&mut ui, TITLE), value(&mut ui, TEXT)), ("Mine".into(), String::new()));
 
     host.answers("POST", AI, 500, json!({ "error": { "message": "no" } }));
-    ui.click("Write with AI");
+    has_it_written(&mut ui);
     shows(&mut ui, "why not", |ui| error(ui).is_some());
     assert_eq!(value(&mut ui, TITLE), "Mine");
 }
@@ -377,7 +385,7 @@ fn an_empty_text_replaces_nothing(cx: &mut TestAppContext) {
     let (mut ui, _) = opened(&place, &path, cx);
     shows(&mut ui, "what is new", |ui| ui.has("Commits not in main yet: 2"));
     ui.write("Mine");
-    ui.click("Write with AI");
+    has_it_written(&mut ui);
     shows(&mut ui, "why there is none", |ui| error(ui).is_some());
     assert_eq!(value(&mut ui, TITLE), "Mine");
     assert_eq!(saved(&mut ui, &path), Some(json!({ "title": "Mine", "body": "" })));
@@ -412,7 +420,7 @@ fn a_form_that_is_closed_gets_no_text(cx: &mut TestAppContext) {
     shows(&mut ui, "what is new", |ui| ui.has("Commits not in main yet: 2"));
     ui.write("Mine");
     let gate = host.holds(AI);
-    ui.click("Write with AI");
+    has_it_written(&mut ui);
     until(ui.cx, "it is asked", |_| host.count("POST", AI) == 1);
     ui.press("escape");
     assert!(!ui.is_open());
