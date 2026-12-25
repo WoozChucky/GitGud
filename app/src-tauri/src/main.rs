@@ -336,6 +336,7 @@ async fn apply_patch(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // those of the interface
 async fn commit(
     state: State<'_, Core>,
     profile: Option<ProfileId>,
