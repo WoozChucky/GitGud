@@ -482,8 +482,16 @@ fn connect_a_tracker_opens_the_integrations(cx: &mut TestAppContext) {
     assert_eq!(page, Page::Settings(SettingsTab::Integrations));
 }
 
-#[gpui_kit::test]
-fn a_comment_goes_to_the_account_it_was_written_with(cx: &mut TestAppContext) {
+/// Waits until this profile is the one of now.
+fn is_in(ui: &mut Ui, model: &Entity<AppModel>, profile: &str) {
+    until(ui.cx, "the other profile", |cx| {
+        model.read_with(cx, |model, _| !model.is_switching() && model.profile_id().as_str() == profile)
+    });
+}
+
+/// Presses the button right before or after the profile changes: nothing runs
+/// between the two.
+fn comment_and_switch(is_sent_first: bool, cx: &mut TestAppContext) {
     let place = Place::new(cx);
     let host = jira(&place, &["GUD-1"]);
     let other = place.other_profile_at(&host, "jira", cx);
@@ -494,29 +502,106 @@ fn a_comment_goes_to_the_account_it_was_written_with(cx: &mut TestAppContext) {
     ui.click(PLACEHOLDER);
     ui.write("Mine");
     let first = model.read_with(ui.cx, |model, _| model.profile_id());
-    ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile(&other, cx)));
-    if ui.has("Comment") {
-        ui.click("Comment");
-    }
-    until(ui.cx, "the other profile", |cx| {
-        model.read_with(cx, |model, _| !model.is_switching() && model.profile_id().as_str() == other)
+    let core = model.read_with(ui.cx, |model, _| model.bridge().core().clone());
+    let account = runtime().block_on(async { core.jira_status(first.clone()) }).unwrap().account.unwrap();
+    let key = DraftKey::on(&account, "GUD-1");
+    ui.with(|window, cx| {
+        if is_sent_first {
+            window.within("jira").click("send", cx);
+        }
+        model.update(cx, |model, cx| model.switch_profile(&other, cx));
+        if !is_sent_first {
+            window.within("jira").click("send", cx);
+        }
     });
-    wait(ui.cx, 300);
+    is_in(&mut ui, &model, &other);
+    until(ui.cx, "it is over", |cx| cx.update(|cx| !app::unsent(cx).read(cx).is_sending(&key)));
     let sent = host.requests().into_iter().filter(|request| request.method == "POST").collect::<Vec<_>>();
     for request in &sent {
         assert_eq!(request.header("authorization"), Some("Bearer the-token"), "{request:?}");
     }
     assert!(sent.len() <= 1);
     // What did not arrive is not lost.
-    let core = model.read_with(ui.cx, |model, _| model.bridge().core().clone());
-    let _in = runtime().enter();
     ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile(first.as_str(), cx)));
-    until(ui.cx, "the first profile", |cx| {
-        model.read_with(cx, |model, _| !model.is_switching() && model.profile_id() == first)
-    });
-    let key = DraftKey::on(&core.jira_status(first).unwrap().account.unwrap(), "GUD-1");
+    is_in(&mut ui, &model, first.as_str());
     let left = ui.with(|_, cx| app::unsent(cx).read(cx).text(&key).to_string());
     assert_eq!(left, if sent.is_empty() { "Mine" } else { "" });
+}
+
+#[gpui_kit::test]
+fn a_comment_goes_to_the_account_it_was_written_with(cx: &mut TestAppContext) {
+    comment_and_switch(true, cx);
+}
+
+#[gpui_kit::test]
+fn a_comment_after_the_profile_changed_goes_to_the_account_it_was_written_with(cx: &mut TestAppContext) {
+    comment_and_switch(false, cx);
+}
+
+/// The ticket of the account before has the same key, and its answer is late.
+#[gpui_kit::test]
+fn a_ticket_does_not_come_into_the_next_profile(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = jira(&place, &["GUD-1"]);
+    let other = place.other_profile_at(&host, "jira", cx);
+    let (mut ui, model) = listed(&place, "jira", cx);
+    let gate = host.holds(&of("GUD-1", ""));
+    press_line(&mut ui, "GUD-1");
+    until(ui.cx, "it is asked", |_| host.count("GET", &of("GUD-1", "")) == 1);
+    let lists = host.holds(SEARCH);
+    ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile(&other, cx)));
+    is_in(&mut ui, &model, &other);
+    let path = place.path("shop");
+    ui.with(|_, cx| model.update(cx, |model, cx| model.open(&path, cx)));
+    fold(&mut ui, "jira", true);
+    until(ui.cx, "the other account asks", |_| host.count("GET", SEARCH) == 2);
+    assert!(line(&mut ui, "GUD-1").is_none(), "nothing of the account before");
+    gate.open();
+    wait(ui.cx, 100);
+    assert!(!ui.has("Open on Jira"));
+    lists.open();
+    shows(&mut ui, "its own list", |ui| line(ui, "GUD-1").is_some());
+    assert_eq!(line(&mut ui, "GUD-1").unwrap().expanded(), Some(false));
+}
+
+/// Those of the ticket that was open before.
+#[gpui_kit::test]
+fn late_comments_do_not_get_into_another_ticket(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = jira(&place, &["GUD-1", "GUD-2"]);
+    let says = |text: &str| json!({ "total": 1, "comments": [{ "id": "1", "body": text }] });
+    host.answers("GET", &of("GUD-1", "/comment"), 200, says("Of the first"));
+    host.answers("GET", &of("GUD-2", "/comment"), 200, says("Of the second"));
+    let (mut ui, _) = listed(&place, "jira", cx);
+    let gate = host.holds(&of("GUD-1", "/comment"));
+    press_line(&mut ui, "GUD-1");
+    until(ui.cx, "they are asked for", |_| host.count("GET", &of("GUD-1", "/comment")) == 1);
+    press_line(&mut ui, "GUD-2");
+    shows(&mut ui, "its comments", |ui| tree(ui).contains("Of the second"));
+    gate.open();
+    wait(ui.cx, 100);
+    assert!(!tree(&mut ui).contains("Of the first"));
+}
+
+/// What somebody chose and did not send yet is not theirs to lose.
+#[gpui_kit::test]
+fn a_choice_stays_when_the_ticket_is_read_again(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = jira(&place, &["GUD-1"]);
+    let (mut ui, _) = listed(&place, "jira", cx);
+    press_line(&mut ui, "GUD-1");
+    shows(&mut ui, "the ticket", |ui| ui.has(MOVE_ISSUE));
+    let before = ui.find(MOVE_ISSUE).value().map(str::to_owned);
+    ui.click(MOVE_ISSUE);
+    ui.press("down");
+    ui.press("enter");
+    let chosen = ui.find(MOVE_ISSUE).value().map(str::to_owned);
+    assert_ne!(chosen, before);
+    let mut changed = ticket("GUD-1", "To Do", "new");
+    changed["transitions"].as_array_mut().unwrap().reverse();
+    host.answers("GET", &of("GUD-1", ""), 200, changed);
+    refreshed(&mut ui, &host);
+    assert_eq!(ui.find(MOVE_ISSUE).value().map(str::to_owned), chosen);
 }
 
 #[gpui_kit::test]

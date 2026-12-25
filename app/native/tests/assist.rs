@@ -392,6 +392,66 @@ fn another_wording_opens_the_amend_form(cx: &mut TestAppContext) {
     assert_eq!(git(&path, &["diff", "--cached", "--name-only"]).trim(), "staged.txt");
 }
 
+/// Git calls a program for a file it stages, which waits as long as there is a
+/// file `hold`.
+fn slow_staging(path: &str) {
+    write(path, ".git/slow.sh", "while [ -e .git/hold ]; do sleep 0.05; done\ncat\n");
+    write(path, ".git/info/attributes", "*.slow filter=slow\n");
+    git(path, &["config", "filter.slow.clean", "sh .git/slow.sh"]);
+}
+
+/// The message is about what a commit would take, also of files that are on
+/// their way into the index.
+#[gpui_kit::test]
+fn a_message_waits_for_the_files_that_are_staged(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = host_with("About it");
+    let path = place.repo("shop");
+    slow_staging(&path);
+    write(&path, "new.slow", "staged meanwhile\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    sees_changes(&mut ui, &model);
+    write(&path, ".git/hold", "");
+    // Nothing is staged when it is pressed, so it would be about all files.
+    ui.click("Stage all");
+    ui.click(WRITE);
+    wait(ui.cx, 300);
+    assert_eq!(asked(&host), 0);
+    write(&path, "later.txt", "not staged\n");
+    std::fs::remove_file(format!("{path}/.git/hold")).unwrap();
+    until(ui.cx, "it is asked", |_| asked(&host) == 1);
+    let told = told(&host, 0);
+    assert!(told.contains("staged meanwhile") && !told.contains("later.txt"), "{told}");
+    shows(&mut ui, "the message", |ui| text(ui, SUMMARY) == "About it");
+}
+
+/// The provider of the other profile gets nothing of this one.
+#[gpui_kit::test]
+fn nothing_is_sent_after_the_profile_changed(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = host_with("For nobody");
+    let path = place.repo("shop");
+    slow_staging(&path);
+    write(&path, "one.slow", "of the first\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    sees_changes(&mut ui, &model);
+    write(&path, ".git/hold", "");
+    ui.click("Stage all");
+    ui.click(WRITE);
+    let first = model.read_with(ui.cx, |model, _| model.profile_id());
+    let work = ProfileDraft { name: "Work".into(), ..ProfileDraft::default() };
+    model.update(ui.cx, |model, cx| model.create_profile(work, cx).detach());
+    wait(ui.cx, 300);
+    std::fs::remove_file(format!("{path}/.git/hold")).unwrap();
+    until(ui.cx, "the other profile", |cx| {
+        model.read_with(cx, |model, _| !model.is_switching() && model.profile_id() != first)
+    });
+    until(ui.cx, "it is staged", |_| !git(&path, &["diff", "--cached", "--name-only"]).is_empty());
+    // As long as it takes to read what has changed.
+    wait(ui.cx, 1000);
+    assert_eq!(asked(&host), 0);
+}
+
 /// The next profile may have another provider, or none.
 #[gpui_kit::test]
 fn another_profile_ends_what_was_asked(cx: &mut TestAppContext) {

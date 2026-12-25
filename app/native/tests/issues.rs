@@ -270,6 +270,119 @@ fn news_reach_the_dialog_and_leave_what_is_written(cx: &mut TestAppContext) {
     assert_eq!((dialogs(&mut ui), count(&mut ui, "issues").as_deref()), (1, Some("1")));
 }
 
+/// Waits until the other profile is there and what was sent from the first is over.
+fn switches(ui: &mut Ui, model: &Entity<AppModel>, to: &str) {
+    until(ui.cx, "the other profile", |cx| {
+        model.read_with(cx, |model, _| !model.is_switching() && model.profile_id().as_str() == to)
+    });
+}
+
+/// Presses the button right before or after the profile changes: nothing runs
+/// between the two.
+fn send_and_switch(is_sent_first: bool, cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let path = place.repo_at(&host, "github");
+    let other = place.other_profile_at(&host, "github", cx);
+    lists(&host, &[issue(12, "One")]);
+    host.answers("GET", &comments_of(12), 200, json!([]));
+    host.answers("POST", &comments_of(12), 201, comment(2, "Mine"));
+    let (mut ui, model) = listed(&place, &path, cx);
+    let first = model.read_with(ui.cx, |model, _| model.profile_id());
+    let core = model.read_with(ui.cx, |model, _| model.bridge().core().clone());
+    let status = runtime().block_on(core.integrations_status(first.clone(), path)).unwrap();
+    let key = DraftKey::at(&status.host.unwrap(), "issue 12");
+    ui.click("#12 One");
+    ui.click(PLACEHOLDER);
+    ui.write("Mine");
+    ui.with(|window, cx| {
+        if is_sent_first {
+            window.within("dialog").click("send", cx);
+        }
+        model.update(cx, |model, cx| model.switch_profile(&other, cx));
+        if !is_sent_first {
+            window.within("dialog").click("send", cx);
+        }
+    });
+    switches(&mut ui, &model, &other);
+    until(ui.cx, "it is over", |cx| cx.update(|cx| !app::unsent(cx).read(cx).is_sending(&key)));
+    let sent =
+        host.requests().into_iter().filter(|one| one.method == "POST" && one.path.contains("comments"));
+    let sent: Vec<_> = sent.collect();
+    assert!(sent.len() <= 1, "{sent:?}");
+    assert!(sent.iter().all(|one| one.header("authorization") == Some("Bearer the-token")), "{sent:?}");
+    shows(&mut ui, "the dialog belongs to the other profile", |ui| dialogs(ui) == 0);
+
+    // What did not arrive is there again in its own profile.
+    ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile(first.as_str(), cx)));
+    switches(&mut ui, &model, first.as_str());
+    let left = ui.with(|_, cx| app::unsent(cx).read(cx).text(&key).to_string());
+    assert_eq!(left, if sent.is_empty() { "Mine" } else { "" });
+}
+
+#[gpui_kit::test]
+fn sending_and_switching_the_account_does_not_send_to_the_other(cx: &mut TestAppContext) {
+    send_and_switch(true, cx);
+}
+
+#[gpui_kit::test]
+fn switching_the_account_and_sending_does_not_send_to_the_other(cx: &mut TestAppContext) {
+    send_and_switch(false, cx);
+}
+
+/// It arrives although its dialog is gone, and is not offered again.
+#[gpui_kit::test]
+fn a_comment_on_its_way_survives_another_profile(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let path = place.repo_at(&host, "github");
+    let other = place.other_profile_at(&host, "github", cx);
+    lists(&host, &[issue(12, "One")]);
+    host.answers("GET", &comments_of(12), 200, json!([]));
+    host.answers("POST", &comments_of(12), 201, comment(2, "Mine"));
+    let (mut ui, model) = listed(&place, &path, cx);
+    let first = model.read_with(ui.cx, |model, _| model.profile_id());
+    ui.click("#12 One");
+    shows(&mut ui, "the comments", |ui| host.count("GET", &comments_of(12)) == 1 && ui.has("Comment"));
+    ui.click(PLACEHOLDER);
+    ui.write("Mine");
+    let gate = host.holds(&comments_of(12));
+    ui.click("Comment");
+    until(ui.cx, "it is on its way", |_| host.count("POST", &comments_of(12)) == 1);
+    ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile(&other, cx)));
+    switches(&mut ui, &model, &other);
+    shows(&mut ui, "the dialog is gone", |ui| dialogs(ui) == 0);
+    gate.open();
+    ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile(first.as_str(), cx)));
+    switches(&mut ui, &model, first.as_str());
+    fold(&mut ui, "issues", true);
+    shows(&mut ui, "the issues", |ui| has(ui, 12));
+    ui.click("#12 One");
+    shows(&mut ui, "nothing is left to send", |ui| {
+        ui.find(PLACEHOLDER).value().unwrap_or_default().is_empty()
+    });
+    assert_eq!(host.count("POST", &comments_of(12)), 1);
+}
+
+/// Another repository, whose issue has the same number.
+#[gpui_kit::test]
+fn the_dialog_closes_when_origin_is_another_repository(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let path = place.repo_at(&host, "github");
+    lists(&host, &[issue(12, "One")]);
+    host.answers("GET", &comments_of(12), 200, json!([]));
+    let (mut ui, model) = listed(&place, &path, cx);
+    let poll = |ui: &mut Ui| ui.with(|_, cx| model.update(cx, |model, cx| model.look_for_news(cx)));
+    ui.click("#12 One");
+    poll(&mut ui);
+    until(ui.cx, "it was asked again", |_| host.count("POST", LIST) == 2);
+    wait(ui.cx, 50);
+    assert_eq!(dialogs(&mut ui), 1);
+    let origin = git(&path, &["remote", "get-url", "origin"]);
+    git(&path, &["remote", "set-url", "origin", &origin.replace("shop", "other")]);
+    poll(&mut ui);
+    shows(&mut ui, "it is closed", |ui| dialogs(ui) == 0);
+    assert!(!host.requests().iter().any(|one| one.path.contains("other/issues/12")));
+}
+
 /// Codeberg asks for open and closed ones at different addresses.
 fn cb_list(state: &str) -> String {
     format!("/codeberg/repos/example/shop/issues?type=issues&state={state}&sort=recentupdate&limit=50&page=1")
@@ -330,50 +443,66 @@ fn an_issue_that_somebody_closes_says_so(cx: &mut TestAppContext) {
     shows(&mut ui, "it is open again", |ui| !is_closed(ui));
 }
 
+/// The comments of the one that was open before come late.
 #[gpui_kit::test]
-fn sending_and_switching_the_account_does_not_send_to_the_other(cx: &mut TestAppContext) {
+fn late_comments_do_not_get_into_another_issue(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let path = place.repo_at(&host, "github");
+    lists(&host, &[issue(12, "One"), issue(13, "Two")]);
+    host.answers("GET", &comments_of(12), 200, json!([comment(1, "Of the first")]));
+    host.answers("GET", &comments_of(13), 200, json!([comment(2, "Of the second")]));
+    let (mut ui, _) = listed(&place, &path, cx);
+    let gate = host.holds(&comments_of(12));
+    ui.click("#12 One");
+    until(ui.cx, "it is asked", |_| host.count("GET", &comments_of(12)) == 1);
+    ui.press("escape");
+    ui.click("#13 Two");
+    shows(&mut ui, "its comments", |ui| tree(ui).contains("Of the second"));
+    gate.open();
+    wait(ui.cx, 100);
+    assert!(!tree(&mut ui).contains("Of the first"));
+}
+
+/// An answer to the choice before the last one.
+#[gpui_kit::test]
+fn a_late_list_does_not_replace_the_one_that_was_chosen(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let path = place.repo_at(&host, "codeberg");
+    host.answers("GET", &cb_list("open"), 200, json!([cb_issue(12, "One", "open")]));
+    host.answers("GET", &cb_list("closed"), 200, json!([cb_issue(7, "Old", "closed")]));
+    let (mut ui, _) = listed(&place, &path, cx);
+    let gate = host.holds(&cb_list("closed"));
+    ui.click("Closed");
+    until(ui.cx, "it is asked", |_| host.count("GET", &cb_list("closed")) == 1);
+    ui.click("Open");
+    shows(&mut ui, "the open ones", |ui| has(ui, 12));
+    gate.open();
+    wait(ui.cx, 100);
+    assert!(has(&mut ui, 12) && !has(&mut ui, 7));
+}
+
+/// Nothing of the account before stays, not even while the new list is read.
+#[gpui_kit::test]
+fn the_list_is_empty_after_the_account_changed(cx: &mut TestAppContext) {
     let (place, host) = (Place::new(cx), Host::start());
     let path = place.repo_at(&host, "github");
     let other = place.other_profile_at(&host, "github", cx);
-    lists(&host, &[issue(12, "One")]);
-    host.answers("GET", &comments_of(12), 200, json!([]));
-    host.answers("POST", &comments_of(12), 201, comment(2, "Mine"));
+    lists(&host, &[issue(12, "Secret")]);
     let (mut ui, model) = listed(&place, &path, cx);
-    ui.click("#12 One");
-    ui.click(PLACEHOLDER);
-    ui.write("Mine");
-    let first = model.read_with(ui.cx, |model, _| model.profile_id());
-
-    // The profile changes in the same breath, before and after.
+    let gate = host.holds(LIST);
     ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile(&other, cx)));
-    if ui.has("Comment") {
-        ui.click("Comment");
-    }
-    let switched = |cx: &mut TestAppContext, id: &str| {
-        let id = id.to_owned();
-        until(cx, "the other profile", |cx| {
-            model.read_with(cx, |model, _| !model.is_switching() && model.profile_id().as_str() == id)
-        });
-    };
-    switched(ui.cx, &other);
-    wait(ui.cx, 300);
-    for sent in
-        host.requests().iter().filter(|request| request.method == "POST" && request.path.contains("comments"))
-    {
-        assert_eq!(sent.header("authorization"), Some("Bearer the-token"), "{sent:?}");
-    }
-    assert_eq!(dialogs(&mut ui), 0, "it belongs to the other profile");
-    let count = host.count("POST", &comments_of(12));
-    assert!(count <= 1);
-
-    // What did not arrive is there again in its own profile.
-    ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile(first.as_str(), cx)));
-    switched(ui.cx, first.as_str());
-    let core = model.read_with(ui.cx, |model, _| model.bridge().core().clone());
-    let status = runtime().block_on(core.integrations_status(first, path)).unwrap();
-    let key = DraftKey::at(&status.host.unwrap(), "issue 12");
-    let left = ui.with(|_, cx| app::unsent(cx).read(cx).text(&key).to_string());
-    assert_eq!(left, if count == 0 { "Mine" } else { "" });
+    switches(&mut ui, &model, &other);
+    ui.with(|_, cx| model.update(cx, |model, cx| model.open(&path, cx)));
+    fold(&mut ui, "issues", true);
+    until(ui.cx, "the other account asks", |_| {
+        host.requests()
+            .iter()
+            .any(|one| one.path == LIST && one.header("authorization") != Some("Bearer the-token"))
+    });
+    assert!(!has(&mut ui, 12) && !tree(&mut ui).contains("Secret"));
+    lists(&host, &[issue(13, "Of the other")]);
+    gate.open();
+    shows(&mut ui, "the new list", |ui| has(ui, 13));
 }
 
 #[gpui_kit::test]
