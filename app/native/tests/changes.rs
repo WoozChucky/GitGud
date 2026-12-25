@@ -3,7 +3,7 @@
 
 mod common;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::os::windows::fs::OpenOptionsExt as _;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -20,6 +20,7 @@ use gpui_kit::{
     point, prelude::*, px, App, Bounds, Context, ElementId, ElementInputHandler, Entity, FocusHandle,
     Focusable, MouseButton, Render, Role, ScrollDelta, TestAppContext, Window,
 };
+use gud_app::Event;
 use gud_git::{StatusEntry, StatusReport};
 use gud_store::{ProfileDraft, Session, SessionTab};
 use gud_ui_core::changes::{Discard, Side};
@@ -1262,6 +1263,44 @@ fn nothing_is_fetched_while_another_profile_comes_and_that_is_told(cx: &mut Test
     ui.wait(300);
     assert!(!fetched(&a) && !fetched(&b));
     assert!(ui.has(OTHER_PROFILE));
+}
+
+/// Reading waits until it is clear whether the other one comes, and then what
+/// was heard of meanwhile is seen.
+#[gpui_kit::test]
+fn what_changes_while_another_profile_comes_is_read_after_it(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let core = model.read_with(ui.cx, |model, _| model.bridge().core().clone());
+    let work = work_profile(&mut ui, &model);
+    let tabs = vec![SessionTab { path: path.clone(), alias: None, parent: None }];
+    core.set_session(Session { tabs, active: Some(path.clone()) }, work.clone()).unwrap();
+    let is_heard = Rc::new(Cell::new(false));
+    let hears = is_heard.clone();
+    let _listening = ui.cx.update(|cx| {
+        let changed = move |_, event: &Event, _: &mut App| {
+            hears.set(hears.get() || matches!(event, Event::FsChanged { .. }));
+        };
+        cx.subscribe(&model, changed)
+    });
+    // The first one cannot come.
+    for (to, name) in [("gone", "one"), (work.as_str(), "two")] {
+        let go_on = switch_slowly(&mut ui, &model, to);
+        is_heard.set(false);
+        git(&path, &["branch", name]);
+        until(ui.cx, "it is heard of", |_| is_heard.get());
+        assert!(model.read_with(ui.cx, |model, _| model.is_switching()));
+        drop(go_on);
+        until(ui.cx, &format!("{name} is there"), |cx| {
+            model.read_with(cx, |model, cx| {
+                let branches = model.active().and_then(|repo| repo.read(cx).data().branches.clone());
+                let is_known = branches.is_some_and(|all| all.iter().any(|branch| branch.name == name));
+                is_known && !model.is_switching()
+            })
+        });
+    }
+    assert_eq!(model.read_with(ui.cx, |model, _| model.profile_id().as_str().to_owned()), work);
 }
 
 /// The lists of the next profile are not those that the user sees.

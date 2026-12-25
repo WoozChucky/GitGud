@@ -431,6 +431,26 @@ describe('settings that cannot be loaded', () => {
     await open('/src/beta');
     expect(fake.state.sessions).toMatchObject({ default: { active: '/src/beta' }, work: null });
   });
+
+  it.each([['comes', true], ['cannot come', false]])('read what happens meanwhile when the next one %s', async (_, comes) => {
+    await boot();
+    await open('/src/alpha');
+    fake.state.sessions.work = { tabs: [{ path: '/src/alpha', alias: null }], active: '/src/alpha' };
+    const slow = deferred<void>(), answer = fake.handlers.switch_profile;
+    fake.handlers.switch_profile = async args => { await slow.promise; return answer(args); };
+    let switched!: Promise<void>;
+    await act(async () => { switched = app.switchProfile('work'); });
+    await settle();
+    const [branch, ...others] = fake.parts.branches({}) as Array<{ name: string }>;
+    fake.parts.branches = () => [branch, ...others, { ...branch, name: 'meanwhile', is_current: false }];
+    await act(async () => fake.emit('gud://fs-changed', { path: '/src/alpha', only_files: false, ago: 0 }));
+    await settle();
+    const known = () => app.workspace.repo('/src/alpha')!.branches?.map(one => one.name) ?? [];
+    expect(known()).toContain('meanwhile');
+    await act(async () => { comes ? slow.resolve() : slow.reject('work.toml is in use'); await switched; });
+    await settle();
+    expect([app.store.get().profile, known().includes('meanwhile')]).toEqual([comes ? 'work' : 'default', true]);
+  });
 });
 
 describe('closing a repository', () => {
