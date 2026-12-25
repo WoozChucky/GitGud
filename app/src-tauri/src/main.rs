@@ -211,10 +211,14 @@ fn answer_offer(state: State<'_, Core>, answer: OfferAnswer) -> Result<(), Strin
     state.answer_offer(answer)
 }
 
-/// GitGud ends after that, unless it fails. The page has sent everything the
+/// GitGud ends after that, unless it fails or shows this one already. The page has sent everything the
 /// user did before it asks.
 #[tauri::command]
 async fn switch_interface(app: AppHandle, state: State<'_, Core>, to: Interface) -> Result<(), String> {
+    if to == Interface::Web {
+        // It runs already; the native one was chosen, and did not open.
+        return interface::choose(to).map_err(|e| e.to_string());
+    }
     let (core, page) = (state.inner().clone(), app.clone());
     let switched = tauri::async_runtime::spawn_blocking(move || switch::switch(&page, &core, to)).await;
     switched.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;

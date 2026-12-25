@@ -3381,3 +3381,190 @@ describe('what is sent with an account', () => {
     await arrive();
   });
 });
+
+describe('the native interface', () => {
+  const FIT = { running: 'web', chosen: 'web', installed: true, paused: false, failure: null, offer: true };
+  const card = () => document.querySelector('.native-card');
+  const button = (name: string) => [...document.querySelectorAll<HTMLButtonElement>('.native-card button')].find(node => node.textContent === name)!;
+  const noNews = () => ({ current: '0.1.5', latest: null, url: null, installable: false });
+  const bell = async () => { await click($('#notice-bell > button')); };
+  /** Up to the moment at which native may be offered. */
+  async function wait(state: Record<string, unknown> = FIT, update: () => unknown = noNews) {
+    vi.useFakeTimers();
+    fake.handlers.interface_state = () => state;
+    fake.handlers.check_for_updates = update;
+    await show();
+    await act(async () => { void app.start(); app.watchForUpdates(); await vi.advanceTimersByTimeAsync(3500); });
+    vi.useRealTimers();
+  }
+  beforeEach(() => { fake.handlers.answer_offer = () => null; });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('is offered until it is answered', async () => {
+    await wait();
+    expect(card()!.closest('[role="status"]')).not.toBeNull();
+    expect(card()!.textContent).toContain('Preview');
+    expect(app.notices.store.get().items.map(({ kind, read }) => ({ kind, read }))).toEqual([{ kind: 'native', read: false }]);
+    await open('/src/alpha');
+    expect(card()).not.toBeNull();
+    expect(fake.calls('answer_offer')).toEqual([]);
+    await click(button('No thanks'));
+    expect(card()).toBeNull();
+    expect(fake.calls('answer_offer')).toEqual([{ answer: 'declined' }]);
+    expect(app.notices.store.get().items[0].read).toBe(true);
+  });
+
+  it('does not take the keyboard', async () => {
+    await wait({ ...FIT, offer: false });
+    await open('/src/alpha');
+    const field = $<HTMLInputElement>('#commit-summary, #commit-form input, textarea');
+    field.focus();
+    expect(document.activeElement).toBe(field);
+    fake.handlers.interface_state = () => FIT;
+    await act(() => app.interfaces.offer());
+    expect(card()).not.toBeNull();
+    expect(document.activeElement).toBe(field);
+  });
+
+  it('comes after an update, and after a check without an answer', async () => {
+    await wait(FIT, () => ({ current: '0.1.5', latest: '0.1.6', url: 'u', installable: true }));
+    expect(card()).toBeNull();
+    await act(async () => app.store.set({ update: null }));
+    expect(card()).not.toBeNull();
+    host.dispose();
+    host = createHost();
+    vi.useFakeTimers();
+    fake.handlers.check_for_updates = () => new Promise(() => {});
+    await show();
+    await act(async () => { void app.start(); app.watchForUpdates(); await vi.advanceTimersByTimeAsync(9000); });
+    expect(card()).toBeNull();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(card()).not.toBeNull();
+  });
+
+  it('is not offered without its program', async () => {
+    await wait({ ...FIT, installed: false, offer: false });
+    expect(card()).toBeNull();
+    expect(app.notices.store.get().items).toEqual([]);
+    await act(async () => app.store.set({ settingsTab: 'general' }));
+    await settle();
+    expect(document.body.textContent).not.toContain('Changing it restarts GitGud');
+  });
+
+  it('is not tried while git works, and nothing is chosen then', async () => {
+    await wait();
+    await open('/src/alpha');
+    const fetched = deferred<unknown>();
+    fake.handlers.fetch_remote = () => fetched.promise;
+    await act(async () => { void app.commands.fetch('/src/alpha'); });
+    await click(button('Try it'));
+    await settle();
+    expect(card()!.textContent).toContain('Git is still working');
+    expect(fake.calls('switch_interface')).toEqual([]);
+    await act(async () => fetched.resolve(done));
+    await settle();
+    // The backend knows of more than the page does.
+    for (const [error, text] of [['busy: sign-in', 'sign-in'], ['busy: request', 'being sent'], ['busy: git', 'Git is still working'], ['interface: unsavedText', 'cannot be saved']]) {
+      fake.handlers.switch_interface = () => { throw error; };
+      await click(button('Try it'));
+      await settle();
+      expect(card()!.querySelector('[role="alert"]')!.textContent).toContain(text);
+    }
+    expect(fake.calls('answer_offer')).toEqual([]);
+  });
+
+  it('gets the tabs as they are, and nobody can change anything meanwhile', async () => {
+    await wait();
+    const saved = deferred<void>(), store = fake.handlers.set_session, going = deferred<void>();
+    fake.handlers.set_session = async args => { await saved.promise; return store(args); };
+    fake.handlers.switch_interface = () => going.promise;
+    await open('/src/alpha');
+    await click(button('Try it'));
+    expect($('[role="dialog"]').textContent).toBe('Opening the other interface…');
+    expect($('.gg-modal-overlay').contains(document.activeElement)).toBe(true);
+    expect(fake.calls('switch_interface')).toEqual([]);
+    await act(async () => saved.resolve());
+    await settle();
+    expect(fake.calls('switch_interface')).toEqual([{ to: 'native' }]);
+    expect(fake.state.sessions.default.tabs.map((tab: { path: string }) => tab.path)).toEqual(['/src/alpha']);
+    await act(async () => going.resolve());
+    expect($('[role="dialog"]'), 'GitGud ends now').not.toBeNull();
+  });
+
+  it('says why it did not come up, and stays offered', async () => {
+    await wait();
+    fake.handlers.switch_interface = () => { throw 'interface: failed: nothing can be drawn'; };
+    fake.handlers.interface_state = () => ({ ...FIT, failure: 'nothing can be drawn', offer: false });
+    await click(button('Try it'));
+    await settle();
+    expect(card()!.querySelector('[role="alert"]')!.textContent).toBe('The native interface did not start on this PC: nothing can be drawn');
+    expect($('[role="dialog"]')).toBeNull();
+    expect(button('Try it').disabled).toBe(false);
+  });
+
+  it('is behind the bell once, also after an answer', async () => {
+    await wait();
+    await click(button('No thanks'));
+    await bell();
+    await click($('.notice.native .notice-body'));
+    await settle();
+    expect(card()).not.toBeNull();
+    await click(button('No thanks'));
+    act(() => app.notices.clear());
+    await act(() => app.interfaces.offer());
+    expect(app.notices.store.get().items, 'deleted is deleted').toEqual([]);
+  });
+
+  it('is told about at the start when it was chosen and another one opened', async () => {
+    fake.handlers.interface_state = () => ({ ...FIT, chosen: 'native', failure: 'it did not answer in time', offer: false });
+    await boot();
+    expect($('.toast-msg').textContent).toBe('The native interface did not start on this PC: it did not answer in time');
+    expect(app.notices.store.get().items[0]).toMatchObject({ kind: 'error', read: false });
+    await act(async () => app.store.set({ settingsTab: 'general' }));
+    await settle();
+    const select = [...document.querySelectorAll('select')].find(node => [...node.options].some(({ value }) => value === 'native'))!;
+    expect(select.value).toBe('native');
+    // Back to web: that is what runs, so nothing has to end.
+    fake.handlers.switch_interface = () => { fake.handlers.interface_state = () => ({ ...FIT, offer: false }); };
+    await type(select, 'web');
+    await settle();
+    expect($('[role="dialog"]')).toBeNull();
+    expect(fake.calls('switch_interface')).toEqual([{ to: 'web' }]);
+    expect(select.value).toBe('web');
+  });
+
+  it('can be chosen in the settings, which ask first', async () => {
+    fake.handlers.interface_state = () => ({ ...FIT, offer: false });
+    await boot();
+    await act(async () => app.store.set({ settingsTab: 'general' }));
+    await settle();
+    const select = [...document.querySelectorAll('select')].find(node => [...node.options].some(({ value }) => value === 'native'))!;
+    await type(select, 'native');
+    await click([...document.querySelectorAll('[role="dialog"] button')].find(node => node.textContent === 'Cancel')!);
+    await settle();
+    expect(fake.calls('switch_interface')).toEqual([]);
+    expect(select.value).toBe('web');
+    fake.handlers.switch_interface = () => { throw 'busy: git'; };
+    await type(select, 'native');
+    expect($('[role="dialog"]').textContent).toContain('Terminals are closed');
+    await click([...document.querySelectorAll('[role="dialog"] button')].find(node => node.textContent === 'Restart')!);
+    await settle();
+    expect(fake.calls('switch_interface')).toEqual([{ to: 'native' }]);
+    expect($('.toast-msg').textContent).toContain('Git is still working');
+  });
+
+  it('leaves notices alone that this version does not know', async () => {
+    const known = { kind: 'error', text: 'e', id: 'error:e', at: 1, read: true };
+    fake.state.remembered.values['gg.notices.default'] = [{ kind: 'later', id: 'later', at: 2, read: false }, known];
+    await boot();
+    await bell();
+    expect(app.notices.store.get().items).toEqual([known]);
+  });
+
+  it('tells once about what could not be saved at the end', async () => {
+    fake.state.remembered.values['gg.unsaved'] = true;
+    await boot();
+    expect($('.toast-msg').textContent).toContain('could not save the last changes');
+    expect(fake.state.remembered.values).not.toHaveProperty(['gg.unsaved']);
+  });
+});

@@ -140,14 +140,14 @@ impl AppModel {
     }
 
     /// Whether Git works somewhere, or a commit is being asked about.
-    fn is_at_work(&self, cx: &App) -> bool {
+    pub fn is_at_work(&self, cx: &App) -> bool {
         let open = self.open.values().map(|open| &open.repo);
         let closed = self.at_work.values().map(|(repo, _)| repo);
         open.chain(closed).any(|repo| repo.read(cx).is_at_work())
     }
 }
 
-fn refuse(refusal: Refusal, cx: &mut App) {
+pub(crate) fn refuse(refusal: Refusal, cx: &mut App) {
     match refusal {
         Refusal::Later(label) => tell(label.text(&texts(cx)), cx),
         Refusal::Failed(label) => tell_error(label.text(&texts(cx)), cx),

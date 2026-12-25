@@ -5,8 +5,11 @@ use futures::StreamExt as _;
 use gpui::{App, AsyncApp, Task};
 use gud_app::lifecycle::handover::{self, Leaving};
 use gud_app::lifecycle::interface::Interface;
+use gud_ui_core::interfaces;
 
+use crate::app::{refuse, tell, AppModel};
 use crate::start::{self, Program};
+use crate::texts::Translate as _;
 
 /// What the core asks for from its own thread. The window belongs to this one.
 #[derive(Clone, Copy)]
@@ -40,6 +43,23 @@ impl Leaving for Steps {
     fn go_on(&self) {
         self.take(Step::GoOn);
     }
+}
+
+/// The same for the user, who hears why when it does not happen.
+pub fn ask_for_web(cx: &mut App) -> Task<()> {
+    let model = AppModel::get(cx);
+    // The core knows what of Git runs right now, but not of what follows it.
+    if model.read(cx).is_at_work(cx) {
+        refuse(interfaces::busy(), cx);
+        return Task::ready(());
+    }
+    tell(cx.t("interface.opening"), cx);
+    let change = to_web(cx);
+    cx.spawn(async move |cx| {
+        if let Err(error) = change.await {
+            cx.update(|cx| refuse(interfaces::refusal(&error), cx));
+        }
+    })
 }
 
 /// GitGud ends after that, unless it fails. The error is what

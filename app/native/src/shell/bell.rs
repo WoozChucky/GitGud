@@ -37,6 +37,7 @@ fn icon(facts: &Facts) -> IconName {
         Facts::Pull { .. } | Facts::Pulls { .. } => IconName::Pulls,
         Facts::Issue { .. } | Facts::Issues { .. } => IconName::Ring,
         Facts::Error { .. } => IconName::Cross,
+        Facts::Native => IconName::Sparkle,
     }
 }
 

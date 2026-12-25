@@ -27,6 +27,7 @@ const backend = {
   get_settings: () => ({ ui: { locale: 'en', display: { author_date: 'relative', graph_avatars: false }, confirm: {}, tools: {}, editor_profiles: [], sync: { minutes: 0 }, notify: { commits: true, pulls: true, issues: true } }, session: { tabs: [{ path: '/src/a', alias: null }], active: '/src/a' } }),
   list_repos: () => [{ path: '/src/b', name: 'b' }], list_favorites: () => ['/src/b'],
   open_repo: ({ path }) => ({ path, report: null }), take_pending_open: () => [], take_damaged_settings: () => [],
+  interface_state: () => ({ running: 'web', chosen: 'web', installed: false, paused: false, failure: null, offer: false }),
   ui_state_all: () => ({ version: 1, imported: true, values: {} }), ui_state_set: () => null, about: () => ({ version: '0.1.0', system: 'Windows 11' }),
   repo_graph: () => ({ head_branch: 'main', head_oid: oid, edges: [], rows: [{ oid, lane: 0, parents: [], subject: 'First', author_name: 'n', author_email: 'e', author_time: 1, refs: [], is_head: true }] }),
   repo_files: () => ({ status, conflicts: [] }),

@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use futures::channel::mpsc;
-use futures::future::select;
+use futures::future::{select, Either};
 use futures::StreamExt as _;
 use gpui::{
     prelude::*, App, Application, AsyncApp, CursorHideMode, Entity, Global, GraphicalEnvironment, QuitMode,
@@ -139,7 +139,8 @@ pub(crate) async fn saved(core: &Core, cx: &AsyncApp) {
 async fn saved_within(limit: Duration, core: &Core, cx: &AsyncApp) {
     // They are saved one after the other, and this is behind them.
     let last = core.run_ordered(|_| Ok(()));
-    select(last, Box::pin(cx.background_executor().timer(limit))).await;
+    let first = select(last, Box::pin(cx.background_executor().timer(limit))).await;
+    core.is_not_awaited(matches!(first, Either::Right(_)));
 }
 
 /// Before the program ends: further starts wait until it has, and it will have

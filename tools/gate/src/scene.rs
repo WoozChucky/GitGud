@@ -110,6 +110,8 @@ impl Scene<'_> {
             text += &format!("\n[[session.tabs]]\npath = '{}'\n", path(repo));
         }
         std::fs::write(config.join("settings.toml"), text)?;
+        // Chosen, so that the web interface does not offer the other one.
+        std::fs::write(config.join("interface.json"), r#"{"interface":"web"}"#)?;
         let mut frame = RECT { left: 0, top: 0, right: SIZE.0, bottom: SIZE.1 };
         unsafe {
             let _ = AdjustWindowRectExForDpi(

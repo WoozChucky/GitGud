@@ -18,13 +18,46 @@ const LISTED: usize = 5;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Facts {
-    Update { version: String },
-    Commits { path: String, repo: String, upstream: String, count: u32 },
-    Pull { path: String, repo: String, number: u64, title: String, author: String, url: String },
-    Issue { path: String, repo: String, number: u64, title: String, author: String, url: String },
-    Pulls { path: String, repo: String, count: usize },
-    Issues { path: String, repo: String, count: usize },
-    Error { text: String },
+    Update {
+        version: String,
+    },
+    Commits {
+        path: String,
+        repo: String,
+        upstream: String,
+        count: u32,
+    },
+    Pull {
+        path: String,
+        repo: String,
+        number: u64,
+        title: String,
+        author: String,
+        url: String,
+    },
+    Issue {
+        path: String,
+        repo: String,
+        number: u64,
+        title: String,
+        author: String,
+        url: String,
+    },
+    Pulls {
+        path: String,
+        repo: String,
+        count: usize,
+    },
+    Issues {
+        path: String,
+        repo: String,
+        count: usize,
+    },
+    Error {
+        text: String,
+    },
+    /// The native interface can be tried. Only the web interface tells it.
+    Native,
 }
 
 impl Facts {
@@ -38,13 +71,14 @@ impl Facts {
             Facts::Pulls { path, .. } => format!("pulls\0{path}"),
             Facts::Issues { path, .. } => format!("issues\0{path}"),
             Facts::Error { text } => format!("error:{text}"),
+            Facts::Native => "native".into(),
         }
     }
 
     /// The name of the repository, shown in front of the text.
     pub fn repo(&self) -> Option<&str> {
         match self {
-            Facts::Update { .. } | Facts::Error { .. } => None,
+            Facts::Update { .. } | Facts::Error { .. } | Facts::Native => None,
             Facts::Commits { repo, .. }
             | Facts::Pull { repo, .. }
             | Facts::Issue { repo, .. }
@@ -68,6 +102,7 @@ impl Facts {
             Facts::Pulls { count, .. } => t("notices.pulls").with("count", count),
             Facts::Issues { count, .. } => t("notices.issues").with("count", count),
             Facts::Error { text } => Label::Plain(text.clone()),
+            Facts::Native => t("interface.offerTitle"),
         }
     }
 }

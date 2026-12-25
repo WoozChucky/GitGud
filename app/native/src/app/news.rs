@@ -5,6 +5,7 @@ use gpui::prelude::*;
 use gpui::App;
 use gud_app::{Core, ProfileId};
 use gud_store::NotifySettings;
+use gud_ui_core::history::SettingsTab;
 use gud_ui_core::hosting::Jump;
 use gud_ui_core::news::{place, Item, Kind, LIST_LENGTH};
 use gud_ui_core::notices::{from_news, Facts, Notice};
@@ -12,6 +13,7 @@ use gud_ui_core::Millis;
 
 use super::{actions, notices, settings, AppModel};
 use crate::memory;
+use crate::settings::open as open_settings;
 
 /// The open ones of a repository. None when its server does not say: not
 /// connected, not supported or out of reach. The next look may do better.
@@ -146,6 +148,8 @@ impl AppModel {
     pub fn open_notice(&mut self, notice: &Notice, cx: &mut Context<Self>) {
         match &notice.facts {
             Facts::Error { .. } | Facts::Update { .. } => {}
+            // This is that interface, so what is left is the way back.
+            Facts::Native => cx.defer(|cx| open_settings(SettingsTab::General, cx)),
             Facts::Issue { url, .. } => {
                 let url = url.clone();
                 cx.defer(move |cx| actions::open_web(Some(url), cx));

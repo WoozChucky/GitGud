@@ -181,7 +181,12 @@ Restoring does not reorder the recent list.
 - Web offers the native interface (`interface_state`) as long as nothing was
   chosen, native is installed and has not failed in this version, and the offer
   was not answered (`gg.native-offer` in `ui-state.json`). A native window that
-  came up once is an answer too.
+  came up once is an answer too. The card waits for the first look for updates,
+  at most ten seconds, and stays away while there is an update. The entry in the
+  bell shows it again, also after "No thanks".
+- What cannot be saved at the end, because the disk does not answer or refuses,
+  keeps nobody in GitGud, unless it is a text somebody typed. `gg.unsaved` in
+  `ui-state.json` says so, and the next start tells it.
 
 ## Layout
 

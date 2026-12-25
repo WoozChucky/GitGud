@@ -9,10 +9,14 @@ export type NoticeFacts =
   | About & { kind: 'pull' | 'issue'; number: number; title: string; author: string; url: string }
   /** Too many at once to list each. */
   | About & { kind: 'pulls' | 'issues'; count: number }
-  | { kind: 'error'; text: string };
+  | { kind: 'error'; text: string }
+  /** The native interface can be tried. */
+  | { kind: 'native' };
 export type Notice = NoticeFacts & { id: string; at: number; read: boolean };
 
 const KEY = 'gg.notices.', LIMIT = 100;
+/** A newer GitGud, or the other interface, may have left others. */
+const KNOWN: ReadonlySet<unknown> = new Set<NoticeFacts['kind']>(['update', 'commits', 'pull', 'issue', 'pulls', 'issues', 'error', 'native']);
 
 function idOf(facts: NoticeFacts): string {
   switch (facts.kind) {
@@ -21,6 +25,7 @@ function idOf(facts: NoticeFacts): string {
     case 'pull': case 'issue': return [facts.kind, facts.path, facts.number].join('\0');
     case 'pulls': case 'issues': return [facts.kind, facts.path].join('\0');
     case 'error': return 'error:' + facts.text;
+    case 'native': return 'native';
   }
 }
 
@@ -36,7 +41,7 @@ export class Notices {
     const early = this.profile === null ? this.store.get().items : [];
     this.profile = profile;
     const saved = uiState.get(KEY + profile);
-    this.put([...early, ...Array.isArray(saved) ? saved as Notice[] : []]);
+    this.put([...early, ...Array.isArray(saved) ? (saved as Notice[]).filter(notice => KNOWN.has(notice?.kind)) : []]);
   }
 
   /** The same news again replaces the older entry. */

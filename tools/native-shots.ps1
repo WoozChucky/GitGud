@@ -399,6 +399,8 @@ function New-World([string]$Root) {
         $text += "`n[[ai.providers]]`nname = 'Example AI'`nbase_url = 'http://127.0.0.1:$HostPort/ai'`nmodels = ['one']`n"
     }
     [IO.File]::WriteAllText((Join-Path $settings 'settings.toml'), $text)
+    # Chosen, so that the web interface does not offer the other one in the pictures.
+    [IO.File]::WriteAllText((Join-Path $settings 'interface.json'), '{"interface":"web"}')
     $settings
 }
 

@@ -4,6 +4,7 @@ import type { GitPromptBridge } from '../features/git-prompts/useSessionQueue';
 import { RepoView } from '../features/layout/RepoView';
 import { StatusBar } from '../features/layout/StatusBar';
 import { TopBar } from '../features/layout/TopBar';
+import { NativeOffer } from '../features/overlays/NativeOffer';
 import { openShortcuts, overlayOpen } from '../features/overlays/overlays';
 import { FocusFeed } from '../features/pull-requests/FocusFeed';
 import { RepoDialog } from '../features/repositories/RepoDialog';
@@ -109,5 +110,6 @@ export function Shell() {
     <StatusBar/>
     {repoDialog && <RepoDialog tab={repoDialog}/>}
     <GitPrompts bridge={bridge} t={t}/>
+    <NativeOffer/>
   </>;
 }

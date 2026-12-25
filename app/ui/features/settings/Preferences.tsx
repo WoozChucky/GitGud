@@ -1,6 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useApp, useAppState } from '../../app/context';
 import { LANGUAGES } from '../../app/i18n';
+import type { InterfaceName } from '../../app/interfaces';
+import { useStore } from '../../app/store';
 import { Icon } from '../../shared/Icon';
 import { useAsync } from '../../shared/useAsync';
 import { Check, Row, Section, TextSetting } from './parts';
@@ -22,6 +24,7 @@ export function GeneralSettings() {
           <option value="">{t('settings.general.languageAuto')}</option>{Object.entries(LANGUAGES).map(([code, name]) => <option key={code} value={code} lang={code}>{name}</option>)}
         </select>
       </Row>
+      <InterfaceSetting/>
     </Section>
     <Section title={t('settings.general.sync')} hint={t('settings.general.syncHint')}>
       <Row label={t('settings.general.syncEvery')}>
@@ -58,6 +61,29 @@ export function GeneralSettings() {
     <Section title={t('settings.general.problems')} hint={t('settings.general.problemsHint')}>
       <div className="set-actions"><button onClick={() => void app.backend.invoke('open_problem_log').catch(app.fail)}>{t('settings.general.openProblems')}</button></div>
     </Section>
+  </>;
+}
+
+/** Which interface GitGud has from now on; nothing to choose without native. */
+function InterfaceSetting() {
+  const { app, t } = useApp();
+  const known = useStore(app.interfaces.store, state => state.known);
+  useEffect(() => { void app.interfaces.look(); }, []);
+  if (!known?.installed) return null;
+  const change = async (to: InterfaceName) => {
+    const restarts = to !== known.running;
+    if (restarts && !await app.commands.confirm({ title: t('interface.askTitle'), message: t('interface.askText'), confirmLabel: t('interface.restart') })) return;
+    await app.interfaces.change(to);
+  };
+  // Chosen, but this one opened instead.
+  const failed = known.chosen !== known.running && known.failure;
+  return <>
+    <Row label={t('interface.title')} hint={t('interface.hint')}>
+      <select value={known.chosen} onChange={event => void change(event.target.value as InterfaceName)}>
+        <option value="web">{t('interface.web')}</option><option value="native">{t('interface.native')}</option>
+      </select>
+    </Row>
+    {failed && <div className="set-actions"><button onClick={() => void change(known.chosen)}>{t('common.retry')}</button><span className="hint">{t('interface.failed', { reason: failed })}</span></div>}
   </>;
 }
 

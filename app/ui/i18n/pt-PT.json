@@ -917,7 +917,8 @@
     "aheadOf": "{branch} já tem tudo o que está em {target}.",
     "updateBusy": "O Git ainda está a trabalhar. Instale a atualização quando terminar.",
     "updateSignIn": "Há um início de sessão por concluir no browser. Conclua-o ou cancele-o e instale depois a atualização.",
-    "updateRequest": "Ainda está a ser enviado algo para um servidor. Instale a atualização quando terminar."
+    "updateRequest": "Ainda está a ser enviado algo para um servidor. Instale a atualização quando terminar.",
+    "unsavedAtEnd": "O GitGud não conseguiu guardar as últimas alterações de separadores ou definições ao fechar. Algumas podem faltar."
   },
   "updateError": {
     "notPublished": "Ainda não foi publicada nenhuma versão do GitGud com atualizações.",
@@ -1057,6 +1058,28 @@
     "checking": "À procura de novos commits…",
     "needsBase": "Escolha primeiro uma branch de destino.",
     "needsTitle": "Falta o título."
+  },
+  "interface": {
+    "offerTitle": "Experimentar a interface nativa?",
+    "preview": "Pré-visualização",
+    "offerText": "Funciona sem browser e precisa de menos memória, com as mesmas funcionalidades, perfis e definições. É nova, por isso é uma pré-visualização.",
+    "offerBack": "O GitGud reinicia e os terminais são fechados. As mensagens de commit são mantidas, os comentários por enviar perdem-se. Para voltar: Definições, Geral, Interface.",
+    "try": "Experimentar",
+    "decline": "Não, obrigado",
+    "title": "Interface",
+    "hint": "A mesma para todos os perfis. Ao mudá-la, o GitGud reinicia.",
+    "web": "Padrão",
+    "native": "Nativa (pré-visualização)",
+    "askTitle": "Reiniciar o GitGud para mudar a interface?",
+    "askText": "Os terminais são fechados. As mensagens de commit são mantidas, os comentários por enviar perdem-se.",
+    "restart": "Reiniciar",
+    "opening": "A abrir a outra interface…",
+    "failed": "A interface nativa não arrancou neste PC: {reason}",
+    "webFailed": "A interface padrão não arrancou neste PC: {reason}",
+    "busy": "O Git ainda está a trabalhar. Mude a interface quando terminar.",
+    "signIn": "Um início de sessão no browser não terminou. Termine-o ou cancele-o e depois mude a interface.",
+    "request": "Ainda está a ser enviado algo para um servidor. Mude a interface quando terminar.",
+    "unsaved": "O que escreveu não pode ser guardado agora, por isso a interface não mudou. Tente novamente dentro de momentos."
   },
   "notices": {
     "title": "Notificações",

@@ -11,11 +11,14 @@ use gud_app::{Core, ProfileId};
 use gud_store::{DamagedFile, Profile, ProfileDraft, Profiles, Session, Settings, UiSettings};
 use gud_ui_core::sync::Schedule;
 use gud_ui_core::tabs::Saving;
+use gud_ui_core::Save;
+use serde_json::Value;
 
 use super::stores::forget_profile;
 use super::{drafts, notices, now, settings, tell_error, warn, AppModel, Library, Shared};
 use crate::bridge::Ticket;
-use crate::texts::{self, texts};
+use crate::memory;
+use crate::texts::{self, texts, Translate as _};
 use crate::ui::{tell_failure, Saved};
 
 /// How many saved repositories are opened at the same time. Each runs Git.
@@ -23,6 +26,9 @@ const AT_ONCE: usize = 4;
 
 /// Until settings that could not be read are tried again.
 const SETTINGS_RETRY: Duration = Duration::from_secs(5);
+
+/// Set by the core when it ended without having saved all tabs and settings.
+const UNSAVED: &str = "gg.unsaved";
 
 /// The profiles and the settings of the active one.
 type Loaded = Result<(Profiles, Settings), String>;
@@ -41,6 +47,10 @@ impl AppModel {
         self.is_ready = true;
         self.record(cx);
         self.keep_looking(cx);
+        if memory::get(UNSAVED, cx).is_some() {
+            memory::set(Save { key: UNSAVED.into(), value: Value::Null }, cx);
+            warn(cx.t("toasts.unsavedAtEnd"), cx);
+        }
         let bridge = self.bridge.clone();
         let about = |this: &mut Self, about, cx: &mut Context<Self>| {
             this.about = Result::ok(about).map(Arc::new);

@@ -7,6 +7,7 @@ use gud_app::problems::open_problem_log;
 use gud_i18n::LANGUAGES;
 use gud_ui_core::updates;
 
+use super::interface_row;
 use super::parts::{buttons, change, check, Choice};
 use crate::app::actions::open_web;
 use crate::app::{settings, tell_error, AppModel};
@@ -162,11 +163,11 @@ impl GeneralTab {
 }
 
 impl Render for GeneralTab {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui = settings(cx);
-        // The row for the interface belongs below that for the language.
         let language = SettingSection::new(cx.t("settings.general.language"))
-            .child(self.language.row(cx).hint(cx.t("settings.general.languageHint")));
+            .child(self.language.row(cx).hint(cx.t("settings.general.languageHint")))
+            .child(interface_row(window, cx));
         let sync = SettingSection::new(cx.t("settings.general.sync"))
             .hint(cx.t("settings.general.syncHint"))
             .child(self.minutes.row(cx));

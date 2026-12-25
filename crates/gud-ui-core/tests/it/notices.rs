@@ -103,6 +103,18 @@ fn one_that_makes_no_sense_does_not_take_the_others_along() {
     assert!(notices.items().is_empty());
 }
 
+/// Another interface or a newer GitGud may note more than this one knows.
+#[test]
+fn a_notice_nobody_here_knows_is_left_out() {
+    let known = json!({ "kind": "native", "id": "native", "at": 1, "read": false });
+    let saved = json!([{ "kind": "later", "id": "later", "at": 2, "read": false }, known]);
+    let mut notices = Notices::default();
+    let _ = notices.load("default", Some(&saved));
+    assert_eq!(texts(&notices), ["Try the native interface?"]);
+    assert_eq!(notices.add(3, Facts::Native, false).unwrap().value[0]["id"], "native");
+    assert_eq!(notices.items().len(), 1);
+}
+
 #[test]
 fn the_same_news_replaces_the_older_entry() {
     let mut notices = loaded();

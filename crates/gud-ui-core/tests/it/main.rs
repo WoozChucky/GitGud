@@ -7,6 +7,7 @@ mod create_pull;
 mod drafts;
 mod history;
 mod hosting;
+mod interfaces;
 mod links;
 mod menus;
 mod news;

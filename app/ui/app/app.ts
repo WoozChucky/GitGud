@@ -3,6 +3,7 @@ import { Commands } from './commands';
 import { Drafts, joinMessage, splitMessage } from './drafts';
 import { History } from './history';
 import { resolveLocale, translator } from './i18n';
+import { Interfaces } from './interfaces';
 import { bugReport } from './links';
 import { News } from './news';
 import { Notices, type Notice } from './notices';
@@ -72,6 +73,10 @@ const UPDATE_ERROR = /^update: (\w+)(?:: ([^]*))?$/;
 const OPENING = 10_000;
 /** Until tabs that could not be saved are tried again: at first, and at most. */
 const SESSION_RETRY = 800, SESSION_LONGEST_RETRY = MINUTE / 2;
+/** How long an answer about updates may take before native is offered anyway. */
+const UPDATE_FIRST = 10_000;
+/** Set by the core when it ended without having saved all tabs and settings. */
+const UNSAVED_KEY = 'gg.unsaved';
 /** The version last told about, so that it is told once. */
 const TOLD_KEY = 'gg.update.told';
 /** More than this at once become a single notice. */
@@ -98,6 +103,7 @@ export class App {
   readonly history: History;
   readonly drafts = new Drafts();
   readonly notices = new Notices();
+  readonly interfaces: Interfaces;
   readonly news: News;
   readonly commands: Commands;
   readonly sync: Sync;
@@ -144,6 +150,7 @@ export class App {
       },
     };
     this.workspace = new Workspace(backend, this.notify, () => this.t('toasts.otherProfile'));
+    this.interfaces = new Interfaces({ backend, notices: this.notices, t: () => this.translate, notify: this.notify, leave: this.settle });
     this.history = new History(this.store, this.workspace);
     this.commands = new Commands({
       backend, workspace: this.workspace, drafts: this.drafts, notify: this.notify, t: () => this.translate, ui: () => this.store.get().ui, fetched: path => this.sync.fetched(path),
@@ -212,6 +219,8 @@ export class App {
     await this.load();
     this.store.set({ ready: true });
     this.sync.start();
+    this.tellUnsaved();
+    void this.tellFailedInterface();
     // Launched with repositories (command line or gitgud:// links).
     await this.openAsked(invoke<string[]>('take_pending_open').catch(() => []));
   }
@@ -234,12 +243,42 @@ export class App {
   }
 
   /** Resolves while no switch of the profile is under way. */
-  switched(): Promise<void> {
+  switched(): Promise<void> { return this.when(({ switching }) => !switching); }
+
+  private when(is: (state: AppState) => boolean): Promise<void> {
     return new Promise(resolve => {
-      const check = () => { if (!this.store.get().switching) { stop(); resolve(); } };
+      const check = () => { if (is(this.store.get())) { stop(); resolve(); } };
       const stop = this.store.subscribe(check);
       check();
     });
+  }
+
+  /** The backend gets all the user did, as this interface is about to end. It
+   * must not cut a git command short. What does not answer is not waited for:
+   * leaving may be what helps. */
+  private settle = async (): Promise<void> => {
+    const check = () => { if (this.isWorking()) throw 'busy: git'; };
+    check();
+    await inTime(this.asked, undefined);
+    await inTime(this.saveSession(), undefined);
+    check();
+  };
+
+  /** Whether git works in a repository, or is about to: a commit has steps
+   * between which the backend knows of nothing. */
+  private isWorking(): boolean {
+    return Object.values(this.workspace.store.get().repos).some(repo => repo.busy.length) || Object.values(this.drafts.store.get()).some(({ committing }) => committing);
+  }
+
+  private tellUnsaved(): void {
+    if (!uiState.get(UNSAVED_KEY)) return;
+    uiState.set(UNSAVED_KEY, null);
+    this.warn(this.t('toasts.unsavedAtEnd'));
+  }
+
+  private async tellFailedInterface(): Promise<void> {
+    const known = await this.interfaces.look();
+    if (known?.running === 'web' && known.chosen === 'native' && known.failure) this.warn(this.t('interface.failed', { reason: known.failure }));
   }
 
   /** Loads the profiles and the active one. Its files may be out of reach for
@@ -541,6 +580,7 @@ export class App {
     this.notices.setRead(true, item => item.id === notice.id);
     if (notice.kind === 'error') return;
     if (notice.kind === 'update') return this.installUpdate();
+    if (notice.kind === 'native') return this.interfaces.show();
     if (notice.kind === 'issue') return this.commands.openWeb(notice.url);
     if (!await this.openRepo(notice.path) || notice.kind !== 'pull') return;
     // Merged or closed since: its page tells more than the list of open ones.
@@ -561,8 +601,10 @@ export class App {
       if (!navigator.onLine || this.store.get().downloading !== null || Date.now() - last < UPDATE_WAIT) return;
       if (await this.checkForUpdates(false)) last = Date.now();
     };
-    setTimeout(look, 3000);
+    const first = new Promise<void>(answered => setTimeout(() => void look().finally(answered), 3000));
     setInterval(look, 10 * MINUTE);
+    const late = new Promise<void>(resolve => setTimeout(resolve, UPDATE_FIRST));
+    void Promise.all([this.when(({ ready }) => ready), Promise.race([first, late])]).then(this.interfaces.offer);
   }
 
   /** False when there was no answer. */
@@ -612,7 +654,7 @@ export class App {
     }
     if (!await this.commands.confirm({ title: this.t('modal.updateReady', { version }), message: this.t('modal.updateReadyHint'), confirmLabel: this.t('modal.updateInstall') })) return;
     // The installer closes the app, and must not cut a git command short.
-    if (Object.values(this.workspace.store.get().repos).some(repo => repo.busy.length)) { this.notify(this.t('toasts.updateBusy')); return; }
+    if (this.isWorking()) { this.notify(this.t('toasts.updateBusy')); return; }
     await this.backend.invoke('install_update').catch(error => {
       // The backend also knows of clones, prompts and sign-ins.
       const busy = UPDATE_REFUSED[String(error)];

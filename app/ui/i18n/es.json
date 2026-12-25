@@ -941,7 +941,8 @@
     "aheadOf": "{branch} ya tiene todo lo de {target}.",
     "updateBusy": "Git sigue trabajando. Instala la actualización cuando termine.",
     "updateSignIn": "Hay un inicio de sesión sin terminar en el navegador. Termínalo o cancélalo e instala luego la actualización.",
-    "updateRequest": "Todavía se está enviando algo a un servidor. Instala la actualización cuando termine."
+    "updateRequest": "Todavía se está enviando algo a un servidor. Instala la actualización cuando termine.",
+    "unsavedAtEnd": "GitGud no pudo guardar los últimos cambios de pestañas o ajustes al cerrarse. Puede que falten algunos."
   },
   "updateError": {
     "notPublished": "Aún no se ha publicado ninguna versión de GitGud con actualizaciones.",
@@ -1057,6 +1058,28 @@
     "checking": "Buscando commits nuevos…",
     "needsBase": "Elige primero una rama de destino.",
     "needsTitle": "Primero necesita un título."
+  },
+  "interface": {
+    "offerTitle": "¿Probar la interfaz nativa?",
+    "preview": "Vista previa",
+    "offerText": "Funciona sin navegador y necesita menos memoria, con las mismas funciones, perfiles y ajustes. Es nueva, así que es una vista previa.",
+    "offerBack": "GitGud se reinicia y se cierran los terminales. Los mensajes de commit se conservan, los comentarios sin enviar se pierden. Para volver: Ajustes, General, Interfaz.",
+    "try": "Probar",
+    "decline": "No, gracias",
+    "title": "Interfaz",
+    "hint": "La misma para todos los perfiles. Al cambiarla, GitGud se reinicia.",
+    "web": "Estándar",
+    "native": "Nativa (vista previa)",
+    "askTitle": "¿Reiniciar GitGud para cambiar la interfaz?",
+    "askText": "Se cierran los terminales. Los mensajes de commit se conservan, los comentarios sin enviar se pierden.",
+    "restart": "Reiniciar",
+    "opening": "Abriendo la otra interfaz…",
+    "failed": "La interfaz nativa no se inició en este PC: {reason}",
+    "webFailed": "La interfaz estándar no se inició en este PC: {reason}",
+    "busy": "Git sigue trabajando. Cambia la interfaz cuando termine.",
+    "signIn": "Un inicio de sesión en el navegador no ha terminado. Termínalo o cancélalo y luego cambia la interfaz.",
+    "request": "Todavía se está enviando algo a un servidor. Cambia la interfaz cuando termine.",
+    "unsaved": "Lo que has escrito no se puede guardar ahora, así que la interfaz no ha cambiado. Inténtalo de nuevo en un momento."
   },
   "notices": {
     "title": "Notificaciones",

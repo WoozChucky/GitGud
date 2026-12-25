@@ -50,6 +50,7 @@ pub use page::Page;
 pub use repo::{Data, RepoEvent, RepoState};
 pub use stores::{DraftStore, NoticeStore};
 pub use unsent::{unsent, DraftKey, Moment, Sent, Unsent};
+pub(crate) use update::refuse;
 
 use self::page::Pages;
 use crate::bridge::{Bridge, Epoch, Ticket};

@@ -7,7 +7,7 @@ import type { Translate } from '../../shared/shell';
 import { Toggle } from '../../shared/Toggle';
 import './notices.css';
 
-const ICONS: Record<Notice['kind'], IconName> = { update: 'pull', commits: 'commit', pull: 'pulls', pulls: 'pulls', issue: 'ring', issues: 'ring', error: 'cross' };
+const ICONS: Record<Notice['kind'], IconName> = { update: 'pull', commits: 'commit', pull: 'pulls', pulls: 'pulls', issue: 'ring', issues: 'ring', error: 'cross', native: 'sparkle' };
 
 function textOf(notice: Notice, t: Translate): string {
   switch (notice.kind) {
@@ -16,6 +16,7 @@ function textOf(notice: Notice, t: Translate): string {
     case 'pull': case 'issue': return t('notices.' + notice.kind, { number: notice.number, title: notice.title, author: notice.author });
     case 'pulls': case 'issues': return t('notices.' + notice.kind, { count: notice.count });
     case 'error': return notice.text;
+    case 'native': return t('interface.offerTitle');
   }
 }
 

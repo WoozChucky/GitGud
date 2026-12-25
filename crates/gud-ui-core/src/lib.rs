@@ -15,6 +15,7 @@ pub mod create_pull;
 pub mod drafts;
 pub mod history;
 pub mod hosting;
+pub mod interfaces;
 mod label;
 pub mod links;
 pub mod menus;
