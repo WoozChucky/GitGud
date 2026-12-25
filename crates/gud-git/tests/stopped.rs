@@ -255,6 +255,16 @@ async fn no_other_branch_is_named_in_place_of_the_right_one() {
     }
 }
 
+/// The own branch can be at the commit it is rebased onto. It is the other side.
+#[tokio::test]
+async fn the_own_branch_is_not_what_it_is_rebased_onto() {
+    let world = World::new();
+    let repo = &world.repo;
+    git(repo, &["checkout", "-q", "-b", "a-first", "main"]);
+    world.rebase_onto(&git(repo, &["rev-parse", "main"]), "break\n");
+    assert_eq!(branches(&stopped(repo).await.unwrap()), (Some("main"), Some("a-first")));
+}
+
 /// Git merges one branch after the other, so nothing is said for all of it.
 #[tokio::test]
 async fn a_merge_of_several_branches_has_no_single_other_side() {

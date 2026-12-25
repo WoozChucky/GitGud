@@ -159,11 +159,15 @@ impl World {
 
     /// Rebases what is checked out onto `main`, with these steps.
     pub fn rebase_with(&self, steps: &str) {
+        self.rebase_onto("main", steps);
+    }
+
+    pub fn rebase_onto(&self, onto: &str, steps: &str) {
         let file = self.repo.join(".git/steps");
         std::fs::write(&file, steps).unwrap();
         let editor = format!("sequence.editor=cp '{}'", file.to_string_lossy().replace('\\', "/"));
         let mut rebase = Command::new("git");
-        rebase.args(["-c", &editor, "rebase", "-q", "-i", "main"]).current_dir(&self.repo);
+        rebase.args(["-c", &editor, "rebase", "-q", "-i", onto]).current_dir(&self.repo);
         let out = rebase.env("GIT_EDITOR", ":").output().unwrap();
         assert!(self.repo.join(".git/rebase-merge").exists(), "{}", String::from_utf8_lossy(&out.stderr));
     }

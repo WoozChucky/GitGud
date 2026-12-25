@@ -277,6 +277,12 @@ async fn an_ending_that_git_refuses_changes_nothing() {
         git(repo, &["update-index", "--chmod=+x", "own [1].txt"]);
         git(repo, &["add", "-N", "named.txt"]);
         git(repo, &["rm", "-q", "other.txt"]);
+        // With the flags that somebody has given them.
+        write(repo, "hidden.txt", "hidden\n");
+        write(repo, "skipped.txt", "skipped\n");
+        git(repo, &["add", "hidden.txt", "skipped.txt"]);
+        git(repo, &["update-index", "--assume-unchanged", "hidden.txt"]);
+        git(repo, &["update-index", "--skip-worktree", "skipped.txt"]);
         let before = state(repo);
         // A new file does not keep its mode on Windows, so that is named.
         let losses = loses(&exec(), repo, kind, Abort).await.unwrap();
