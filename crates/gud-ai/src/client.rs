@@ -8,6 +8,7 @@
 
 use std::time::Duration;
 
+use gud_http::{failure, without, Elsewhere};
 use serde::{Deserialize, Serialize};
 
 /// 120s covers slow local models (cold load, CPU-only inference).
@@ -32,15 +33,28 @@ pub enum AiError {
     /// 2xx but the body was not a parseable chat completion.
     #[error("bad response: {0}")]
     BadResponse(String),
+    /// No answer, or only a part of one.
     #[error("network error: {0}")]
-    Network(#[from] reqwest::Error),
+    Network(String),
     #[error("the AI has not answered within {} seconds", .0.as_secs())]
     TooSlow(Duration),
     #[error("the answer of the AI is too long")]
     TooLong,
+    /// The server sent the request on to another one, which gets nothing.
+    #[error("{0}")]
+    Elsewhere(Elsewhere),
     /// Misconfiguration (empty base_url etc.) — user-fixable.
     #[error("{0}")]
     Config(String),
+}
+
+impl From<reqwest::Error> for AiError {
+    fn from(error: reqwest::Error) -> Self {
+        match Elsewhere::of(&error) {
+            Some(elsewhere) => Self::Elsewhere(elsewhere.clone()),
+            None => Self::Network(failure(error)),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -132,11 +146,16 @@ pub async fn complete_within(
         body.extend_from_slice(&part);
     }
     let text = String::from_utf8_lossy(&body);
+    // Cut first, and the start of the key would stay.
+    let shown = |text: &str, most: usize| -> String {
+        without(text, &[api_key.unwrap_or_default()]).chars().take(most).collect()
+    };
     if !status.is_success() {
-        return Err(AiError::Http { status: status.as_u16(), body: text.chars().take(300).collect() });
+        return Err(AiError::Http { status: status.as_u16(), body: shown(&text, 300) });
     }
-    let parsed: ChatResponse = serde_json::from_str(&text)
-        .map_err(|e| AiError::BadResponse(format!("{e}: {}", text.chars().take(200).collect::<String>())))?;
+    let parsed: ChatResponse = serde_json::from_str(&text).map_err(|e| {
+        AiError::BadResponse(format!("{}: {}", shown(&e.to_string(), 300), shown(&text, 200)))
+    })?;
     let answer = parsed.choices.first().map(|c| c.message.content.trim()).filter(|s| !s.is_empty());
     match answer {
         Some(answer) if answer.len() > MAX_ANSWER => Err(AiError::TooLong),

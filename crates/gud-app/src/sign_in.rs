@@ -164,9 +164,8 @@ impl Core {
                 .map_err(|e| e.to_string())?;
             (token, Box::new(adapter))
         };
-        // Validate, then store, like the pasted tokens. Nobody but us knows this
-        // one, so only here can it be taken out of what a server says.
-        let account = adapter.whoami().await.map_err(|e| e.to_string().replace(&token, "…"))?;
+        // Validate, then store, like the pasted tokens.
+        let account = adapter.whoami().await.map_err(|e| e.to_string())?;
         self.store_token(&vault, provider_key(p), &token)?;
         Ok(account.login)
     }

@@ -8,6 +8,7 @@ publish.workspace = true
 description = "GitGud AI: BYOK OpenAI-compatible chat client + versioned prompts (pure crate)"
 
 [dependencies]
+gud-http = { path = "../gud-http" }
 reqwest = { version = "0.13", features = ["json"] }
 serde.workspace = true
 serde_json.workspace = true
@@ -15,7 +16,7 @@ thiserror.workspace = true
 
 [features]
 # For tests: nothing but 127.0.0.1 can be asked. Never in a release, see ci.yml.
-test-hosts = []
+test-hosts = ["gud-http/test-hosts"]
 
 [dev-dependencies]
 tokio.workspace = true

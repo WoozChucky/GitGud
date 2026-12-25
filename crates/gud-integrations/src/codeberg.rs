@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::adapter::{HostingAdapter, MAX_BRANCHES};
-use crate::error::{snippet, IntegrationsError};
+use crate::error::{snippet, unreadable, IntegrationsError};
 use crate::models::{
     AccountRepo, Comment, Discussion, Issue, IssueState, Label, MergeMethod, NewPullRequest, PrState,
     PullRequest, RepoInfo, RepoRef, Review, ReviewState, UserRef,
@@ -93,8 +93,12 @@ impl CodebergAdapter {
             status @ (401 | 403) => IntegrationsError::Auth { status },
             404 => IntegrationsError::NotFound { what: what.to_string() },
             429 => IntegrationsError::RateLimited { reset: None },
-            status => IntegrationsError::Http { status, body: snippet(&text) },
+            status => IntegrationsError::Http { status, body: snippet(&text, &[&self.token]) },
         })
+    }
+
+    fn read<T: DeserializeOwned>(&self, text: &str, what: &str) -> Result<T, IntegrationsError> {
+        serde_json::from_str(text).map_err(|e| unreadable(what, e, text, &[&self.token]))
     }
 
     async fn call<T: DeserializeOwned>(
@@ -104,7 +108,7 @@ impl CodebergAdapter {
         body: Option<Value>,
         what: &str,
     ) -> Result<T, IntegrationsError> {
-        read(&self.send(method, path, body, what).await?, what)
+        self.read(&self.send(method, path, body, what).await?, what)
     }
 
     /// One page of a list, for [`newest`]. Which one is the last is not known:
@@ -118,7 +122,7 @@ impl CodebergAdapter {
     ) -> Result<Page<T>, IntegrationsError> {
         let address = format!("{path}?limit={PAGE}&page={number}");
         let (headers, text) = self.answer(reqwest::Method::GET, &address, None, what).await?;
-        let items: Vec<T> = read(&text, what)?;
+        let items: Vec<T> = self.read(&text, what)?;
         let total: Option<u64> =
             headers.get("x-total-count").and_then(|total| total.to_str().ok()?.parse().ok());
         let last = total.map(|total| total.div_ceil(items.len().max(1) as u64));
@@ -155,11 +159,6 @@ impl CodebergAdapter {
         found.truncate(limit);
         Ok(found)
     }
-}
-
-fn read<T: DeserializeOwned>(text: &str, what: &str) -> Result<T, IntegrationsError> {
-    serde_json::from_str(text)
-        .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}: {}", snippet(text))))
 }
 
 fn repo_path(repo: &RepoRef) -> String {

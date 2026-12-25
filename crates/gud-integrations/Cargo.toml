@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 async-trait.workspace = true
 base64.workspace = true
+gud-http = { path = "../gud-http" }
 rand.workspace = true
 reqwest = { version = "0.13", features = ["json"] }
 serde.workspace = true
@@ -22,7 +23,7 @@ tokio = { workspace = true }
 
 [features]
 # For tests: nothing but 127.0.0.1 can be asked. Never in a release, see ci.yml.
-test-hosts = []
+test-hosts = ["gud-http/test-hosts"]
 
 [dev-dependencies]
 tokio.workspace = true

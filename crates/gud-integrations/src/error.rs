@@ -3,6 +3,7 @@
 //! Rule: error text NEVER contains the auth token. Nothing needs
 //! redacting later, because it is never put here.
 
+use gud_http::{failure, without, Elsewhere};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -31,9 +32,12 @@ pub enum IntegrationsError {
     /// 2xx but the body was not the expected JSON shape.
     #[error("bad response: {0}")]
     BadResponse(String),
-    /// No answer, or only a part of one. `host` is the server it was about.
-    #[error("network error: {}", network_failure(host.as_deref(), source))]
-    Network { host: Option<String>, source: reqwest::Error },
+    /// No answer, or only a part of one.
+    #[error("network error: {0}")]
+    Network(String),
+    /// The server sent the request on to another one, which gets nothing.
+    #[error("{0}")]
+    Elsewhere(Elsewhere),
     /// Misconfiguration (empty token/base_url etc.) — user-fixable.
     #[error("{0}")]
     Config(String),
@@ -43,40 +47,33 @@ pub enum IntegrationsError {
     Unsupported(String),
 }
 
-/// Keeps only the host of the address, which reqwest would print in full:
-/// Trello's carries the key and the token.
 impl From<reqwest::Error> for IntegrationsError {
     fn from(error: reqwest::Error) -> Self {
-        Self::Network { host: error.url().and_then(host_of), source: error.without_url() }
-    }
-}
-
-/// The host of an address, with its port unless that is the usual one.
-fn host_of(address: &reqwest::Url) -> Option<String> {
-    let host = address.host_str()?;
-    Some(match address.port() {
-        Some(port) => format!("{host}:{port}"),
-        None => host.to_string(),
-    })
-}
-
-fn network_failure(host: Option<&str>, error: &reqwest::Error) -> String {
-    // Without an address nothing was sent yet.
-    let Some(host) = host else { return error.to_string() };
-    if error.is_timeout() {
-        format!("{host} did not answer in time")
-    } else if error.is_connect() {
-        format!("{host} could not be reached")
-    } else {
-        format!("the connection to {host} failed: {error}")
+        match Elsewhere::of(&error) {
+            Some(elsewhere) => Self::Elsewhere(elsewhere.clone()),
+            None => Self::Network(failure(error)),
+        }
     }
 }
 
 /// A provider's error body for display: its own message where one can be
-/// found, else the body itself, in either case at most 300 characters.
-pub(crate) fn snippet(body: &str) -> String {
+/// found, else the body itself, without the secrets and in either case at most
+/// 300 characters.
+pub(crate) fn snippet(body: &str, secrets: &[&str]) -> String {
     let message = serde_json::from_str(body).ok().and_then(|answer| message_in(&answer));
-    message.as_deref().unwrap_or(body).chars().take(300).collect()
+    // Cut first, and the start of a secret would stay.
+    without(message.as_deref().unwrap_or(body), secrets).chars().take(300).collect()
+}
+
+/// An answer that is not what it should be. `what` names what was asked for.
+pub(crate) fn unreadable(
+    what: &str,
+    error: impl std::fmt::Display,
+    body: &str,
+    secrets: &[&str],
+) -> IntegrationsError {
+    let error = without(&error.to_string(), secrets);
+    IntegrationsError::BadResponse(format!("{what}: {error}: {}", snippet(body, secrets)))
 }
 
 /// GitHub explains itself in `errors`, GitLab in a `message` that may be a list
@@ -121,52 +118,7 @@ fn message_in(answer: &serde_json::Value) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
-    use tokio::net::TcpListener;
-
-    use super::{host_of, snippet, IntegrationsError};
-
-    #[test]
-    fn a_host_is_named_without_anything_secret() {
-        for (address, host) in [
-            ("https://user:secret@git.example.com/api?token=secret#secret", "git.example.com"),
-            ("https://git.example.com:443/", "git.example.com"),
-            ("http://git.example.com:3000/api", "git.example.com:3000"),
-            ("http://[::1]:3000/api", "[::1]:3000"),
-        ] {
-            assert_eq!(host_of(&reqwest::Url::parse(address).unwrap()).as_deref(), Some(host));
-        }
-    }
-
-    #[tokio::test]
-    async fn network_errors_say_what_happened() {
-        async fn error(server: TcpListener, answers: bool) -> String {
-            let host = server.local_addr().unwrap();
-            #[allow(clippy::disallowed_methods)] // its server is the one here
-            let client =
-                reqwest::Client::builder().no_proxy().timeout(Duration::from_millis(500)).build().unwrap();
-            let request = client.get(format!("http://me:SECRET@{host}/SECRET?token=SECRET")).send();
-            let hang_up = async {
-                if answers {
-                    drop(server.accept().await.unwrap());
-                }
-                std::future::pending::<()>().await
-            };
-            let error: IntegrationsError = tokio::select! {
-                answer = request => answer.unwrap_err().into(),
-                () = hang_up => unreachable!(),
-            };
-            assert!(!format!("{error:?}").contains("SECRET"), "{error:?}");
-            error.to_string().replace(&host.to_string(), "HOST")
-        }
-        let server = || TcpListener::bind("127.0.0.1:0");
-        assert_eq!(error(server().await.unwrap(), false).await, "network error: HOST did not answer in time");
-        assert_eq!(
-            error(server().await.unwrap(), true).await,
-            "network error: the connection to HOST failed: error sending request"
-        );
-    }
+    use super::snippet;
 
     #[test]
     fn errors_are_shown_in_the_words_of_the_provider() {
@@ -199,7 +151,7 @@ mod tests {
             (r#"{"count":1}"#, r#"{"count":1}"#),
             ("<html>", "<html>"),
         ] {
-            assert_eq!(snippet(body), shown);
+            assert_eq!(snippet(body, &[]), shown);
         }
     }
 }

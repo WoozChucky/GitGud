@@ -14,6 +14,7 @@ members = [
   "crates/gud-editor",
   "crates/gud-unzip",
   "crates/gud-ai",
+  "crates/gud-http",
   "crates/gud-cli",
   "crates/gud-watch",
   "crates/gud-terminal",

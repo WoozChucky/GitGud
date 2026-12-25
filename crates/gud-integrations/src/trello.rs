@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::adapter::IssueTrackerAdapter;
-use crate::error::{snippet, IntegrationsError};
+use crate::error::{snippet, unreadable, IntegrationsError};
 use crate::models::{
     Comment, Discussion, IssueQuery, IssueState, Label, StatusTransition, TrackerIssue, UserRef, MAX_COMMENTS,
 };
@@ -186,13 +186,12 @@ impl TrelloAdapter {
         let status = resp.status();
         let text = resp.text().await?;
         if !status.is_success() {
-            return Err(map_error(status.as_u16(), &text, what));
+            return Err(map_error(status.as_u16(), &text, what, &[&self.key, &self.token]));
         }
         if text.trim().is_empty() {
             return Ok(Value::Null);
         }
-        serde_json::from_str(&text)
-            .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}: {}", snippet(&text))))
+        serde_json::from_str(&text).map_err(|e| unreadable(what, e, &text, &[&self.key, &self.token]))
     }
 
     fn user_ref(
@@ -573,12 +572,12 @@ impl IssueTrackerAdapter for TrelloAdapter {
 
 /// Status → `IntegrationsError` (normalization layer —
 /// same mapping as every other adapter; token never in the text).
-fn map_error(status: u16, body: &str, what: &str) -> IntegrationsError {
+fn map_error(status: u16, body: &str, what: &str, secrets: &[&str]) -> IntegrationsError {
     match status {
         401 | 403 => IntegrationsError::Auth { status },
         429 => IntegrationsError::RateLimited { reset: None },
         404 => IntegrationsError::NotFound { what: what.to_string() },
-        _ => IntegrationsError::Http { status, body: snippet(body) },
+        _ => IntegrationsError::Http { status, body: snippet(body, secrets) },
     }
 }
 

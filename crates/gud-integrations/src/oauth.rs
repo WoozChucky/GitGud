@@ -345,14 +345,15 @@ pub async fn exchange_token_at(
         ("grant_type", "authorization_code"),
     ];
     let (status, body) = post_form(token_url, &form).await?;
+    let secrets = [code, verifier];
     if !(200..300).contains(&status) {
-        return Err(token_error(status, &body));
+        return Err(token_error(status, &body, &secrets));
     }
     let v = json_body(status, &body)?;
     // Failures can arrive as HTTP 200 with {"error": …}.
     if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
         let desc = v.get("error_description").and_then(|e| e.as_str()).unwrap_or(err);
-        return Err(IntegrationsError::Config(format!("sign-in failed: {desc}")));
+        return Err(IntegrationsError::Config(format!("sign-in failed: {}", snippet(desc, &secrets))));
     }
     access_token(v)
 }
@@ -432,10 +433,10 @@ pub async fn request_device_code_at(url: &str, client_id: &str) -> Result<Device
     }
     let parsed = serde_json::from_str::<Value>(&body).ok();
     if let Some(error) = parsed.as_ref().and_then(|v| v.get("error")).and_then(Value::as_str) {
-        return Err(device_error(error, parsed.as_ref()));
+        return Err(device_error(error, parsed.as_ref(), &[]));
     }
     if !(200..300).contains(&status) {
-        return Err(token_error(status, &body));
+        return Err(token_error(status, &body, &[]));
     }
     serde_json::from_value(json_body(status, &body)?)
         .map_err(|_| IntegrationsError::BadResponse("GitHub did not send a sign-in code".into()))
@@ -457,6 +458,7 @@ pub async fn wait_for_device_at(
         ("device_code", code.device_code.as_str()),
         ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
     ];
+    let secrets = [code.device_code.as_str()];
     let poll = async {
         let mut interval = code.interval;
         loop {
@@ -466,6 +468,8 @@ pub async fn wait_for_device_at(
             let (status, body) = match post_form(url, &form).await {
                 Ok((status, _)) if status >= 500 => continue,
                 Ok(answer) => answer,
+                // This would be the same each time.
+                Err(error @ IntegrationsError::Elsewhere(_)) => return Err(error),
                 Err(_) => continue,
             };
             let parsed = serde_json::from_str::<Value>(&body).ok();
@@ -475,18 +479,18 @@ pub async fn wait_for_device_at(
                     let asked = parsed.as_ref().and_then(|v| v.get("interval")).and_then(Value::as_u64);
                     interval = asked.unwrap_or(interval + 5);
                 }
-                Some(error) => return Err(device_error(error, parsed.as_ref())),
-                None if !(200..300).contains(&status) => return Err(token_error(status, &body)),
+                Some(error) => return Err(device_error(error, parsed.as_ref(), &secrets)),
+                None if !(200..300).contains(&status) => return Err(token_error(status, &body, &secrets)),
                 None => return access_token(json_body(status, &body)?),
             }
         }
     };
     tokio::time::timeout(Duration::from_secs(code.expires_in), poll)
         .await
-        .unwrap_or_else(|_| Err(device_error("expired_token", None)))
+        .unwrap_or_else(|_| Err(device_error("expired_token", None, &[])))
 }
 
-fn device_error(error: &str, body: Option<&Value>) -> IntegrationsError {
+fn device_error(error: &str, body: Option<&Value>, secrets: &[&str]) -> IntegrationsError {
     IntegrationsError::Config(match error {
         "device_flow_disabled" => {
             "Device flow is off for this OAuth app. On GitHub, open the app's settings, tick \"Enable Device Flow\", save, and try again.".into()
@@ -498,24 +502,30 @@ fn device_error(error: &str, body: Option<&Value>) -> IntegrationsError {
         }
         other => {
             let detail = body.and_then(|v| v.get("error_description")).and_then(Value::as_str).unwrap_or(other);
-            format!("sign-in failed: {detail}")
+            format!("sign-in failed: {}", snippet(detail, secrets))
         }
     })
 }
 
 /// Non-2xx from a token endpoint: prefer the JSON error shape (both
 /// providers use `{error, error_description}`), fall back to the
-/// truncated body. Token-free by construction (error.rs rule).
-fn token_error(status: u16, body: &str) -> IntegrationsError {
+/// truncated body.
+fn token_error(status: u16, body: &str, secrets: &[&str]) -> IntegrationsError {
     if let Ok(v) = serde_json::from_str::<Value>(body) {
         if let Some(desc) = v.get("error_description").and_then(|e| e.as_str()) {
-            return IntegrationsError::Config(format!("sign-in failed ({status}): {desc}"));
+            return IntegrationsError::Config(format!(
+                "sign-in failed ({status}): {}",
+                snippet(desc, secrets)
+            ));
         }
         if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
-            return IntegrationsError::Config(format!("sign-in failed ({status}): {err}"));
+            return IntegrationsError::Config(format!(
+                "sign-in failed ({status}): {}",
+                snippet(err, secrets)
+            ));
         }
     }
-    IntegrationsError::Http { status, body: snippet(body) }
+    IntegrationsError::Http { status, body: snippet(body, secrets) }
 }
 
 #[cfg(test)]

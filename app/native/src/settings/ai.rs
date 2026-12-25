@@ -6,10 +6,10 @@ use std::rc::Rc;
 
 use gpui::{div, prelude::*, AnyWindowHandle, App, Context, SharedString, Subscription, Window};
 use gud_app::ai::{AiConfigView, AiProviderView};
-use gud_app::{Core, CoreTask, ProfileId};
+use gud_app::{without, Core, CoreTask, ProfileId};
 
 use super::parts::{buttons, card, Choice, Line};
-use crate::accounts::{without, Owner};
+use crate::accounts::Owner;
 use crate::app::{tell_error, AppModel};
 use crate::bridge::Epoch;
 use crate::overlay::{ConfirmDialog, FormDialog, FormField, FormValues};
@@ -364,7 +364,7 @@ impl AiTab {
             self.owner.run_ordered(move |core, profile| save(core, profile, name, is_new, &values), cx);
         let latest = self.asked.next();
         cx.spawn_in(window, async move |this, cx| {
-            let answer = task.await.map_err(|error| without(&key, error))?;
+            let answer = task.await.map_err(|error| without(&error, &[&key]))?;
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.owner.is_shown() && this.answered(Ok(answer), cx).is_ok() && latest.holds() {
                     this.follow(window, cx);

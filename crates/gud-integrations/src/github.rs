@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::adapter::{HostingAdapter, MAX_BRANCHES};
-use crate::error::{snippet, IntegrationsError};
+use crate::error::{snippet, unreadable, IntegrationsError};
 use crate::models::{
     AccountRepo, Comment, Discussion, Issue, IssueState, Label, MergeMethod, NewPullRequest, PrStack,
     PrState, PullRequest, RepoInfo, RepoRef, Review, ReviewState, UserRef,
@@ -163,10 +163,9 @@ impl GitHubAdapter {
         let headers = resp.headers().clone();
         let text = resp.text().await?;
         if !status.is_success() {
-            return Err(map_error(status.as_u16(), &headers, &text, what));
+            return Err(map_error(status.as_u16(), &headers, &text, what, &[&self.token]));
         }
-        let answer = serde_json::from_str(&text)
-            .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}: {}", snippet(&text))))?;
+        let answer = serde_json::from_str(&text).map_err(|e| unreadable(what, e, &text, &[&self.token]))?;
         Ok((headers, answer))
     }
 
@@ -202,7 +201,7 @@ impl GitHubAdapter {
         let (status, headers) = (resp.status(), resp.headers().clone());
         let text = resp.text().await?;
         if !status.is_success() {
-            return Err(map_error(status.as_u16(), &headers, &text, what));
+            return Err(map_error(status.as_u16(), &headers, &text, what, &[&self.token]));
         }
         let bad = |e: String| IntegrationsError::BadResponse(format!("{what}: {e}"));
         let mut answer: Value = serde_json::from_str(&text).map_err(|e| bad(e.to_string()))?;
@@ -213,7 +212,7 @@ impl GitHubAdapter {
                 Some("NOT_FOUND") => IntegrationsError::NotFound { what: what.to_string() },
                 Some("FORBIDDEN" | "INSUFFICIENT_SCOPES") => IntegrationsError::Auth { status: 403 },
                 Some("RATE_LIMITED" | "RATE_LIMIT") => IntegrationsError::RateLimited { reset: None },
-                _ => bad(error["message"].as_str().unwrap_or("no answer").to_string()),
+                _ => bad(snippet(error["message"].as_str().unwrap_or("no answer"), &[&self.token])),
             });
         };
         nodes
@@ -238,7 +237,13 @@ impl GitHubAdapter {
 }
 
 /// Status → `IntegrationsError` (normalization layer).
-fn map_error(status: u16, headers: &reqwest::header::HeaderMap, body: &str, what: &str) -> IntegrationsError {
+fn map_error(
+    status: u16,
+    headers: &reqwest::header::HeaderMap,
+    body: &str,
+    what: &str,
+    secrets: &[&str],
+) -> IntegrationsError {
     let reset = || headers.get("x-ratelimit-reset").and_then(|v| v.to_str().ok()).map(str::to_string);
     match status {
         401 => IntegrationsError::Auth { status },
@@ -254,7 +259,7 @@ fn map_error(status: u16, headers: &reqwest::header::HeaderMap, body: &str, what
         }
         429 => IntegrationsError::RateLimited { reset: reset() },
         404 => IntegrationsError::NotFound { what: what.to_string() },
-        _ => IntegrationsError::Http { status, body: snippet(body) },
+        _ => IntegrationsError::Http { status, body: snippet(body, secrets) },
     }
 }
 
@@ -614,7 +619,7 @@ impl HostingAdapter for GitHubAdapter {
         let headers = resp.headers().clone();
         let text = resp.text().await?;
         if !status.is_success() {
-            return Err(map_error(status.as_u16(), &headers, &text, &what));
+            return Err(map_error(status.as_u16(), &headers, &text, &what, &[&self.token]));
         }
         Ok(())
     }

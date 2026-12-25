@@ -31,7 +31,7 @@ use serde_json::{json, Value};
 
 use crate::adapter::IssueTrackerAdapter;
 use crate::adf;
-use crate::error::{snippet, IntegrationsError};
+use crate::error::{snippet, unreadable, IntegrationsError};
 use crate::models::{
     Comment, Discussion, IssueQuery, IssueState, Label, StatusTransition, TrackerIssue, UserRef,
 };
@@ -313,13 +313,12 @@ impl JiraAdapter {
         let status = resp.status();
         let text = resp.text().await?;
         if !status.is_success() {
-            return Err(map_error(status.as_u16(), &text, what));
+            return Err(map_error(status.as_u16(), &text, what, &[&self.token]));
         }
         if text.trim().is_empty() {
             return Ok(Value::Null);
         }
-        adf::read(&text)
-            .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}: {}", snippet(&text))))
+        adf::read(&text).map_err(|e| unreadable(what, e, &text, &[&self.token]))
     }
 
     /// Whom the user reads about: `displayName` on Cloud, where all other
@@ -601,12 +600,12 @@ impl IssueTrackerAdapter for JiraAdapter {
 
 /// Status → `IntegrationsError` (normalization layer —
 /// same mapping as every other adapter; token never in the text).
-fn map_error(status: u16, body: &str, what: &str) -> IntegrationsError {
+fn map_error(status: u16, body: &str, what: &str, secrets: &[&str]) -> IntegrationsError {
     match status {
         401 | 403 => IntegrationsError::Auth { status },
         429 => IntegrationsError::RateLimited { reset: None },
         404 => IntegrationsError::NotFound { what: what.to_string() },
-        _ => IntegrationsError::Http { status, body: snippet(body) },
+        _ => IntegrationsError::Http { status, body: snippet(body, secrets) },
     }
 }
 

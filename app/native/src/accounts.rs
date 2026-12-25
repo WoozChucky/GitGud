@@ -72,14 +72,6 @@ impl Owner {
     }
 }
 
-/// An error without what was typed as a secret, in case a server repeats it.
-pub fn without(secret: &str, error: String) -> String {
-    match secret.trim() {
-        "" => error,
-        secret => error.replace(secret, "…"),
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Service {
     GitHub,
@@ -430,12 +422,6 @@ pub fn forget(core: &Core, profile: ProfileId, kind: String, target: String) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_secret_is_not_in_an_error() {
-        assert_eq!(without(" abc ", "abc is wrong: abc".into()), "… is wrong: …");
-        assert_eq!(without("", "as it is".into()), "as it is");
-    }
 
     #[test]
     fn a_page_for_tokens_is_known_for_each() {

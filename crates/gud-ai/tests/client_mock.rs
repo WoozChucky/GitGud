@@ -310,3 +310,57 @@ fn a_marked_title_is_plain_again() {
     }
     assert_eq!(gud_ai::clean_pull_request("Add search").unwrap(), "Add search");
 }
+
+/// Answers everything with this, and counts the visits.
+async fn server(answer: String) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let visits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = visits.clone();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let _ = socket.read(&mut [0; 8192]).await;
+            let _ = socket.write_all(answer.as_bytes()).await;
+            let _ = socket.shutdown().await;
+        }
+    });
+    (address, visits)
+}
+
+/// The request has the key in it, and the changes of the user.
+#[tokio::test]
+async fn nothing_goes_on_to_another_server() {
+    let (other, visits) =
+        server("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}".into()).await;
+    for status in [302, 307, 308] {
+        let (address, _) = server(format!(
+            "HTTP/1.1 {status} Moved\r\nLocation: {other}/v1/elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ))
+        .await;
+        let error =
+            complete(&address, Some("SECRETKEY"), "m", &[ChatMessage::user("mine")]).await.unwrap_err();
+        assert_eq!(visits.load(std::sync::atomic::Ordering::SeqCst), 0, "{status}");
+        assert_eq!(
+            error.to_string(),
+            format!("{address} sent GitGud on to {other}. That is another server, so nothing was sent there")
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_error_never_shows_a_part_of_the_key() {
+    for before in [0, 190, 195, 290, 297] {
+        for status in [200, 401] {
+            let body = format!("{}SECRETKEY-0123456789 is not a key", ".".repeat(before));
+            let (address, _) = server(format!(
+                "HTTP/1.1 {status} So\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ))
+            .await;
+            let key = Some("SECRETKEY-0123456789");
+            let error = complete(&address, key, "m", &[ChatMessage::user("mine")]).await.unwrap_err();
+            assert!(!error.to_string().contains("SECR"), "{status}, {before}: {error}");
+        }
+    }
+}

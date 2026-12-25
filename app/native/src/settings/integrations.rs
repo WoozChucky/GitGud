@@ -5,7 +5,7 @@ use gpui::{div, prelude::*, App, Context, Entity, SharedString, Subscription, Wi
 use super::parts::{card, card_icon};
 use super::remembered::Remembered;
 use super::sign_in;
-use crate::accounts::{self, without, Accounts, Owner, Service};
+use crate::accounts::{self, Accounts, Owner, Service};
 use crate::app::actions::open_web;
 use crate::app::{tell, tell_error, AppModel};
 use crate::bridge::Epoch;
@@ -252,7 +252,7 @@ fn ask_token(
         cx.spawn(async move |cx| {
             let login = login
                 .await
-                .map_err(|error| secrets.iter().fold(error, |error, secret| without(secret, error)))?;
+                .map_err(|error| gud_app::without(&error, &secrets.each_ref().map(|secret| &**secret)))?;
             cx.update(|cx| owner.connected(service, &login, cx));
             Ok(())
         })

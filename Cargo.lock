@@ -3998,6 +3998,7 @@ dependencies = [
 name = "gud-ai"
 version = "0.1.4"
 dependencies = [
+ "gud-http",
  "reqwest",
  "serde",
  "serde_json",
@@ -4014,6 +4015,7 @@ dependencies = [
  "gud-app",
  "gud-git",
  "gud-graph",
+ "gud-http",
  "gud-integrations",
  "gud-ipc",
  "gud-repos",
@@ -4120,6 +4122,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "gud-http"
+version = "0.1.4"
+dependencies = [
+ "base64 0.23.1",
+ "reqwest",
+ "tokio",
+]
+
+[[package]]
 name = "gud-i18n"
 version = "0.1.4"
 dependencies = [
@@ -4132,6 +4143,7 @@ version = "0.1.4"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
+ "gud-http",
  "rand 0.10.5",
  "reqwest",
  "serde",

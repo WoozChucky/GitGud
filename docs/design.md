@@ -321,8 +321,11 @@ of a repository or the id of a profile where it is about one.
   tests turn on, the addresses of Bitbucket, Codeberg, Azure DevOps, Trello and
   the sign-ins can be set (`crates/gud-app/src/addresses.rs`), and every request
   to an address other than 127.0.0.1 fails before its name is looked up
-  (`http.rs` in `gud-integrations` and `gud-ai`, the only place where these two
-  make a client). `ci.yml` refuses a program that has it.
+  (`gud-http`). `ci.yml` refuses a program that has it.
+- `gud-http` makes every client that `gud-integrations` and `gud-ai` ask with. A
+  request with a secret follows a redirect only to the same scheme, host and
+  port. What a server says goes through `without` before it is cut and shown, so
+  that no part of a secret is in an error.
 
 ## Frontend architecture
 

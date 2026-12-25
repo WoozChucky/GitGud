@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::adapter::{HostingAdapter, MAX_BRANCHES};
-use crate::error::{snippet, IntegrationsError};
+use crate::error::{snippet, unreadable, IntegrationsError};
 use crate::models::{
     AccountRepo, Comment, Discussion, Issue, IssueState, Label, MergeMethod, NewPullRequest, PrState,
     PullRequest, RepoInfo, RepoRef, UserRef,
@@ -138,10 +138,9 @@ impl GitLabAdapter {
         let headers = resp.headers().clone();
         let text = resp.text().await?;
         if !status.is_success() {
-            return Err(map_error(status.as_u16(), &headers, &text, what));
+            return Err(map_error(status.as_u16(), &headers, &text, what, &[&self.token]));
         }
-        let json = serde_json::from_str(&text)
-            .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}: {}", snippet(&text))))?;
+        let json = serde_json::from_str(&text).map_err(|e| unreadable(what, e, &text, &[&self.token]))?;
         Ok((json, headers.get("x-next-page").map(|next| next.is_empty())))
     }
 
@@ -191,7 +190,13 @@ fn encode_project_path(path: &str) -> String {
 /// Status → `IntegrationsError` (normalization layer; GitHub
 /// parity except GitLab has no 403-rate-limit header convention — 403 is
 /// insufficient scopes, rate limits are 429 + `RateLimit-Reset`).
-fn map_error(status: u16, headers: &reqwest::header::HeaderMap, body: &str, what: &str) -> IntegrationsError {
+fn map_error(
+    status: u16,
+    headers: &reqwest::header::HeaderMap,
+    body: &str,
+    what: &str,
+    secrets: &[&str],
+) -> IntegrationsError {
     let reset = || {
         headers
             .get("ratelimit-reset")
@@ -203,7 +208,7 @@ fn map_error(status: u16, headers: &reqwest::header::HeaderMap, body: &str, what
         401 | 403 => IntegrationsError::Auth { status },
         429 => IntegrationsError::RateLimited { reset: reset() },
         404 => IntegrationsError::NotFound { what: what.to_string() },
-        _ => IntegrationsError::Http { status, body: snippet(body) },
+        _ => IntegrationsError::Http { status, body: snippet(body, secrets) },
     }
 }
 
@@ -523,7 +528,7 @@ impl HostingAdapter for GitLabAdapter {
         let headers = resp.headers().clone();
         let text = resp.text().await?;
         if !status.is_success() {
-            return Err(map_error(status.as_u16(), &headers, &text, &what));
+            return Err(map_error(status.as_u16(), &headers, &text, &what, &[&self.token]));
         }
         Ok(())
     }

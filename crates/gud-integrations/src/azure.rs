@@ -25,7 +25,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::adapter::{HostingAdapter, MAX_BRANCHES};
-use crate::error::{snippet, IntegrationsError};
+use crate::error::{snippet, unreadable, IntegrationsError};
 use crate::html::html_to_markdown;
 use crate::models::{
     AccountRepo, Comment, Discussion, Issue, IssueState, Label, MergeMethod, NewPullRequest, PrState,
@@ -196,7 +196,25 @@ impl AzureDevOpsAdapter {
         if let Some(body) = body {
             req = req.json(&body);
         }
-        Ok(req.send().await?)
+        match req.send().await.map_err(IntegrationsError::from) {
+            // To its sign-in page: that is how it refuses a token.
+            Err(IntegrationsError::Elsewhere(_)) => Err(IntegrationsError::Auth { status: 401 }),
+            answer => answer,
+        }
+    }
+
+    /// The body of a successful answer. Azure redirects a rejected token to its
+    /// sign-in page, which loads with a success status: a page is not an answer.
+    async fn read_text(&self, resp: reqwest::Response, what: &str) -> Result<String, IntegrationsError> {
+        let status = resp.status();
+        let text = resp.text().await?;
+        if !status.is_success() {
+            return Err(map_error(status.as_u16(), &text, what, &[&self.token]));
+        }
+        if text.trim_start().starts_with('<') {
+            return Err(IntegrationsError::Auth { status: 401 });
+        }
+        Ok(text)
     }
 
     /// Build a repo-API URL and append the mandatory `api-version=7.1`,
@@ -224,9 +242,8 @@ impl AzureDevOpsAdapter {
     ) -> Result<Value, IntegrationsError> {
         let url = self.build_url(path, query);
         let resp = self.dispatch(method, url, body).await?;
-        let text = read_text(resp, what).await?;
-        serde_json::from_str(&text)
-            .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}: {}", snippet(&text))))
+        let text = self.read_text(resp, what).await?;
+        serde_json::from_str(&text).map_err(|e| unreadable(what, e, &text, &[&self.token]))
     }
 }
 
@@ -301,29 +318,15 @@ impl AzureDevOpsAdapter {
     }
 }
 
-/// The body of a successful answer. Azure redirects a rejected token to its
-/// sign-in page, which loads with a success status: a page is not an answer.
-async fn read_text(resp: reqwest::Response, what: &str) -> Result<String, IntegrationsError> {
-    let status = resp.status();
-    let text = resp.text().await?;
-    if !status.is_success() {
-        return Err(map_error(status.as_u16(), &text, what));
-    }
-    if text.trim_start().starts_with('<') {
-        return Err(IntegrationsError::Auth { status: 401 });
-    }
-    Ok(text)
-}
-
 /// Status → `IntegrationsError` (normalization layer). Azure
 /// signals permissions with 401/403 and rate limits with 429 (no reset
 /// header convention worth parsing — `reset: None`).
-fn map_error(status: u16, body: &str, what: &str) -> IntegrationsError {
+fn map_error(status: u16, body: &str, what: &str, secrets: &[&str]) -> IntegrationsError {
     match status {
         401 | 403 => IntegrationsError::Auth { status },
         429 => IntegrationsError::RateLimited { reset: None },
         404 => IntegrationsError::NotFound { what: what.to_string() },
-        _ => IntegrationsError::Http { status, body: snippet(body) },
+        _ => IntegrationsError::Http { status, body: snippet(body, secrets) },
     }
 }
 
@@ -700,14 +703,15 @@ impl HostingAdapter for AzureDevOpsAdapter {
         };
         let url =
             format!("{}/{}/_apis/connectionData", self.base_url.trim_end_matches('/'), qv(organization));
-        let resp = self.dispatch(reqwest::Method::GET, url, None).await?;
         let what = format!("Azure DevOps organization \"{organization}\"");
-        let text = read_text(resp, &what).await.map_err(|error| match error {
+        let answer =
+            async { self.read_text(self.dispatch(reqwest::Method::GET, url, None).await?, &what).await };
+        let text = answer.await.map_err(|error| match error {
             IntegrationsError::Auth { .. } => refused(),
             other => other,
         })?;
-        let v: Value = serde_json::from_str(&text)
-            .map_err(|e| IntegrationsError::BadResponse(format!("user: {e}: {}", snippet(&text))))?;
+        let v: Value =
+            serde_json::from_str(&text).map_err(|e| unreadable("user", e, &text, &[&self.token]))?;
         if v.pointer("/authenticatedUser/id").and_then(Value::as_str) == Some(ANONYMOUS) {
             return Err(refused());
         }
@@ -858,7 +862,7 @@ impl HostingAdapter for AzureDevOpsAdapter {
         if resp.status().as_u16() == 409 {
             return Err(self.why_not_merged(repo, number, seen).await);
         }
-        read_text(resp, &what).await?;
+        self.read_text(resp, &what).await?;
         Ok(())
     }
 

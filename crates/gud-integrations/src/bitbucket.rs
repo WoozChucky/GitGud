@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::adapter::{HostingAdapter, MAX_BRANCHES};
-use crate::error::{snippet, IntegrationsError};
+use crate::error::{snippet, unreadable, IntegrationsError};
 use crate::models::{
     AccountRepo, Comment, Discussion, Issue, IssueState, MergeMethod, NewPullRequest, PrState, PullRequest,
     RepoInfo, RepoRef, UserRef,
@@ -140,10 +140,9 @@ impl BitbucketAdapter {
         let status = resp.status();
         let text = resp.text().await?;
         if !status.is_success() {
-            return Err(map_error(status.as_u16(), &text, what));
+            return Err(map_error(status.as_u16(), &text, what, &[&self.token]));
         }
-        serde_json::from_str(&text)
-            .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}: {}", snippet(&text))))
+        serde_json::from_str(&text).map_err(|e| unreadable(what, e, &text, &[&self.token]))
     }
 
     /// Reads a list page by page, up to `limit` entries.
@@ -217,7 +216,7 @@ fn missing_scopes(body: &str) -> Vec<String> {
 /// Status → `IntegrationsError` (normalization layer).
 /// Bitbucket signals permissions with 401/403 and rate limits with 429
 /// (no reset header convention worth parsing — `reset: None`).
-fn map_error(status: u16, body: &str, what: &str) -> IntegrationsError {
+fn map_error(status: u16, body: &str, what: &str, secrets: &[&str]) -> IntegrationsError {
     match status {
         403 if !missing_scopes(body).is_empty() => IntegrationsError::Config(format!(
             "Bitbucket: the token lacks permissions this needs: {}",
@@ -226,7 +225,7 @@ fn map_error(status: u16, body: &str, what: &str) -> IntegrationsError {
         401 | 403 => IntegrationsError::Auth { status },
         429 => IntegrationsError::RateLimited { reset: None },
         404 => IntegrationsError::NotFound { what: what.to_string() },
-        _ => IntegrationsError::Http { status, body: snippet(body) },
+        _ => IntegrationsError::Http { status, body: snippet(body, secrets) },
     }
 }
 
@@ -594,7 +593,7 @@ impl HostingAdapter for BitbucketAdapter {
         }
         let text = resp.text().await?;
         if !status.is_success() {
-            return Err(map_error(status.as_u16(), &text, &what));
+            return Err(map_error(status.as_u16(), &text, &what, &[&self.token]));
         }
         // 200 = merged now (PR object in the body); 202 = queued behind
         // an active merge queue (polling link in the Location header).

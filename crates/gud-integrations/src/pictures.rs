@@ -17,7 +17,7 @@ pub async fn picture(url: &str) -> Result<Option<Vec<u8>>, IntegrationsError> {
     let client = match CLIENT.get() {
         Some(client) => client,
         None => {
-            let client = crate::http::client(TIMEOUT)?;
+            let client = crate::http::client_without_secrets(TIMEOUT)?;
             CLIENT.get_or_init(|| client)
         }
     };

@@ -19,7 +19,6 @@ pub mod error;
 pub mod github;
 pub mod gitlab;
 mod html;
-mod http;
 pub mod jira;
 pub mod models;
 pub mod oauth;
@@ -29,6 +28,8 @@ mod reading;
 pub mod remote;
 pub mod time;
 pub mod trello;
+
+use gud_http as http;
 
 pub use adapter::{HostingAdapter, IssueTrackerAdapter};
 pub use azure::AzureDevOpsAdapter;
