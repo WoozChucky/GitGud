@@ -7,12 +7,13 @@ use std::io::{BufRead, BufReader};
 use std::net::TcpListener;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::ptr::{null, null_mut};
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant, SystemTime};
 
+use tempfile::TempDir;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -64,7 +65,7 @@ fn wait_for<T>(what: &str, mut look: impl FnMut() -> Option<T>) -> T {
 }
 
 /// An installer of last week.
-fn leave_installer(temp: &Path) -> std::path::PathBuf {
+fn leave_installer(temp: &Path) -> PathBuf {
     let folder = temp.join("GitGud-0.0.1-updater-x");
     std::fs::create_dir_all(&folder).unwrap();
     let mut open = std::fs::OpenOptions::new();
@@ -74,10 +75,37 @@ fn leave_installer(temp: &Path) -> std::path::PathBuf {
     folder
 }
 
+/// For the settings and for what is temporary.
+fn folders(place: &TempDir) -> [PathBuf; 2] {
+    let folders = ["config", "temp"].map(|name| place.path().join(name));
+    folders.iter().for_each(|folder| std::fs::create_dir(folder).unwrap());
+    // Not even the pictures of authors may be asked for.
+    std::fs::write(folders[0].join("settings.toml"), "[ui.display]\ngraph_avatars = false\n").unwrap();
+    folders
+}
+
+/// Whatever it wants from the network goes to `proxy`.
+fn start(config: &Path, temp: &Path, proxy: &str) -> Command {
+    let mut program = Command::new(env!("CARGO_BIN_EXE_gitgud-native"));
+    for name in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"] {
+        program.env(name, proxy);
+    }
+    for name in ["TMP", "TEMP"] {
+        program.env(name, temp);
+    }
+    program
+        .env_remove("NO_PROXY")
+        .env("GUD_CONFIG_DIR", config)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    program
+}
+
 #[test]
 fn it_looks_for_updates_and_its_end_is_no_crash() {
     let place = tempfile::tempdir().unwrap();
-    let [config, temp] = ["config", "temp"].map(|name| place.path().join(name));
+    let [config, temp] = folders(&place);
     let installer = leave_installer(&temp);
     // Whatever it wants from the network arrives here, and gets no answer.
     let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -90,20 +118,7 @@ fn it_looks_for_updates_and_its_end_is_no_crash() {
         }
     });
 
-    let mut program = Command::new(env!("CARGO_BIN_EXE_gitgud-native"));
-    for name in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"] {
-        program.env(name, &address);
-    }
-    for name in ["TMP", "TEMP"] {
-        program.env(name, &temp);
-    }
-    program
-        .env_remove("NO_PROXY")
-        .env("GUD_CONFIG_DIR", &config)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let mut program = Program(program.spawn().unwrap());
+    let mut program = Program(start(&config, &temp, &address).spawn().unwrap());
 
     let window = wait_for("there is no window", || {
         assert_eq!(program.0.try_wait().unwrap(), None, "it ended, see `problems::exit`");

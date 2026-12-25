@@ -1,6 +1,7 @@
 //! A computer for one test: a folder with settings and repositories, and a
 //! real core that works there.
 
+use std::cell::RefCell;
 use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -12,6 +13,7 @@ use gitgud_native::bridge::Bridge;
 use gitgud_native::{texts, ui};
 use gpui_kit::{Entity, TestAppContext};
 use gud_app::addresses::{set_addresses, Addresses};
+use gud_app::Core;
 use gud_store::{ProfileDraft, Settings};
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
@@ -19,7 +21,9 @@ use tokio::runtime::Runtime;
 use super::host::Host;
 
 pub struct Place {
-    folder: TempDir,
+    folder: Option<TempDir>,
+    /// All that work in it.
+    cores: RefCell<Vec<Core>>,
     /// The folder of the settings is one for the whole process.
     _alone: MutexGuard<'static, ()>,
 }
@@ -44,12 +48,13 @@ impl Place {
             ui::init(cx);
             texts::init(Some("en"), cx);
         });
-        Self { folder, _alone: alone }
+        Self { folder: Some(folder), cores: RefCell::default(), _alone: alone }
     }
 
     /// The program as it is before its profile is loaded.
     pub fn model(&self, cx: &mut TestAppContext) -> Entity<AppModel> {
         let bridge = Bridge::new(runtime().handle().clone());
+        self.cores.borrow_mut().push(bridge.core().clone());
         cx.update(|cx| AppModel::new(bridge, cx))
     }
 
@@ -106,7 +111,7 @@ impl Place {
     /// From now on models use a Git in which one command can be made to fail.
     #[cfg(windows)]
     pub fn failing_git(&self) -> FailingGit {
-        let file = self.folder.path().join("git.cmd");
+        let file = self.folder.as_ref().unwrap().path().join("git.cmd");
         let script = [
             "@if \"%~1\"==\"%GUD_TEST_FAILS%\" exit /b 1",
             "@if \"%~1 %~2\"==\"%GUD_TEST_FAILS%\" exit /b 1",
@@ -130,7 +135,16 @@ impl Place {
     }
 
     pub fn path(&self, name: &str) -> String {
-        self.folder.path().canonicalize().unwrap().join(name).display().to_string().replace(r"\\?\", "")
+        self.folder
+            .as_ref()
+            .unwrap()
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join(name)
+            .display()
+            .to_string()
+            .replace(r"\\?\", "")
     }
 
     /// A repository without commits.
@@ -174,6 +188,26 @@ impl Drop for FailingGit {
     fn drop(&mut self) {
         std::env::remove_var("GUD_GIT_BIN");
         std::env::remove_var("GUD_TEST_FAILS");
+    }
+}
+
+/// Leaves nothing behind. The model still lives, and what it remembers is
+/// written a moment after it changed: into a folder that would come back.
+impl Drop for Place {
+    fn drop(&mut self) {
+        for core in self.cores.take() {
+            core.shutdown();
+        }
+        let folder = self.folder.take().unwrap().keep();
+        let start = Instant::now();
+        // Git may still work there for the model.
+        while let Err(e) = std::fs::remove_dir_all(&folder) {
+            if start.elapsed() > Duration::from_secs(20) {
+                assert!(std::thread::panicking(), "{} stays: {e}", folder.display());
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 

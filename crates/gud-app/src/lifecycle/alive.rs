@@ -64,8 +64,19 @@ struct Own {
 
 impl Alive {
     /// `note` is as for [`left_behind`]. It may be called later, from another
-    /// thread, if the last run is not gone yet.
+    /// thread, if the last run is not gone yet. A run that ends before it has
+    /// the file leaves nothing; whoever started it knows its exit code.
     pub(super) fn begin(
+        folder: &Path,
+        version: &str,
+        signed_in: String,
+        note: impl FnOnce(Stage, &str) -> Result<()> + Send + 'static,
+    ) -> Self {
+        Self::begin_within(PATIENCE, folder, version, signed_in, note)
+    }
+
+    fn begin_within(
+        patience: Duration,
         folder: &Path,
         version: &str,
         signed_in: String,
@@ -73,7 +84,7 @@ impl Alive {
     ) -> Self {
         let mark = Mark { version: version.into(), stage: Stage::Starting, signed_in, failed: None };
         let alive = Self(Arc::new(Mutex::new(Own { mark, file: None, has_ended: false })));
-        if let Err(e) = alive.hold(folder, note) {
+        if let Err(e) = alive.hold(patience, folder, note) {
             eprintln!("GitGud: a crash of this run would go unnoticed: {e}");
         }
         alive
@@ -81,6 +92,7 @@ impl Alive {
 
     fn hold(
         &self,
+        patience: Duration,
         folder: &Path,
         note: impl FnOnce(Stage, &str) -> Result<()> + Send + 'static,
     ) -> Result<()> {
@@ -102,7 +114,7 @@ impl Alive {
                     }
                     drop((own, done)); // in this order
                 })?;
-                let _ = is_done.recv_timeout(PATIENCE);
+                let _ = is_done.recv_timeout(patience);
             }
         }
         Ok(())
@@ -148,7 +160,8 @@ impl Own {
     /// this one takes its place.
     fn take(&mut self, file: File, note: impl FnOnce(Stage, &str) -> Result<()>) {
         if self.has_ended {
-            return; // the next start finds it
+            drop(file); // the next start finds it
+            return;
         }
         if let Some((stage, reason)) =
             read(&file).and_then(|mark| mark.failure(&self.mark.version, &self.mark.signed_in))
@@ -354,16 +367,19 @@ mod tests {
         let folder = folder.path();
         let first = begin(folder);
         first.set_stage(Stage::Ready);
-        let second = begin(folder);
+        // It does not tell of the first one either, if it has ended by the time
+        // that one lets go.
+        let (told, tells) = channel();
+        let second = Alive::begin(folder, "0.2.0", NOW.into(), move |_, _| {
+            let _ = told.send(());
+            Ok(())
+        });
         second.set_stage(Stage::Stable);
         second.end();
         assert!(is_there(folder));
         drop(first);
-        // The second one still waited for it, and lets go again.
-        let start = std::time::Instant::now();
-        let found = std::iter::repeat_with(|| found(folder, "0.2.0", NOW));
-        let mut found = found.take_while(|_| start.elapsed() < Duration::from_secs(10)).flatten();
-        assert_eq!(found.next().unwrap().0, Stage::Ready);
+        assert!(tells.recv().is_err(), "until its thread is over");
+        assert_eq!(found(folder, "0.2.0", NOW).unwrap().0, Stage::Ready);
     }
 
     /// As after a lost graphics card: the old run starts the next one itself.
@@ -375,15 +391,17 @@ mod tests {
         let old = begin(folder);
         old.set_stage(Stage::Ready);
         let end = std::thread::spawn(|| {
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(50)); // or longer
             drop(old);
         });
         let noted = Arc::new(Mutex::new(None));
         let note = noted.clone();
-        drop(Alive::begin(folder, "0.2.0", NOW.into(), move |stage, reason| {
+        let long = Duration::from_secs(60);
+        drop(Alive::begin_within(long, folder, "0.2.0", NOW.into(), move |stage, reason| {
             *note.lock().unwrap() = Some((stage, reason.to_string()));
             Ok(())
         }));
+        assert!(PATIENCE > Duration::from_millis(100), "it only looks");
         assert_eq!(noted.lock().unwrap().take(), Some((Stage::Ready, CRASHED.into())));
         assert_eq!(found(folder, "0.2.0", NOW), Some((Stage::Starting, CRASHED.into())));
         end.join().unwrap();
@@ -398,6 +416,11 @@ mod tests {
         let since_1601 = Duration::from_nanos_u128(u128::from_str_radix(&name, 16).unwrap() * 100);
         let since_1970 = since_1601 - Duration::from_secs(11_644_473_600);
         let age = std::time::UNIX_EPOCH.elapsed().unwrap() - since_1970;
-        assert!(age < Duration::from_secs(10 * 366 * 24 * 60 * 60), "{age:?}");
+        // SAFETY: only asks.
+        let on = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
+        assert!(
+            age < Duration::from_millis(on) + Duration::from_secs(60),
+            "before the computer was on: {age:?}"
+        );
     }
 }

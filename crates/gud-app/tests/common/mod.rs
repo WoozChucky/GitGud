@@ -142,3 +142,17 @@ impl SlowPush {
         std::fs::write(self.tmp.path().join("go"), "").unwrap();
     }
 }
+
+/// Leaves nothing behind: Git and its hook may still be in there.
+impl Drop for SlowPush {
+    fn drop(&mut self) {
+        self.let_go();
+        for _ in 0..500 {
+            if std::fs::remove_dir_all(self.tmp.path()).is_ok() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(std::thread::panicking(), "{} stays", self.tmp.path().display());
+    }
+}

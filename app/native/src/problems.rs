@@ -98,7 +98,8 @@ mod tests {
 
     #[test]
     fn errors_are_counted_by_the_file_they_come_from() {
-        std::env::set_var("GUD_CONFIG_DIR", tempfile::tempdir().unwrap().path());
+        let folder = tempfile::tempdir().unwrap();
+        std::env::set_var("GUD_CONFIG_DIR", folder.path());
         let say = |level, file, text: &str| {
             let before = drawing_errors();
             let args = format_args!("{text}");

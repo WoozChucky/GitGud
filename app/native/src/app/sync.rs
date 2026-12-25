@@ -14,8 +14,12 @@ use windows_sys::Win32::Networking::WinInet::InternetGetConnectedState;
 
 use super::{notices, now, settings, AppModel};
 
-/// Windows knows when no network is there at all. When in doubt there is one.
+/// Windows knows when no network is there at all. When in doubt there is one,
+/// and so when everything goes through a proxy, which may be on this computer.
 pub(super) fn is_online() -> bool {
+    if ["HTTPS_PROXY", "ALL_PROXY"].iter().any(|name| std::env::var_os(name).is_some()) {
+        return true;
+    }
     let mut kind = 0;
     // SAFETY: it writes a number, and the second argument has to be zero.
     unsafe { InternetGetConnectedState(&mut kind, 0) != 0 }
