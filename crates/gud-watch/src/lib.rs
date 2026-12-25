@@ -747,6 +747,37 @@ mod tests {
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
+    /// A plain save before or after it takes nothing away from what else came.
+    #[test]
+    fn a_save_hides_nothing_that_comes_with_it() {
+        let folder = std::env::temp_dir().join(format!("gud-watch-hides-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(folder.join(".git").join("worktrees")).unwrap();
+        std::fs::write(folder.join(".gitmodules"), "").unwrap();
+        let (mut debounce, messages, _hears) = watching(&folder, Vec::new());
+        let content = EventKind::Modify(ModifyKind::Any);
+        let renamed = EventKind::Modify(ModifyKind::Name(RenameMode::Any));
+        let save = (content, "a.txt");
+        for (what, only_files) in [
+            (save, true),
+            ((renamed, "sub"), false),
+            ((EventKind::Remove(RemoveKind::Any), "sub"), false),
+            ((content, ".git/index"), false),
+            ((content, ".git/HEAD"), false),
+        ] {
+            for burst in [[what, save, save], [save, what, save], [save, save, what]] {
+                for (kind, path) in burst {
+                    let event = Event::new(kind).add_path(folder.join(path));
+                    messages.send(Message::Event(Instant::now(), Ok(event))).unwrap();
+                }
+                let Ok(Some(first)) = debounce.next(None) else { panic!("nothing was heard") };
+                let Ok((all, _)) = debounce.settle(LONGEST_WAIT, first) else { panic!("it has stopped") };
+                assert_eq!(all.change(&debounce.places).only_files, only_files, "{burst:?}");
+            }
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
     fn create_no_path() -> Event {
         Event::new(notify::EventKind::Create(CreateKind::Any))
     }
