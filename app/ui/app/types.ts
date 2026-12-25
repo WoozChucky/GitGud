@@ -11,6 +11,8 @@ export type RebaseStatus = { in_progress: boolean; head_name: string | null; ont
 export type CherryPickStatus = { in_progress: boolean; picked_oid: string | null } | null;
 export type ConflictFile = {
   xy: string; path: string; worktree: string | null; binary: boolean; has_markers: boolean; has_ours: boolean; has_theirs: boolean;
+  /** Why its content is not known now. */
+  error?: string | null;
 };
 
 export type RawEntry = {

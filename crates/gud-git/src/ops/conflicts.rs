@@ -42,6 +42,9 @@ pub struct ConflictFile {
     /// Bare `=======` lines are ambiguous (markdown) and ignored; binary
     /// content is always `false` (unreadable).
     pub has_markers: bool,
+    /// Why the file cannot be read now, for example because another program has it
+    /// open. Then nothing is known about its content.
+    pub error: Option<String>,
 }
 
 /// Does `content` still contain unresolved conflict markers? Two distinctive
@@ -127,7 +130,12 @@ pub async fn conflict_files(exec: &GitExecutor, repo: &Path) -> Result<Vec<Confl
     for (path, xy) in conflicted {
         let st = stages.get(&path).copied().unwrap_or([false, false, false]);
         let mut binary = false;
-        let worktree = read_if_there(repo, &path)?.and_then(|bytes| match String::from_utf8(bytes) {
+        let (bytes, error) = match read_if_there(repo, &path) {
+            Ok(bytes) => (bytes, None),
+            // The others can be solved meanwhile.
+            Err(error) => (None, Some(error.to_string())),
+        };
+        let worktree = bytes.and_then(|bytes| match String::from_utf8(bytes) {
             Ok(s) => Some(s),
             Err(_) => {
                 binary = true;
@@ -144,6 +152,7 @@ pub async fn conflict_files(exec: &GitExecutor, repo: &Path) -> Result<Vec<Confl
             binary,
             worktree,
             has_markers,
+            error,
         });
     }
     Ok(out)

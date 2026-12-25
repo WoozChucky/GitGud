@@ -1764,6 +1764,7 @@
     "ConflictFile": {
       "fields": {
         "binary": "bool",
+        "error": "Option<String>",
         "has_base": "bool",
         "has_markers": "bool",
         "has_ours": "bool",

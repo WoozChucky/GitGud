@@ -507,8 +507,9 @@ async fn a_file_that_cannot_be_read_now_is_an_error() {
         let error = gud_git::to_merge(&exec(), &repo.path, "a.txt", start_again).await.unwrap_err();
         assert!(matches!(error, gud_git::GitError::Io(_)), "{error}");
     }
-    let error = gud_git::conflict_files(&exec(), &repo.path).await.unwrap_err();
-    assert!(matches!(error, gud_git::GitError::Io(_)), "{error}");
+    // In the list it is there with its error, see `tests/proof.rs`.
+    let files = gud_git::conflict_files(&exec(), &repo.path).await.unwrap();
+    assert!(files[0].error.is_some() && files[0].worktree.is_none(), "{files:?}");
     drop(open);
     assert_eq!(ask(&repo.path, "a.txt", false).await, ask(&repo.path, "a.txt", false).await);
     assert_eq!(repo.text("a.txt"), half);
@@ -701,7 +702,7 @@ async fn a_headline_beside_an_open_conflict_does_not_hide_it() {
     let MergeText::Text(opened) = ask(&repo.path, "a.txt", false).await else { panic!() };
     let mut solving = merge(&opened);
     solving.typed(6..6, "=======\n<<<<<<<< a\n1\n========\n2\n>>>>>>>> b\n").unwrap();
-    write(&repo.path, "a.txt", &solving.file());
+    write(&repo.path, "a.txt", solving.file());
     let MergeText::Text(again) = ask(&repo.path, "a.txt", false).await else { panic!() };
     assert_eq!((again.from.clone(), &again.marked), (ReadFrom::Folder, &solving.file()));
     let mut solving = merge(&again);

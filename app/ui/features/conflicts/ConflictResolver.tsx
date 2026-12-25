@@ -59,6 +59,7 @@ export function ConflictResolver(props: ConflictResolverProps) {
       <div id="conflicts-list">{props.files.map(file => <div className="conflict-row" key={file.path}>
         <span className="badge" title={file.xy}>{props.labels.kind(file.xy)}</span>
         <span className="conflict-path" title={file.path}>{file.path}</span>
+        {file.error && <span className="conflict-error">{file.error}</span>}
         <span className="conflict-actions">
           <button title={props.labels.openInToolTitle} onClick={() => props.onOpenTool(file)}>{props.labels.openInTool}</button>
           <button title={props.labels.stageResolvedTitle} disabled={file.worktree == null || file.has_markers} onClick={() => void props.onResolve(file, 'accept')}>{props.labels.stage}</button>

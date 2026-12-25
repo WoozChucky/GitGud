@@ -11,5 +11,6 @@
 #conflicts-list { max-height: 38vh; overflow-y: auto; }
 .conflict-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 4px 0; border-top: 1px solid var(--border); }
 .conflict-path { flex: 1 1 200px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 12px; }
+.conflict-error { flex: 1 0 100%; order: 1; overflow-wrap: anywhere; color: var(--red); font-size: 11px; }
 .conflict-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .conflict-actions button { padding: 4px 8px; font-size: 11px; }

@@ -53,6 +53,16 @@ describe('conflict resolver', () => {
     act(() => { textarea.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' })); });
     expect(container.querySelector('#conflict-edit-overlay')).toBeNull();
   });
+  it('says why a file cannot be read, and keeps the others', () => {
+    const locked = { ...file, path: 'locked.ts', worktree: null, has_markers: false, error: 'locked.ts: in use' };
+    props.files = [locked, file]; render();
+    const rows = container.querySelectorAll('.conflict-row');
+    expect(rows[0].querySelector('.conflict-error')?.textContent).toBe('locked.ts: in use');
+    const can = (row: Element) => [...row.querySelectorAll('button')].map(button => !button.disabled);
+    expect(can(rows[0])).toEqual([true, false, true, true, false, true]);
+    expect(rows[1].querySelector('.conflict-error')).toBeNull();
+    expect(can(rows[1])).toEqual([true, false, true, true, true, true]);
+  });
   it('wires tool, ours, theirs and delete actions', async () => {
     props.files = [file]; render();
     const buttons = container.querySelectorAll<HTMLButtonElement>('.conflict-actions button');
