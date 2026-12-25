@@ -455,11 +455,11 @@ fn a_deleted_profile_leaves_no_news_and_logins(cx: &mut TestAppContext) {
     assert_eq!(vault.token("github"), None);
     ui.with(|_, cx| assert_eq!(news(cx), None));
 
-    // The next one gets the same id, and nothing an older GitGud left there.
-    let save = gud_ui_core::Save { key: "gg.notices.work".into(), value: old };
+    // The next one gets another id, and nothing an older GitGud left there.
+    let save = gud_ui_core::Save { key: "gg.notices.work-2".into(), value: old };
     ui.with(|_, cx| gitgud_native::memory::set(save, cx));
     new_profile(&mut ui, &model, "Work");
-    assert_eq!(model.read_with(ui.cx, |model, _| model.profile().unwrap().id.clone()), "work");
+    assert_eq!(model.read_with(ui.cx, |model, _| model.profile().unwrap().id.clone()), "work-2");
     assert!(errors(&mut ui).is_empty(), "{:?}", errors(&mut ui));
     assert!(!core.github_token_status(active(&core)));
 }

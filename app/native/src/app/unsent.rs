@@ -169,7 +169,7 @@ impl Unsent {
         }
     }
 
-    /// Its id is used again by another profile. What is on its way goes on, but
+    /// The profile is deleted, or a new one. What is on its way goes on, but
     /// nobody is told how it ends.
     pub(super) fn forget_profile(&mut self, id: &str) {
         self.sending.retain(|key, _| key.profile != id);

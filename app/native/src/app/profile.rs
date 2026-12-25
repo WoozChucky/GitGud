@@ -439,7 +439,7 @@ impl AppModel {
         cx.spawn(async move |this, cx| {
             let profiles = created.await?;
             let _ = this.update(cx, |this, cx| {
-                // It comes last. Its id can be one that was in the list before.
+                // It comes last.
                 let new = profiles.profiles.last().map(|one| one.id.clone());
                 this.has_profiles(profiles, cx);
                 if let Some(id) = new {

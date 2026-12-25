@@ -46,11 +46,15 @@ pub struct ProfileDraft {
 pub struct Profiles {
     pub active: String,
     pub profiles: Vec<Profile>,
+    /// The ids of deleted ones, which no other gets: a command may still wait
+    /// for the one that had it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub gone: Vec<String>,
 }
 
 impl Default for Profiles {
     fn default() -> Self {
-        Self { active: DEFAULT_PROFILE.to_string(), profiles: vec![default_profile()] }
+        Self { active: DEFAULT_PROFILE.to_string(), profiles: vec![default_profile()], gone: Vec::new() }
     }
 }
 
@@ -168,8 +172,9 @@ impl Profiles {
         Ok(ProfileDraft { name, color, git_name: clean(&draft.git_name), git_email: clean(&draft.git_email) })
     }
 
-    /// Adds a profile and returns its id. The id must also be free on disk:
-    /// a leftover settings file must never be adopted by a new profile.
+    /// Adds a profile and returns its id. No other had it before, and it must
+    /// also be free on disk: a leftover settings file must never be adopted by
+    /// a new profile.
     pub fn create(&mut self, dir: &Path, draft: ProfileDraft) -> Result<String, StoreError> {
         let draft = self.check(draft, None)?;
         let mut slug: String = draft
@@ -188,7 +193,7 @@ impl Profiles {
         };
         let id = std::iter::once(slug.to_string())
             .chain((2..).map(|n| format!("{slug}-{n}")))
-            .find(|id| self.get(id).is_none() && !settings_file(dir, id).exists())
+            .find(|id| self.get(id).is_none() && !self.gone.contains(id) && !settings_file(dir, id).exists())
             .expect("the sequence is endless");
         self.profiles.push(Profile {
             id: id.clone(),
@@ -221,6 +226,7 @@ impl Profiles {
         }
         self.get(id).ok_or_else(|| unknown(id))?;
         self.profiles.retain(|p| p.id != id);
+        self.gone.push(id.to_owned());
         Ok(())
     }
 
@@ -308,6 +314,20 @@ mod tests {
         std::fs::create_dir_all(dir.0.join("profiles")).unwrap();
         std::fs::write(dir.0.join("profiles/client.toml"), "").unwrap();
         assert_eq!(list.create(&dir.0, draft("Client")).unwrap(), "client-2");
+    }
+
+    /// A command that still waits for the deleted one must not become one of the
+    /// next.
+    #[test]
+    fn the_id_of_a_deleted_profile_is_not_used_again() {
+        let dir = Dir::new("again");
+        let mut list = profiles(&dir);
+        for id in ["work", "work-2", "work-3"] {
+            let new = list.change_in(&dir.0, |list| list.create(&dir.0, draft("Work"))).unwrap().0;
+            assert_eq!(new, id);
+            list.change_in(&dir.0, |list| list.remove(&new)).unwrap();
+            list = profiles(&dir); // also after another start
+        }
     }
 
     #[test]

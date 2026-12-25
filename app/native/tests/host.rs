@@ -393,7 +393,7 @@ fn what_was_changed_here_does_not_come_back(cx: &mut TestAppContext) {
     assert_eq!(*numbers.borrow(), [Some(3)], "and never the one before");
 }
 
-/// The id of a profile that was deleted is given to the next one.
+/// Older versions give the id of a profile that was deleted to the next one.
 #[gpui_kit::test]
 fn a_new_profile_does_not_see_what_another_one_typed(cx: &mut TestAppContext) {
     let (place, host) = (Place::new(cx), Host::start());
@@ -419,6 +419,12 @@ fn a_new_profile_does_not_see_what_another_one_typed(cx: &mut TestAppContext) {
         })
     });
     core(&mut two.ui).delete_profile(two.work.clone()).unwrap();
+    // They do not note which ones are gone.
+    let file = gud_store::Settings::dir().join("profiles.toml");
+    let list = std::fs::read_to_string(&file).unwrap();
+    let noted = format!("gone = [\"{}\"]\n", two.work);
+    assert!(list.contains(&noted), "{list}");
+    std::fs::write(&file, list.replace(&noted, "")).unwrap();
     let draft = gud_store::ProfileDraft { name: "Work".into(), ..Default::default() };
     let model = two.model.clone();
     two.ui.with(|_, cx| model.update(cx, |model, cx| model.create_profile(draft, cx).detach()));

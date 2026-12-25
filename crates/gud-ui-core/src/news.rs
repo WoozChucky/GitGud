@@ -75,8 +75,8 @@ pub fn merge(before: Option<u64>, items: Vec<Item>) -> (u64, Vec<Item>) {
     (highest, fresh)
 }
 
-/// What is left of a profile that was deleted. Its id is used again, and the
-/// next one must not inherit from it.
+/// What is left of a profile that was deleted. Older versions use its id again,
+/// and the next one must not inherit from it.
 pub fn forget(profile: &str) -> Save {
     Save { key: format!("{KEY}{profile}"), value: Value::Null }
 }

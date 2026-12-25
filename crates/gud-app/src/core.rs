@@ -658,7 +658,7 @@ struct Read {
 fn read_all(patience: Duration) -> Read {
     let folder = Settings::dir();
     let mut read = Read {
-        profiles: Profiles { active: String::new(), profiles: Vec::new() },
+        profiles: Profiles { active: String::new(), profiles: Vec::new(), gone: Vec::new() },
         settings: Settings { profile: String::new(), ..Settings::default() },
         damaged: Vec::new(),
         not_loaded: None,

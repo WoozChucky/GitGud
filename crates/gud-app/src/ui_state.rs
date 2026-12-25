@@ -290,8 +290,8 @@ impl Core {
         Ok(())
     }
 
-    /// Drops the notices and news of a profile. Ids are used again, so a new
-    /// profile starts with this as well.
+    /// Drops the notices and news of a profile. A new one starts with this as
+    /// well: older versions use the id of a deleted one again.
     pub(crate) fn forget_profile(&self, id: &str) {
         self.change_ui_state(|state| {
             let known = state.values.len();

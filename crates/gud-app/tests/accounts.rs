@@ -994,6 +994,31 @@ async fn git_writes_under_the_name_of_the_profile_that_asked() {
     assert_eq!(core.of(Some(&ada)).err().as_deref(), Some(OTHER_PROFILE));
 }
 
+/// Its command waits while the profile goes, and one with its name comes.
+#[tokio::test]
+async fn a_command_of_a_deleted_profile_is_not_one_of_the_next() {
+    let (_turn, core, _) = fresh().await;
+    let [ada, bob] = two_names(&core);
+    let tmp = TempDir::new().unwrap();
+    let repo = forked(&tmp);
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let busy = core.run_ordered(move |_| wait.recv().map_err(|e| e.to_string()));
+    let path = text(&repo);
+    let tag = core.run(|core| async move {
+        core.repo_tag_create(path, "v1".into(), None, Some("m".into()), false).await.and_then(yes)
+    });
+    core.switch_profile(bob.as_str().into()).unwrap();
+    core.delete_profile(ada.as_str().into()).unwrap();
+    let draft = ProfileDraft { name: "Ada".into(), git_name: "Stranger".into(), ..Default::default() };
+    let next = core.create_profile(draft).unwrap().profiles.pop().unwrap().id;
+    assert_ne!(next, ada.as_str());
+    core.switch_profile(next).unwrap();
+    go.send(()).unwrap();
+    soon(busy).await.unwrap();
+    soon(tag).await.unwrap();
+    assert_eq!(says(&repo, &["for-each-ref", "--format=%(taggername)", "refs/tags/v1"]), "Ada");
+}
+
 /// Everything that writes files out, and what has to happen to `src/a.txt`
 /// before. A filter such as that of Git LFS downloads them, with a login.
 fn writing_out(tmp: &TempDir) -> Vec<(OnRepository, &'static [&'static [&'static str]])> {

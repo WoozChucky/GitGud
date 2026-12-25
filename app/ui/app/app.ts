@@ -438,7 +438,7 @@ export class App {
     await this.mutateProfiles('delete_profile', { id });
     this.forgetProfile(id);
   };
-  /** Ids are used again: a new profile must not inherit from a deleted one. */
+  /** Older versions use the id of a deleted profile again, and the new one must not inherit from it. */
   private forgetProfile(id: string): void {
     forgetUnsent(id);
     this.notices.forget(id);

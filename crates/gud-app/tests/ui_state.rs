@@ -139,7 +139,7 @@ async fn an_import_tells_what_is_remembered_now() {
     assert_eq!(json!(now.values), json!({ "gg.split.l": 300, "gg.split.r": 400 }));
 }
 
-/// A later profile of the same name gets the same id.
+/// Earlier versions gave the id of a deleted one to the next of the same name.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_profile_inherits_nothing_from_a_deleted_one() {
     let _turn = turn().await;

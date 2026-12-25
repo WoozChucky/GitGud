@@ -86,7 +86,7 @@ impl NoticeStore {
     }
 }
 
-/// Removes what a profile leaves behind. Its id is used again.
+/// Removes what a profile leaves behind. Older versions use its id again.
 pub(super) fn forget_profile(id: &str, cx: &mut App) {
     memory::set(gud_ui_core::notices::forget(id), cx);
     memory::set(gud_ui_core::news::forget(id), cx);

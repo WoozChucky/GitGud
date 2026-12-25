@@ -137,7 +137,7 @@ pub struct Notice {
     pub read: bool,
 }
 
-/// What is left of a profile that was deleted; its id is used again.
+/// What is left of a profile that was deleted.
 pub fn forget(profile: &str) -> Save {
     Save { key: format!("{KEY}{profile}"), value: Value::Null }
 }

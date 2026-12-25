@@ -25,7 +25,7 @@ export const aboutIssue = (host: Host, number: number) => START(host.profile) + 
 export const aboutTicket = (account: { profile: string; tracker: string; site: string | null }, key: string) =>
   START(account.profile) + [account.tracker, account.site, key].join('\0');
 
-/** Its id is used again by another profile. */
+/** The profile is deleted, or a new one. */
 export function forgetUnsent(profile: string): void {
   for (const key of [...unsent.keys()]) if (key.startsWith(START(profile))) unsent.delete(key);
   listeners.forEach(listener => listener());
@@ -48,7 +48,7 @@ export function useUnsent(key: string) {
       try {
         arrived = await send(text.trim());
       } finally {
-        // It is another one's when the profile is gone and its id used again.
+        // Not when the profile is gone meanwhile.
         if (unsent.get(key) === own) put(key, { text: arrived ? '' : text, sending: false });
       }
     },

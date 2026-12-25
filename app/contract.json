@@ -2204,6 +2204,12 @@
     "Profiles": {
       "fields": {
         "active": "String",
+        "gone": {
+          "serde": [
+            "skip_serializing_if = \"is_empty\""
+          ],
+          "type": "Vec<String>"
+        },
         "profiles": "Vec<Profile>"
       },
       "serde": [
