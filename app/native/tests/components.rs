@@ -11,10 +11,10 @@ use gitgud_native::app::{unsent, DraftKey, Moment};
 use gitgud_native::soon;
 use gitgud_native::ui::pictures::{self, PictureOf};
 use gitgud_native::ui::{
-    in_sight, Avatar, Button, Checkbox, Chip, CommentTexts, Comments, DetailCard, FieldEvent, FileTree,
-    HoverCard, IconButton, IconName, Markdown, PaneSize, PaneSizeEvent, Press, Segment, Select, SelectEvent,
-    SelectOption, SettingText, Side, SortedFiles, Splitter, Sticky, TextArea, TextField, ToggleRow,
-    WriteButton, WritePress, Writing,
+    in_sight, Avatar, Button, Checkbox, Chip, CommentTexts, Comments, DetailCard, EmptyState, FieldEvent,
+    FileTree, HoverCard, IconButton, IconName, Markdown, PaneSize, PaneSizeEvent, Press, Segment, Select,
+    SelectEvent, SelectOption, SettingText, Side, SortedFiles, Splitter, Sticky, TextArea, TextField,
+    ToggleRow, WriteButton, WritePress, Writing,
 };
 use gpui_kit::test::{TestEventExt, TestInput, TestQueryExt, TestSupportExt as _, TestWindowExt};
 use gpui_kit::{
@@ -177,6 +177,23 @@ fn one_of_several_buttons_explains_itself(cx: &mut TestAppContext) {
         ui.wait(600);
         assert_eq!(ui.tooltips(), Vec::from_iter(says), "{label}");
     }
+}
+
+#[gpui_kit::test]
+fn what_to_do_about_nothing_explains_itself(cx: &mut TestAppContext) {
+    let (mut ui, _page) = open(
+        cx,
+        |_, _| ((), Vec::new()),
+        |(), _, _| {
+            let state = EmptyState::new(IconName::Pulls, "Not connected");
+            let state = state.action("connect", "Connect", |_, _, _| {});
+            state.tooltip("Opens the settings").into_any_element()
+        },
+    );
+    let at = ui.find("Connect").bounds().center();
+    ui.move_to(at);
+    ui.wait(600);
+    assert_eq!(ui.tooltips(), ["Opens the settings"]);
 }
 
 /// A page with one field, which has the focus.
