@@ -120,7 +120,8 @@ Not there yet, so left out: checking the spelling of a commit message.
 - **Folded lines and the bars of a diff** say how many matches are in them. After a folded line stands how many lines are hidden, where Monaco has three dots.
 - **Copying the line of the caret** takes the lines that are folded behind it along.
 - **Blocks** go by how far lines are moved in, in every language. `#region` begins none.
-- **The names in a bar** go by the look of the line, in every language. Monaco asks its service for the language, which GitGud only has for a few.
+- **The names in a bar** go by the look of the line, in every language, and have no pictures. Monaco asks its service for the language, which GitGud only has for a few.
+- **The lines that stay at the top** of a file are those of all blocks, also of loops and conditions, as Monaco has them for a language it does not know.
 - **A new file of a commit** begins with its first line, without an empty one above it.
 - **A mark at the start of a file** (U+FEFF) is shown in hunks only when it was added or removed.
 - **Brackets of removed lines** have their colours in a diff with one side too.

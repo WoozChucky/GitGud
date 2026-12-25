@@ -259,7 +259,11 @@ function See([string]$Text) {
 }
 
 function Click([string]$Name, [string]$Button = 'left') {
-    $place = Await $Name { Find-Place $Name }
+    Click-At (Await $Name { Find-Place $Name }) $Button
+}
+
+# For what has no name, such as a place in the code.
+function Click-At([double[]]$Place, [string]$Button = 'left') {
     if ($Program -eq 'web') {
         foreach ($type in 'mouseMoved', 'mousePressed', 'mouseReleased') {
             $down = $type -ne 'mouseMoved'
@@ -293,7 +297,7 @@ function Wait-Drawn {
 function RightClick([string]$Name) { Click $Name right }
 
 function Press([string]$Key) {
-    $code = @{ Escape = 27; Enter = 13; ArrowDown = 40; ArrowUp = 38; Home = 36; Tab = 9 }[$Key]
+    $code = @{ Escape = 27; Enter = 13; ArrowDown = 40; ArrowUp = 38; Home = 36; PageDown = 34; Tab = 9 }[$Key]
     if ($Program -eq 'web') {
         $event = @{ key = $Key; code = $Key; windowsVirtualKeyCode = $code }
         if ($Key -eq 'Enter') { $event.text = "`r" }

@@ -18,7 +18,7 @@
     'code-commit'      = { Click 'Back to the graph'; Click 'Commits'; Press Home; Press ArrowDown; See 'Know the prices'; Click 'prices.ts'; Wait 1000 }
     'code-split'       = { Click 'Inline'; Wait 700 }
     'code-file'        = { Click 'File'; Wait 700 }
-    'code-blocks'      = {
+    'code-names'       = {
         $shop = Join-Path $Out 'world/shop'
         $many = foreach ($number in 1..40) { "            sum = add(sum, $number);" }
         $lines = @('export class Till {', '    empty() {', '        return this.sum === 0;', '    }', '', '    count(all) {', '        for (const one of all) {') + $many
@@ -28,7 +28,8 @@
         Add-Commit $shop 'till.ts' (($lines -join "`n") + "`n") 'Count more than one of a kind'
         Click 'Back to the graph'; Click 'Commits'; Press Home; Press ArrowDown; See 'Count more than one'; Click 'till.ts'; Wait 1000
     }
-    'code-names'       = { Click 'Diff'; Wait 1000 }
+    'code-brackets'    = { Click 'File'; Wait 700; Click-At 512, 266; Wait 700 }
+    'code-sticky'      = { Press PageDown; Wait 700 }
     'code-blame'       = { Click 'Blame'; Wait 1000 }
     'terminal'         = { Click 'Terminal'; Wait 3500 }
     'terminal-small'   = { Resize 900 600; Wait 700 }
