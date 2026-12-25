@@ -10,11 +10,15 @@ use crate::settings;
 use crate::texts::Translate as _;
 use crate::theme::tokens;
 
-const COLOURS: [&str; 8] =
+pub const COLOURS: [&str; 8] =
     ["#45c4b0", "#61afef", "#7eca93", "#e5c07b", "#d19a66", "#e06c75", "#c678dd", "#a78bfa"];
 
 fn colour(profile: &Profile, cx: &App) -> Hsla {
-    Rgba::try_from(profile.color.as_str()).map_or_else(|_| tokens(cx).accent, Into::into)
+    colour_of(&profile.color, cx)
+}
+
+pub fn colour_of(colour: &str, cx: &App) -> Hsla {
+    Rgba::try_from(colour).map_or_else(|_| tokens(cx).accent, Into::into)
 }
 
 /// The first letter of its name on its colour.
@@ -54,7 +58,7 @@ pub fn items(model: &Entity<AppModel>, cx: &App) -> Vec<MenuItem> {
     profiles.chain(more).collect()
 }
 
-fn new_profile(window: &mut Window, cx: &mut App) {
+pub fn new_profile(window: &mut Window, cx: &mut App) {
     let model = AppModel::get(cx);
     let profiles = model.read(cx).profiles();
     let is_free = |colour: &&&str| profiles.iter().all(|profile| profile.color != **colour);

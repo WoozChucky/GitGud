@@ -137,6 +137,17 @@ Tests are in `overlay.rs`.
 | `focus.offered` | Focus can be opened when there are repositories | `shell.rs`: `focus_is_not_offered_without_repositories` |
 | `clone.url` | A clone takes the name from the address and opens when it is done; in another profile it only says so; a press beside the dialog does not lose what is typed for it | `shell.rs`: `a_clone_opens_when_it_is_done`, `how_a_clone_ended_is_told_in_the_next_profile_too`, `a_press_beside_the_dialog_only_loses_what_was_not_typed`; `src/shell/clone.rs`; pair: `clone`, `clone-typed` |
 
+## Settings
+
+The tests are in `settings.rs` unless another file is named.
+
+| Id | Behaviour | Checked by |
+|---|---|---|
+| `settings.open` | From the bar, the menu of the profiles, the bell and wherever something has to be set up first; six tabs, and what GitGud is | `the_page_leads_to_all_of_it`; `shell.rs`: `escape_closes_the_settings` |
+| `settings.keep` | A change counts at once and is saved for the profile it was made in, also when another one is chosen right after; what cannot be saved goes back and says so; two quick changes are both kept; half typed text reaches no other profile; settings that cannot be read cannot be changed | `a_change_that_cannot_be_saved_goes_back_and_says_so`, `two_quick_changes_are_both_kept`, `another_profile_shows_its_own_settings`, `settings_that_cannot_be_read_can_not_be_changed` |
+| `profile.edit` | Name, colour, and the name and address of commits | `two_quick_changes_are_both_kept`; pair: `settings-profile` |
+| `profile.delete` | After a question, with its settings, secrets and news; not the default one and not the active one | `the_default_and_the_active_profile_cannot_be_deleted`, `a_deleted_profile_leaves_no_news_and_logins` |
+
 ## A repository
 
 | Id | Behaviour | Checked by |

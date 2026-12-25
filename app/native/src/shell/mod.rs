@@ -5,14 +5,14 @@
 //! `code`, `changes`, `composer`, `sidebar` and `terminal`. This one only makes
 //! them and gives them their place.
 
-mod about;
+pub(crate) mod about;
 mod bell;
 mod clone;
 mod guard;
 mod home;
 mod keys;
 mod parts;
-mod profile_menu;
+pub(crate) mod profile_menu;
 mod prompts;
 mod repo_dialog;
 mod repo_view;
