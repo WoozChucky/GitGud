@@ -30,6 +30,9 @@ use crate::{alive, fail, shell, spelling, switch, texts, ui, window};
 
 /// How long the end of the program waits for what is still to be saved.
 const LAST_WORK: Duration = Duration::from_secs(2);
+/// The same before an update or the other interface, while GitGud is still in
+/// sight.
+const PATIENCE: Duration = Duration::from_secs(10);
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -126,6 +129,18 @@ pub(crate) struct Program {
 }
 
 impl Global for Program {}
+
+/// Waits until the settings and tabs that were changed are saved, but not for
+/// ever: a disk that does not answer must not keep anybody in here.
+pub(crate) async fn saved(core: &Core, cx: &AsyncApp) {
+    saved_within(PATIENCE, core, cx).await;
+}
+
+async fn saved_within(limit: Duration, core: &Core, cx: &AsyncApp) {
+    // They are saved one after the other, and this is behind them.
+    let last = core.run_ordered(|_| Ok(()));
+    select(last, Box::pin(cx.background_executor().timer(limit))).await;
+}
 
 /// Before the program ends: further starts wait until it has, and it will have
 /// been no crash.
@@ -334,9 +349,7 @@ fn close_with(window: MainWindow, bridge: Bridge, model: Entity<AppModel>, cx: &
                 cx.spawn(async move |cx| {
                     window.save_place();
                     window.hide();
-                    let last = core.run_ordered(|_| Ok(()));
-                    let timer = cx.background_executor().timer(LAST_WORK);
-                    select(last, Box::pin(timer)).await;
+                    saved_within(LAST_WORK, &core, cx).await;
                     core.shutdown();
                     cx.update(quit);
                 })

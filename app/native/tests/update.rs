@@ -3,6 +3,8 @@
 
 mod common;
 
+use std::time::Duration;
+
 use common::place::{until, wait, write, Place};
 use common::whole::{shows, start};
 use common::Ui;
@@ -346,6 +348,23 @@ fn another_profile_that_does_not_come_refuses_no_update(cx: &mut TestAppContext)
     assert!(model.read_with(ui.cx, |model, _| model.is_switching()) && !has_quit(&mut ui));
     go.send(()).unwrap();
     until(ui.cx, "there is no answer", |_| futures::FutureExt::now_or_never(&mut look) == Some(true));
+    shows(&mut ui, "it is installed", has_quit);
+}
+
+/// A new version may be what helps.
+#[gpui_kit::test]
+fn a_disk_that_never_answers_only_delays_the_update(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let (mut ui, model) = downloaded(&place, &[&path], cx);
+    let core = core(&mut ui, &model);
+    let _never = slow_disk(&core);
+    let mut look = ui.with(|_, cx| model.update(cx, |model, cx| model.check_for_update(false, cx)));
+    until(ui.cx, "there is no answer", |_| futures::FutureExt::now_or_never(&mut look) == Some(true));
+    install(&mut ui);
+    wait(ui.cx, 300);
+    assert!(!has_quit(&mut ui), "it waits for a while");
+    ui.cx.executor().advance_clock(Duration::from_secs(10));
     shows(&mut ui, "it is installed", has_quit);
 }
 

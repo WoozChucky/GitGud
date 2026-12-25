@@ -77,8 +77,7 @@ async fn take(step: Step, program: &Program, cx: &mut AsyncApp) {
                 model.update(cx, |model, _| model.save_rest());
                 model.read(cx).bridge().core().clone()
             });
-            // Settings and tabs are saved one after the other; this is behind them.
-            let _ = core.run_ordered(|_| Ok(())).await;
+            start::saved(&core, cx).await;
         }
         Step::Leave => instance.leave(),
         Step::GoOn => {

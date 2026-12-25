@@ -76,6 +76,23 @@ impl Core {
         CoreTask(answer)
     }
 
+    /// Runs an `async` command that needs no setting and belongs to no profile,
+    /// from any thread. It waits for nothing: ordered work can take for ever,
+    /// such as a change of the profile on a drive that does not answer.
+    pub fn run_at_once<T, F, Fut>(&self, work: F) -> CoreTask<T>
+    where
+        F: FnOnce(Core) -> Fut,
+        Fut: Future<Output = Result<T, String>> + Send + 'static,
+        T: Send + 'static,
+    {
+        let (sender, answer) = oneshot::channel();
+        let work = work(self.clone());
+        self.runtime().spawn(async move {
+            let _ = sender.send(work.await); // perhaps nobody waits
+        });
+        CoreTask(answer)
+    }
+
     /// Runs a command that is not `async`, from any thread and off the
     /// caller's: one at a time, in the order of the calls. It must not wait for
     /// a [`run`](Self::run), which could be behind it. Work that still waits

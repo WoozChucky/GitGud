@@ -234,6 +234,7 @@ impl gud_app::lifecycle::handover::Leaving for Leaving {
 /// - `early`, `late`: ends before it is able, or after everything is its own
 /// - `silent`, `mute`: does not say that it is able, or that it is ready
 /// - `other`: is of another version
+/// - `stuck`: the old one waits for a disk that never answers, with the settings
 /// - `orphan`: the old one ends as soon as nothing is its own any more
 #[cfg(windows)]
 fn relay(times: u32) {
@@ -324,6 +325,16 @@ fn relay(times: u32) {
         core.ui_state_set("gg.draft.a".into(), text).unwrap();
         let tab = SessionTab { path: format!("C:/tab{times}"), ..SessionTab::default() };
         core.set_session(Session { tabs: vec![tab], active: None }, "default".into()).unwrap();
+        if heir == "stuck" {
+            let (core, (has, waits)) = (core.clone(), mpsc::channel());
+            spawn(move || {
+                core.update_settings("default", |_| {
+                    has.send(()).unwrap();
+                    sleep(Duration::from_secs(600));
+                })
+            });
+            waits.recv().unwrap();
+        }
         spawn(move || {
             let program = std::env::current_exe().unwrap();
             match switch_with(&core, &program, Interface::Native, &Leaving(jobs), limits()) {

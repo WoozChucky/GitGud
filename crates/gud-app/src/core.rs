@@ -23,6 +23,7 @@ use crate::account::{ProfileId, OTHER_PROFILE};
 use crate::editor::EditorHub;
 use crate::events::{Event, EventSink};
 use crate::lifecycle::interface::Interface;
+use crate::lifecycle::lock_soon;
 use crate::prompts::{GitWatcher, PromptHub};
 use crate::rebase::RebaseHub;
 use crate::repos::Watchers;
@@ -443,8 +444,8 @@ impl Core {
     }
 
     pub(crate) fn set_let_go(&self, let_go: bool) {
-        // Not while somebody saves some.
-        let _settings = self.settings().lock();
+        // Not while somebody saves some, unless that takes for ever.
+        let _settings = lock_soon(self.settings());
         self.0.let_go.store(let_go, Ordering::SeqCst);
     }
 

@@ -140,8 +140,14 @@ fn fifty_switches_lose_no_folder() {
         is_over.store(true, Ordering::SeqCst);
         starts.join().unwrap()
     });
+    // Nobody ends before that: what waited during the last change comes after it.
+    while opened.len() < asked as usize {
+        let line = relay.lines.recv_timeout(LIMIT);
+        let Ok(line) = line else { break };
+        opened.extend(line.strip_prefix(r"opened C:\n ").map(|number| number.parse::<u32>().unwrap()));
+    }
     let rest = relay.end();
-    opened.extend(rest.iter().filter_map(|line| line.strip_prefix(r"opened C:\n ")?.parse::<u32>().ok()));
+    assert!(!rest.iter().any(|line| line.starts_with("opened")), "one came twice: {rest:?}");
     opened.sort();
     assert!(asked > 50, "only {asked} starts");
     assert_eq!(opened, (0..asked).collect::<Vec<_>>());
@@ -202,6 +208,14 @@ fn the_new_one_dies_after_released() {
 fn the_new_one_never_answers() {
     stays("silent", "it did not answer in time");
     stays("mute", "it did not answer in time");
+}
+
+/// Such as another profile on a disk that is gone. Leaving is what helps.
+#[test]
+fn settings_that_never_come_keep_nobody_from_changing() {
+    let relay = Relay::start(1, "stuck");
+    relay.says_all(["ready", r#"found {"title":"half 1"} C:/tab1"#, "ready"]);
+    relay.end();
 }
 
 #[test]

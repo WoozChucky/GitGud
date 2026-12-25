@@ -69,7 +69,7 @@ impl AppModel {
     /// nothing new, or no answer. The task says whether there was one; without
     /// anybody who waits for it, it has to be detached.
     pub fn check_for_update(&mut self, announce: bool, cx: &mut Context<Self>) -> Task<bool> {
-        let answer = self.bridge.core().run(|core| async move { core.check_for_updates().await });
+        let answer = self.bridge.core().run_at_once(|core| async move { core.check_for_updates().await });
         cx.spawn(async move |this, cx| {
             let answer = answer.await;
             let is_answer = answer.is_ok();
@@ -171,7 +171,7 @@ async fn install(
             let download = this.update(cx, |this, cx| {
                 this.update.downloading = Some(0);
                 cx.notify();
-                this.bridge.core().run(|core| async move { core.download_update().await })
+                this.bridge.core().run_at_once(|core| async move { core.download_update().await })
             });
             let version = download.map_err(gone)?.await.map_err(failed)?;
             let keep = version.clone();
@@ -196,8 +196,7 @@ async fn install(
     }
 
     this.update(cx, |this, _| this.save_rest()).map_err(gone)?;
-    // Settings and tabs are saved one after the other; this is behind them.
-    let _ = core.run_ordered(|_| Ok(())).await;
+    start::saved(&core, cx).await;
     // The core knows what of Git runs right now, but not of what follows it.
     if this.read_with(cx, |this, cx| this.is_at_work(cx)).map_err(gone)? {
         return Err(Some(updates::busy()));

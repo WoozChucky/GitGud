@@ -151,9 +151,9 @@ impl Alive {
     }
 }
 
-/// For a hook that hears of panics. Another thread may be writing just now, and
-/// is done in a moment; when it is the thread that panics which has the lock,
-/// waiting would never end.
+/// The lock within a second, for whoever must not wait for ever: a hook that
+/// hears of panics, where the thread that panics may have it itself, and the end
+/// of GitGud. Who is only writing just now is done by then.
 pub fn lock_soon<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
     for _ in 0..200 {
         match mutex.try_lock() {
