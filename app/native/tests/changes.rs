@@ -1224,6 +1224,35 @@ fn work_profile(ui: &mut Ui, model: &Entity<AppModel>) -> String {
     profiles.profiles.iter().find(|one| one.id != profiles.active).unwrap().id.clone()
 }
 
+/// Its settings cannot be read, or make no sense.
+#[gpui_kit::test]
+fn everything_goes_on_after_a_profile_that_does_not_come(cx: &mut TestAppContext) {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let core = model.read_with(ui.cx, |model, _| model.bridge().core().clone());
+    let work = work_profile(&mut ui, &model);
+    let marks = |ui: &mut Ui, path: &str| {
+        ui.with(|_, cx| model.update(cx, |model, cx| model.set_favorite(path, true, cx)));
+        until(ui.cx, "it is marked", |_| core.list_favorites().unwrap().iter().any(|one| one == path));
+    };
+    let file = gud_store::Settings::dir().join("profiles").join(format!("{work}.toml"));
+    let nobody_else = std::fs::File::options().read(true).write(true).share_mode(0).open(&file).unwrap();
+    ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile(&work, cx)));
+    until(ui.cx, "it has failed", |cx| model.read_with(cx, |model, _| !model.is_switching()));
+    assert_eq!(model.read_with(ui.cx, |model, _| model.profile_id()).as_str(), "default");
+    assert!(ui.cx.update(last_error).is_some());
+    marks(&mut ui, "C:/x");
+    drop(nobody_else);
+    std::fs::write(&file, "broken = [").unwrap();
+    ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile(&work, cx)));
+    until(ui.cx, "it is there", |cx| {
+        model.read_with(cx, |model, _| !model.is_switching() && model.profile_id().as_str() == work)
+    });
+    marks(&mut ui, "C:/y");
+}
+
 /// With whose logins would it be?
 #[gpui_kit::test]
 fn nothing_is_fetched_while_another_profile_comes_and_that_is_told(cx: &mut TestAppContext) {
