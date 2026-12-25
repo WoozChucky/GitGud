@@ -1329,12 +1329,14 @@ fn tab_finds_the_links_of_comments_out_of_view(cx: &mut TestAppContext) {
     assert!(is_seen(&mut ui, "to 200"));
 }
 
-/// In something that scrolls, as in the sidebar.
+/// Comments in something that scrolls, as in the sidebar.
+type LongTalk = Page<(Entity<Comments>, gpui_kit::ScrollHandle)>;
+
 fn long_talk<'a>(
     count: u64,
     scroll: &gpui_kit::ScrollHandle,
     cx: &'a mut TestAppContext,
-) -> (Ui<'a>, Entity<Page<(Entity<Comments>, gpui_kit::ScrollHandle)>>) {
+) -> (Ui<'a>, Entity<LongTalk>) {
     let scroll = scroll.clone();
     let text =
         |id: u64| format!("number {id} with `code`\n\n- one\n- two\n\n{}", "Some more words. ".repeat(20));
