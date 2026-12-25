@@ -10,7 +10,7 @@ use gpui::{App, SharedString};
 use gud_app::{Core, CoreTask, ProfileId};
 use gud_integrations::AccountRepo;
 
-use crate::app::{tell, AppModel};
+use crate::app::{tell, tell_error, AppModel};
 use crate::bridge::Ticket;
 use crate::overlay::{FormField, FormValues};
 use crate::texts::{texts, Translate as _};
@@ -63,6 +63,12 @@ impl Owner {
             tell(said, cx);
             self.changed(cx);
         }
+    }
+
+    /// Whatever failed: the pages say what is true now.
+    pub fn failed(&self, error: String, cx: &mut App) {
+        tell_error(error, cx);
+        self.changed(cx);
     }
 
     pub fn changed(&self, cx: &mut App) {
@@ -345,13 +351,8 @@ pub fn disconnect(core: &Core, profile: ProfileId, service: Service) -> Result<(
     }
 }
 
-/// The token was made for the server there was: the next one must not get it.
+/// The token was made for the server there was: it is deleted with it.
 pub fn set_server(core: &Core, profile: ProfileId, service: Service, url: &str) -> Result<(), String> {
-    // Not for an address that is refused.
-    gud_integrations::normalize_server_root(url).map_err(|error| error.to_string())?;
-    if is_connected(core, &profile, service) {
-        disconnect(core, profile.clone(), service)?;
-    }
     core.hosting_set_server(profile, service.id().into(), url.into())
 }
 

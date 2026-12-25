@@ -1,10 +1,12 @@
 //! Loading a profile, changing it, and remembering its tabs.
 
+use std::fmt::Display;
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt as _;
 use gpui::{prelude::*, App, Task};
+use gud_app::account::OTHER_PROFILE;
 use gud_app::{Core, ProfileId};
 use gud_store::{DamagedFile, Profile, ProfileDraft, Profiles, Session, Settings, UiSettings};
 use gud_ui_core::sync::Schedule;
@@ -14,6 +16,7 @@ use super::stores::forget_profile;
 use super::{drafts, notices, now, settings, tell_error, warn, AppModel, Library, Shared};
 use crate::bridge::Ticket;
 use crate::texts::{self, texts};
+use crate::ui::{tell_failure, Saved};
 
 /// How many saved repositories are opened at the same time. Each runs Git.
 const AT_ONCE: usize = 4;
@@ -58,13 +61,7 @@ impl AppModel {
                 self.stored.profiles = profiles.profiles.clone();
                 self.profiles = profiles;
                 self.show_settings(settings, cx);
-                for DamagedFile { file, copy } in self.bridge.core().take_damaged_settings() {
-                    let text = texts(cx).with(
-                        "toasts.settingsDamaged",
-                        &[("file", &file.display()), ("copy", &copy.display())],
-                    );
-                    warn(text, cx);
-                }
+                self.tell_damaged(cx);
             }
             Err(error) => {
                 if self.unread.replace(error.clone()).is_none() {
@@ -78,6 +75,14 @@ impl AppModel {
                     });
                 });
             }
+        }
+    }
+
+    /// Settings that are gone without anybody having asked.
+    pub(super) fn tell_damaged(&self, cx: &mut Context<Self>) {
+        for DamagedFile { file, copy } in self.bridge.core().take_damaged_settings() {
+            let names: [(&str, &dyn Display); 2] = [("file", &file.display()), ("copy", &copy.display())];
+            warn(texts(cx).with("toasts.settingsDamaged", &names), cx);
         }
     }
 
@@ -206,43 +211,49 @@ impl AppModel {
     /// Applies at once and saves, both for the profile of now. When that fails,
     /// what is stored is back.
     pub fn change_settings(&mut self, change: impl FnOnce(&mut UiSettings), cx: &mut Context<Self>) {
-        // The core would refuse it, but the answer comes when nobody waits for it
-        // any more.
-        if !self.may_begin(cx) {
-            return;
-        }
+        let saved = self.save_settings(change, cx);
+        tell_failure(saved, cx);
+    }
+
+    /// The same for whoever says it when that fails, and waits for it.
+    pub fn save_settings(&mut self, change: impl FnOnce(&mut UiSettings), cx: &mut Context<Self>) -> Saved {
         if !self.has_settings() {
             // These are not the user's, and would take the place of those that are.
             let error = self.unread.clone().unwrap_or_default();
-            return tell_error(texts(cx).with("toasts.settingsUnread", &[("error", &error)]), cx);
+            return Task::ready(Err(texts(cx).with("toasts.settingsUnread", &[("error", &error)])));
         }
         if self.is_switching {
             // They still show, but nobody knows whose they are in a moment.
-            return tell_error(OTHER_PROFILE, cx);
+            return Task::ready(Err(OTHER_PROFILE.into()));
         }
-        let mut changed = UiSettings::clone(&settings(cx));
+        let before = UiSettings::clone(&settings(cx));
+        let mut changed = before.clone();
         change(&mut changed);
         let sent = apply_settings(changed.clone(), cx);
         cx.notify();
         let ticket = self.ticket();
-        let done = move |this: &mut Self, saved: Result<(), String>, cx: &mut Context<Self>| {
-            let Err(error) = saved else {
-                if ticket.holds() {
-                    this.stored.settings = sent;
-                }
-                return;
-            };
-            // A change after this one has all of it, and an answer of its own.
-            if ticket.holds() && Arc::ptr_eq(&settings(cx), &sent) {
-                apply_settings(UiSettings::clone(&this.stored.settings), cx);
-                cx.notify();
-            }
-            tell_error(error, cx);
-        };
         // The next profile can be the active one before this has its turn.
-        let profile = self.profiles.active.clone();
-        let save = move |core: &Core| core.update_settings(&profile, |settings| settings.ui = changed);
-        self.bridge.clone().call_ordered(Ticket::always(), save, done, cx);
+        let profile = self.profile_id();
+        let save = move |core: &Core| core.set_ui_settings(profile, before, changed);
+        let saved = self.bridge.core().run_ordered(save);
+        cx.spawn(async move |this, cx| {
+            let saved = saved.await;
+            let _ = this.update(cx, |this, cx| {
+                if !ticket.holds() {
+                    return;
+                }
+                if let Ok(saved) = &saved {
+                    this.stored.settings = Arc::new(saved.clone());
+                }
+                // A change after this one has an answer of its own. In this one
+                // is also what another window changed.
+                if Arc::ptr_eq(&settings(cx), &sent) {
+                    apply_settings(UiSettings::clone(&this.stored.settings), cx);
+                    cx.notify();
+                }
+            });
+            saved.map(drop)
+        })
     }
 
     /// The AI provider in use is another one, or none.
@@ -320,9 +331,14 @@ impl AppModel {
 
     /// Shows the change at once and saves it. When that fails, what is stored is
     /// back.
-    pub fn change_profile(&mut self, id: &str, change: impl FnOnce(&mut Profile), cx: &mut Context<Self>) {
+    pub fn change_profile(
+        &mut self,
+        id: &str,
+        change: impl FnOnce(&mut Profile),
+        cx: &mut Context<Self>,
+    ) -> Saved {
         let Some(profile) = self.profiles.profiles.iter_mut().find(|profile| profile.id == id) else {
-            return;
+            return Task::ready(Err(OTHER_PROFILE.into()));
         };
         change(profile);
         let Profile { id, name, color, git_name, git_email } = profile.clone();
@@ -330,19 +346,21 @@ impl AppModel {
         self.stored.changes += 1;
         cx.notify();
         let change = self.stored.changes;
-        let done = move |this: &mut Self, saved: Result<Profiles, String>, cx: &mut Context<Self>| {
-            match saved {
-                Ok(profiles) => this.stored.profiles = profiles.profiles,
-                Err(error) => tell_error(error, cx),
-            }
-            // Another change is on its way there, and shown.
-            if change == this.stored.changes {
-                this.profiles.profiles = this.stored.profiles.clone();
-                cx.notify();
-            }
-        };
-        let save = move |core: &Core| core.update_profile(id, draft);
-        self.bridge.clone().call_ordered(Ticket::always(), save, done, cx);
+        let saved = self.bridge.core().run_ordered(move |core| core.update_profile(id, draft));
+        cx.spawn(async move |this, cx| {
+            let saved = saved.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Ok(saved) = &saved {
+                    this.stored.profiles.clone_from(&saved.profiles);
+                }
+                // Another change is on its way there, and shown.
+                if change == this.stored.changes {
+                    this.profiles.profiles = this.stored.profiles.clone();
+                    cx.notify();
+                }
+            });
+            saved.map(drop)
+        })
     }
 
     /// Removes a profile with its settings and secrets. Not the active one and

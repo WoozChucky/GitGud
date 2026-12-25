@@ -1,15 +1,16 @@
 //! The accounts of the profile, with hosts of repositories and with trackers.
 
 use gpui::{div, prelude::*, App, Context, Entity, SharedString, Subscription, Window};
+use gud_app::is_same_address;
 
 use super::parts::{card, card_icon};
 use super::remembered::Remembered;
 use super::sign_in;
 use crate::accounts::{self, Accounts, Owner, Service};
 use crate::app::actions::open_web;
-use crate::app::{tell, tell_error, AppModel};
+use crate::app::{tell, AppModel};
 use crate::bridge::Epoch;
-use crate::overlay::{ConfirmDialog, FormDialog, FormValues, PromptDialog};
+use crate::overlay::{self, ConfirmDialog, FormDialog, FormValues, PromptDialog};
 use crate::shell::clone::set_source;
 use crate::shell::repo_dialog;
 use crate::texts::{error_text, texts, Translate as _};
@@ -21,6 +22,8 @@ pub struct IntegrationsTab {
     accounts: Option<Accounts>,
     error: Option<SharedString>,
     asked: Epoch,
+    /// The press that a form is on its way for.
+    connecting: Epoch,
     /// Of the accounts that were asked for last.
     revision: u64,
     remembered: Entity<Remembered>,
@@ -42,6 +45,7 @@ impl IntegrationsTab {
             accounts: None,
             error: None,
             asked: Epoch::default(),
+            connecting: Epoch::default(),
             revision: model.read(cx).revision(),
             remembered: cx.new(Remembered::new),
             _changes: changes,
@@ -72,8 +76,9 @@ impl IntegrationsTab {
         .detach();
     }
 
-    fn connect(&self, service: Service, window: &mut Window, cx: &mut Context<Self>) {
+    fn connect(&mut self, service: Service, window: &mut Window, cx: &mut Context<Self>) {
         let Some(accounts) = self.accounts.clone() else { return };
+        let latest = self.connecting.next();
         let owner = self.owner.clone();
         if service != Service::Azure {
             let fields = accounts.fields(service, None, cx);
@@ -81,13 +86,14 @@ impl IntegrationsTab {
         }
         let path = AppModel::get(cx).read(cx).active().map(|repo| repo.read(cx).path().to_owned());
         let known = owner.run(|core, profile| accounts::organization(core, profile, path), cx);
-        cx.spawn_in(window, async move |_, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             // It can be typed as well.
             let known = known.await.unwrap_or_default();
-            let _ = cx.update(|window, cx| {
-                if owner.is_shown() {
+            // By now the user can be somewhere else.
+            let _ = this.update_in(cx, |_, window, cx| {
+                if latest.holds() && owner.is_shown() && !overlay::is_open(cx) {
                     let fields = accounts.fields(service, known, cx);
-                    ask_token(service, fields, owner, window, cx);
+                    window.defer(cx, move |window, cx| ask_token(service, fields, owner, window, cx));
                 }
             });
         })
@@ -112,7 +118,7 @@ impl IntegrationsTab {
                     let done = done.await;
                     cx.update(|cx| match done {
                         Ok(()) => owner.changed(cx),
-                        Err(error) => tell_error(error, cx),
+                        Err(error) => owner.failed(error, cx),
                     });
                 }
             })
@@ -135,7 +141,8 @@ impl IntegrationsTab {
                 .spawn(cx, async move |cx| {
                     let Some(url) = answer.await else { return };
                     let url = url.trim().to_owned();
-                    if url == now {
+                    // With a slash more it is no other one.
+                    if url == now || is_same_address(&url, &now) {
                         return;
                     }
                     if is_connected {
@@ -173,7 +180,7 @@ impl IntegrationsTab {
                             tell(said, cx);
                             owner.changed(cx);
                         }
-                        Err(error) => tell_error(error, cx),
+                        Err(error) => owner.failed(error, cx),
                     });
                 })
                 .detach();

@@ -508,7 +508,10 @@ impl Gallery {
     }
 
     fn settings(window: &mut Window, cx: &mut Context<Self>) -> [Entity<SettingText>; 2] {
-        let save = |text: String, cx: &mut App| overlay::show_toast(Toast::new(format!("Saved: {text}")), cx);
+        let save = |text: String, cx: &mut App| {
+            overlay::show_toast(Toast::new(format!("Saved: {text}")), cx);
+            Task::ready(Ok(()))
+        };
         [
             cx.new(|cx| SettingText::new("Editor", "code", save, window, cx)),
             cx.new(|cx| SettingText::area("Rules", "Short and plain.", save, window, cx)),

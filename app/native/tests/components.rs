@@ -20,7 +20,7 @@ use gpui_kit::test::{TestEventExt, TestInput, TestQueryExt, TestSupportExt as _,
 use gpui_kit::{
     div, point, prelude::*, px, AnyElement, App, Bounds, Context, ElementInputHandler, Entity,
     EntityInputHandler as _, FocusHandle, Focusable, KeyDownEvent, KeyUpEvent, Keystroke, PlatformInput,
-    Render, Role, Subscription, TestAppContext, UniformListScrollHandle, Window,
+    Render, Role, Subscription, Task, TestAppContext, UniformListScrollHandle, Window,
 };
 
 type Draw<T> = fn(&T, &mut Window, &mut Context<Page<T>>) -> AnyElement;
@@ -1479,8 +1479,10 @@ fn a_setting_is_saved_when_it_changed(cx: &mut TestAppContext) {
             let save = move |name: &'static str| {
                 let page = of.clone();
                 move |text: String, cx: &mut App| {
+                    let answer = if text.contains('!') { Err("not today".into()) } else { Ok(()) };
                     let _ =
                         page.update(cx, |page: &mut Page<Both>, _| page.log.push(format!("{name}={text}")));
+                    Task::ready(answer)
                 }
             };
             let one = cx.new(|cx| SettingText::new("One", "a", save("one"), window, cx));
@@ -1507,6 +1509,24 @@ fn a_setting_is_saved_when_it_changed(cx: &mut TestAppContext) {
     ui.with(|window, cx| one.update(cx, |one, cx| one.set("c", window, cx)));
     assert_eq!(ui.find("One").value(), Some("c"));
     assert_eq!(log(&mut ui, &page), [""; 0]);
+    // What cannot be saved stays, with the reason, and can be undone and changed.
+    ui.press("shift-tab");
+    ui.press("ctrl-a");
+    ui.write("No!");
+    ui.press("enter");
+    assert_eq!(log(&mut ui, &page), ["one=No!"]);
+    assert_eq!((ui.find("One").value(), ui.has("not today")), (Some("No!"), true));
+    ui.with(|window, cx| one.update(cx, |one, cx| one.set("e", window, cx)));
+    assert_eq!(ui.find("One").value(), Some("No!"), "what is stored does not take its place");
+    ui.press("ctrl-z"); // each letter was typed after a while
+    ui.press("ctrl-z");
+    ui.press("ctrl-z");
+    assert_eq!(ui.find("One").value(), Some("c"));
+    ui.press("ctrl-a");
+    ui.write("yes");
+    ui.press("tab");
+    assert_eq!(log(&mut ui, &page), ["one=yes"]);
+    assert!(!ui.has("not today"));
     // The page goes while something is typed.
     ui.press("shift-tab");
     ui.write("d");

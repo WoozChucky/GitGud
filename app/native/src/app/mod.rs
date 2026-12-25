@@ -261,6 +261,7 @@ impl AppModel {
                 }
                 Event::OpenRepo { path } => self.open_asked(path.clone(), cx),
                 Event::UpdateProgress { received, total } => self.update_progress(*received, *total, cx),
+                Event::SettingsDamaged => self.tell_damaged(cx),
                 _ => {}
             }
             cx.emit(event);

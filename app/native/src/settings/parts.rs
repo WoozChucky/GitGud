@@ -13,11 +13,17 @@ use crate::app::{settings, AppModel};
 use crate::texts::Words;
 use crate::theme::tokens;
 use crate::ui::{
-    capital, one_line, Checkbox, Icon, IconName, Select, SelectEvent, SelectOption, SettingRow, SettingText,
+    capital, one_line, tooltip, Checkbox, Icon, IconName, Saved, Select, SelectEvent, SelectOption,
+    SettingRow, SettingText,
 };
 
 pub fn change(change: impl FnOnce(&mut UiSettings), cx: &mut App) {
     AppModel::get(cx).update(cx, |model, cx| model.change_settings(change, cx));
+}
+
+/// The same for a text, which is told how it ended.
+pub fn save(change: impl FnOnce(&mut UiSettings), cx: &mut App) -> Saved {
+    AppModel::get(cx).update(cx, |model, cx| model.save_settings(change, cx))
 }
 
 /// Nothing typed means the usual one.
@@ -74,7 +80,7 @@ impl Line {
     pub fn new<V: 'static>(
         label: Words,
         now: impl Fn(&App) -> SharedString + 'static,
-        save: impl Fn(String, &mut App) + 'static,
+        save: impl Fn(String, &mut App) -> Saved + 'static,
         window: &mut Window,
         cx: &mut Context<V>,
     ) -> Self {
@@ -87,7 +93,7 @@ impl Line {
     pub fn area<V: 'static>(
         label: Words,
         now: impl Fn(&App) -> SharedString + 'static,
-        save: impl Fn(String, &mut App) + 'static,
+        save: impl Fn(String, &mut App) -> Saved + 'static,
         window: &mut Window,
         cx: &mut Context<V>,
     ) -> Self {
@@ -107,7 +113,7 @@ impl Line {
             let value = of(&mut UiSettings::clone(&settings(cx))).take();
             value.unwrap_or_default().into()
         };
-        Self::new(label, now, move |text, cx| change(|ui| *of(ui) = or_none(text), cx), window, cx)
+        Self::new(label, now, move |text, cx| save(|ui| *of(ui) = or_none(text), cx), window, cx)
     }
 
     pub fn placeholder(self, text: impl Into<Words>, window: &mut Window, cx: &mut App) -> Self {
@@ -123,6 +129,11 @@ impl Line {
     pub fn follow(&self, window: &mut Window, cx: &mut App) {
         let value = (self.now)(cx);
         self.field.update(cx, |field, cx| field.set(value, window, cx));
+    }
+
+    /// Tries again what could not be saved.
+    pub fn save(&self, window: &mut Window, cx: &mut App) {
+        self.field.update(cx, |field, cx| field.save(window, cx));
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
@@ -169,7 +180,9 @@ pub fn card(
     let lines = about.iter().enumerate().map(|(at, (text, colour))| {
         // Only the last one can be long.
         let is_last = at + 1 == about.len();
-        let text = div().text_color(*colour).child(text.clone());
+        let tip = tooltip(text.trim_start_matches(['\u{a0}', '·', ' ']).to_owned());
+        let text = div().id(("about", at)).text_color(*colour).child(text.clone());
+        let text = if is_last { text.tooltip(tip) } else { text };
         if is_last {
             text.min_w_0().truncate()
         } else {
@@ -182,7 +195,14 @@ pub fn card(
         .flex()
         .flex_col()
         .gap(px(2.))
-        .child(div().truncate().font_weight(gpui::FontWeight::BOLD).child(one_line(name)))
+        .child(
+            div()
+                .id("name")
+                .truncate()
+                .font_weight(gpui::FontWeight::BOLD)
+                .tooltip(tooltip(one_line(name)))
+                .child(one_line(name)),
+        )
         .child(div().flex().text_size(tokens.text_md).children(lines));
     div()
         .id(id)

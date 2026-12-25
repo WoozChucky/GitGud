@@ -11,10 +11,13 @@ use common::place::{git, until, wait, Place};
 use common::whole::{shows, start};
 use common::Ui;
 use gitgud_native::app::{self, AppModel, Page};
-use gpui_kit::test::ElementSnapshot;
-use gpui_kit::{ElementId, Entity, Role, SharedString, TestAppContext};
+use gitgud_native::overlay::ConfirmDialog;
+use gpui_kit::test::{ElementSnapshot, TestEventExt as _};
+use gpui_kit::{ElementId, Entity, MouseButton, Role, SharedString, TestAppContext};
 use gud_app::addresses::set_addresses;
-use gud_app::{Core, ProfileId};
+use gud_app::{Core, CoreTask, Event, ProfileId};
+use gud_store::ai::ProviderConfig;
+use gud_store::credentials::set_stuck;
 use gud_store::{ProfileDraft, Settings, UiSettings, Vault};
 use gud_ui_core::history::SettingsTab;
 use serde_json::json;
@@ -80,6 +83,34 @@ fn value(ui: &mut Ui, label: &str) -> String {
 /// Everything a screen reader finds, also what is only text.
 fn text(ui: &mut Ui) -> String {
     ui.with(|window, _| window.debug_a11y_tree_json()).unwrap()
+}
+
+/// Answers the question that is open with yes.
+fn agree(ui: &mut Ui, button: &str) {
+    ui.press("tab");
+    ui.tab_to(button);
+    ui.press("enter");
+}
+
+/// While it is there, nothing else that has its turn in the core is done.
+struct Turn(Option<std::sync::mpsc::Sender<()>>, Option<CoreTask<()>>);
+
+impl Turn {
+    fn take(core: &Core) -> Self {
+        let (done, waits) = std::sync::mpsc::channel::<()>();
+        let turn = core.run_ordered(move |_| {
+            let _ = waits.recv();
+            Ok(())
+        });
+        Self(Some(done), Some(turn))
+    }
+
+    /// What was behind it is answered, up to the next one that waits.
+    fn end(mut self, ui: &mut Ui) {
+        self.0 = None;
+        self.1 = None;
+        wait(ui.cx, 100);
+    }
 }
 
 fn names(model: &Entity<AppModel>, ui: &mut Ui) -> Vec<String> {
@@ -153,13 +184,85 @@ fn a_change_that_cannot_be_saved_goes_back_and_says_so(cx: &mut TestAppContext) 
     ui.with(|_, cx| model.update(cx, |model, cx| model.change_settings(minutes(30), cx)));
     ui.with(|_, cx| assert_eq!(app::settings(cx).sync.minutes, 30, "it counts at once"));
     shows(&mut ui, "both files are named", |ui| errors(ui).len() == 2);
-    shows(&mut ui, "what was is back", |ui| value(ui, "Commit name") == "Ada");
     until(ui.cx, "both are tried", |cx| cx.update(|cx| app::settings(cx).sync.minutes == 5));
+    shows(&mut ui, "what was is back", |ui| ui.find("Colour 1").checked() == Some(true));
+    // Only not what was typed: that says what is wrong with it, and can be undone.
+    let reason = |ui: &mut Ui| {
+        let is_there =
+            |one: &ElementSnapshot| one.label().is_some_and(|label| label.contains("profiles.toml"));
+        ui.elements().iter().any(|one| one.role() == Some(Role::Alert) && is_there(one))
+    };
+    shows(&mut ui, "why it is not saved", reason);
+    assert_eq!((value(&mut ui, "Commit name").as_str(), saved().as_str()), ("Bob", "Ada"));
+    ui.click("Commit name");
+    ui.press("ctrl-z"); // each letter was typed after a while
+    ui.press("ctrl-z");
+    assert_eq!(value(&mut ui, "Commit name"), "Ada");
+    ui.press("ctrl-y");
+    ui.press("ctrl-y");
     drop(lock);
     ui.with(|_, cx| assert_eq!(app::settings(cx).sync.minutes, 5));
-    assert_eq!((value(&mut ui, "Commit name").as_str(), saved().as_str()), ("Ada", "Ada"));
-    assert_eq!(ui.find("Colour 1").checked(), Some(true));
     assert_eq!(stored(&core).sync.minutes, 5);
+    ui.press("enter");
+    becomes(&mut ui, "it is saved", || saved() == "Bob");
+    shows(&mut ui, "nothing is wrong any more", |ui| !reason(ui));
+}
+
+#[gpui_kit::test]
+fn a_name_that_is_refused_can_be_corrected(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (mut ui, model, _) = at(&place, SettingsTab::Profile, cx);
+    new_profile(&mut ui, &model, "Work");
+    let long = "x".repeat(41);
+    fill(&mut ui, "Name", &long);
+    ui.press("enter");
+    let alert = |ui: &mut Ui| ui.elements().iter().any(|one| one.role() == Some(Role::Alert));
+    shows(&mut ui, "why not", alert);
+    assert_eq!(
+        (value(&mut ui, "Name"), names(&model, &mut ui)),
+        (long, vec!["Default".into(), "Work".into()])
+    );
+    assert!(errors(&mut ui).is_empty(), "it is said beside the field");
+    ui.press("backspace");
+    ui.press("enter");
+    until(ui.cx, "it is saved", |cx| model.read_with(cx, |model, _| model.profiles()[1].name.len() == 40));
+    shows(&mut ui, "nothing is wrong any more", |ui| !alert(ui));
+
+    // In another profile there is nothing left of it.
+    fill(&mut ui, "Name", &"y".repeat(41));
+    ui.press("enter");
+    shows(&mut ui, "why not", alert);
+    ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile("default", cx)));
+    is_shown(&mut ui, &model, "Default");
+    assert_eq!((value(&mut ui, "Name").as_str(), alert(&mut ui)), ("Default", false));
+}
+
+/// Another window or a person can write the file at any time.
+#[gpui_kit::test]
+fn only_what_was_changed_is_written(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (mut ui, _, core) = at(&place, SettingsTab::Edit, cx);
+    ui.click("Amending the last commit");
+    becomes(&mut ui, "it is saved", || !stored(&core).confirm.amend);
+    let file = place.path("config/settings.toml");
+    let by_hand =
+        "# mine\n[ui.sync]\nminutes = 30\n[ui.confirm] # questions\namend = false\n[later]\nnew = 1\n";
+    std::fs::write(&file, by_hand).unwrap();
+    ui.click("Amending the last commit");
+    becomes(&mut ui, "it is saved", || stored(&core).confirm.amend);
+    let text = std::fs::read_to_string(&file).unwrap();
+    for kept in ["# mine\n", "minutes = 30\n", "[ui.confirm] # questions\n", "[later]\nnew = 1\n"] {
+        assert!(text.contains(kept), "{kept}: {text}");
+    }
+    until(ui.cx, "the other change shows too", |cx| cx.update(|cx| app::settings(cx).sync.minutes == 30));
+
+    // What can no longer be read is told about, with where it is now.
+    std::fs::write(&file, "this is [ no toml").unwrap();
+    ui.click("Amending the last commit");
+    shows(&mut ui, "where its copy is", |ui| {
+        errors(ui).iter().any(|text| text.contains("could not read") && text.contains(".broken"))
+    });
+    assert_eq!(errors(&mut ui).len(), 1);
 }
 
 #[gpui_kit::test]
@@ -211,8 +314,61 @@ fn another_profile_shows_its_own_settings(cx: &mut TestAppContext) {
     });
     is_shown(&mut ui, &model, "Work");
     assert_eq!((stored(&core).sync.minutes, ui.with(|_, cx| app::settings(cx).sync.minutes)), (1, 1));
-    core.switch_profile("default".into()).unwrap();
-    assert_eq!(stored(&core).sync.minutes, 60);
+    // One that fails here does not bring that one with it.
+    ui.with(|_, cx| model.update(cx, |model, cx| model.change_settings(|ui| ui.confirm.amend = false, cx)));
+    becomes(&mut ui, "it is saved", || !stored(&core).confirm.amend);
+    let turn = Turn::take(&core);
+    ui.with(|_, cx| {
+        model.update(cx, |model, cx| {
+            model.switch_profile("default", cx);
+            // Nobody knows any more whose settings are shown.
+            model.change_settings(|ui| ui.sync.minutes = 777, cx);
+            assert_eq!(app::settings(cx).sync.minutes, 1);
+        });
+    });
+    turn.end(&mut ui);
+    is_shown(&mut ui, &model, "Default");
+    assert!(text(&mut ui).contains("because another profile is active by now"));
+    assert_eq!((stored(&core).sync.minutes, ui.with(|_, cx| app::settings(cx).sync.minutes)), (60, 60));
+}
+
+#[gpui_kit::test]
+fn a_late_answer_brings_nothing_of_another_profile(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (mut ui, model, core) = at(&place, SettingsTab::General, cx);
+    new_profile(&mut ui, &model, "Work");
+    ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile("default", cx)));
+    is_shown(&mut ui, &model, "Default");
+    ui.with(|_, cx| {
+        model.update(cx, |model, cx| {
+            model.change_settings(|ui| ui.sync.minutes = 60, cx);
+            model.switch_profile("work", cx);
+        });
+    });
+    is_shown(&mut ui, &model, "Work");
+    let _lock = locked(&place, "config/profiles/work.toml");
+    ui.with(|_, cx| model.update(cx, |model, cx| model.change_settings(|ui| ui.sync.minutes = 5, cx)));
+    shows(&mut ui, "why not", |ui| errors(ui).len() == 1);
+    assert_eq!(ui.with(|_, cx| app::settings(cx).sync.minutes), 1, "what this one had");
+    drop(core);
+}
+
+/// The answer to the first change does not hide the second one.
+#[gpui_kit::test]
+fn a_change_shows_while_the_one_before_is_saved(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (mut ui, _, core) = at(&place, SettingsTab::Profile, cx);
+    let first = Turn::take(&core);
+    fill(&mut ui, "Commit name", "Ada");
+    ui.press("enter");
+    let second = Turn::take(&core);
+    ui.click("Colour 3");
+    first.end(&mut ui);
+    assert_eq!((value(&mut ui, "Commit name").as_str(), ui.find("Colour 3").checked()), ("Ada", Some(true)));
+    second.end(&mut ui);
+    let saved = core.list_profiles().unwrap().profiles.remove(0);
+    assert_eq!((saved.git_name.as_str(), ui.find("Colour 3").checked()), ("Ada", Some(true)));
+    assert_ne!(saved.color, ProfileDraft::default().color);
 }
 
 #[gpui_kit::test]
@@ -248,14 +404,19 @@ fn a_deleted_profile_leaves_no_news_and_logins(cx: &mut TestAppContext) {
     let vault = Vault::new("work");
     vault.set_token("github", "the-token").unwrap();
     ui.with(|_, cx| app::tell_error("Of the last one", cx));
+    let news = |cx: &gpui_kit::App| gitgud_native::memory::get("gg.notices.work", cx);
+    let old = ui.with(|_, cx| news(cx)).unwrap();
     ui.click("Switch");
     is_shown(&mut ui, &model, "Default");
     assert!(errors(&mut ui).is_empty());
     ui.with(|_, cx| model.update(cx, |model, cx| model.delete_profile("work", cx)));
     until(ui.cx, "it is gone", |cx| model.read_with(cx, |model, _| model.profiles().len() == 1));
     assert_eq!(vault.token("github"), None);
+    ui.with(|_, cx| assert_eq!(news(cx), None));
 
-    // The next one gets the same id.
+    // The next one gets the same id, and nothing an older GitGud left there.
+    let save = gud_ui_core::Save { key: "gg.notices.work".into(), value: old };
+    ui.with(|_, cx| gitgud_native::memory::set(save, cx));
     new_profile(&mut ui, &model, "Work");
     assert_eq!(model.read_with(ui.cx, |model, _| model.profile().unwrap().id.clone()), "work");
     assert!(errors(&mut ui).is_empty(), "{:?}", errors(&mut ui));
@@ -286,10 +447,19 @@ fn settings_that_cannot_be_read_can_not_be_changed(cx: &mut TestAppContext) {
     assert_eq!(stored(&core).sync.minutes, 7);
 }
 
+/// Whether it is in the card with this id or this name.
+fn is_inside(ui: &mut Ui, card: &str) -> impl Fn(&ElementSnapshot) -> bool {
+    let id = ElementId::from(SharedString::from(card.to_owned()));
+    let is_it = |one: &ElementSnapshot| one.path().last() == Some(&id) || one.label() == Some(card);
+    let groups = ui.elements().into_iter().filter(|one| one.role() == Some(Role::Group));
+    let paths: Vec<_> = groups.filter(is_it).map(|one| one.path().to_vec()).collect();
+    move |one| paths.iter().any(|path| one.path().starts_with(path))
+}
+
 /// Whether a card has this button.
 fn inside(ui: &mut Ui, card: &str, button: &str) -> bool {
-    let card = ElementId::from(SharedString::from(card.to_owned()));
-    ui.elements().iter().any(|one| one.label() == Some(button) && one.path().contains(&card))
+    let is_there = is_inside(ui, card);
+    ui.elements().iter().any(|one| one.label() == Some(button) && is_there(one))
 }
 
 /// Of a dialog, whose button can have the name of one behind it.
@@ -323,8 +493,8 @@ fn click_the(ui: &mut Ui, label: &str, is_it: impl Fn(&ElementSnapshot) -> bool)
 
 /// A button of a card, not one of the same name elsewhere.
 fn click_card(ui: &mut Ui, card: &str, button: &str) {
-    let card = ElementId::from(SharedString::from(card.to_owned()));
-    click_the(ui, button, |one| one.path().contains(&card));
+    let is_there = is_inside(ui, card);
+    click_the(ui, button, is_there);
 }
 
 /// Everything the window says anywhere.
@@ -706,21 +876,155 @@ fn a_saved_key_is_never_shown_and_stays_when_the_field_is_empty(cx: &mut TestApp
     assert!(!text(&mut ui).contains(KEY));
     assert_eq!(ui.find("API key").role(), Some(Role::PasswordInput));
     assert_eq!(ui.find("API key").value().unwrap_or_default(), "");
-    fill(&mut ui, "Base URL", "http://localhost:9/v1");
+    fill(&mut ui, "Base URL", "https://api.openai.com/v2");
     send(&mut ui, "Save");
-    assert_eq!(
-        (stored().as_deref(), ai(&core).providers[0].base_url.as_str()),
-        (Some(KEY), "http://localhost:9/v1")
-    );
+    let address = || ai(&core).providers.remove(0).base_url;
+    assert_eq!((stored().as_deref(), address().as_str()), (Some(KEY), "https://api.openai.com/v2"));
+    // Another server does not get it.
     click_card(&mut ui, "openai", "Edit");
+    fill(&mut ui, "Base URL", "http://localhost:9/v1");
+    click_last(&mut ui, "Save");
+    shows(&mut ui, "why not", |ui| text(ui).contains("Type the key for the new server."));
+    assert_eq!((stored().as_deref(), address().as_str()), (Some(KEY), "https://api.openai.com/v2"));
     ui.click("API key");
     ui.write("another");
     send(&mut ui, "Save");
-    assert_eq!(stored().as_deref(), Some("another"));
+    assert_eq!((stored().as_deref(), address().as_str()), (Some("another"), "http://localhost:9/v1"));
     for file in std::fs::read_dir(place.path("config")).unwrap().flatten() {
         let text = std::fs::read_to_string(file.path()).unwrap_or_default();
         assert!(!text.contains(KEY) && !text.contains("another"), "{:?}", file.path());
     }
+}
+
+/// A folder that is opened meanwhile takes the place of the settings, but not
+/// of the form.
+#[gpui_kit::test]
+fn a_form_counts_also_when_its_page_is_gone(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let repo = place.repo("shop");
+    let (mut ui, model, core) = at_ai(&place, cx);
+    ui.click("OpenAI");
+    ui.click("API key");
+    ui.write(KEY);
+    ui.with(|_, cx| model.update(cx, |model, cx| model.open(&repo, cx)));
+    until(ui.cx, "it is open", |cx| model.read_with(cx, |model, _| model.tabs().active().is_some()));
+    wait(ui.cx, 100);
+    let lock = locked(&place, "config/settings.toml");
+    click_last(&mut ui, "Save");
+    shows(&mut ui, "why not", |ui| ui.elements().iter().any(|one| one.role() == Some(Role::Alert)));
+    drop(lock);
+    send(&mut ui, "Save");
+    assert_eq!(providers(&core), ["openai"]);
+    assert_eq!(Vault::new("default").ai_key("openai").as_deref(), Some(KEY));
+    let known = model.read_with(ui.cx, |model, _| model.ai().map(str::to_owned));
+    assert_eq!(known.as_deref(), Some("openai"), "the pages offer it");
+
+    // The same for a question that was answered with yes.
+    show(&mut ui, SettingsTab::Ai);
+    shows(&mut ui, "the page", |ui| ui.has("openai"));
+    click_card(&mut ui, "openai", "Remove");
+    ui.with(|_, cx| model.update(cx, |model, cx| model.close_settings(cx)));
+    agree(&mut ui, "Remove");
+    becomes(&mut ui, "it is gone", || providers(&core).is_empty());
+}
+
+/// Windows keeps one key for both.
+#[gpui_kit::test]
+fn names_that_differ_only_in_capital_letters_are_refused(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    // There can be two from before.
+    let two = |s: &mut Settings| {
+        for name in ["openai", "OpenAI"] {
+            s.ai.providers.push(ProviderConfig {
+                name: name.into(),
+                base_url: "https://ai.example.com/v1".into(),
+                models: Vec::new(),
+                default_model: None,
+            });
+        }
+    };
+    Settings::load().unwrap().change(two).unwrap();
+    Vault::new("default").set_ai_key("openai", KEY).unwrap();
+    let (mut ui, _, core) = at_ai(&place, cx);
+    let shared = "Shares one key with OpenAI, because Windows does not tell the two names apart.";
+    assert!(text(&mut ui).contains(shared));
+    click_card(&mut ui, "openai", "Remove");
+    assert!(text(&mut ui).contains("OpenAI has the same one, so type it again there."));
+    agree(&mut ui, "Remove");
+    becomes(&mut ui, "it is gone", || providers(&core) == ["OpenAI"]);
+    shows(&mut ui, "nothing is shared any more", |ui| !text(ui).contains("Shares one key"));
+    assert_eq!(Vault::new("default").ai_key("OpenAI"), None);
+
+    ui.click("Add provider");
+    ui.write("openai");
+    fill(&mut ui, "Base URL", "http://localhost:9/v1");
+    click_last(&mut ui, "Save");
+    shows(&mut ui, "why not", |ui| text(ui).contains("Windows would keep one key for both"));
+    assert_eq!(value(&mut ui, "Name"), "openai", "what was typed stays");
+    ui.press("escape");
+    assert_eq!(providers(&core), ["OpenAI"]);
+}
+
+#[gpui_kit::test]
+fn an_address_with_a_password_is_refused(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = Host::start();
+    let (mut ui, _, core) = at_accounts(&place, &host, &[], cx);
+    const WHY: &str = "Leave out what stands before the @.";
+    click_card(&mut ui, "gitlab", "Server…");
+    ui.write("https://ada:hunter2@git.example.com");
+    ui.press("enter");
+    shows(&mut ui, "why not", |ui| errors(ui).iter().any(|error| error.contains(WHY)));
+    assert_eq!(core.hosting_servers(active(&core)).unwrap().gitlab, None);
+    assert!(!text(&mut ui).contains("hunter2"));
+    show(&mut ui, SettingsTab::Ai);
+    shows(&mut ui, "the page", |ui| ui.has("Active provider"));
+    ui.click("OpenAI");
+    fill(&mut ui, "Base URL", "https://ada:hunter2@ai.example.com/v1");
+    click_last(&mut ui, "Save");
+    shows(&mut ui, "why not", |ui| text(ui).matches(WHY).count() > 1);
+    assert_eq!(providers(&core), [""; 0]);
+}
+
+/// The answer to one choice does not bring back what the next one replaced.
+#[gpui_kit::test]
+fn two_quick_choices_both_stay(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (mut ui, _, core) = at_ai(&place, cx);
+    ui.click("OpenAI");
+    send(&mut ui, "Save");
+    let (commit, explain) = ("Commit-message model override", "Explain model override");
+    let first = Turn::take(&core);
+    choose(&mut ui, commit, "gpt-4o");
+    let second = Turn::take(&core);
+    choose(&mut ui, explain, "gpt-4o-mini");
+    let both = |ui: &mut Ui| (value(ui, commit), value(ui, explain));
+    first.end(&mut ui);
+    assert_eq!(both(&mut ui), ("gpt-4o".into(), "gpt-4o-mini".into()));
+    second.end(&mut ui);
+    assert_eq!(both(&mut ui), ("gpt-4o".into(), "gpt-4o-mini".into()));
+}
+
+#[gpui_kit::test]
+fn the_ai_of_another_profile_is_not_offered(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (mut ui, model, core) = at_ai(&place, cx);
+    new_profile(&mut ui, &model, "Work");
+    ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile("default", cx)));
+    is_shown(&mut ui, &model, "Default");
+    show(&mut ui, SettingsTab::Ai);
+    shows(&mut ui, "the page", |ui| ui.has("Active provider"));
+    ui.click("OpenAI");
+    let turn = Turn::take(&core);
+    click_last(&mut ui, "Save");
+    ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile("work", cx)));
+    turn.end(&mut ui);
+    is_shown(&mut ui, &model, "Work");
+    assert_eq!(model.read_with(ui.cx, |model, _| model.ai().map(str::to_owned)), None);
+    shows(&mut ui, "the page of that one", |ui| ui.has("Active provider"));
+    assert_eq!(value(&mut ui, "Active provider"), "(none — AI disabled)");
+    core.switch_profile("default".into()).unwrap();
+    assert_eq!(providers(&core), ["openai"], "it was meant for this one");
 }
 
 #[gpui_kit::test]
@@ -770,6 +1074,19 @@ fn the_instructions_keep_their_lines(cx: &mut TestAppContext) {
     ui.press("escape");
     becomes(&mut ui, "it is saved", || ai(&core).user_instructions == "Short.\nPlain.");
     assert_eq!(value(&mut ui, FIELD), "Short.\nPlain.");
+
+    // What cannot be saved is not lost.
+    let lock = locked(&place, "config/settings.toml");
+    ui.click(FIELD);
+    ui.press("ctrl-end");
+    ui.write(" It took ten minutes.");
+    ui.press("tab");
+    shows(&mut ui, "why not", |ui| ui.elements().iter().any(|one| one.role() == Some(Role::Alert)));
+    assert_eq!(value(&mut ui, FIELD), "Short.\nPlain. It took ten minutes.");
+    drop(lock);
+    fill(&mut ui, FIELD, "Short.\nPlain.");
+    ui.press("tab");
+    becomes(&mut ui, "it is saved", || ai(&core).user_instructions == "Short.\nPlain.");
 
     // Closing the page saves what was typed, another profile does not.
     ui.click(FIELD);
@@ -1018,6 +1335,173 @@ fn disconnecting_asks(cx: &mut TestAppContext) {
     assert_eq!(token("trello"), None);
 }
 
+/// The page may be older than the accounts, and the store may not answer.
+#[gpui_kit::test]
+fn a_disconnect_that_fails_is_said(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = Host::start();
+    place.connected_to(&host, "codeberg");
+    place.connected_to(&host, "gitlab");
+    let (mut ui, _, core) = at_accounts(&place, &host, &[], cx);
+    set_stuck("default", true);
+    click_card(&mut ui, "codeberg", "Disconnect");
+    agree(&mut ui, "Disconnect");
+    shows(&mut ui, "why not", |ui| errors(ui).len() == 1);
+    // Another server would get this token.
+    click_card(&mut ui, "gitlab", "Server…");
+    ui.press("ctrl-a");
+    ui.write("https://git.example.com");
+    ui.press("enter");
+    shows(&mut ui, "the question", |ui| ui.has("Change the server of GitLab?"));
+    agree(&mut ui, "Continue");
+    wait(ui.cx, 100);
+    assert_eq!(core.hosting_servers(active(&core)).unwrap().gitlab.as_deref(), Some(host.address()));
+    set_stuck("default", false);
+    assert_eq!((token("codeberg").is_some(), token("gitlab").is_some()), (true, true));
+
+    // One that is gone already is what was wanted.
+    Vault::new("default").delete_token("codeberg").unwrap();
+    let before = errors(&mut ui).len();
+    click_card(&mut ui, "codeberg", "Disconnect");
+    agree(&mut ui, "Disconnect");
+    shows(&mut ui, "it is gone", |ui| about(ui, "Codeberg") == "Not connected.");
+    assert_eq!(errors(&mut ui).len(), before);
+}
+
+#[gpui_kit::test]
+fn accounts_that_cannot_be_loaded_say_why(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = Host::start();
+    let (mut ui, model, core) = at_accounts(&place, &host, &[], cx);
+    new_profile(&mut ui, &model, "Work");
+    show(&mut ui, SettingsTab::Edit);
+    // As in the moment before the window knows of it.
+    core.switch_profile("default".into()).unwrap();
+    show(&mut ui, SettingsTab::Integrations);
+    shows(&mut ui, "why not", |ui| text(ui).contains("because another profile is active by now"));
+    core.switch_profile("work".into()).unwrap();
+    ui.click("Retry");
+    shows(&mut ui, "what is connected", |ui| ui.has("GitHub"));
+}
+
+#[gpui_kit::test]
+fn only_the_last_answer_says_what_is_connected(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = Host::start();
+    let (mut ui, model, core) = at_accounts(&place, &host, &[], cx);
+    show(&mut ui, SettingsTab::Edit);
+    let first = Turn::take(&core);
+    show(&mut ui, SettingsTab::Integrations);
+    let second = Turn::take(&core);
+    ui.with(|_, cx| model.update(cx, |model, cx| model.accounts_changed(cx)));
+    first.end(&mut ui);
+    assert!(!ui.has("GitHub"), "this is from before the change");
+    second.end(&mut ui);
+    assert!(ui.has("GitHub"));
+}
+
+#[gpui_kit::test]
+fn a_form_is_filled_with_what_is_known(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = Host::start();
+    let repo = place.repo("shop");
+    git(&repo, &["remote", "add", "origin", "https://github.com/contoso/shop.git"]);
+    let known = |s: &mut Settings| {
+        s.jira.site_url = Some("https://jira.example.com".into());
+        s.jira.email = Some("ada@example.com".into());
+    };
+    Settings::load().unwrap().change(known).unwrap();
+    host.answers("GET", "/codeberg/user", 200, json!({ "login": "ada\u{202e}" }));
+    let (mut ui, model, core) = at_accounts(&place, &host, &[&repo], cx);
+    click_card(&mut ui, "jira", "Connect");
+    let both = (value(&mut ui, "Site URL"), value(&mut ui, "Account email"));
+    assert_eq!(both, ("https://jira.example.com".into(), "ada@example.com".into()));
+    ui.press("escape");
+    // The owner of a repository elsewhere is no organization there.
+    let azure = |ui: &mut Ui| {
+        click_card(ui, "azure", "Connect");
+        shows(ui, "the form", |ui| ui.has("Connect to Azure DevOps"));
+        let organization = value(ui, "Organization");
+        ui.press("escape");
+        organization
+    };
+    assert_eq!(azure(&mut ui), "");
+    git(&repo, &["remote", "set-url", "origin", "https://dev.azure.com/contoso/web/_git/shop"]);
+    assert_eq!(azure(&mut ui), "contoso");
+    Settings::load().unwrap().change(|s| s.hosting.azure_organization = Some("last".into())).unwrap();
+    // The next change reads it.
+    ui.with(|_, cx| model.update(cx, |model, cx| model.change_settings(|ui| ui.sync.minutes = 7, cx)));
+    becomes(&mut ui, "it is saved", || stored(&core).sync.minutes == 7);
+    assert_eq!(azure(&mut ui), "last");
+
+    // What a server says is shown as it is.
+    click_card(&mut ui, "codeberg", "Connect");
+    ui.write(TOKEN);
+    send(&mut ui, "Connect");
+    toast(&mut ui, "Connected to Codeberg as ada<U+202E>.");
+}
+
+#[gpui_kit::test]
+fn a_form_that_is_late_does_not_open_over_another(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = Host::start();
+    let repo = place.repo("shop");
+    git(&repo, &["remote", "add", "origin", "https://dev.azure.com/contoso/web/_git/shop"]);
+    let (mut ui, _, _) = at_accounts(&place, &host, &[&repo], cx);
+    const FORM: &str = "Connect to Azure DevOps";
+    let is_there = is_inside(&mut ui, "azure");
+    let button = ui.elements().into_iter().find(|one| one.label() == Some("Connect") && is_there(one));
+    let at = button.unwrap().bounds().center();
+    // The answer about the organization cannot come between.
+    let press = |times: usize, window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+        for _ in 0..times {
+            window.pointer_move(at, None, cx);
+            window.pointer_down(at, MouseButton::Left, cx);
+            window.pointer_up(at, MouseButton::Left, cx);
+        }
+    };
+    ui.with(|window, cx| press(2, window, cx));
+    shows(&mut ui, "the form", |ui| ui.has(FORM));
+    wait(ui.cx, 300);
+    ui.press("escape");
+    assert!(!ui.is_open(), "there is only one");
+
+    ui.with(|window, cx| {
+        press(1, window, cx);
+        drop(ConfirmDialog::new("Another").ask(window, cx));
+    });
+    wait(ui.cx, 500);
+    assert!(ui.is_open() && !ui.has(FORM));
+}
+
+#[gpui_kit::test]
+fn what_is_cut_off_can_be_read(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (mut ui, _, _) = at_ai(&place, cx);
+    let address = format!("https://ai.example.com/{}", "deep/".repeat(40));
+    ui.click("Add provider");
+    // Names are no ids: all of these are some in the page.
+    ui.write("Providers");
+    fill(&mut ui, "Base URL", &address);
+    send(&mut ui, "Save");
+    ui.click("Add provider");
+    ui.write("add");
+    fill(&mut ui, "Base URL", "https://ai.example.com");
+    send(&mut ui, "Save");
+    shows(&mut ui, "both", |ui| ui.has("Providers") && ui.has("add"));
+    let paths: Vec<_> = ui.elements().iter().map(|one| one.path().to_vec()).collect();
+    for (at, path) in paths.iter().enumerate() {
+        assert!(!paths[..at].contains(path), "{path:?}");
+    }
+    let card = is_inside(&mut ui, "Providers");
+    let card = ui.elements().into_iter().find(|one| one.role() == Some(Role::Group) && card(one)).unwrap();
+    let bounds = card.bounds();
+    ui.wait(700); // the last press is over
+    ui.move_to(gpui_kit::point(bounds.left() + gpui_kit::px(30.), bounds.bottom() - gpui_kit::px(18.)));
+    ui.wait(700);
+    assert_eq!(ui.tooltips(), [address]);
+}
+
 #[gpui_kit::test]
 fn what_is_typed_for_a_profile_is_not_stored_in_another(cx: &mut TestAppContext) {
     let place = Place::new(cx);
@@ -1090,6 +1574,33 @@ fn another_server_needs_its_own_token(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_server_that_cannot_be_saved_changes_nothing(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (host, other) = (Host::start(), Host::start());
+    place.connected_to(&host, "gitlab");
+    let (mut ui, _, core) = at_accounts(&place, &host, &[], cx);
+    let change = |ui: &mut Ui, address: &str| {
+        click_card(ui, "gitlab", "Server…");
+        ui.press("ctrl-a");
+        ui.write(address);
+        ui.press("enter");
+        wait(ui.cx, 50);
+    };
+    // The same one, written in another way.
+    change(&mut ui, &format!("{}/", host.address().replace("http", "HTTP")));
+    assert!(!ui.is_open());
+    let lock = locked(&place, "config/settings.toml");
+    change(&mut ui, other.address());
+    agree(&mut ui, "Continue");
+    shows(&mut ui, "why not", |ui| errors(ui).len() == 1);
+    wait(ui.cx, 100);
+    let there = core.hosting_servers(active(&core)).unwrap().gitlab;
+    assert_eq!((token("gitlab").as_deref(), there.as_deref()), (Some("the-token"), Some(host.address())));
+    assert_eq!(about(&mut ui, "GitLab"), format!("Connected · {}", host.address()));
+    drop(lock);
+}
+
+#[gpui_kit::test]
 fn a_remembered_login_is_forgotten(cx: &mut TestAppContext) {
     let place = Place::new(cx);
     let host = Host::start();
@@ -1107,6 +1618,10 @@ fn a_remembered_login_is_forgotten(cx: &mut TestAppContext) {
         ui.elements().iter().filter_map(|one| one.description().map(str::to_owned)).collect::<Vec<_>>()
     };
     shows(&mut ui, "all three", |ui| kinds.iter().all(|kind| said(ui).iter().any(|said| said == kind)));
+    set_stuck("default", true);
+    ui.click("Forget C:/keys/id_ed25519");
+    shows(&mut ui, "why not", |ui| errors(ui).len() == 1);
+    set_stuck("default", false);
     ui.click("Forget C:/keys/id_ed25519");
     shows(&mut ui, "it is gone", |ui| !ui.has("Forget C:/keys/id_ed25519"));
     assert_eq!(core.get_settings().unwrap().remembered.len(), 2);
@@ -1267,6 +1782,83 @@ fn a_sign_in_that_ends_after_a_profile_switch_does_not_count(cx: &mut TestAppCon
     assert_eq!(about(&mut ui, "GitHub"), "Not connected.");
 }
 
+/// What is approved from then on would be for a profile that nobody sees.
+#[gpui_kit::test]
+fn another_profile_closes_the_window_of_the_sign_in(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = github(&place);
+    let (mut ui, model, core) = at_accounts(&place, &host, &[], cx);
+    click_card(&mut ui, "github", BROWSER);
+    shows(&mut ui, "the code", |ui| ui.has("ABCD-1234"));
+    new_profile(&mut ui, &model, "Work");
+    shows(&mut ui, "it is closed", |ui| !ui.is_open());
+    until(ui.cx, "it is cancelled", |_| !is_signing_in(&core));
+
+    // The client id is typed for the profile that asked.
+    Settings::load_profile("default").unwrap().change(|s| s.oauth.github_client_id = None).unwrap();
+    ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile("default", cx)));
+    is_shown(&mut ui, &model, "Default");
+    show(&mut ui, SettingsTab::Integrations);
+    shows(&mut ui, "what is connected", |ui| ui.has("GitHub"));
+    let asked = host.count("POST", "/login/device/code");
+    click_card(&mut ui, "github", BROWSER);
+    ui.write("typed-for-default");
+    let turn = Turn::take(&core);
+    ui.press("enter");
+    ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile("work", cx)));
+    turn.end(&mut ui);
+    is_shown(&mut ui, &model, "Work");
+    wait(ui.cx, 100);
+    assert_eq!((ui.is_open(), is_signing_in(&core)), (false, false));
+    assert_eq!(host.count("POST", "/login/device/code"), asked);
+    let id = |profile| Settings::load_profile(profile).unwrap().oauth.github_client_id;
+    assert_eq!((id("default").as_deref(), id("work")), (Some("typed-for-default"), None));
+
+    // One that is sent afterwards says so, and stays.
+    show(&mut ui, SettingsTab::Integrations);
+    shows(&mut ui, "what is connected", |ui| ui.has("GitHub"));
+    click_card(&mut ui, "github", BROWSER);
+    ui.write("typed-for-work");
+    ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile("default", cx)));
+    is_shown(&mut ui, &model, "Default");
+    ui.press("enter");
+    shows(&mut ui, "why not", |ui| text(ui).contains("another profile is active by now"));
+    assert_eq!(value(&mut ui, "OAuth client ID"), "typed-for-work");
+    assert_eq!((id("default").as_deref(), id("work")), (Some("typed-for-default"), None));
+}
+
+/// Four of them are too many for one line in any language.
+#[gpui_kit::test]
+fn the_buttons_after_a_sign_in_that_failed_stay_in_the_dialog(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = github(&place);
+    host.answers("POST", "/login/device/code", 404, json!({ "message": "no such app" }));
+    let (mut ui, model, _) = at_accounts(&place, &host, &[], cx);
+    for (language, browser, retry) in [
+        ("en", BROWSER, "Retry"),
+        ("es", "Iniciar sesión en el navegador", "Reintentar"),
+        ("pt-PT", "Iniciar sessão no browser", "Tentar novamente"),
+    ] {
+        let change = |ui: &mut UiSettings| ui.locale = Some(language.into());
+        ui.with(|_, cx| model.update(cx, |model, cx| model.change_settings(change, cx)));
+        ui.resize(900., 600.);
+        click_card(&mut ui, "github", browser);
+        shows(&mut ui, "that it failed", |ui| ui.has(retry));
+        let dialog = ElementId::from("dialog");
+        let all = ui.elements();
+        let outer = all.iter().find(|one| one.path().last() == Some(&dialog)).unwrap().bounds();
+        let buttons =
+            all.iter().filter(|one| one.role() == Some(Role::Button) && one.path().contains(&dialog));
+        let buttons: Vec<_> = buttons.map(ElementSnapshot::bounds).collect();
+        assert_eq!(buttons.len(), 4);
+        for one in buttons {
+            let is_in = one.left() >= outer.left() && one.right() <= outer.right();
+            assert!(is_in && one.bottom() <= outer.bottom(), "{language}: {one:?} of {outer:?}");
+        }
+        ui.press("escape");
+    }
+}
+
 #[gpui_kit::test]
 fn without_a_client_id_it_is_asked_for(cx: &mut TestAppContext) {
     let place = Place::new(cx);
@@ -1346,9 +1938,13 @@ fn repositories_of_an_account_are_filtered(cx: &mut TestAppContext) {
     gate.open();
     shows(&mut ui, "they are there", |ui| ui.has(FILTER));
     assert_eq!(ui.focused(), [FILTER]);
-    assert_eq!(listed(&mut ui), ["shop Sells<U+202E> things", "tools", "site"], "by their owners");
+    assert_eq!(
+        listed(&mut ui),
+        ["ada/shop Sells<U+202E> things", "ada/tools", "org/site"],
+        "by their owners"
+    );
     ui.write("ORG/");
-    assert_eq!(listed(&mut ui), ["site"]);
+    assert_eq!(listed(&mut ui), ["org/site"]);
     ui.press("enter");
     assert!(ui.is_open(), "nothing is picked");
     assert_eq!(value(&mut ui, "Folder name"), "");
@@ -1356,8 +1952,8 @@ fn repositories_of_an_account_are_filtered(cx: &mut TestAppContext) {
     assert!(listed(&mut ui).is_empty() && text(&mut ui).contains("No repositories match"));
 
     fill(&mut ui, FILTER, "shop");
-    ui.click("shop Sells<U+202E> things");
-    assert_eq!(ui.find("shop Sells<U+202E> things").checked(), Some(true));
+    ui.click("ada/shop Sells<U+202E> things");
+    assert_eq!(ui.find("ada/shop Sells<U+202E> things").checked(), Some(true));
     assert_eq!(value(&mut ui, "Folder name"), "shop");
     // Asking again keeps what was typed and picked.
     let gate = host.holds(REPOS);
@@ -1366,7 +1962,7 @@ fn repositories_of_an_account_are_filtered(cx: &mut TestAppContext) {
     gate.open();
     shows(&mut ui, "it is there again", |ui| ui.find("Refresh the list").disabled() != Some(true));
     assert_eq!((value(&mut ui, FILTER).as_str(), host.count("GET", REPOS)), ("shop", 2));
-    assert_eq!(ui.find("shop Sells<U+202E> things").checked(), Some(true));
+    assert_eq!(ui.find("ada/shop Sells<U+202E> things").checked(), Some(true));
     fill(&mut ui, "Clone into", &parent);
     ui.click(FILTER);
     ui.press("enter");
@@ -1389,7 +1985,7 @@ fn private_ones_are_marked(cx: &mut TestAppContext) {
     );
     let (mut ui, _, _) = cloning(&place, &host, "GitHub", cx);
     shows(&mut ui, "they are there", |ui| ui.has(FILTER));
-    assert_eq!(listed(&mut ui), ["one private Mine", "two"]);
+    assert_eq!(listed(&mut ui), ["ada/one private Mine", "ada/two"]);
 }
 
 #[gpui_kit::test]
@@ -1422,7 +2018,7 @@ fn the_list_says_when_there_are_more_than_200(cx: &mut TestAppContext) {
     }
     assert!(text(&mut ui).contains("50 more. Type to narrow the list."));
     fill(&mut ui, FILTER, "number-249");
-    assert_eq!(listed(&mut ui), ["number-249"]);
+    assert_eq!(listed(&mut ui), ["ada/number-249"]);
 }
 
 #[gpui_kit::test]
@@ -1479,7 +2075,7 @@ fn an_old_azure_token_asks_for_the_organization(cx: &mut TestAppContext) {
     fill(&mut ui, "Organization", " https://dev.azure.com/contoso ");
     ui.press("enter");
     shows(&mut ui, "they are there", |ui| ui.has(FILTER));
-    assert_eq!((ui.focused(), listed(&mut ui)), (vec![FILTER.into()], vec!["shop private".into()]));
+    assert_eq!((ui.focused(), listed(&mut ui)), (vec![FILTER.into()], vec!["web/shop private".into()]));
     assert_eq!(core.azure_organization(active(&core)).unwrap().as_deref(), Some("contoso"));
 }
 
@@ -1493,7 +2089,7 @@ fn the_button_of_a_host_opens_its_repositories(cx: &mut TestAppContext) {
     assert!(!inside(&mut ui, "github", "Clone…"));
     click_card(&mut ui, "codeberg", "Clone…");
     shows(&mut ui, "they are there", |ui| ui.has(FILTER));
-    assert_eq!(listed(&mut ui), ["one"]);
+    assert_eq!(listed(&mut ui), ["ada/one"]);
 }
 
 #[gpui_kit::test]
@@ -1517,5 +2113,121 @@ fn an_answer_for_the_last_source_does_not_count(cx: &mut TestAppContext) {
     ui.click("Retry");
     ui.click("Clone into");
     shows(&mut ui, "they are there", |ui| ui.has(FILTER));
-    assert_eq!((ui.focused(), listed(&mut ui)), (vec!["Clone into".into()], vec!["one".into()]));
+    assert_eq!((ui.focused(), listed(&mut ui)), (vec!["Clone into".into()], vec!["ada/one".into()]));
+}
+
+/// The first of two answers for the same source, when it comes last.
+#[gpui_kit::test]
+fn a_list_from_before_the_accounts_changed_does_not_count(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = Host::start();
+    place.connected_to(&host, "github");
+    host.answers("GET", REPOS, 200, json!([repo("ada/old", false, None)]));
+    let gate = host.holds(REPOS);
+    let (mut ui, model, core) = cloning(&place, &host, "GitHub", cx);
+    until(ui.cx, "it is asked", |_| host.count("GET", REPOS) == 1);
+    // By now nobody is connected any more.
+    core.github_disconnect(active(&core)).unwrap();
+    ui.with(|_, cx| model.update(cx, |model, cx| model.accounts_changed(cx)));
+    shows(&mut ui, "that there is no account", |ui| ui.has("Connect to GitHub"));
+    gate.open();
+    wait(ui.cx, 300);
+    assert!(ui.has("Connect to GitHub") && !ui.has(FILTER));
+}
+
+#[gpui_kit::test]
+fn what_was_picked_is_in_the_list(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = Host::start();
+    place.connected_to(&host, "github");
+    let gone = repo("ada/one", false, None);
+    let stays = repo("bob/two", false, None);
+    host.answers("GET", REPOS, 200, json!([gone, stays]));
+    let (mut ui, _, _) = cloning(&place, &host, "GitHub", cx);
+    shows(&mut ui, "they are there", |ui| ui.has(FILTER));
+    let is_ready = |ui: &mut Ui| {
+        let start = ui
+            .elements()
+            .into_iter()
+            .find(|one| one.label() == Some("Clone") && one.path().last() == Some(&ElementId::from("start")));
+        start.unwrap().disabled() != Some(true)
+    };
+    let refresh = |ui: &mut Ui, count| {
+        ui.click("Refresh the list");
+        until(ui.cx, "it is asked", |_| host.count("GET", REPOS) == count);
+        shows(ui, "it is there again", |ui| ui.find("Refresh the list").disabled() != Some(true));
+    };
+    ui.click("bob/two");
+    host.answers("GET", REPOS, 200, json!([stays]));
+    refresh(&mut ui, 2);
+    assert_eq!((value(&mut ui, "Folder name").as_str(), is_ready(&mut ui)), ("two", true));
+    host.answers("GET", REPOS, 200, json!([gone]));
+    refresh(&mut ui, 3);
+    assert_eq!((value(&mut ui, "Folder name").as_str(), is_ready(&mut ui)), ("", false));
+
+    // Nor does it go along to another source.
+    ui.click("ada/one");
+    assert!(is_ready(&mut ui));
+    ui.click("URL");
+    assert_eq!((value(&mut ui, "Repository URL").as_str(), value(&mut ui, "Folder name").as_str()), ("", ""));
+}
+
+#[gpui_kit::test]
+fn a_clone_that_runs_is_left_alone_and_can_be_cancelled(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = Host::start();
+    place.connected_to(&host, "github");
+    let parent = place.path("clones");
+    std::fs::create_dir(&parent).unwrap();
+    // Git is held at its first question to the server.
+    std::env::set_var("GIT_ALLOW_PROTOCOL", "file:http");
+    let mut large = repo("ada/large", false, None);
+    large["clone_url"] = json!(host.url("/git/large.git"));
+    host.answers("GET", REPOS, 200, json!([large, repo("ada/other", false, None)]));
+    let asked = "/git/large.git/info/refs";
+    let gate = host.holds(asked);
+    let (mut ui, model, core) = cloning(&place, &host, "GitHub", cx);
+    shows(&mut ui, "they are there", |ui| ui.has(FILTER));
+    fill(&mut ui, "Clone into", &parent);
+    ui.click("ada/large");
+    ui.click(FILTER);
+    ui.press("enter");
+    until(ui.cx, "Git asks for it", |_| host.count("GET", asked) == 1);
+
+    ui.click("ada/other");
+    ui.click("GitLab");
+    assert_eq!(ui.find("ada/large").checked(), Some(true), "it is the one that is cloned");
+    assert_eq!((value(&mut ui, "Folder name").as_str(), ui.find("GitHub").selected()), ("large", Some(true)));
+    let progress =
+        |id: &str, line: &str| Event::CloneProgress { id: id.into(), line: line.into(), percent: Some(5) };
+    model.update(ui.cx, |_, cx| cx.emit(progress("clone-of-another", "Not this one")));
+    ui.with(|_, _| ());
+    assert!(!text(&mut ui).contains("Not this one"));
+
+    let cancel = |one: &ElementSnapshot| one.path().last() == Some(&ElementId::from("cancel"));
+    click_the(&mut ui, "Cancel", cancel);
+    until(ui.cx, "it is over", |_| core.busy().is_empty());
+    shows(&mut ui, "it can be tried again", |ui| ui.find("ada/other").disabled() != Some(true));
+    assert_eq!(value(&mut ui, "Folder name"), "large", "what was picked is still there");
+    assert_eq!(std::fs::read_dir(&parent).unwrap().count(), 0);
+    drop(gate);
+    std::env::set_var("GIT_ALLOW_PROTOCOL", "file");
+}
+
+#[gpui_kit::test]
+fn an_organization_is_sent_once(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = Host::start();
+    place.connected_to(&host, "azure-devops");
+    let path = "/azure/contoso/_apis/connectionData";
+    host.answers("GET", path, 200, json!({ "user": { "displayName": "ada" } }));
+    let gate = host.holds(path);
+    let (mut ui, _, _) = cloning(&place, &host, "Azure DevOps", cx);
+    shows(&mut ui, "the question", |ui| ui.has("Organization"));
+    ui.write("contoso");
+    ui.press("enter");
+    ui.press("enter");
+    wait(ui.cx, 200);
+    assert_eq!(host.count("GET", path), 1);
+    drop(gate);
 }

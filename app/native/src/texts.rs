@@ -4,7 +4,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{App, Global, SharedString};
-use gud_app::account::{NEW_COMMITS, OTHER_ACCOUNT, OTHER_PROFILE, UNKNOWN_COMMITS};
+use gud_app::account::{
+    AI_NAME_TAKEN, AI_SHARED_KEY, KEY_FOR_OTHER_SERVER, NEW_COMMITS, OTHER_ACCOUNT, OTHER_PROFILE,
+    OTHER_SERVER, UNKNOWN_COMMITS,
+};
+use gud_app::ADDRESS_WITH_LOGIN;
 use gud_i18n::{resolve_locale, Texts};
 
 struct Current(&'static str, Arc<Texts>);
@@ -40,13 +44,18 @@ impl Translate for App {
 }
 
 /// An error of the core for the user: in words of their language when the core
-/// did nothing because the profile or the account is another one now.
+/// did nothing, for a reason they can do something about.
 pub fn error_text(error: &str, cx: &App) -> SharedString {
     match error {
         OTHER_PROFILE => cx.t("toasts.otherProfile"),
         OTHER_ACCOUNT => cx.t("toasts.otherAccount"),
         NEW_COMMITS => cx.t("toasts.newCommits"),
         UNKNOWN_COMMITS => cx.t("toasts.unknownCommits"),
+        OTHER_SERVER => cx.t("toasts.otherServer"),
+        KEY_FOR_OTHER_SERVER => cx.t("settings.aiForm.keyOtherServer"),
+        AI_NAME_TAKEN => cx.t("settings.aiForm.nameCase"),
+        AI_SHARED_KEY => cx.t("settings.aiForm.sharedKey"),
+        ADDRESS_WITH_LOGIN => cx.t("toasts.addressWithLogin"),
         _ => error.to_owned().into(),
     }
 }

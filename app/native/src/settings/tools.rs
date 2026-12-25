@@ -7,11 +7,11 @@ use gpui::{div, prelude::*, px, relative, App, Context, Role, SharedString, Subs
 use gud_app::external::{list_shells, ShellList};
 use gud_store::EditorProfile;
 
-use super::parts::{buttons, change, or_none, Choice, Line};
+use super::parts::{buttons, change, or_none, save, Choice, Line};
 use crate::app::{settings, AppModel};
 use crate::texts::{texts, words, Translate as _};
 use crate::theme::tokens;
-use crate::ui::{paragraph, Button, IconButton, IconName, SelectOption, SettingSection};
+use crate::ui::{paragraph, tell_failure, Button, IconButton, IconName, Saved, SelectOption, SettingSection};
 
 /// The option for a shell that is typed. No program can be called so.
 const CUSTOM: &str = "\0custom";
@@ -58,6 +58,8 @@ impl Shells {
 struct Row {
     name: Line,
     program: Line,
+    /// The row can go once a text is saved, or stays for one that is not.
+    _saved: [Subscription; 2],
 }
 
 pub struct ToolsTab {
@@ -76,14 +78,14 @@ pub struct ToolsTab {
     _changes: Subscription,
 }
 
-fn editors(change_all: impl FnOnce(&mut Vec<EditorProfile>), cx: &mut App) {
-    change(
+fn editors(change_all: impl FnOnce(&mut Vec<EditorProfile>), cx: &mut App) -> Saved {
+    save(
         |ui| {
             change_all(&mut ui.editor_profiles);
             ui.editor_profiles.retain(|one| !one.name.is_empty() || !one.program.is_empty());
         },
         cx,
-    );
+    )
 }
 
 impl ToolsTab {
@@ -116,6 +118,7 @@ impl ToolsTab {
             window,
             cx,
         );
+        let page = cx.weak_entity();
         let typed = Line::new(
             words(|cx| cx.t("settings.tools.program")),
             move |cx| {
@@ -127,8 +130,15 @@ impl ToolsTab {
                 }
             },
             move |shell, cx| {
-                of_save.borrow_mut().is_typed = false;
-                change(|ui| ui.terminal_shell = or_none(shell), cx);
+                let (saved, shells) = (save(|ui| ui.terminal_shell = or_none(shell), cx), of_save.clone());
+                let page = page.clone();
+                cx.spawn(async move |cx| {
+                    saved.await?;
+                    // From now on what is stored says whether it is an own one.
+                    shells.borrow_mut().is_typed = false;
+                    let _ = page.update(cx, |_, cx| cx.notify());
+                    Ok(())
+                })
             },
             window,
             cx,
@@ -170,7 +180,11 @@ impl ToolsTab {
 
     fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.shell.follow(cx);
-        let rows = settings(cx).editor_profiles.len() + usize::from(self.is_adding);
+        // A new one that could not be saved stays as well.
+        let is_unsaved =
+            |row: &Row| [&row.name, &row.program].into_iter().any(|line| line.field.read(cx).is_unsaved());
+        let unsaved = self.rows.iter().rposition(is_unsaved).map_or(0, |at| at + 1);
+        let rows = unsaved.max(settings(cx).editor_profiles.len() + usize::from(self.is_adding));
         self.rows.truncate(rows);
         while self.rows.len() < rows {
             let row = self.row(self.rows.len(), window, cx);
@@ -229,34 +243,36 @@ impl ToolsTab {
                         all.push(row);
                     }
                 };
-                editors(write, cx);
+                editors(write, cx)
             };
             // Each has a name of its own for screen readers.
             let label = words(move |cx| format!("{} {}", label(cx), at + 1).into());
             Line::new(label, now, save, window, cx).placeholder(words(hint), window, cx)
         };
         let hint = |cx: &App| cx.t("settings.tools.editorProgramPlaceholder");
-        Row {
-            name: line(
-                |cx| cx.t("profiles.name"),
-                |cx| cx.t("settings.tools.editorNamePlaceholder"),
-                |row| &mut row.name,
-            ),
-            program: line(|cx| cx.t("settings.tools.program"), hint, |row| &mut row.program),
-        }
+        let name = line(
+            |cx| cx.t("profiles.name"),
+            |cx| cx.t("settings.tools.editorNamePlaceholder"),
+            |row| &mut row.name,
+        );
+        let program = line(|cx| cx.t("settings.tools.program"), hint, |row| &mut row.program);
+        let saved = [&name, &program]
+            .map(|line| cx.observe_in(&line.field, window, |this, _, window, cx| this.follow(window, cx)));
+        Row { name, program, _saved: saved }
     }
 
     fn drawn_row(&self, at: usize, row: &Row, cx: &mut Context<Self>) -> impl IntoElement {
         let stored = settings(cx).editor_profiles.len();
-        let swap = move |other: usize| {
-            move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
-                let swap = |all: &mut Vec<EditorProfile>| {
+        let swap = |other: usize| {
+            cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
+                this.save_rows(window, cx);
+                let swap = move |all: &mut Vec<EditorProfile>| {
                     if at.max(other) < all.len() {
                         all.swap(at, other);
                     }
                 };
-                editors(swap, cx);
-            }
+                cx.defer(move |cx| tell_failure(editors(swap, cx), cx));
+            })
         };
         let up = IconButton::new("up", IconName::Up, cx.t("settings.tools.moveUp"))
             .disabled(at == 0 || at >= stored)
@@ -264,21 +280,8 @@ impl ToolsTab {
         let down = IconButton::new("down", IconName::Down, cx.t("settings.tools.moveDown"))
             .disabled(at + 1 >= stored)
             .on_click(swap(at + 1));
-        let remove = IconButton::new("remove", IconName::Cross, cx.t("common.remove")).on_click(cx.listener(
-            move |this, _, window, cx| {
-                if at < settings(cx).editor_profiles.len() {
-                    let remove = |all: &mut Vec<EditorProfile>| {
-                        if at < all.len() {
-                            all.remove(at);
-                        }
-                    };
-                    editors(remove, cx);
-                } else {
-                    this.is_adding = false;
-                    this.follow(window, cx);
-                }
-            },
-        ));
+        let remove = cx.listener(move |this, _, window, cx| this.remove(at, window, cx));
+        let remove = IconButton::new("remove", IconName::Cross, cx.t("common.remove")).on_click(remove);
         let field = |line: &Line| div().flex_1().min_w_0().child(line.field.clone());
         div()
             .id(("editor", at))
@@ -289,6 +292,35 @@ impl ToolsTab {
             .child(field(&row.name))
             .child(field(&row.program))
             .children([up, down, remove])
+    }
+
+    /// Tries again what could not be saved, before the rows get other places:
+    /// a field belongs to its place.
+    fn save_rows(&self, window: &mut Window, cx: &mut App) {
+        for line in self.rows.iter().flat_map(|row| [&row.name, &row.program]) {
+            line.save(window, cx);
+        }
+    }
+
+    fn remove(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
+        for line in self.rows.get(at).iter().flat_map(|row| [&row.name, &row.program]) {
+            line.field.update(cx, |field, _| field.end());
+        }
+        self.save_rows(window, cx);
+        for line in self.rows.drain(at..).flat_map(|row| [row.name, row.program]) {
+            line.field.update(cx, |field, _| field.end());
+        }
+        if at < settings(cx).editor_profiles.len() {
+            let remove = move |all: &mut Vec<EditorProfile>| {
+                if at < all.len() {
+                    all.remove(at);
+                }
+            };
+            cx.defer(move |cx| tell_failure(editors(remove, cx), cx));
+        } else {
+            self.is_adding = false;
+        }
+        self.follow(window, cx);
     }
 
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {

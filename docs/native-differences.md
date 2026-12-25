@@ -40,14 +40,15 @@ Not there yet, so left out: checking the spelling of a commit message.
 ## Settings and profiles
 
 - **Two changes of a profile right after each other**, such as its name and its colour, are both kept. The web interface can lose the first one.
-- **When a setting cannot be saved**, what is stored comes back, also after several changes, and never into the profile that was chosen meanwhile.
+- **When a setting cannot be saved**, what is stored comes back, also after several changes, and never into the profile that was chosen meanwhile. A text stays in its field, with the reason below it.
 - **While the settings cannot be read**, the page shows none, and a change from elsewhere says why it is not kept.
 - **An editor that is added** has the keyboard in its first field, and each field of the list has a name of its own for screen readers.
 - **Whether VS Code was found** is said once that is known, not before.
-- **A new AI provider with the name of another one** is refused. In the web interface it takes the place of that one, and gets its key.
-- **Changing the server** of a host that is connected asks first and deletes the token, which was made for the last server. The web interface sends it to the new one.
-- **Signing in with the browser** is not offered while a host has a server of one's own: it only knows github.com and gitlab.com, and the server would get a token that is not its own.
-- **A token, key or password** is taken out of an error, also when the server repeats it.
+- **The form of an AI provider** is saved also when another page has opened behind it meanwhile.
+- **The form to connect Azure DevOps**, which first looks for the organization, does not open any more when another dialog did meanwhile.
+- **Addresses and names that are cut off** on a card can be read in a tooltip.
+- **A repository to clone** is not picked any more once a new list is without it.
+- **Repositories to clone** are read by screen readers with their owner.
 - **Another profile** closes the window of a sign-in and cancels it.
 - **"Copy code and open"** opens the page also when another program keeps the clipboard, which it says.
 - **The code to type** has no room between its letters: GPUI cannot do that.

@@ -1,35 +1,46 @@
 //! What pages with settings are made of.
 
+use std::panic::Location;
 use std::rc::Rc;
 
 use gpui::{
-    div, prelude::*, px, relative, AnyElement, App, Entity, FocusHandle, Focusable, MouseButton,
-    SharedString, Subscription, Window,
+    div, prelude::*, px, relative, AnyElement, App, ElementId, Entity, FocusHandle, Focusable, MouseButton,
+    SharedString, Subscription, Task, Window,
 };
 
 use super::{FieldEvent, TextArea, TextField};
-use crate::app;
-use crate::bridge::Ticket;
+use crate::app::{self, tell_error};
+use crate::bridge::{Epoch, Ticket};
+use crate::overlay::error_box;
 use crate::texts::Words;
 use crate::theme::tokens;
 
-/// Text that explains something, which screen readers find too.
+/// Text that explains something, which screen readers find too. It has the place
+/// in the code for an id, so in a list it needs a parent with one.
+#[track_caller]
 pub fn paragraph(text: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
     let text = text.into();
-    div().id(text.clone()).role(gpui::Role::Paragraph).aria_label(text.clone()).child(text)
+    div()
+        .id(ElementId::CodeLocation(*Location::caller()))
+        .role(gpui::Role::Paragraph)
+        .aria_label(text.clone())
+        .child(text)
 }
 
 /// Settings that belong together, below a heading.
 #[derive(IntoElement)]
 pub struct SettingSection {
+    id: ElementId,
     title: SharedString,
     hint: Option<SharedString>,
     children: Vec<AnyElement>,
 }
 
 impl SettingSection {
+    #[track_caller]
     pub fn new(title: impl Into<SharedString>) -> Self {
-        Self { title: title.into(), hint: None, children: Vec::new() }
+        let id = ElementId::CodeLocation(*Location::caller());
+        Self { id, title: title.into(), hint: None, children: Vec::new() }
     }
 
     pub fn hint(mut self, hint: impl Into<SharedString>) -> Self {
@@ -48,7 +59,7 @@ impl RenderOnce for SettingSection {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = tokens(cx);
         let title = div()
-            .id(self.title.clone())
+            .id("title")
             .role(gpui::Role::Heading)
             .aria_label(self.title.clone())
             .mb(px(8.))
@@ -61,7 +72,7 @@ impl RenderOnce for SettingSection {
         let hint = self
             .hint
             .map(|hint| paragraph(hint).mb(px(10.)).line_height(relative(1.5)).text_color(tokens.fg_dim));
-        div().mb(px(28.)).child(title).children(hint).children(self.children)
+        div().id(self.id).mb(px(28.)).child(title).children(hint).children(self.children)
     }
 }
 
@@ -123,16 +134,24 @@ enum Field {
     Area(Entity<TextArea>),
 }
 
-type Save = Rc<dyn Fn(String, &mut App)>;
+/// How saving something ended.
+pub type Saved = Task<Result<(), String>>;
+
+type Save = Rc<dyn Fn(String, &mut App) -> Saved>;
 
 /// A text that is saved when it is left or with Enter, so that nothing half
-/// typed is ever stored, and only when it is another one.
+/// typed is ever stored, and only when it is another one. What cannot be saved
+/// stays, with the reason below it.
 pub struct SettingText {
     field: Field,
-    /// What is stored.
-    value: SharedString,
+    stored: SharedString,
+    /// Is being saved.
+    sent: Option<SharedString>,
+    saves: Epoch,
+    error: Option<SharedString>,
     save: Save,
     required: bool,
+    is_over: bool,
     /// Whoever typed it meant the profile of then.
     ticket: Ticket,
     _changes: Vec<Subscription>,
@@ -152,7 +171,7 @@ impl SettingText {
     pub fn new(
         label: impl Into<Words>,
         value: impl Into<SharedString>,
-        save: impl Fn(String, &mut App) + 'static,
+        save: impl Fn(String, &mut App) -> Saved + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -169,7 +188,7 @@ impl SettingText {
     pub fn area(
         label: impl Into<Words>,
         value: impl Into<SharedString>,
-        save: impl Fn(String, &mut App) + 'static,
+        save: impl Fn(String, &mut App) -> Saved + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -185,25 +204,29 @@ impl SettingText {
     fn with(
         field: Field,
         enter: Subscription,
-        value: SharedString,
-        save: impl Fn(String, &mut App) + 'static,
+        stored: SharedString,
+        save: impl Fn(String, &mut App) -> Saved + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut this = Self {
             field,
-            value: value.clone(),
+            stored: stored.clone(),
+            sent: None,
+            saves: Epoch::default(),
+            error: None,
             save: Rc::new(save),
             required: false,
+            is_over: false,
             ticket: app::ticket(cx),
             _changes: Vec::new(),
         };
-        this.show(value, window, cx);
+        this.show(stored, window, cx);
         let left = cx.on_blur(&this.focus_handle(cx), window, |this, window, cx| this.save(window, cx));
         // The page can go while the keyboard is still here.
         let gone = cx.on_release(|this, cx| {
-            if let Some((save, text)) = this.changed(cx) {
-                save(text, cx);
+            if let Some(text) = this.changed(cx) {
+                tell_failure((this.save)(text, cx), cx);
             }
         });
         this._changes = vec![enter, left, gone];
@@ -227,6 +250,16 @@ impl SettingText {
         self.required = required;
     }
 
+    /// What it was for is removed: the text in it does not count any more.
+    pub fn end(&mut self) {
+        (self.is_over, self.error) = (true, None);
+    }
+
+    /// Whether it has a text that is not saved yet, or could not be.
+    pub fn is_unsaved(&self) -> bool {
+        !self.is_over && (self.sent.is_some() || self.error.is_some())
+    }
+
     pub fn text(&self, cx: &App) -> SharedString {
         match &self.field {
             Field::Line(field) => field.read(cx).text(cx),
@@ -234,12 +267,16 @@ impl SettingText {
         }
     }
 
-    /// Another one is stored now. That is what is shown, unless it is what was
-    /// before: then somebody may be typing.
+    /// This is stored now, and is what is shown, unless somebody typed
+    /// something else.
     pub fn set(&mut self, value: impl Into<SharedString>, window: &mut Window, cx: &mut Context<Self>) {
         let value = value.into();
-        if value != self.value {
-            self.value = value.clone();
+        if value == self.stored {
+            return;
+        }
+        let is_shown = !self.is_unsaved() && self.text(cx).trim() == &*self.stored;
+        self.stored = value.clone();
+        if is_shown {
             self.show(value, window, cx);
         }
     }
@@ -254,28 +291,87 @@ impl SettingText {
         }
     }
 
-    fn changed(&self, cx: &App) -> Option<(Save, String)> {
+    fn changed(&self, cx: &App) -> Option<String> {
         let text = self.text(cx).trim().to_owned();
-        (text != *self.value && !(self.required && text.is_empty()) && self.ticket.holds())
-            .then(|| (self.save.clone(), text))
+        let is_known = text == **self.sent.as_ref().unwrap_or(&self.stored);
+        let is_missing = self.required && text.is_empty();
+        (!is_known && !is_missing && !self.is_over && self.ticket.holds()).then_some(text)
     }
 
-    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((save, text)) = self.changed(cx) {
-            // Leaving it after Enter is not another change.
-            self.value = text.clone().into();
-            cx.defer(move |cx| save(text, cx));
+    /// Also tries again what could not be saved.
+    pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = SharedString::from(self.text(cx).trim().to_owned());
+        if let Some(text) = self.changed(cx) {
+            (self.sent, self.error) = (Some(text.clone().into()), None);
+            let (before, save) = (self.stored.clone(), self.save.clone());
+            let (latest, this, on) = (self.saves.next(), cx.weak_entity(), window.window_handle());
+            cx.defer(move |cx| {
+                let saved = save(text, cx);
+                cx.spawn(async move |cx| {
+                    let saved = saved.await;
+                    let shown = on.update(cx, |_, window, cx| {
+                        let end = |this: &mut Self, cx: &mut Context<Self>| {
+                            if latest.holds() {
+                                this.has_saved(before, saved.clone(), window, cx);
+                            }
+                        };
+                        this.update(cx, end)
+                    });
+                    if let (false, Err(error)) = (matches!(shown, Ok(Ok(()))), saved) {
+                        cx.update(|cx| tell_error(error, cx));
+                    }
+                })
+                .detach();
+            });
+        } else if self.required && text.is_empty() {
+            self.error = None;
+            return self.show(self.stored.clone(), window, cx);
+        } else if self.sent.is_none() && text == self.stored {
+            self.error = None;
         }
-        // Without the blanks around it.
-        self.show(self.value.clone(), window, cx);
+        self.show(text, window, cx);
+        cx.notify();
+    }
+
+    fn has_saved(
+        &mut self,
+        before: SharedString,
+        saved: Result<(), String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(sent) = self.sent.take() else { return };
+        cx.notify();
+        if let Err(error) = saved {
+            self.error = Some(error.into());
+            return;
+        }
+        if self.stored == before {
+            self.stored = sent.clone(); // nobody said so yet
+        }
+        if self.text(cx).trim() == &*sent {
+            self.show(self.stored.clone(), window, cx);
+        }
     }
 }
 
+/// For what has no place of its own where it could say why it was not saved.
+pub fn tell_failure(saved: Saved, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        if let Err(error) = saved.await {
+            cx.update(|cx| tell_error(error, cx));
+        }
+    })
+    .detach();
+}
+
 impl Render for SettingText {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        match &self.field {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let field = match &self.field {
             Field::Line(field) => field.clone().into_any_element(),
             Field::Area(field) => field.clone().into_any_element(),
-        }
+        };
+        let error = self.error.clone().map(|error| error_box(error, cx));
+        div().flex().flex_col().gap(px(5.)).child(field).children(error)
     }
 }
