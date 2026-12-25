@@ -119,6 +119,9 @@ impl Listed for CommentRows {
             above.into_iter().chain((to..self.texts.len()).find(has_links))
         };
         let mut besides = BTreeSet::from_iter(around(seen.start, seen.end));
+        // Who comes from outside begins at one end.
+        besides.extend((0..self.texts.len()).find(has_links));
+        besides.extend((0..self.texts.len()).rev().find(has_links));
         let mut selected: Option<Range<usize>> = None;
         for (at, text) in self.texts.iter().enumerate() {
             let text = text.read(cx);

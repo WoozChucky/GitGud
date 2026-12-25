@@ -1484,6 +1484,15 @@ fn tab_finds_the_links_of_comments_out_of_view(cx: &mut TestAppContext) {
     scroll.set_offset(point(px(0.), px(0.)));
     ui.press("shift-tab");
     assert!(is_seen(&mut ui, "to 200"));
+
+    // From the field it is the last one, whatever is in view.
+    ui.press("tab");
+    ui.press("tab");
+    assert!(is_seen(&mut ui, "Say it"));
+    scroll.set_offset(point(px(0.), px(0.)));
+    ui.wait(10);
+    ui.press("shift-tab");
+    assert!(is_seen(&mut ui, "to 400"));
 }
 
 /// Comments in something that scrolls, as in the sidebar.
