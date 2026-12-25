@@ -23,6 +23,9 @@ You can add instructions of your own, for example to always mention the issue nu
 
 It only ever writes text. You commit, and you create the pull request.
 
+All of this is also in the [native interface](./install#try-the-native-interface), with the same providers and
+keys. If you go on typing there while a message is written, yours stays, and one press uses that of the AI.
+
 ## What leaves your machine
 
 Nothing, until you press one of these buttons. Then the commits or changes concerned go to the provider you

@@ -112,6 +112,31 @@ page, Ctrl+O):
 Open tabs and the active tab are stored per profile and restored at start.
 Restoring does not reorder the recent list.
 
+## Two programs on one core
+
+GitGud has two interfaces, each a program of its own. Web is the default; native is
+a preview.
+
+- `gitgud.exe` (`app/src-tauri` and `app/ui`) shows the web interface with WebView2.
+- `gitgud-native.exe` (`app/native`) draws the same with GPUI, without a browser.
+- What GitGud does is in `gud-app` and the crates below it, for both: Git, accounts,
+  settings, updates, terminals, the one instance. It knows no window and no Tauri;
+  CI checks that. What happens there reaches an interface as an event.
+- What an interface decides without drawing it, such as what a menu offers or when
+  a commit is ready, is in `gud-ui-core` for native and in `app/ui/app` for web.
+  Rules that are easy to get wrong have their cases in a file that the tests of
+  both read, such as `tab-cases.json`.
+- Both use the same settings, profiles, secrets, tabs and unfinished messages, so
+  nothing is converted when the user changes from one to the other. Only what the
+  page of older versions kept by itself is handed over, once (`imported`, see below).
+- Code that only one of them needs stays out of the other: they are built one after
+  the other, because Cargo would otherwise give each what the other asks of the
+  crates they share.
+- What native does is in [native-parity.md](native-parity.md), with the test that
+  shows it, and what it does differently on purpose in
+  [native-differences.md](native-differences.md). Anything else that differs is a
+  mistake.
+
 ## Starting
 
 - One GitGud per Windows session. A further start sends its arguments to the
@@ -190,17 +215,20 @@ Restoring does not reorder the recent list.
 
 ## Layout
 
+The same in both interfaces.
+
 - **Top bar**: profile switcher, repository tabs (drag to reorder, count of
-  changed files), `+`, then Focus view and settings. Dragging uses pointer
-  events: Tauri takes over WebView2's handler for dropped files, and with it HTML
-  drag and drop, which begins on Windows but never arrives anywhere. Where a tab
+  changed files), `+`, then Focus view and settings. On the web page dragging uses
+  pointer events: Tauri takes over WebView2's handler for dropped files, and with it
+  HTML drag and drop, which begins on Windows but never arrives anywhere. Where a tab
   lands is decided by `landing` in `workspace.ts` and `gud-ui-core`, which share
   the cases in `tab-cases.json`.
 - **Left panel**: only the open repository. One filter covers all sections.
   Branches fold at `/`. Click selects the commit, double click checks out,
   right click or the hover button opens the menu. Creation is a `+` in the
   section header. Remotes are added, edited and removed here.
-- **Centre**: toolbar, then the graph, a commit's file or a changed file.
+- **Centre**: toolbar, then the graph, a commit's file or a changed file; in the
+  native interface also a file whose conflicts are being solved.
 - **Right**: changes with the composer, or the selected commit.
 - The window reopens with the size, position and maximized state it was left in
   (`window.json` in the config folder, shared by all profiles).
@@ -295,6 +323,14 @@ of a repository or the id of a profile where it is about one.
   what is chosen. What is no text on both sides (binary, another encoding, LFS,
   links, submodules, deleted, over 5 MB) is refused with a reason, and only whole
   sides and the merge tool are left.
+- Only the native interface solves conflicts line by line (`app/native/src/merge`):
+  both sides above, the result below, and `gud_merge::Merge` between them, which
+  also undoes, so ticks and typed words are taken back in their order. The web
+  interface has a field with the whole file and Git's markers.
+- What was decided and typed there and is not saved is in no file, not even in
+  `ui-state.json`. It outlives the view, the tab and a change of the profile, and
+  GitGud asks before it ends. Saving with conflicts still open writes them with
+  Git's markers, so it can go on later, also in another program.
 - Ending a merge, revert or cherry-pick with `--abort` or `--skip` is a `git reset
   --merge`: Git throws away everything that is staged without a word, also
   changes from before and new files that were staged since. After a rebase it is
@@ -377,7 +413,9 @@ of a repository or the id of a profile where it is about one.
   port. What a server says goes through `without` before it is cut and shown, so
   that no part of a secret is in an error.
 
-## Frontend architecture
+## Architecture of the web interface
+
+That of the native one is in [its README](../app/native/README.md).
 
 - `index.html` holds one root element and the splash screen.
 - `app/ui/app/` owns the shell: state, commands, layout. `fake-backend.ts` and
@@ -390,6 +428,9 @@ of a repository or the id of a profile where it is about one.
 
 - Both interfaces update GitGud through the same commands of the core
   (`crates/gud-app/src/updating.rs`), which also decides when GitGud may end.
+- One installer has both programs, always of the same version, and closes both
+  before it replaces them. It opens `gitgud.exe`, which opens the interface that
+  was chosen.
 - `gud-update` reads `latest.json` of the newest published release. An update is
   only run when its signature matches the key in `tauri.conf.json`, and when it
   was signed for the version announced, so an old installer cannot be offered as

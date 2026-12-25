@@ -431,8 +431,8 @@ Why some frames come later is not known. From a key to the frame with the letter
 15 seconds a run, with a cursor that blinks: 0.8 and 1.2 % of one core, and 0.3 and
 1.0 % without the terminal; the budget is 1 %.
 
-Not measured: a window without the focus, the whole window with its other views
-filled, and the web interface. All three are for the gate.
+Not measured here: a window without the focus, the whole window with its other views
+filled, and the web interface. [native-gate.md](native-gate.md) has all three.
 
 ## Sidebar
 
@@ -491,6 +491,7 @@ filled, and the web interface. All three are for the gate.
 | `pulls.host` | Only what the host can do is offered: rebasing, reviews and stacks are not everywhere | `pulls.rs`: `only_what_the_host_can_do_is_offered` |
 | `pulls.review` | Approve, ask for changes, which needs a text, or comment. It is sent once and its text is kept until the host has it | `pulls.rs`: `a_review_that_asks_for_changes_needs_a_text`, `leaving_the_tab_while_a_review_is_sent_sends_it_once_and_loses_nothing`, `another_profile_never_sees_the_draft` |
 | `pulls.merge` | Asks, merges once in the way that was chosen, and reads the list and the repository again. It goes to the account and the repository that were shown | `pulls.rs`: `merging_asks_and_reloads_list_and_repository`, `the_keyboard_goes_on_after_a_merge`, `a_merge_that_fails_keeps_the_card_open_and_says_why`, `a_merge_goes_to_the_account_and_repository_that_were_shown`; pair: `pulls-merge` |
+| `pulls.queued` | A merge that the host has only taken into its queue is said to wait; the pull request stays open and is read again | `pulls.rs`: `a_merge_that_waits_is_said_to_be_queued` |
 | `pulls.seen` | Only the commits that were seen are merged, and a review is about them. When there are others, or nobody can say which there are, nothing is merged, and both interfaces say so. A review of older commits is taken, and that is said too. Bitbucket cannot be told which ones: GitGud looks right before, and what is pushed in that moment is merged too | `pulls.rs`: `commits_nobody_has_seen_are_not_merged`, `nothing_is_merged_whose_commits_are_not_known`, `a_review_of_older_commits_says_so`; `gud-integrations`: `only_the_commits_that_were_seen_are_merged` for each host; `pulls.test.tsx` |
 | `pulls.meanwhile` | One that somebody else has closed or merged says so, and cannot be merged or reviewed any more: after a refusal, and when a new list is without it | `pulls.rs`: `who_is_refused_sees_how_it_is_now`, `an_open_one_that_leaves_the_list_is_looked_at`; `pulls.test.tsx` |
 | `pulls.fetched` | After a merge the repository is fetched, if GitGud may do that by itself, and read again | `pulls.rs`: `after_a_merge_the_repository_is_fetched_and_read`, `a_merge_is_fetched_also_when_a_fetch_is_running`, `a_merge_is_not_fetched_for_the_next_profile` |

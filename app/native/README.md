@@ -10,7 +10,8 @@ End the program with `start::quit`, never `cx.quit()`: everything is saved first
 and it counts as no crash.
 
 Each view has a folder of its own: `graph`, `changes`, `composer`, `code`,
-`terminal`, `sidebar`. `shell` puts them into the window and knows only
+`merge`, `terminal`, `sidebar`, `hosting` for pull requests, issues and tickets,
+`settings`, `assist` for the AI. `shell` puts them into the window and knows only
 `new(&Entity<RepoState>, window, cx)` and `init(cx)`, which binds keys. A panic in
 `render` stays inside of the view. Anywhere else, `new` included, it ends the
 program: GPUI cannot go on after one (see `shell/guard.rs`). A view that is ready
@@ -61,3 +62,8 @@ Elements are found by their name for screen readers, so everything needs one.
 programs and run `tools/native-shots.ps1 -Views graph`: it puts pictures of both
 side by side. Your states are in `tools/native-shots/graph.ps1`, one for each
 screen, as in `shell.ps1`. Look at them.
+
+**A preview.** Web is the default; users choose this interface in the settings. What
+it does is in `docs/native-parity.md`, where it differs on purpose and what does not
+work well yet in `docs/native-differences.md`, and how one program hands over to the
+other in `docs/design.md`.

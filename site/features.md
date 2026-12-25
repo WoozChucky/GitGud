@@ -32,7 +32,10 @@ title: Features
 - Interactive rebase: reorder, squash, reword and drop commits.
 - Cherry-pick, revert and reset.
 - The reflog, for commits that seem to be gone.
-- Conflicts: edit the file in GitGud, or open it in your own merge tool.
+- Conflicts: edit the file in GitGud, or open it in your own merge tool. The
+  [native interface](#native-interface-preview) also lets you choose line by line from both sides.
+- Abort a merge, rebase, cherry-pick or revert. GitGud says which of your work would go, keeps a copy of it
+  for 30 days, and **Bring back** puts it into a new folder. What is too large for the copy is named first.
 
 ## Pull requests and issues
 
@@ -65,6 +68,17 @@ left. A token of one profile is never used by another.
 
 Your own shell, opened in the repository with <kbd>Ctrl</kbd> + <kbd>`</kbd>. What you do there shows up in
 GitGud by itself.
+
+## Native interface (preview)
+
+GitGud has a second interface that works without a browser, with the same features, profiles and settings.
+It is new, so it is a preview; the standard one stays the default.
+[Try it, and change back](./install#try-the-native-interface) in the settings.
+
+Only there:
+
+- Conflicts line by line, with the result below.
+- The whole history to scroll and search, up to a million commits.
 
 ## Also
 

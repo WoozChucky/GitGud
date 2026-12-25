@@ -14,11 +14,16 @@ cd GitGud
 ```
 
 The script installs npm packages if needed, then builds the frontend, the helper
-programs Tauri bundles, and the app at `target/debug/gitgud.exe`.
+programs Tauri bundles, the app at `target/debug/gitgud.exe`, and beside it the
+native interface, `gitgud-native.exe`.
 
 **The app embeds the frontend when it is compiled.** If you build with Cargo
 directly, run `npm run build:frontend` first and again after every change to
 `app/ui`, or the app shows the old interface.
+
+GitGud has two interfaces: the web one, which is the default, and the native one, a
+preview. With both programs in one folder, change between them under **Settings >
+General > Interface**, or set `GUD_INTERFACE` to `web` or `native` for one start.
 
 To keep your own settings and layout out of it, set `GUD_CONFIG_DIR` to an empty
 folder; WebView2 then keeps its data there too.
@@ -36,13 +41,21 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-CI runs the same. Please also try the change in the real app, and add a test for
-what you fixed or added.
+CI runs the same. `cargo test --workspace` needs the bundle and the helper programs
+that `tools/build.ps1` makes. Please also try the change in the real app, and add a
+test for what you fixed or added.
 
 - Texts live in `app/ui/i18n`, one file per language. Each needs every key; if
   you do not speak one of the languages, say so in the pull request.
 - Tests must not use real accounts or tokens. The hosts are simulated in
   `crates/gud-integrations/tests`, the backend in `app/ui/app/fake-backend.ts`.
+- What a user can do belongs into both interfaces, unless there is a reason that the
+  pull request names.
+- `app/ui` has its tests beside the code. Those of the native interface are in
+  `app/native/tests`; they use a real core and real repositories, without a window on
+  the screen: `cargo test -p gitgud-native --test shell` runs those of one file.
+- To see whether both look alike, `tools/native-shots.ps1` puts pictures of the same
+  state side by side. It opens windows for that.
 - What the native interface does gets an id in `docs/native-parity.md`, and what it
   does differently on purpose a line in `docs/native-differences.md`.
 - One topic per pull request, with a commit message that says why. Its first line
@@ -70,8 +83,27 @@ what you fixed or added.
 | `crates/gud-cli` | The `gud` command |
 | `site` | The [website](https://woozchucky.github.io/GitGud/) |
 | `crates/gud-unzip` | Unpacks the bundled Git during installation |
+| `tools` | Scripts, see below |
 
 [docs/design.md](docs/design.md) explains the decisions behind it.
+
+## Tools
+
+Each says at its top how to call it.
+
+| In `tools` | What it does |
+|---|---|
+| `build.ps1` | Builds everything for trying it |
+| `run-frontend-tests.mjs`, `test-*.cjs` | The tests of the web interface; `npm run test:frontend` runs them |
+| `native-shots.ps1` | Takes pictures of both interfaces in the same states |
+| `test-switch.ps1` | Changes between both interfaces with the real programs, and lets the native one fail |
+| `gate` | Measures both interfaces from outside: time, memory, processor, pictures. See its README |
+| `export-grammars.mjs` | Takes the languages and colours for the native interface from Monaco, after each update of Monaco |
+| `licenses.mjs` | Checks the licenses of everything that is shipped, and writes their texts |
+| `fetch-bundled-git.ps1` | Fetches the Git that the installer offers |
+| `test-installer.ps1` | Installs, updates and uninstalls; it refuses where GitGud is installed |
+| `check-imports.mjs` | Checks that programs start without the Visual C++ runtime |
+| `release.mjs` | Release notes and files of a release |
 
 ## Building the installer
 

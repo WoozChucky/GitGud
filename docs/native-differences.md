@@ -1,7 +1,7 @@
 # Where the native interface differs on purpose
 
 One line each, compared with the web interface in `app/ui`. Anything else that
-differs is a mistake.
+differs is a mistake, or one of the [known limits](#known-limits).
 
 ## Controls, menus and dialogs
 
@@ -167,3 +167,24 @@ differs is a mistake.
 - **After a merge** GitGud fetches quietly, so that the graph has it, also when another fetch was running. Not when looking for new commits is switched off.
 - **When the question about a merge is closed**, the keyboard is back on its button.
 - **Focus** keeps what it had between two visits and looks again quietly. A repository that cannot be read this time keeps its pull requests, and one whose tab is closed loses them at once. Moving tabs asks nothing again. A repository whose folder is gone is not asked.
+
+## Known limits
+
+What does not work well yet in the native interface:
+
+- **Scrolling up through comments** of very different lengths can jump, and comments that arrive can push the field you type in out of view until the next key.
+- **A screen reader** hears only the comments near the view, and cannot open a choice by itself; the keyboard can.
+- **Spelling** is not checked in the title of a new pull request. A language added to Windows counts after the next start.
+- **Brackets in plain text files** have no frame around them.
+- **A selected column** can be drawn beside the mouse where letters are wider than usual, such as Arabic ones.
+- **While the interface changes**, the window does not react, for up to ten seconds when the other one hangs. A download of an update starts again afterwards.
+
+And in both:
+
+- **Aborting a merge or rebase** can still lose what another program writes in the moment before Git replaces the files.
+- **Copies made before an abort** have no list. Without the message and its entry behind the bell, only the problem log says how to get them back.
+- **Continue** adds no "Signed-off-by", even if "Sign off" is ticked. Commit does.
+- **`git am` that waits** is not shown as something to continue or abort.
+- **Comments on a line of a file on Bitbucket** are shown without the file and the line.
+- **Programs that run in WSL** are not noticed when GitGud asks before it closes terminals.
+- **A comment at the top of a settings file** edited by hand can move or go when GitGud saves a setting.

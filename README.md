@@ -64,6 +64,16 @@ branch from an issue.
 - **A terminal** in every repository.
 - English, Spanish and European Portuguese.
 
+### The native interface (preview)
+
+GitGud can also show itself without a browser. This second interface has the same
+features, profiles and settings. It is new, so it is a preview, and the usual one
+stays the default.
+
+Choose it under **Settings → General → Interface**, and change back in the same
+place. [How to try it](https://woozchucky.github.io/GitGud/install#try-the-native-interface)
+says what to do if it does not open.
+
 ### Supported hosts
 
 | | Pull requests | Reviews | Issues |
@@ -109,7 +119,8 @@ cd GitGud
 
 [CONTRIBUTING.md](CONTRIBUTING.md) explains the code layout, the tests and how to
 build the installer. GitGud is written in Rust with [Tauri](https://tauri.app),
-and in TypeScript with React.
+and in TypeScript with React. The native interface is drawn with
+[GPUI](https://gpui.rs).
 
 ## Feedback
 
