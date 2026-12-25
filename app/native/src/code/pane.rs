@@ -2050,13 +2050,18 @@ mod tests {
     fn a_bar_names_the_function_that_starts_in_it(cx: &mut TestAppContext) {
         let before = "class Tree {\n  one() {\n    a;\n  }\n  two(b) {\n    if (b) {\n";
         let many: String = (0..30).map(|n| format!("      a{n};\n")).collect();
-        let (old, new) = (format!("{before}{many}      c;\n    }}\n  }}\n}}\n"), many);
-        let new = format!("{before}{new}      d;\n    }}\n  }}\n}}\n");
+        // Two changes with much between them, all in the same function.
+        let with = |one: &str, two: &str| {
+            format!("{before}{many}      {one};\n{many}      {two};\n    }}\n  }}\n}}\n")
+        };
+        let (old, new) = (with("c", "e"), with("d", "f"));
         let window = coloured(compare(&old, &new), cx);
         let bounds = cx
             .update_window(window.into(), |_, window, cx| {
                 window.render_frame(cx);
-                window.find_by_label("Go to Tree");
+                let bars = window.find_all_by_label("Show these lines: 24 hidden lines");
+                assert_eq!(bars.len(), 1, "the lines between the changes");
+                assert_eq!(window.find_all_by_label("Go to Tree").len(), 1, "only where it begins");
                 assert!(window.try_find_by_label("Go to one").is_none(), "it ended before");
                 window.find_by_label("Go to two").bounds()
             })
