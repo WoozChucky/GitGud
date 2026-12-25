@@ -712,7 +712,7 @@
       "confirmMergeAzure": "Fazer merge do PR #{number} «{title}»?\nNo Azure DevOps, o método será: {label}.",
       "mergeLabelMerge": "merge com um commit de merge",
       "mergeLabelRebase": "rebase e merge",
-      "mergeLabelSquash": "SQUASH",
+      "mergeLabelSquash": "squash e merge",
       "needToken": "Repositório GitHub {owner}/{name} — ligue com um token de acesso pessoal para ver pull requests e issues.",
       "needTokenGitlab": "Repositório GitLab {owner}/{name} — ligue com um token de acesso pessoal para ver pull requests e issues.",
       "needTokenBitbucket": "Repositório Bitbucket {owner}/{name} — ligue com um token de API para ver pull requests.",
