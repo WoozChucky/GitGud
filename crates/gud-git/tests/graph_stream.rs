@@ -274,8 +274,8 @@ async fn fifty_remotes_need_no_more_runs_of_git_than_one() {
         assert_eq!(model.lane(model.row_of(&oid_of(repo.path(), "origin/main")).unwrap()), Some(0));
         assert_same(&model, &graph(&exec(), repo.path(), None, &[]).await.unwrap());
     }
-    // HEAD, its branch, all refs, the main line and the history.
-    assert_eq!(runs, [5, 5]);
+    // HEAD with its branch, all refs, the main line and the history.
+    assert_eq!(runs, [4, 4]);
 }
 
 /// A fork that was left behind long ago: Git goes down the whole history to
