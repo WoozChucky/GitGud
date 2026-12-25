@@ -70,11 +70,7 @@ function InterfaceSetting() {
   const known = useStore(app.interfaces.store, state => state.known);
   useEffect(() => { void app.interfaces.look(); }, []);
   if (!known?.installed) return null;
-  const change = async (to: InterfaceName) => {
-    const restarts = to !== known.running;
-    if (restarts && !await app.commands.confirm({ title: t('interface.askTitle'), message: t('interface.askText'), confirmLabel: t('interface.restart') })) return;
-    await app.interfaces.change(to);
-  };
+  const change = (to: InterfaceName) => app.interfaces.change(to, true);
   // Chosen, but this one opened instead.
   const failed = known.chosen !== known.running && known.failure;
   return <>

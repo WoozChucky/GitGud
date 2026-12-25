@@ -31,11 +31,11 @@ pub fn restore(window: &WebviewWindow) -> Arc<Placement> {
 }
 
 #[cfg(windows)]
-fn handle(window: &WebviewWindow) -> isize {
+pub fn handle(window: &WebviewWindow) -> isize {
     window.hwnd().map_or(0, |window| window.0 as isize)
 }
 
 #[cfg(not(windows))]
-fn handle(_: &WebviewWindow) -> isize {
+pub fn handle(_: &WebviewWindow) -> isize {
     0
 }

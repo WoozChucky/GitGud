@@ -13,7 +13,7 @@ impl Core {
     /// progress — inspect with `repo_overview`, then resolve + continue
     /// or abort.
     pub async fn repo_rebase_start(&self, path: String, base: String) -> Result<RemoteOpOutput, String> {
-        let _running = self.runs(RunningKind::Change, &path);
+        let _running = self.begin(RunningKind::Change, &path)?;
         let run = ops::rebase::rebase_start(&self.author()?, std::path::Path::new(&path), &base)
             .await
             .map_err(|e| e.to_string())?;
@@ -24,7 +24,7 @@ impl Core {
     /// `repo_rebase_start` is the interactive twin. A conflict stop arrives as
     /// Ok with a non-zero code, like the other stops.
     pub async fn repo_rebase_onto(&self, path: String, base: String) -> Result<RemoteOpOutput, String> {
-        let _running = self.runs(RunningKind::Change, &path);
+        let _running = self.begin(RunningKind::Change, &path)?;
         let run = ops::rebase::rebase_plain(&self.author()?, std::path::Path::new(&path), &base)
             .await
             .map_err(|e| e.to_string())?;
@@ -32,7 +32,7 @@ impl Core {
     }
 
     pub async fn repo_rebase_continue(&self, path: String) -> Result<RemoteOpOutput, String> {
-        let _running = self.runs(RunningKind::Change, &path);
+        let _running = self.begin(RunningKind::Change, &path)?;
         let run = ops::rebase::rebase_continue(&self.author()?, std::path::Path::new(&path))
             .await
             .map_err(|e| e.to_string())?;
@@ -40,7 +40,7 @@ impl Core {
     }
 
     pub async fn repo_rebase_abort(&self, path: String) -> Result<RemoteOpOutput, String> {
-        let _running = self.runs(RunningKind::Change, &path);
+        let _running = self.begin(RunningKind::Change, &path)?;
         let ended = ops::rebase::rebase_abort(self.executor(), std::path::Path::new(&path)).await;
         noted(ended)
     }
@@ -50,7 +50,7 @@ impl Core {
     /// resolver (operation-agnostic, serves cherry-pick), then continue/abort.
     /// Merge commits need `-m N` (out of scope; git's error surfaces).
     pub async fn repo_cherry_pick(&self, path: String, oids: Vec<String>) -> Result<RemoteOpOutput, String> {
-        let _running = self.runs(RunningKind::Change, &path);
+        let _running = self.begin(RunningKind::Change, &path)?;
         let refs: Vec<&str> = oids.iter().map(String::as_str).collect();
         let run = ops::cherry::cherry_pick(&self.author()?, std::path::Path::new(&path), &refs)
             .await
@@ -59,7 +59,7 @@ impl Core {
     }
 
     pub async fn repo_cherry_pick_continue(&self, path: String) -> Result<RemoteOpOutput, String> {
-        let _running = self.runs(RunningKind::Change, &path);
+        let _running = self.begin(RunningKind::Change, &path)?;
         let run = ops::cherry::cherry_pick_continue(&self.author()?, std::path::Path::new(&path))
             .await
             .map_err(|e| e.to_string())?;
@@ -67,7 +67,7 @@ impl Core {
     }
 
     pub async fn repo_cherry_pick_abort(&self, path: String) -> Result<RemoteOpOutput, String> {
-        let _running = self.runs(RunningKind::Change, &path);
+        let _running = self.begin(RunningKind::Change, &path)?;
         let ended = ops::cherry::cherry_pick_abort(self.executor(), std::path::Path::new(&path)).await;
         noted(ended)
     }
@@ -79,7 +79,7 @@ impl Core {
     // state kept, the operation-agnostic resolver serves it.
 
     pub async fn repo_reset(&self, path: String, oid: String, mode: String) -> Result<(), String> {
-        let _running = self.runs(RunningKind::Change, &path);
+        let _running = self.begin(RunningKind::Change, &path)?;
         ops::history::reset_to(self.executor(), std::path::Path::new(&path), &oid, &mode)
             .await
             .map_err(|e| e.to_string())?;
@@ -92,7 +92,7 @@ impl Core {
         oid: String,
         mainline: Option<u32>,
     ) -> Result<RemoteOpOutput, String> {
-        let _running = self.runs(RunningKind::Change, &path);
+        let _running = self.begin(RunningKind::Change, &path)?;
         let run = ops::history::revert_commit(&self.author()?, std::path::Path::new(&path), &oid, mainline)
             .await
             .map_err(|e| e.to_string())?;
@@ -105,7 +105,7 @@ impl Core {
         oid: String,
         ff_only: Option<bool>,
     ) -> Result<RemoteOpOutput, String> {
-        let _running = self.runs(RunningKind::Change, &path);
+        let _running = self.begin(RunningKind::Change, &path)?;
         let run = ops::history::merge_commit(
             &self.author()?,
             std::path::Path::new(&path),
@@ -133,7 +133,7 @@ impl Core {
         path: String,
         kind: StoppedKind,
     ) -> Result<RemoteOpOutput, String> {
-        let _running = self.runs(RunningKind::Change, &path);
+        let _running = self.begin(RunningKind::Change, &path)?;
         let run = ops::stopped::go_on(&self.author()?, std::path::Path::new(&path), kind).await;
         Ok(remote_out(run.map_err(|e| e.to_string())?))
     }
@@ -158,7 +158,7 @@ impl Core {
         kind: StoppedKind,
         agreed: Option<String>,
     ) -> Result<RemoteOpOutput, String> {
-        let _running = self.runs(RunningKind::Change, &path);
+        let _running = self.begin(RunningKind::Change, &path)?;
         let repo = std::path::Path::new(&path);
         noted(ops::ending::skip(&self.author()?, repo, kind, agreed.as_deref()).await)
     }
@@ -171,7 +171,7 @@ impl Core {
         kind: StoppedKind,
         agreed: Option<String>,
     ) -> Result<RemoteOpOutput, String> {
-        let _running = self.runs(RunningKind::Change, &path);
+        let _running = self.begin(RunningKind::Change, &path)?;
         let repo = std::path::Path::new(&path);
         noted(ops::ending::abort(self.executor(), repo, kind, agreed.as_deref()).await)
     }
@@ -184,7 +184,7 @@ impl Core {
 
     /// Removes one of them, for example because of a password in it.
     pub async fn repo_kept_delete(&self, path: String, id: String) -> Result<(), String> {
-        let _running = self.runs(RunningKind::Change, &path);
+        let _running = self.begin(RunningKind::Change, &path)?;
         ops::kept::delete(self.executor(), std::path::Path::new(&path), &id).await.map_err(|e| e.to_string())
     }
 
@@ -196,7 +196,7 @@ impl Core {
         id: String,
         to: String,
     ) -> Result<ops::BroughtBack, String> {
-        let _running = self.runs(RunningKind::Change, &path);
+        let _running = self.begin(RunningKind::Change, &path)?;
         let [repo, to] = [&path, &to].map(std::path::Path::new);
         ops::kept::bring_back(self.executor(), repo, &id, to).await.map_err(|e| e.to_string())
     }

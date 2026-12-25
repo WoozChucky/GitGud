@@ -2,7 +2,7 @@
 
 use futures::channel::{mpsc, oneshot};
 use futures::StreamExt as _;
-use gpui::{App, AsyncApp, Task};
+use gpui::{App, AsyncApp, Entity, Task};
 use gud_app::lifecycle::handover::{self, Leaving};
 use gud_app::lifecycle::interface::Interface;
 use gud_ui_core::interfaces;
@@ -93,11 +93,7 @@ async fn take(step: Step, program: &Program, cx: &mut AsyncApp) {
         Step::Hold => {
             window.takes_input(false);
             window.save_place();
-            let core = cx.update(|cx| {
-                model.update(cx, |model, _| model.save_rest());
-                model.read(cx).bridge().core().clone()
-            });
-            start::saved(&core, cx).await;
+            save_rest(model, cx).await;
         }
         Step::Leave => instance.leave(),
         Step::GoOn => {
@@ -106,4 +102,13 @@ async fn take(step: Step, program: &Program, cx: &mut AsyncApp) {
             window.come_to_the_front(); // a new window may have had the focus
         }
     }
+}
+
+/// The core has all the user did, also what waits for a moment without typing.
+pub async fn save_rest(model: &Entity<AppModel>, cx: &mut AsyncApp) {
+    let core = cx.update(|cx| {
+        model.update(cx, |model, _| model.save_rest());
+        model.read(cx).bridge().core().clone()
+    });
+    start::saved(&core, cx).await;
 }

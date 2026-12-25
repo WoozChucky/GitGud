@@ -66,7 +66,7 @@ export type AppState = {
 
 const MINUTE = 60_000, UPDATE_WAIT = 4 * 60 * MINUTE, SETTINGS_RETRY = 5_000;
 /** What `install_update` answers while GitGud cannot end. */
-const UPDATE_REFUSED: Record<string, string> = { 'busy: git': 'toasts.updateBusy', 'busy: sign-in': 'toasts.updateSignIn', 'busy: request': 'toasts.updateRequest' };
+const UPDATE_REFUSED: Record<string, string> = { 'busy: git': 'toasts.updateBusy', 'busy: sign-in': 'toasts.updateSignIn', 'busy: request': 'toasts.updateRequest', 'busy: switch': 'interface.changing' };
 /** What the update commands answer when something went wrong: a name for it, and mostly a reason. */
 const UPDATE_ERROR = /^update: (\w+)(?:: ([^]*))?$/;
 /** How long a folder may take to open before others go on without it. One on a network that is gone takes minutes. */
@@ -150,7 +150,7 @@ export class App {
       },
     };
     this.workspace = new Workspace(backend, this.notify, () => this.t('toasts.otherProfile'));
-    this.interfaces = new Interfaces({ backend, notices: this.notices, t: () => this.translate, notify: this.notify, leave: this.settle });
+    this.interfaces = new Interfaces({ backend, notices: this.notices, t: () => this.translate, notify: this.notify, confirm: options => this.commands.confirm(options), leave: this.settle });
     this.history = new History(this.store, this.workspace);
     this.commands = new Commands({
       backend, workspace: this.workspace, drafts: this.drafts, notify: this.notify, t: () => this.translate, ui: () => this.store.get().ui, fetched: path => this.sync.fetched(path),

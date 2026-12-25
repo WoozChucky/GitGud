@@ -81,6 +81,7 @@ pub fn refusal(error: &str) -> Refusal {
         "busy: git" => return busy(),
         "busy: sign-in" => return Refusal::Later(t("toasts.updateSignIn")),
         "busy: request" => return Refusal::Later(t("toasts.updateRequest")),
+        "busy: switch" => return Refusal::Later(t("interface.changing")),
         _ => {}
     }
     let named = error.strip_prefix("update: ").map(|name| name.split_once(": ").unwrap_or((name, "")));

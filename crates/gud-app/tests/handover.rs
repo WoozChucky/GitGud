@@ -16,7 +16,9 @@ use std::time::{Duration, Instant};
 use common::SlowPush;
 use gud_app::lifecycle::handover::{switch, switch_with, Leaving, Limits, Refused, SwitchError};
 use gud_app::lifecycle::interface::{Interface, Stage};
+use gud_app::terminals::{TerminalEvent, TerminalOptions};
 use gud_app::{Core, RunningKind};
+use gud_store::UiSettings;
 use serde_json::json;
 use tempfile::TempDir;
 
@@ -212,6 +214,24 @@ fn the_new_one_dies_after_released() {
     assert_eq!(relay.file("ui-state.json")["values"]["gg.draft.a"], "too late");
 }
 
+/// What is opened right before the new one can be seen, and dies: neither has it
+/// got lost, nor did anybody hear that GitGud does not answer.
+#[test]
+fn what_is_asked_for_before_the_new_one_dies_is_for_the_old_one() {
+    let relay = Relay::start(1, "last");
+    assert_eq!(relay.says(), "ready");
+    assert_eq!(relay.says(), r#"found {"title":"half 1"} C:/tab1"#);
+    let start = Instant::now();
+    while !relay.folder.path().join("waits").exists() {
+        assert!(start.elapsed() < LIMIT, "it does not take over");
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(relay.start_again("one"), "forwarded");
+    let mut said = [relay.says(), relay.says()];
+    said.sort();
+    assert_eq!(said, ["failed: interface: failed: it ended with the code 0x6", r"opened C:\one"]);
+}
+
 #[test]
 fn the_new_one_never_answers() {
     stays("silent", "it did not answer in time");
@@ -300,6 +320,16 @@ impl Leaving for Told {
     }
 }
 
+/// The folder of the settings, the variables for the program that is started and
+/// what counts as a failure are the same for all tests in this process.
+static ALONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// How the program behaves that is started next, see the probe.
+fn heir(how: &str) {
+    std::env::set_var("PROBE", "relay 0");
+    std::env::set_var("HEIR", how);
+}
+
 const SHORT: Limits = Limits { able: Duration::from_secs(5), ready: Duration::from_secs(5) };
 
 /// A program that ends at once.
@@ -322,6 +352,7 @@ async fn is_refused(core: &Core, expected: Refused) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_switch_is_refused_while_git_works() {
+    let _alone = ALONE.lock().await;
     let push = SlowPush::new();
     let (core, _) = common::core();
     let pushing = core.run({
@@ -343,6 +374,7 @@ async fn a_switch_is_refused_while_git_works() {
 /// GitGud fetches by itself, which may begin while the new one starts.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_begins_meanwhile_keeps_the_interface() {
+    let _alone = ALONE.lock().await;
     struct Pushes(Told, Core, SlowPush);
     impl Leaving for Pushes {
         fn hold(&self) {
@@ -360,7 +392,7 @@ async fn what_begins_meanwhile_keeps_the_interface() {
         }
     }
     let (core, _) = common::core();
-    std::env::set_var("PROBE", "relay 0"); // for the program that is started
+    heir("marks");
     let me = Pushes(Told::default(), core.clone(), SlowPush::new());
     let (error, me) = tokio::task::spawn_blocking(move || {
         (
@@ -378,12 +410,68 @@ async fn what_begins_meanwhile_keeps_the_interface() {
     .unwrap();
     assert_eq!(error, Err(SwitchError::Refused(Refused::Git)));
     assert_eq!(me.0.all(), ["go on"]);
+    // The new program was ended on purpose. Its mark would count at the next
+    // start.
+    let mark = std::fs::read_to_string(common::config().join("native-alive.json")).unwrap();
+    assert_eq!(mark, "");
     me.2.let_go();
     common::until("the push does not end", || core.busy().is_empty()).await;
 }
 
+/// Once the other one has everything, this program ends as soon as that can be
+/// seen: a commit, a push or a comment would be cut off.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_begins_after_everything_was_let_go() {
+    let _alone = ALONE.lock().await;
+    struct Begins(Core, String, Mutex<Vec<String>>);
+    impl Leaving for Begins {
+        fn hold(&self) {}
+        fn leave(&self) {
+            let (core, path) = (&self.0, || self.1.clone());
+            let block = |work| tokio::runtime::Handle::current().block_on(work);
+            let commit =
+                block(
+                    core.run({
+                        let path = path();
+                        move |core| async move {
+                            core.commit(path, "c2".into(), Some(true), None, None, None).await
+                        }
+                    }),
+                );
+            let push = block(core.run({
+                let path = path();
+                move |core| async move {
+                    core.push_repo(path, Some("origin".into()), Some("main".into()), None).await.map(drop)
+                }
+            }));
+            let stage = block(core.run({
+                let path = path();
+                move |core| async move { core.stage_files(path, vec![]).await }
+            }));
+            let all = [commit, push, stage].map(|done| done.expect_err("it began"));
+            self.2.lock().unwrap().extend(all);
+        }
+        fn go_on(&self) {}
+    }
+    let (core, _) = common::core();
+    heir("late");
+    let (push, limits) = (SlowPush::new(), Limits { able: LIMIT, ready: LIMIT });
+    let me = Begins(core.clone(), push.path.clone(), Mutex::default());
+    let (error, me) = tokio::task::spawn_blocking(move || {
+        (switch_with(&me.0, Path::new(PROBE), Interface::Native, &me, limits), me)
+    })
+    .await
+    .unwrap();
+    assert!(matches!(error, Err(SwitchError::Failed(_))), "{error:?}");
+    assert_eq!(*me.2.lock().unwrap(), ["GitGud is changing to its other interface"; 3]);
+    assert_eq!(push.log(), [""; 0]);
+    // It goes on after all.
+    core.stage_files(push.path.clone(), vec![]).await.unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_second_switch_at_the_same_time_is_refused() {
+    let _alone = ALONE.lock().await;
     struct Slow(Mutex<Receiver<()>>);
     impl Leaving for Slow {
         fn hold(&self) {
@@ -401,6 +489,8 @@ async fn a_second_switch_at_the_same_time_is_refused() {
     common::until("it does not begin", || core.busy().len() == 1).await;
     assert_eq!(core.busy()[0].kind, RunningKind::Switch);
     is_refused(&core, Refused::Switch).await;
+    let error = SwitchError::Refused(Refused::Switch).to_string();
+    assert_eq!(error, "busy: switch", "it is not Git that works");
     // Nor does an update begin now.
     go.send(()).unwrap();
     assert!(matches!(first.await.unwrap(), Err(SwitchError::Failed(_))));
@@ -409,6 +499,7 @@ async fn a_second_switch_at_the_same_time_is_refused() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_text_that_cannot_be_saved_keeps_the_interface() {
+    let _alone = ALONE.lock().await;
     let (core, _) = common::core();
     core.ui_state_set("gg.draft.b".into(), json!({ "title": "half" })).unwrap();
     // Nobody can replace a folder by a file.
@@ -431,4 +522,95 @@ async fn a_text_that_cannot_be_saved_keeps_the_interface() {
     assert_eq!(told, ["hold", "go on"]);
     let written = || std::fs::read_to_string(&file).is_ok_and(|text| text.contains("half of it"));
     common::until("it is not saved later", written).await;
+}
+
+/// The disk is full only once the new one is there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_text_that_cannot_be_saved_at_the_last_moment_stops_the_change() {
+    let _alone = ALONE.lock().await;
+    let (core, _) = common::core();
+    core.ui_state_set("gg.draft.c".into(), json!({ "title": "half" })).unwrap();
+    heir("slow");
+    let (file, waits, go) =
+        (common::config().join("ui-state.json"), common::config().join("waits"), common::config().join("go"));
+    let late = thread::spawn({
+        let (core, file, waits, go) = (core.clone(), file.clone(), waits.clone(), go.clone());
+        move || {
+            let start = Instant::now();
+            while !waits.exists() {
+                assert!(start.elapsed() < LIMIT, "nobody was started");
+                thread::sleep(Duration::from_millis(5));
+            }
+            // Nobody can replace a folder by a file.
+            std::fs::remove_file(&file).unwrap();
+            std::fs::create_dir(&file).unwrap();
+            core.ui_state_set("gg.draft.c".into(), json!({ "title": "half of it" })).unwrap();
+            std::fs::write(go, "").unwrap();
+        }
+    });
+    let changing = core.clone();
+    let (error, told) = tokio::task::spawn_blocking(move || {
+        let (told, limits) = (Told::default(), Limits { able: LIMIT, ready: LIMIT });
+        (switch_with(&changing, Path::new(PROBE), Interface::Web, &told, limits), told.all())
+    })
+    .await
+    .unwrap();
+    late.join().unwrap();
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::remove_file(waits).unwrap();
+    std::fs::remove_file(go).unwrap();
+    assert_eq!(error, Err(SwitchError::Refused(Refused::UnsavedText)));
+    assert_eq!(told, ["hold", "go on"]);
+    let written = || std::fs::read_to_string(&file).is_ok_and(|text| text.contains("half of it"));
+    common::until("it is not saved later", written).await;
+}
+
+/// They would run on without a window. A change that is refused before that
+/// keeps them.
+#[tokio::test(flavor = "multi_thread")]
+async fn shells_end_with_the_interface_and_not_before() {
+    struct Listens(Mutex<Receiver<()>>, Mutex<Vec<&'static str>>);
+    impl Leaving for Listens {
+        fn hold(&self) {}
+        fn leave(&self) {
+            let has_ended = self.0.lock().unwrap().recv_timeout(LIMIT).is_ok();
+            self.1.lock().unwrap().push(if has_ended { "ended" } else { "runs on" });
+        }
+        fn go_on(&self) {}
+    }
+    let _alone = ALONE.lock().await;
+    let (core, _) = common::core();
+    let profile = core.list_profiles().unwrap().active;
+    let ui = UiSettings { terminal_shell: Some("cmd.exe".into()), ..UiSettings::default() };
+    core.set_ui_settings(profile.into(), UiSettings::default(), ui).unwrap();
+    let (end, has_ended) = channel();
+    let options = TerminalOptions { path: None, repo: None, cols: 80, rows: 24 };
+    let shell = core
+        .terminal_open(options, move |_, event| {
+            if let TerminalEvent::Exit = event {
+                let _ = end.send(());
+            }
+        })
+        .unwrap();
+    // Whoever asks before a change has to know of programs, not of shells.
+    assert!(!core.terminals_at_work());
+    core.terminal_write(&shell, b"ping -n 60 127.0.0.1\r").unwrap();
+    common::until("the program is not seen", || core.terminals_at_work()).await;
+
+    let me = Listens(Mutex::new(has_ended), Mutex::default());
+    let error = tokio::task::spawn_blocking({
+        let core = core.clone();
+        move || {
+            let refused = switch_with(&core, &nothing(), Interface::Web, &me, SHORT);
+            assert!(matches!(refused, Err(SwitchError::Failed(_))), "{refused:?}");
+            assert!(core.terminals_at_work(), "it was ended although nobody could take over");
+            heir("late");
+            let limits = Limits { able: LIMIT, ready: LIMIT };
+            let error = switch_with(&core, Path::new(PROBE), Interface::Web, &me, limits);
+            assert_eq!(*me.1.lock().unwrap(), ["ended"]);
+            error
+        }
+    });
+    assert!(matches!(error.await.unwrap(), Err(SwitchError::Failed(_))));
+    assert!(!core.terminals_at_work());
 }

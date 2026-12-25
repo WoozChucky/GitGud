@@ -1072,6 +1072,8 @@
     "native": "Native (preview)",
     "askTitle": "Restart GitGud to change the interface?",
     "askText": "Terminals are closed. Commit messages are kept, comments that were not sent are lost.",
+    "askPrograms": "A program is still running in a terminal and will be ended.",
+    "changing": "The interface is already being changed.",
     "restart": "Restart",
     "opening": "Opening the other interface…",
     "failed": "The native interface did not start on this PC: {reason}",

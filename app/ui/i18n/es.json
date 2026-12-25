@@ -1072,6 +1072,8 @@
     "native": "Nativa (vista previa)",
     "askTitle": "¿Reiniciar GitGud para cambiar la interfaz?",
     "askText": "Se cierran los terminales. Los mensajes de commit se conservan, los comentarios sin enviar se pierden.",
+    "askPrograms": "Un programa sigue ejecutándose en un terminal y se terminará.",
+    "changing": "La interfaz ya se está cambiando.",
     "restart": "Reiniciar",
     "opening": "Abriendo la otra interfaz…",
     "failed": "La interfaz nativa no se inició en este PC: {reason}",

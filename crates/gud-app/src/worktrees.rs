@@ -21,7 +21,7 @@ impl Core {
         base: Option<String>,
         detach: bool,
     ) -> Result<RemoteOpOutput, String> {
-        let _running = self.runs(RunningKind::Change, &path);
+        let _running = self.begin(RunningKind::Change, &path)?;
         let dir = dir.trim().to_string();
         if dir.is_empty() {
             return Err("worktree needs a target directory".into());
@@ -49,7 +49,7 @@ impl Core {
         dir: String,
         force: bool,
     ) -> Result<RemoteOpOutput, String> {
-        let _running = self.runs(RunningKind::Change, &path);
+        let _running = self.begin(RunningKind::Change, &path)?;
         if norm_path(dir.trim()) == norm_path(&path) {
             return Err("cannot remove the repository's own worktree".into());
         }
@@ -61,7 +61,7 @@ impl Core {
     }
 
     pub async fn repo_worktree_prune(&self, path: String) -> Result<RemoteOpOutput, String> {
-        let _running = self.runs(RunningKind::Change, &path);
+        let _running = self.begin(RunningKind::Change, &path)?;
         let run = ops::worktree::worktree_prune(self.executor(), std::path::Path::new(&path))
             .await
             .map_err(|e| e.to_string())?;
@@ -76,7 +76,7 @@ impl Core {
         message: Option<String>,
         force: bool,
     ) -> Result<RemoteOpOutput, String> {
-        let _running = self.runs(RunningKind::Change, &path);
+        let _running = self.begin(RunningKind::Change, &path)?;
         let name = name.trim().to_string();
         if name.is_empty() {
             return Err("tag needs a name".into());
@@ -95,7 +95,7 @@ impl Core {
     }
 
     pub async fn repo_tag_delete(&self, path: String, name: String) -> Result<RemoteOpOutput, String> {
-        let _running = self.runs(RunningKind::Change, &path);
+        let _running = self.begin(RunningKind::Change, &path)?;
         let name = name.trim().to_string();
         if name.is_empty() {
             return Err("tag needs a name".into());
@@ -114,7 +114,7 @@ impl Core {
         // Whose logins it uses is clear now, not when its turn comes.
         let (core, git) = (self.clone(), self.executor().as_now());
         self.to_the_end(async move {
-            let _running = core.runs(RunningKind::Remote, &path);
+            let _running = core.begin(RunningKind::Remote, &path)?;
             let _turn = core.remote_turn(&path).await;
             let run = ops::tag::push_tags(&git, std::path::Path::new(&path), remote.as_deref().unwrap_or(""))
                 .await
@@ -148,7 +148,7 @@ impl Core {
         remote: bool,
         force: bool,
     ) -> Result<RemoteOpOutput, String> {
-        let _running = self.runs(RunningKind::Remote, &path);
+        let _running = self.begin(RunningKind::Remote, &path)?;
         let run = ops::submodule::submodule_update(
             self.executor(),
             std::path::Path::new(&path),

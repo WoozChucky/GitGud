@@ -13,6 +13,7 @@ pub fn refusal(error: &str) -> Refusal {
         "busy: git" => busy(),
         "busy: sign-in" => Refusal::Later(t("interface.signIn")),
         "busy: request" => Refusal::Later(t("interface.request")),
+        "busy: switch" => Refusal::Later(t("interface.changing")),
         "interface: unsavedText" => Refusal::Failed(t("interface.unsaved")),
         _ => Refusal::Failed(match error.strip_prefix("interface: failed: ") {
             Some(reason) => t("interface.webFailed").with("reason", reason),

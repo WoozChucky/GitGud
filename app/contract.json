@@ -1467,6 +1467,11 @@
       "kind": "sync",
       "returns": "Result<(), String>"
     },
+    "terminals_at_work": {
+      "args": {},
+      "kind": "async",
+      "returns": "Result<bool, String>"
+    },
     "trello_add_comment": {
       "args": {
         "account": "TrackerAccount",

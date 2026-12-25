@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 
 use gud_app::diffs::HunkDiffView;
 use gud_app::lifecycle;
-use gud_app::lifecycle::handover::{self, Ready};
+use gud_app::lifecycle::handover;
 use gud_app::lifecycle::instance::Instance;
 use gud_app::lifecycle::interface::{self, Interface, InterfaceState, OfferAnswer};
 use gud_app::remotes::RemoteOpOutput;
@@ -204,6 +204,12 @@ fn install_update(app: AppHandle, state: State<'_, Core>) -> Result<(), String> 
 #[tauri::command]
 async fn interface_state(state: State<'_, Core>) -> Result<InterfaceState, String> {
     state.interface_state().await
+}
+
+/// Whether a program runs in a terminal, which a change of the interface ends.
+#[tauri::command]
+async fn terminals_at_work(state: State<'_, Core>) -> Result<bool, String> {
+    Ok(state.terminals_at_work())
 }
 
 #[tauri::command]
@@ -1780,7 +1786,7 @@ fn main() {
                 // The window is in sight by now.
                 PageLoadEvent::Finished => {
                     let ready = ready.lock().ok().and_then(|mut ready| ready.take());
-                    ready.into_iter().for_each(Ready::tell);
+                    ready.into_iter().for_each(|ready| with_instance(|instance| ready.tell(instance)));
                 }
             }
         })
@@ -1827,6 +1833,7 @@ fn main() {
             download_update,
             install_update,
             interface_state,
+            terminals_at_work,
             answer_offer,
             switch_interface,
             about,

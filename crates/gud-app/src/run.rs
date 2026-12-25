@@ -114,21 +114,23 @@ impl Core {
     /// the oldest first. Questions to a hosting service or a tracker do not
     /// count, nor do shells.
     pub fn busy(&self) -> Vec<Running> {
-        self.running().list().1.values().cloned().collect()
+        self.running().list().all.values().cloned().collect()
     }
 
-    /// Counts as running until the result is dropped.
-    pub(crate) fn runs(&self, kind: RunningKind, repository: &str) -> RunningGuard {
-        self.running().add(kind, Some(repository.to_string()))
+    /// Counts as running until the result is dropped. An error once the other
+    /// interface has everything: this program is about to end then.
+    pub(crate) fn begin(&self, kind: RunningKind, repository: &str) -> Result<RunningGuard, String> {
+        self.running().begin(kind, Some(repository.to_string()))
     }
 
-    /// Runs what tells a hosting service or a tracker something, to its end:
+    /// Runs what tells a hosting service or a tracker something, or connects an
+    /// account with one, to its end:
     /// cut off, nobody would know whether it arrived.
     pub(crate) async fn send<T: Send + 'static>(
         &self,
         work: impl Future<Output = Result<T, String>> + Send + 'static,
     ) -> Result<T, String> {
-        let running = self.running().add(RunningKind::Request, None);
+        let running = self.running().begin(RunningKind::Request, None)?;
         self.to_the_end(async move {
             let _running = running;
             work.await
@@ -165,37 +167,75 @@ pub struct Running {
     pub since: Instant,
 }
 
-/// Everything that runs, by a number that only grows.
+/// Why nothing begins any more, and nothing is saved.
+pub(crate) const CHANGING: &str = "GitGud is changing to its other interface";
+
 #[derive(Default)]
-pub(crate) struct RunningList(Mutex<(u64, BTreeMap<u64, Running>)>);
+pub(crate) struct RunningList(Mutex<List>);
+
+#[derive(Default)]
+struct List {
+    last: u64,
+    /// Everything that runs, by a number that only grows.
+    all: BTreeMap<u64, Running>,
+    /// Nothing may begin.
+    is_closed: bool,
+}
 
 impl RunningList {
-    fn list(&self) -> MutexGuard<'_, (u64, BTreeMap<u64, Running>)> {
+    fn list(&self) -> MutexGuard<'_, List> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// For what belongs to something that runs already, such as its questions.
     pub fn add(self: &Arc<Self>, kind: RunningKind, repository: Option<String>) -> RunningGuard {
         self.insert(&mut self.list(), kind, repository)
+    }
+
+    pub fn begin(
+        self: &Arc<Self>,
+        kind: RunningKind,
+        repository: Option<String>,
+    ) -> Result<RunningGuard, String> {
+        let mut list = self.list();
+        match list.is_closed {
+            true => Err(CHANGING.into()),
+            false => Ok(self.insert(&mut list, kind, repository)),
+        }
+    }
+
+    /// Lets nothing begin any more until [`open`](Self::open), or tells what
+    /// runs beside the change of the interface. Nothing gets in between.
+    pub fn close(&self) -> Result<(), Vec<Running>> {
+        let mut list = self.list();
+        let others = list.all.values().filter(|it| it.kind != RunningKind::Switch);
+        let others: Vec<_> = others.cloned().collect();
+        list.is_closed = others.is_empty();
+        list.is_closed.then_some(()).ok_or(others)
+    }
+
+    pub fn open(&self) {
+        self.list().is_closed = false;
     }
 
     /// The same if nothing else runs, or what does.
     pub fn add_alone(self: &Arc<Self>, kind: RunningKind) -> Result<RunningGuard, Vec<Running>> {
         let mut list = self.list();
-        match list.1.is_empty() {
+        match list.all.is_empty() {
             true => Ok(self.insert(&mut list, kind, None)),
-            false => Err(list.1.values().cloned().collect()),
+            false => Err(list.all.values().cloned().collect()),
         }
     }
 
     fn insert(
         self: &Arc<Self>,
-        list: &mut (u64, BTreeMap<u64, Running>),
+        list: &mut List,
         kind: RunningKind,
         repository: Option<String>,
     ) -> RunningGuard {
-        list.0 += 1;
-        let number = list.0;
-        list.1.insert(number, Running { kind, repository, since: Instant::now() });
+        list.last += 1;
+        let number = list.last;
+        list.all.insert(number, Running { kind, repository, since: Instant::now() });
         RunningGuard { list: self.clone(), number }
     }
 }
@@ -207,6 +247,6 @@ pub(crate) struct RunningGuard {
 
 impl Drop for RunningGuard {
     fn drop(&mut self) {
-        self.list.list().1.remove(&self.number);
+        self.list.list().all.remove(&self.number);
     }
 }

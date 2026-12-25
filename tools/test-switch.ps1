@@ -5,7 +5,8 @@
 #
 # Both programs have to be built without --release, which cannot fail on purpose
 # (tools/build.ps1). Everything happens in a folder of its own. Windows open and
-# close for about two minutes; leave them alone.
+# close for about two minutes; leave them alone. The state `typing` types with the
+# real keyboard, and stops when another program comes to the front.
 #
 # The web program makes itself the one that opens gitgud:// links. Who did before
 # is put back at the end.
@@ -18,6 +19,7 @@ $ErrorActionPreference = 'Stop'
 $Programs = (Resolve-Path $Programs).Path
 $Folder = Join-Path ([IO.Path]::GetTempPath()) "gitgud-switch-$PID"
 $Links = 'HKCU:\Software\Classes\gitgud\shell\open\command'
+$Port = 9347
 $opener = (Get-Item $Links -ErrorAction Ignore)?.GetValue('')
 
 Add-Type -TypeDefinition @'
@@ -49,6 +51,48 @@ public static class Windows {
         return result;
     }
     public static void Close(IntPtr window) => PostMessageW(window, 0x10, IntPtr.Zero, IntPtr.Zero);
+
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window, int how);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref Gui info);
+    [StructLayout(LayoutKind.Sequential)] struct Gui {
+        public int size, flags; public IntPtr active, focus, capture, menu, move, caret; public int left, top, right, bottom;
+    }
+
+    // "free", "held", or "held with the keyboard", which is what must not be.
+    public static string State(IntPtr window) {
+        if (IsWindowEnabled(window)) return "free";
+        var info = new Gui { size = Marshal.SizeOf<Gui>() };
+        GetGUIThreadInfo(GetWindowThreadProcessId(window, out _), ref info);
+        return info.focus == IntPtr.Zero ? "held" : "held with the keyboard";
+    }
+    public static bool ToTheFront(IntPtr window) {
+        if (GetForegroundWindow() == window) return true;
+        ShowWindow(window, 6);
+        ShowWindow(window, 9);
+        SetForegroundWindow(window);
+        System.Threading.Thread.Sleep(500);
+        return GetForegroundWindow() == window;
+    }
+    // Presses a key if the window in front belongs to this process, and gives the
+    // process it does belong to. Looks before every key; Ctrl and its key go in
+    // one piece, so that nothing gets in between.
+    public static uint Press(uint process, ushort key, bool control) {
+        GetWindowThreadProcessId(GetForegroundWindow(), out uint front);
+        if (process == 0 || front != process) return front;
+        var keys = control
+            ? new[] { Key(0x11, 0), Key(key, 0), Key(key, 2), Key(0x11, 2) }
+            : new[] { Key(key, 0), Key(key, 2) };
+        if (SendInput((uint)keys.Length, keys, Marshal.SizeOf<Input>()) != keys.Length) throw new Exception("a key was not taken");
+        return front;
+    }
+    static Input Key(ushort key, uint flags) => new Input { type = 1, key = key, flags = flags };
+    [DllImport("user32.dll")] static extern uint SendInput(uint count, Input[] inputs, int size);
+    [StructLayout(LayoutKind.Explicit, Size = 40)] struct Input {
+        [FieldOffset(0)] public uint type; [FieldOffset(8)] public ushort key; [FieldOffset(12)] public uint flags;
+    }
 }
 '@
 
@@ -99,8 +143,59 @@ function Start-GitGud([string]$Name = 'gitgud', [string[]]$Arguments) {
     $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $script:From "$Name.exe"))
     foreach ($argument in $Arguments) { $start.ArgumentList.Add($argument) }
     $start.CreateNoWindow = $true
-    $null = [Diagnostics.Process]::Start($start)
+    # Kept, so that Windows gives its number to no other program.
+    $script:Started = [Diagnostics.Process]::Start($start)
 }
+
+# Asks the page of the web interface, over the port for its developer tools.
+function Invoke-Page([string]$Script) {
+    $page = Wait-For 'the page has no developer tools' {
+        try { (Invoke-RestMethod "http://127.0.0.1:$Port/json" -NoProxy) | Where-Object type -eq 'page' | Select-Object -First 1 } catch { }
+    }
+    $socket = [Net.WebSockets.ClientWebSocket]::new()
+    $socket.Options.Proxy = $null
+    $never = [Threading.CancellationToken]::None
+    try {
+        $socket.ConnectAsync($page.webSocketDebuggerUrl, $never).Wait()
+        $ask = @{ id = 1; method = 'Runtime.evaluate'; params = @{ expression = $Script; returnByValue = $true } } | ConvertTo-Json -Depth 4
+        $socket.SendAsync([ArraySegment[byte]]::new([Text.Encoding]::UTF8.GetBytes($ask)), 'Text', $true, $never).Wait()
+        $buffer = [byte[]]::new(1MB)
+        $answer = $socket.ReceiveAsync([ArraySegment[byte]]::new($buffer), $never).Result
+        ([Text.Encoding]::UTF8.GetString($buffer, 0, $answer.Count) | ConvertFrom-Json).result.result.value
+    } finally { $socket.Dispose() }
+}
+# One key for the program this script started. False once the interface that takes
+# over, or none, is in front. Any other program there ends the test: no key may
+# land in what else is open on this computer.
+function Send-Key([int]$Key, [switch]$Control) {
+    $front = [Windows]::Press($script:Started.Id, $Key, $Control)
+    if ($front -eq $script:Started.Id) { return $true }
+    if ($front -eq 0 -or (Get-Ours).Id -contains $front) { return $false }
+    throw 'another program came to the front, so nothing more is typed'
+}
+# Web with a change that could be committed, the caret in the message, and the
+# offer of native in sight.
+function Start-Typing {
+    Remove-Item (Join-Path $env:GUD_CONFIG_DIR 'interface.json') -ErrorAction Ignore
+    Set-Content (Join-Path $Repository 'new.txt') ([Guid]::NewGuid())
+    git -C $Repository add -A
+    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port"
+    Start-GitGud 'gitgud' $Repository
+    $program = Wait-Alone 'gitgud'
+    Wait-For 'native is not offered' { Invoke-Page "!!document.querySelector('.native-card') && !!document.querySelector('#commit-summary')" } | Out-Null
+    Assert-Equal $program.Id $script:Started.Id 'the program that is typed into'
+    $window = [Windows]::Of($program.Id)
+    if (-not [Windows]::ToTheFront($window)) { throw 'the window does not come to the front, so nothing can be typed' }
+    Invoke-Page "document.querySelector('#commit-summary').focus()" | Out-Null
+    foreach ($key in 65..72) {
+        if (-not (Send-Key $key)) { throw 'the window did not stay in front' }
+        Start-Sleep -Milliseconds 40
+    }
+    Wait-For 'what is typed does not arrive' { (Invoke-Page "document.querySelector('#commit-summary').value") -eq 'abcdefgh' } | Out-Null
+    $window
+}
+$Message = "document.querySelector('#commit-summary').value"
+$Try = "(() => { const typed = $Message; document.querySelector('.native-card .btn-primary').click(); return typed; })()"
 
 # Native fails at a start: web opens, and knows why. What was chosen stays.
 function Test-Failure([string]$Fault, [string]$Reason) {
@@ -168,10 +263,57 @@ $all = [ordered]@{
         # From native to web, which is the choice from then on.
         $env:GITGUD_NATIVE_FAIL = 'back'
         Start-GitGud
+        $states = [Collections.Generic.HashSet[string]]::new()
+        Wait-For 'web does not open' {
+            $ours = Get-Ours
+            foreach ($native in $ours | Where-Object ProcessName -eq 'gitgud-native') {
+                $window = [Windows]::Of($native.Id)
+                if ($window -ne 0) { $null = $states.Add([Windows]::State($window)) }
+            }
+            $ours | Where-Object { $_.ProcessName -eq 'gitgud' -and [Windows]::Of($_.Id) -ne 0 }
+        } | Out-Null
+        if (-not $states.Contains('held') -or $states.Contains('held with the keyboard')) { throw "the window was: $states" }
         $null = Wait-Alone 'gitgud'
         Assert-Equal (Read-Config 'interface.json').interface 'web' 'the choice'
         Assert-Equal (Read-Config 'ipc.json').pid (Get-Ours)[0].Id 'who gud finds'
         Assert-Equal (Read-Config 'native-run.json').failures.Count 0 'the count of failures'
+    }
+    typing   = {
+        # Whoever types on while native opens finds what the page had shown last.
+        $window = Start-Typing
+        $typed = Invoke-Page $Try
+        $states = [Collections.Generic.HashSet[string]]::new()
+        $key = 73
+        while (Send-Key $key) {
+            $null = $states.Add([Windows]::State($window))
+            $key = 65 + ($key - 64) % 26
+            Start-Sleep -Milliseconds 40
+        }
+        $null = Wait-Alone 'gitgud-native'
+        if (-not $states.Contains('held') -or $states.Contains('held with the keyboard')) { throw "the window was: $states" }
+        Stop-Ours
+        $drafts = (Read-Config 'ui-state.json').values.PSObject.Properties | Where-Object Name -like 'gg.draft.*'
+        Assert-Equal @($drafts.Value.summary) $typed 'the message in native'
+
+        # When native never answers nothing is committed meanwhile, and web goes on.
+        Set-Place 'typing-hang' ''
+        $env:GITGUD_NATIVE_FAIL = 'hang'
+        $commits = git -C $Repository rev-list --count HEAD
+        $window = Start-Typing
+        $typed = Invoke-Page $Try
+        $end = (Get-Date).AddSeconds(4)
+        while ((Get-Date) -lt $end) {
+            if (-not (Send-Key 13 -Control)) { throw 'the window did not stay in front' }
+            Start-Sleep -Milliseconds 150
+        }
+        Wait-For 'it does not say why' { Invoke-Page "!!document.querySelector('.native-card [role=alert]')" } | Out-Null
+        Assert-Equal (git -C $Repository rev-list --count HEAD) $commits 'the count of commits'
+        Assert-Equal (Invoke-Page $Message) $typed 'the message in web'
+        Wait-For 'the keyboard does not come back' {
+            $null = Send-Key 90
+            Start-Sleep -Milliseconds 200
+            (Invoke-Page $Message) -like "$($typed)z*"
+        } 10 | Out-Null
     }
 }
 
@@ -184,7 +326,7 @@ $script:From = Join-Path $Folder 'programs'
 $null = New-Item -ItemType Directory $From
 foreach ($name in 'gitgud', 'gitgud-native', 'gud-askpass', 'gud-seqeditor', 'gud-editor') { Copy-Item (Join-Path $Programs "$name.exe") $From }
 $Repository = Join-Path $Folder 'made-up-repository'
-$names = 'GUD_CONFIG_DIR', 'WEBVIEW2_USER_DATA_FOLDER', 'GIT_CONFIG_GLOBAL', 'GUD_INTERFACE', 'HTTP_PROXY', 'HTTPS_PROXY', 'GITGUD_NATIVE_FAIL'
+$names = 'GUD_CONFIG_DIR', 'WEBVIEW2_USER_DATA_FOLDER', 'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS', 'GIT_CONFIG_GLOBAL', 'GUD_INTERFACE', 'HTTP_PROXY', 'HTTPS_PROXY', 'GITGUD_NATIVE_FAIL'
 $before = @{}
 foreach ($name in $names) { $before[$name] = [Environment]::GetEnvironmentVariable($name) }
 # Nothing here may reach the network, or read what the user has.
@@ -210,7 +352,7 @@ try {
             $failed += $state
             Get-Ours | ForEach-Object { $_.Kill(); $_.WaitForExit() }
         } finally {
-            $env:GITGUD_NATIVE_FAIL = ''
+            $env:GITGUD_NATIVE_FAIL = $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = ''
         }
     }
 } finally {

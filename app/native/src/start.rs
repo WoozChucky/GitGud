@@ -14,7 +14,7 @@ use gpui::{
     WindowingRequest,
 };
 use gpui_platform_windows::WindowsPlatform;
-use gud_app::lifecycle::handover::{self, Incoming, Ready};
+use gud_app::lifecycle::handover::{self, Incoming};
 use gud_app::lifecycle::instance::Instance;
 use gud_app::lifecycle::interface::{self, Interface};
 use gud_app::problems::note;
@@ -208,7 +208,7 @@ fn start(before: Before) -> Result<i32, String> {
                 }
             };
             let window = window.show(true, content, cx).await?;
-            ready.into_iter().for_each(Ready::tell);
+            ready.into_iter().for_each(|ready| ready.tell(&instance));
             cx.update(|cx| {
                 alive::ready(&core, cx);
                 updating::clear_leftovers();

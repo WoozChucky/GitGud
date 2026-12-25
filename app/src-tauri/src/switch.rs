@@ -3,11 +3,14 @@
 use std::sync::mpsc::channel;
 use std::sync::Arc;
 
+use gud_app::lifecycle;
 use gud_app::lifecycle::handover::{self, Leaving, SwitchError};
 use gud_app::lifecycle::interface::Interface;
 use gud_app::placement::Placement;
 use gud_app::Core;
 use tauri::{AppHandle, Manager, WebviewWindow};
+
+use crate::window_state;
 
 /// The window that goes. It belongs to the main thread, and so does the
 /// instance.
@@ -32,13 +35,13 @@ fn window(app: &AppHandle) -> Option<WebviewWindow> {
 }
 
 fn takes_input(app: &AppHandle, does: bool) {
-    if let Some(Err(e)) = window(app).map(|window| window.set_enabled(does)) {
-        eprintln!("GitGud: the window cannot be held: {e}");
+    if let Some(window) = window(app) {
+        lifecycle::takes_input(window_state::handle(&window), does);
     }
 }
 
 impl Leaving for Page {
-    /// The page has sent everything before it asked.
+    /// The page has sent everything before it asked, and takes no more keys.
     fn hold(&self) {
         self.run(|app| {
             takes_input(app, false);

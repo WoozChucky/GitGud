@@ -37,7 +37,7 @@ impl Core {
         strategy: String,
         content: Option<String>,
     ) -> Result<(), String> {
-        let _running = self.runs(RunningKind::Change, &path);
+        let _running = self.begin(RunningKind::Change, &path)?;
         let strategy = match strategy.as_str() {
             "ours" => ops::ResolveStrategy::Ours,
             "theirs" => ops::ResolveStrategy::Theirs,

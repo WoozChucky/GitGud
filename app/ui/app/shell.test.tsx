@@ -3398,7 +3398,8 @@ describe('the native interface', () => {
     vi.useRealTimers();
   }
   beforeEach(() => { fake.handlers.answer_offer = () => null; });
-  afterEach(() => { vi.useRealTimers(); });
+  // One that worked holds the keys for good.
+  afterEach(() => { vi.useRealTimers(); app.interfaces.store.set({ changing: false }); });
 
   it('is offered until it is answered', async () => {
     await wait();
@@ -3464,7 +3465,7 @@ describe('the native interface', () => {
     await act(async () => fetched.resolve(done));
     await settle();
     // The backend knows of more than the page does.
-    for (const [error, text] of [['busy: sign-in', 'sign-in'], ['busy: request', 'being sent'], ['busy: git', 'Git is still working'], ['interface: unsavedText', 'cannot be saved']]) {
+    for (const [error, text] of [['busy: sign-in', 'sign-in'], ['busy: request', 'being sent'], ['busy: git', 'Git is still working'], ['busy: switch', 'already being changed'], ['interface: unsavedText', 'cannot be saved']]) {
       fake.handlers.switch_interface = () => { throw error; };
       await click(button('Try it'));
       await settle();
@@ -3489,6 +3490,53 @@ describe('the native interface', () => {
     expect(fake.state.sessions.default.tabs.map((tab: { path: string }) => tab.path)).toEqual(['/src/alpha']);
     await act(async () => going.resolve());
     expect($('[role="dialog"]'), 'GitGud ends now').not.toBeNull();
+  });
+
+  it('asks before it ends a program in a terminal, and "no" leaves everything as it is', async () => {
+    await wait();
+    fake.handlers.terminals_at_work = () => true;
+    fake.handlers.switch_interface = () => new Promise(() => {});
+    await click(button('Try it'));
+    await settle();
+    expect(document.querySelector('[role="dialog"]')!.textContent).toContain('A program is still running in a terminal');
+    await click($('.gg-modal-card .btn-ghost'));
+    await settle();
+    expect(card()).not.toBeNull();
+    expect(app.interfaces.store.get().changing).toBe(false);
+    expect(fake.calls('switch_interface')).toEqual([]);
+    await click(button('Try it'));
+    await settle();
+    await click($('.gg-modal-card .btn-primary'));
+    await settle();
+    expect(fake.calls('switch_interface')).toEqual([{ to: 'native' }]);
+  });
+
+  it('takes no key from the moment it is tried until it is refused', async () => {
+    await wait();
+    await open('/src/alpha');
+    const field = $<HTMLInputElement>('#commit-summary');
+    const saved = deferred<void>(), store = fake.handlers.set_session;
+    await type(field, 'Half a mess');
+    field.focus();
+    fake.handlers.set_session = async args => { await saved.promise; return store(args); };
+    fake.handlers.switch_interface = () => { throw 'busy: git'; };
+    // Without the dialog, which only comes with the next picture.
+    let changing!: Promise<void>;
+    act(() => {
+      changing = app.interfaces.change('native');
+      expect(document.activeElement).toBe(document.body);
+      const key = () => new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true });
+      expect(field.dispatchEvent(key())).toBe(false);
+      expect(window.dispatchEvent(key())).toBe(false);
+    });
+    await settle();
+    expect(fake.calls('commit')).toEqual([]);
+    await act(async () => { saved.resolve(); await changing; });
+    await settle();
+    expect($('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe('Half a mess');
+    expect(field.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true }))).toBe(true);
   });
 
   it('says why it did not come up, and stays offered', async () => {

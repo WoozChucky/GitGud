@@ -6,8 +6,10 @@ mod common;
 use common::place::{until, Place};
 use common::whole::{shows, start};
 use common::Ui;
+use futures::FutureExt as _;
 use gitgud_native::app::notices;
 use gitgud_native::settings::interface_row;
+use gitgud_native::switch;
 use gpui_kit::{div, prelude::*, Context, FocusHandle, Focusable, TestAppContext, Window};
 use gud_ui_core::notices::Facts;
 use serde_json::json;
@@ -82,6 +84,23 @@ fn what_the_last_run_could_not_save_is_told_once(cx: &mut TestAppContext) {
     assert!(!state.values.contains_key("gg.unsaved"));
 }
 
+/// Tabs are saved a moment after they changed, which is too late for a program
+/// that ends for the other one.
+#[gpui_kit::test]
+fn a_change_takes_the_tabs_of_the_last_moment_along(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (first, second) = (place.repo("a"), place.repo("b"));
+    let (ui, model) = start(&place, &[&first, &second], cx);
+    let core = model.read_with(ui.cx, |model, _| model.bridge().core().clone());
+    let tabs = || core.get_settings().unwrap().session.unwrap_or_default().tabs.len();
+    ui.cx.update(|cx| model.update(cx, |model, cx| model.close(&second, cx)));
+    assert_eq!(tabs(), 2, "it was saved at once");
+    // At once: a moment later they would be saved in any case.
+    let _ = switch::save_rest(&model, &mut ui.cx.to_async()).now_or_never();
+    futures::executor::block_on(core.run_ordered(|_| Ok(()))).unwrap();
+    assert_eq!(tabs(), 1);
+}
+
 /// Web notes that native can be tried. Here it leads to the way back.
 #[gpui_kit::test]
 fn the_bell_shows_the_note_of_the_web_interface(cx: &mut TestAppContext) {
@@ -94,4 +113,6 @@ fn the_bell_shows_the_note_of_the_web_interface(cx: &mut TestAppContext) {
     until(ui.cx, "the settings open", |cx| {
         model.read_with(cx, |model, _| matches!(model.page(), gitgud_native::app::Page::Settings(_)))
     });
+    ui.wait(100);
+    assert_eq!(chosen(&mut ui).as_deref(), Some("Native (preview)"), "the way back is not there");
 }

@@ -2,6 +2,7 @@
 
 use gpui::{prelude::*, App, Context, Entity, Focusable as _, SharedString, Subscription, Window};
 
+use crate::app::AppModel;
 use crate::overlay::ConfirmDialog;
 use crate::switch;
 use crate::texts::{locale, Translate as _};
@@ -40,8 +41,13 @@ impl InterfaceRow {
     }
 
     fn ask(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let core = AppModel::get(cx).read(cx).bridge().core().clone();
+        let mut message = cx.t("interface.askText").to_string();
+        if core.terminals_at_work() {
+            message = format!("{} {message}", cx.t("interface.askPrograms"));
+        }
         let dialog = ConfirmDialog::new(cx.t("interface.askTitle"))
-            .message(cx.t("interface.askText"))
+            .message(message)
             .confirm_label(cx.t("interface.restart"));
         let answer = dialog.ask(window, cx);
         cx.spawn_in(window, async move |this, cx| {

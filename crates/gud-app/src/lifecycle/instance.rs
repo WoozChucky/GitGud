@@ -252,8 +252,16 @@ mod system {
         }
 
         /// Once the other one has left. Stays on this thread, see [`Instance`].
+        /// Further starts wait until it [`come_back`](Instance::come_back)s:
+        /// whatever they want opened would be lost if this one died before it
+        /// can be seen, and so it is for the other one.
         pub fn take_over(self) -> Instance {
-            Instance::new(self.0, own_names())
+            Instance {
+                inbox: Rc::default(),
+                window: Cell::new(null_mut()),
+                names: own_names(),
+                _mutex: self.0,
+            }
         }
     }
 

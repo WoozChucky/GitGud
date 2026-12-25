@@ -122,7 +122,8 @@ impl From<Failed> for SwitchError {
 impl fmt::Display for SwitchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Refused(Refused::Git | Refused::Switch) => write!(f, "busy: git"),
+            Self::Refused(Refused::Git) => write!(f, "busy: git"),
+            Self::Refused(Refused::Switch) => write!(f, "busy: switch"),
             Self::Refused(Refused::SignIn) => write!(f, "busy: sign-in"),
             Self::Refused(Refused::Request) => write!(f, "busy: request"),
             Self::Refused(Refused::UnsavedText) => write!(f, "interface: unsavedText"),
@@ -187,7 +188,7 @@ fn switch_as(
     // Whatever others ask to open waits for the one that is there in the end.
     core.interface_left();
     me.hold();
-    let done = hand_over(core, program, me, limits);
+    let done = hand_over(core, program, to, me, limits);
     match &done {
         Ok(()) => {
             if let Err(e) = interface::choose(to) {
@@ -212,22 +213,37 @@ fn switch_as(
 }
 
 /// From a held window to the new one that is ready, or back.
-fn hand_over(core: &Core, program: &Path, me: &impl Leaving, limits: Limits) -> Result<(), SwitchError> {
+fn hand_over(
+    core: &Core,
+    program: &Path,
+    to: Interface,
+    me: &impl Leaving,
+    limits: Limits,
+) -> Result<(), SwitchError> {
     // Before anything is started: most of what can go wrong here does so now.
     core.save_all().map_err(|_| Refused::UnsavedText)?;
     let mut new = Started::start(program, core.version(), false)?;
     new.able(limits.able)?;
-    // What GitGud does by itself may have begun meanwhile.
-    let others: Vec<_> = core.busy().into_iter().filter(|it| it.kind != RunningKind::Switch).collect();
-    if let Some(refused) = refusal(&others) {
+    // What GitGud does by itself may have begun meanwhile. From here on nothing
+    // begins: nobody would wait for its end.
+    let refused = match core.running().close() {
+        Err(others) => refusal(&others),
+        Ok(()) => core.let_go().is_err().then_some(Refused::UnsavedText),
+    };
+    if let Some(refused) = refused {
+        core.running().open();
+        drop(new);
+        if to == Interface::Native {
+            interface::native_was_refused(); // it was ended, and did not crash
+        }
         return Err(refused.into());
     }
-    core.let_go().map_err(|_| Refused::UnsavedText)?;
     me.leave();
     let ready = new.release(limits.ready);
     if ready.is_err() {
         drop(new); // it must be gone before this one writes again
         core.take_back();
+        core.running().open();
     }
     Ok(ready?)
 }
@@ -329,6 +345,7 @@ impl Started {
         self.signals.released.set();
         self.wait(|signals| &signals.ready, limit)?;
         self.is_ready = true;
+        system::bring_to_the_front(self.program.id());
         Ok(())
     }
 
@@ -423,8 +440,8 @@ impl Incoming {
     }
 
     /// Once it was [`released`](Self::released), on the thread that will look
-    /// after the windows: further starts come here from now on. Tell the old
-    /// one with the second value.
+    /// after the windows. Tell the old one with the second value; further starts
+    /// come here from then on.
     pub fn take_over(self) -> (Instance, Ready) {
         (self.heir.take_over(), Ready(self.signals.ready))
     }
@@ -434,7 +451,8 @@ impl Incoming {
 pub struct Ready(Signal);
 
 impl Ready {
-    pub fn tell(self) {
+    pub fn tell(self, instance: &Instance) {
+        instance.come_back();
         self.0.set();
     }
 }
@@ -479,16 +497,18 @@ mod system {
     use std::ptr::{null, null_mut};
     use std::time::{Duration, Instant};
 
+    use windows_sys::core::BOOL;
     use windows_sys::Win32::Foundation::{
-        GetLastError, ERROR_ALREADY_EXISTS, HANDLE, WAIT_FAILED, WAIT_TIMEOUT,
+        GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, WAIT_FAILED, WAIT_TIMEOUT,
     };
     use windows_sys::Win32::System::Threading::{
         CreateEventW, OpenEventW, OpenProcess, SetEvent, EVENT_MODIFY_STATE, PROCESS_SYNCHRONIZE,
         SYNCHRONIZATION_SYNCHRONIZE,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        AllowSetForegroundWindow, DispatchMessageW, MsgWaitForMultipleObjects, PeekMessageW, PM_REMOVE,
-        QS_ALLINPUT,
+        AllowSetForegroundWindow, DispatchMessageW, EnumWindows, GetForegroundWindow,
+        GetWindowThreadProcessId, IsWindowVisible, MsgWaitForMultipleObjects, PeekMessageW,
+        SetForegroundWindow, PM_REMOVE, QS_ALLINPUT,
     };
 
     use crate::lifecycle::instance::Handle;
@@ -601,6 +621,45 @@ mod system {
         // SAFETY: no pointers. Without the right to do so it does nothing.
         unsafe { AllowSetForegroundWindow(process) };
     }
+
+    /// Gives the window of a process the place in front, if this one has it.
+    /// The right to come by itself is gone with the next key the user presses,
+    /// and once this program ends, Windows would show whatever is behind it.
+    pub fn bring_to_the_front(process: u32) {
+        // SAFETY: `found` lives as long as the calls, and the rest has no
+        // pointers. A window that is gone is an error and nothing worse.
+        unsafe {
+            let mut front = 0;
+            GetWindowThreadProcessId(GetForegroundWindow(), &mut front);
+            if front != std::process::id() {
+                return;
+            }
+            let mut found = Found { process, window: null_mut() };
+            EnumWindows(Some(find), (&raw mut found) as LPARAM);
+            if !found.window.is_null() {
+                SetForegroundWindow(found.window);
+            }
+        }
+    }
+
+    struct Found {
+        process: u32,
+        window: HWND,
+    }
+
+    unsafe extern "system" fn find(window: HWND, found: LPARAM) -> BOOL {
+        // SAFETY: `bring_to_the_front` waits, and nobody else has it.
+        let found = unsafe { &mut *(found as *mut Found) };
+        let mut process = 0;
+        // SAFETY: an out-parameter that lives as long as the call.
+        unsafe { GetWindowThreadProcessId(window, &mut process) };
+        // SAFETY: no pointers but the handle.
+        if process == found.process && unsafe { IsWindowVisible(window) } != 0 {
+            found.window = window;
+            return 0;
+        }
+        1
+    }
 }
 
 /// GitGud only runs on Windows; this lets its core be compiled elsewhere.
@@ -643,4 +702,5 @@ mod system {
     }
 
     pub fn allow_to_come_to_the_front(_: u32) {}
+    pub fn bring_to_the_front(_: u32) {}
 }

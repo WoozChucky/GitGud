@@ -88,6 +88,7 @@ export function fakeBackend() {
     clone_dir: () => '/src', cancel_clone: () => null, add_favorite: () => null, remove_favorite: () => null, remove_recent: () => null,
     prompt_pending: () => [], rebase_todo_pending: () => [], editor_pending: () => [],
     set_ui_settings: ({ ui }) => ui, pick_folder: () => null,
+    terminals_at_work: () => false,
     interface_state: () => ({ running: 'web', chosen: 'web', installed: false, paused: false, failure: null, offer: false }),
   };
   const invoke = vi.fn(async (command: string, args: Args = {}) => {

@@ -21,6 +21,7 @@ use gpui::{
     WindowHandle, WindowOptions,
 };
 use gpui_base::Root;
+use gud_app::lifecycle;
 use gud_app::placement::Placement;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
@@ -29,7 +30,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, InvalidateRect, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetCapture};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetCapture;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, IsIconic, SetForegroundWindow,
     SetWindowLongPtrW, SetWindowPlacement, ShowWindow, GWL_EXSTYLE, SW_HIDE, SW_RESTORE, SW_SHOWMAXIMIZED,
@@ -91,12 +92,6 @@ impl Native {
     fn set_style(self, style: isize) {
         // SAFETY: as above.
         unsafe { SetWindowLongPtrW(self.0 as HWND, GWL_EXSTYLE, style) };
-    }
-
-    /// Whether the user can do anything with it. It looks the same.
-    fn takes_input(self, does: bool) {
-        // SAFETY: as above.
-        unsafe { EnableWindow(self.0 as HWND, does.into()) };
     }
 
     /// Windows asks for that once no message waits any more. This itself sends
@@ -343,7 +338,7 @@ impl MainWindow {
 
     /// For the time in which the other interface takes over.
     pub fn takes_input(&self, does: bool) {
-        self.native.takes_input(does);
+        lifecycle::takes_input(self.native.0, does);
     }
 
     /// For the end of the program, which may still have something to save.

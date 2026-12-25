@@ -307,6 +307,6 @@ mod tests {
         }
         assert_eq!(handing_over(&[SignIn], Ok(()), Ok(())), (vec![], Err("busy: sign-in".into())));
         assert_eq!(handing_over(&[Request], Ok(()), Ok(())), (vec![], Err("busy: request".into())));
-        assert_eq!(handing_over(&[Switch], Ok(()), Ok(())), (vec![], Err("busy: git".into())));
+        assert_eq!(handing_over(&[Switch], Ok(()), Ok(())), (vec![], Err("busy: switch".into())));
     }
 }

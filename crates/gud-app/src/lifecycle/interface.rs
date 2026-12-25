@@ -357,6 +357,11 @@ pub fn native_failed(stage: Stage, reason: &str, version: &str) {
     or_say(files().native_failed(stage, reason, version));
 }
 
+/// The native program was ended before it had anything, by whoever started it.
+pub(super) fn native_was_refused() {
+    alive::forget(&files().0);
+}
+
 /// This run, in the native program. When it ends without [`end`](Self::end),
 /// the next start counts that as a crash, but not when the user signed out or
 /// the computer was shut down.

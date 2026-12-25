@@ -27,7 +27,7 @@ use crate::lifecycle::lock_soon;
 use crate::prompts::{GitWatcher, PromptHub};
 use crate::rebase::RebaseHub;
 use crate::repos::Watchers;
-use crate::run::{Queue, RunningList};
+use crate::run::{Queue, RunningList, CHANGING};
 use crate::start::Opening;
 use crate::ui_state::Store;
 use crate::updating::Updates;
@@ -460,7 +460,7 @@ impl Core {
     fn save_change(&self, settings: &mut Settings, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
         self.loaded()?;
         if self.has_let_go() {
-            return Err("GitGud is changing to its other interface".into());
+            return Err(CHANGING.into());
         }
         let known = settings.clone();
         let mut is_known = true;

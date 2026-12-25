@@ -48,7 +48,7 @@ impl Core {
     }
 
     pub async fn stage_files(&self, path: String, paths: Vec<String>) -> Result<(), String> {
-        let _running = self.runs(RunningKind::Change, &path);
+        let _running = self.begin(RunningKind::Change, &path)?;
         ops::staging::stage(self.executor(), std::path::Path::new(&path), &paths)
             .await
             .map_err(|e| e.to_string())?;
@@ -56,7 +56,7 @@ impl Core {
     }
 
     pub async fn unstage_files(&self, path: String, paths: Vec<String>) -> Result<(), String> {
-        let _running = self.runs(RunningKind::Change, &path);
+        let _running = self.begin(RunningKind::Change, &path)?;
         ops::staging::unstage(self.executor(), std::path::Path::new(&path), &paths)
             .await
             .map_err(|e| e.to_string())?;
@@ -71,7 +71,7 @@ impl Core {
         tracked: Vec<String>,
         untracked: Vec<String>,
     ) -> Result<(), String> {
-        let _running = self.runs(RunningKind::Change, &path);
+        let _running = self.begin(RunningKind::Change, &path)?;
         ops::discard(self.executor(), std::path::Path::new(&path), &tracked, &untracked)
             .await
             .map_err(|e| e.to_string())
@@ -80,7 +80,7 @@ impl Core {
     /// `git apply <file>` onto the working tree (sidebar branch menu's
     /// "Apply patch…"); git's combined output goes to the UI.
     pub async fn apply_patch(&self, path: String, patch_path: String) -> Result<RemoteOpOutput, String> {
-        let _running = self.runs(RunningKind::Change, &path);
+        let _running = self.begin(RunningKind::Change, &path)?;
         let run = ops::staging::apply_patch_file(self.executor(), std::path::Path::new(&path), &patch_path)
             .await
             .map_err(|e| e.to_string())?;
@@ -100,7 +100,7 @@ impl Core {
     ) -> impl Future<Output = Result<(), String>> + Send + use<> {
         let (core, author) = (self.clone(), self.author());
         async move {
-            let _running = core.runs(RunningKind::Change, &path);
+            let _running = core.begin(RunningKind::Change, &path)?;
             let opts = ops::CommitOptions {
                 amend: amend.unwrap_or(false),
                 sign_off: sign_off.unwrap_or(false),

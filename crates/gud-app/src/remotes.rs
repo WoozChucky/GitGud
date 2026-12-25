@@ -35,7 +35,7 @@ const BACKGROUND_FETCH_LIMIT: std::time::Duration = std::time::Duration::from_se
 
 impl Core {
     pub async fn add_remote(&self, path: String, name: String, url: String) -> Result<(), String> {
-        let _running = self.runs(RunningKind::Change, &path);
+        let _running = self.begin(RunningKind::Change, &path)?;
         ops::branch::add_remote(self.executor(), std::path::Path::new(&path), &name, &url)
             .await
             .map(drop)
@@ -43,7 +43,7 @@ impl Core {
     }
 
     pub async fn set_remote_url(&self, path: String, name: String, url: String) -> Result<(), String> {
-        let _running = self.runs(RunningKind::Change, &path);
+        let _running = self.begin(RunningKind::Change, &path)?;
         ops::branch::set_remote_url(self.executor(), std::path::Path::new(&path), &name, &url)
             .await
             .map(drop)
@@ -51,7 +51,7 @@ impl Core {
     }
 
     pub async fn remove_remote(&self, path: String, name: String) -> Result<(), String> {
-        let _running = self.runs(RunningKind::Change, &path);
+        let _running = self.begin(RunningKind::Change, &path)?;
         ops::branch::remove_remote(self.executor(), std::path::Path::new(&path), &name)
             .await
             .map(drop)
@@ -62,7 +62,7 @@ impl Core {
         // Whose logins it uses is clear now, not when its turn comes.
         let (core, git) = (self.clone(), self.executor().as_now());
         self.to_the_end(async move {
-            let _running = core.runs(RunningKind::Remote, &path);
+            let _running = core.begin(RunningKind::Remote, &path)?;
             let _turn = core.remote_turn(&path).await;
             let run = ops::branch::fetch(&git, std::path::Path::new(&path), remote.as_deref().unwrap_or(""))
                 .await
@@ -80,7 +80,7 @@ impl Core {
             let Ok(_turn) = core.remote_turns(&path).try_lock_owned() else {
                 return Ok(BackgroundFetch { ran: false, has_news: false });
             };
-            let _running = core.runs(RunningKind::BackgroundFetch, &path);
+            let _running = core.begin(RunningKind::BackgroundFetch, &path)?;
             let repo = std::path::Path::new(&path);
             let has_news = ops::branch::fetch_quietly(&git, repo, BACKGROUND_FETCH_LIMIT)
                 .await
@@ -94,7 +94,7 @@ impl Core {
         // Whose logins it uses is clear now, not when its turn comes.
         let (core, git) = (self.clone(), self.executor().as_now());
         self.to_the_end(async move {
-            let _running = core.runs(RunningKind::Remote, &path);
+            let _running = core.begin(RunningKind::Remote, &path)?;
             let _turn = core.remote_turn(&path).await;
             let run =
                 ops::branch::pull(&git, std::path::Path::new(&path)).await.map_err(|e| e.to_string())?;
@@ -113,7 +113,7 @@ impl Core {
         // Whose logins it uses is clear now, not when its turn comes.
         let (core, git) = (self.clone(), self.executor().as_now());
         self.to_the_end(async move {
-            let _running = core.runs(RunningKind::Remote, &path);
+            let _running = core.begin(RunningKind::Remote, &path)?;
             let _turn = core.remote_turn(&path).await;
             let run = ops::branch::push(
                 &git,
@@ -141,7 +141,7 @@ impl Core {
         // Whose logins it uses is clear now, not when its turn comes.
         let (core, git) = (self.clone(), self.executor().as_now());
         self.to_the_end(async move {
-            let _running = core.runs(RunningKind::Remote, &path);
+            let _running = core.begin(RunningKind::Remote, &path)?;
             let _turn = core.remote_turn(&path).await;
             let run = ops::branch::push_head_to(&git, std::path::Path::new(&path), &remote, &branch)
                 .await

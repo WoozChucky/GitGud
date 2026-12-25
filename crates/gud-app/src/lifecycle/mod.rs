@@ -71,6 +71,34 @@ pub fn name_for_the_taskbar(folder: &std::path::Path) {
 #[cfg(not(windows))]
 pub fn name_for_the_taskbar(_: &std::path::Path) {}
 
+/// Whether the user can do anything with a window of this thread, for the time
+/// in which the other interface takes over. It looks the same.
+#[cfg(windows)]
+pub fn takes_input(window: isize, does: bool) {
+    use std::ptr::null_mut;
+
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, SetFocus};
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+    let window = window as *mut std::ffi::c_void;
+    // SAFETY: no pointers but the handle; for a window that is gone nothing
+    // happens.
+    unsafe {
+        EnableWindow(window, does.into());
+        // That stops the mouse only. The keyboard stays where it was, also in a
+        // browser that belongs to another process, until it is taken away. It
+        // cannot come back by itself to a window that is disabled.
+        if !does {
+            SetFocus(null_mut());
+        } else if GetForegroundWindow() == window {
+            SetFocus(window);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn takes_input(_: isize, _: bool) {}
+
 /// A text as Windows takes it.
 #[cfg(windows)]
 pub(crate) fn wide(text: &str) -> Vec<u16> {

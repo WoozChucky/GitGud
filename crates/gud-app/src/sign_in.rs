@@ -116,7 +116,7 @@ impl Core {
             .ok_or_else(|| format!("no OAuth client ID configured for {}", provider_name(p)))?;
         let core = self.clone();
         self.to_the_end(async move {
-            let _running = core.running().add(RunningKind::SignIn, None);
+            let _running = core.running().begin(RunningKind::SignIn, None)?;
             tokio::select! {
                 result = core.sign_in(&provider, p, client_id, &profile) => result.map(Some),
                 _ = stopped => Ok(None),

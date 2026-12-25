@@ -249,7 +249,9 @@ impl gud_app::lifecycle::handover::Leaving for Leaving {
 /// leaves a draft and a tab before it changes, and says what it finds of them.
 /// How it takes over comes from the variable `HEIR`:
 ///
-/// - `early`, `late`: ends before it is able, or after everything is its own
+/// - `early`, `late`, `last`: ends before it is able, after everything is its
+///   own, or a second after it wrote the file `waits`, right before it is ready
+/// - `marks`: leaves the mark of a run that did not end, as the native program
 /// - `silent`, `mute`: does not say that it is able, or that it is ready
 /// - `slow`: writes the file `waits`, and is able once there is a file `go`
 /// - `other`: is of another version
@@ -264,7 +266,7 @@ fn relay(times: u32) {
 
     use gud_app::lifecycle::handover::{exit as codes, switch_with, Incoming};
     use gud_app::lifecycle::instance::{Acquired, Instance};
-    use gud_app::lifecycle::interface::Interface;
+    use gud_app::lifecycle::interface::{Interface, NativeRun};
     use gud_app::{Core, CoreOptions, Event, EventSink};
     use gud_store::{Session, SessionTab};
 
@@ -284,6 +286,8 @@ fn relay(times: u32) {
     let Ok(incoming) = Incoming::take(version) else { exit(codes::OTHER_VERSION) };
     let environment = std::process::Command::new("cmd").args(["/c", "set"]).output().unwrap();
     assert!(!String::from_utf8_lossy(&environment.stdout).contains("GITGUD_HANDOVER"), "it is passed on");
+    // As the native program does before it is able.
+    let _run = (is_new && heir == "marks").then(|| NativeRun::begin(VERSION));
     let (instance, ready) = match incoming {
         Some(incoming) => {
             match &*heir {
@@ -336,7 +340,16 @@ fn relay(times: u32) {
         println!("found {} {}", draft().unwrap_or_default(), tabs.join(","));
     }
     if let Some(ready) = ready {
-        ready.tell();
+        if heir == "last" {
+            std::fs::write(gud_store::Settings::dir().join("waits"), "").unwrap();
+            // It would hear of a start, if that came here.
+            for _ in 0..200 {
+                handle_messages();
+                sleep(Duration::from_millis(5));
+            }
+            exit(6);
+        }
+        ready.tell(&instance);
     }
     for path in core.take_pending_open() {
         println!("opened {path}");
