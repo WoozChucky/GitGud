@@ -17,7 +17,7 @@ use gud_diff::{Edge, Layout, Side};
 use super::colours::Colours;
 use super::sheet::{Arranged, Content, Kind, Place, Sheet, HUNK_GAP, NONE, ROW};
 use super::surface::{self, Lanes, Surface};
-use super::{finder, motion};
+use super::{finder, motion, ruler};
 use crate::ui::SCROLLBAR;
 
 /// Room above the first line, as in the web interface.
@@ -71,7 +71,7 @@ impl Scroll {
         self.0.at.get()
     }
 
-    fn set(&self, x: f64, y: f64) {
+    pub(super) fn set(&self, x: f64, y: f64) {
         let ((width, height), view) = (self.0.content.get(), self.0.view.get().size);
         let most = |content: f64, view: Pixels| (content - f64::from(view)).max(0.);
         self.0.at.set((x.clamp(0., most(width, view.width)), y.clamp(0., most(height, view.height))));
@@ -79,6 +79,11 @@ impl Scroll {
 
     pub fn view(&self) -> Bounds<Pixels> {
         self.0.view.get()
+    }
+
+    /// How large everything is that scrolls.
+    pub fn content(&self) -> (f64, f64) {
+        self.0.content.get()
     }
 }
 
@@ -178,7 +183,7 @@ pub struct Pane {
     wants_split: bool,
     /// The part of the width that the old file gets.
     ratio: f32,
-    selection: Option<Selection>,
+    pub(super) selection: Option<Selection>,
     /// Where Up and Down want to be, in pixels from the start of the text.
     goal: Option<f32>,
     drag: Option<Drag>,
@@ -189,6 +194,7 @@ pub struct Pane {
     last_top: f64,
     focused_row: Option<usize>,
     pub finder: finder::Search,
+    pub(super) ruler: ruler::Ruler,
     _blur: Subscription,
 }
 
@@ -224,6 +230,7 @@ impl Pane {
             last_top: 0.,
             focused_row: None,
             finder: finder::Search::default(),
+            ruler: ruler::Ruler::default(),
             _blur: blur,
         }
     }
@@ -390,7 +397,7 @@ impl Pane {
 
     // ---- where it is ----
 
-    fn top(&self) -> f64 {
+    pub(super) fn top(&self) -> f64 {
         let first = match self.sheet().map(|sheet| &sheet.kind) {
             Some(Kind::Diff | Kind::File) => TOP,
             Some(Kind::Message) => MESSAGE_TOP,
@@ -506,6 +513,7 @@ impl Pane {
             self.search_again(self.finder.steps(), cx);
         }
         self.keep_dragging(window, cx);
+        self.fit_ruler();
     }
 
     /// The rows that are seen, with some of the next one.
@@ -1026,6 +1034,7 @@ impl Render for Pane {
             .overflow_hidden()
             .child(Surface::new(cx.entity()))
             .child(Scrollbar::new(&self.scroll))
+            .child(self.render_ruler(cx))
             .children(finder)
     }
 }
@@ -1554,5 +1563,100 @@ mod tests {
                 }
             });
         }
+    }
+
+    /// A file of 5,000 lines, of which two changed, all of them shown.
+    fn long(cx: &mut TestAppContext) -> WindowHandle<Holder> {
+        let (old, new) = (lines(0..5000, &[1000, 4000], "old"), lines(0..5000, &[1000, 4000], "new"));
+        let (window, _) = open(compare(&old, &new), cx);
+        after(window, cx, |pane, window, cx| {
+            for region in 0..3 {
+                pane.show_region(region, window, cx);
+            }
+        });
+        window
+    }
+
+    fn marked(pane: &Pane, lane: ruler::Lane) -> Vec<f32> {
+        pane.ruler.marks().iter().filter(|mark| mark.lane == lane).map(|mark| mark.top).collect()
+    }
+
+    #[gpui_kit::test]
+    fn a_click_goes_there(cx: &mut TestAppContext) {
+        let window = long(cx);
+        let mark = after(window, cx, |pane, _, _| marked(pane, ruler::Lane::Added)[1]);
+        let click = |y: f32, cx: &mut TestAppContext| {
+            cx.update_window(window.into(), |_, window, cx| {
+                let at = point(px(395.), px(y));
+                window.pointer_down(at, MouseButton::Left, cx);
+                window.pointer_up(at, MouseButton::Left, cx);
+            })
+            .unwrap();
+            after(window, cx, |pane, _, _| (pane.visible(), pane.selection()))
+        };
+        // One pixel stands for 17 lines, and yet the one that changed is in the middle.
+        let (seen, caret) = click(mark + 1., cx);
+        let row = 4000 + 1; // the first change has two rows
+        assert!(seen.contains(&row) && seen.contains(&(row + 1)), "{seen:?}");
+        assert!((seen.start + 6..seen.end - 6).contains(&row), "{seen:?}");
+        assert_eq!(caret, None, "the caret stays where it is");
+        // Where nothing is marked it is the scrollbar that is pressed.
+        let (seen, _) = click(150., cx);
+        assert!(seen.contains(&2500), "{seen:?}");
+    }
+
+    #[gpui_kit::test]
+    fn scrolling_computes_nothing(cx: &mut TestAppContext) {
+        let window = long(cx);
+        after(window, cx, |pane, window, cx| look_for(pane, "let", window, cx));
+        let count = after(window, cx, |pane, _, _| pane.ruler.count);
+        for step in 0..50 {
+            let at = after(window, cx, |pane, _, cx| {
+                pane.scroll_by(if step < 40 { 97. } else { -50. }, cx);
+                pane.scroll.at()
+            });
+            assert!(at.1 > 0.);
+        }
+        assert_eq!(after(window, cx, |pane, _, _| pane.ruler.count), count);
+        // What does change it does.
+        after(window, cx, |pane, _, cx| pane.go_to_line(4000, cx));
+        assert_eq!(after(window, cx, |pane, _, _| pane.ruler.count), count + 1);
+    }
+
+    #[gpui_kit::test]
+    fn the_strip_follows_what_is_shown_and_found(cx: &mut TestAppContext) {
+        let window = long(cx);
+        let changed = after(window, cx, |pane, _, _| marked(pane, ruler::Lane::Removed));
+        // Rows 1,000 and 4,001 of 5,003, in 300 pixels.
+        assert_eq!(changed, [59., 239.]);
+        // The caret is at the start until it is put elsewhere.
+        assert_eq!(after(window, cx, |pane, _, _| pane.ruler.one()), Some((false, 0..2)));
+        after(window, cx, |pane, _, cx| pane.go_to_line(2501, cx));
+        assert_eq!(after(window, cx, |pane, _, _| pane.ruler.one()), Some((false, 149..151)));
+
+        after(window, cx, |pane, window, cx| {
+            // Otherwise it looks for the word at the caret.
+            pane.selection = None;
+            look_for(pane, "new", window, cx);
+        });
+        let found = after(window, cx, |pane, _, _| marked(pane, ruler::Lane::Matches));
+        assert_eq!(found.len(), 2);
+        after(window, cx, |pane, window, cx| pane.next_match(true, window, cx));
+        assert!(after(window, cx, |pane, _, _| pane.ruler.one()).is_some_and(|(is_match, _)| is_match));
+        after(window, cx, |pane, window, cx| pane.close_bar(window, cx));
+        assert!(after(window, cx, |pane, _, _| marked(pane, ruler::Lane::Matches)).is_empty());
+
+        // With the lines between them hidden again, both are in the middle, and one.
+        after(window, cx, |pane, window, cx| pane.fold_region(1, window, cx));
+        let nearer = after(window, cx, |pane, _, _| marked(pane, ruler::Lane::Removed));
+        assert_eq!(nearer, [149.]);
+
+        // A whole file has no changes, only what is found, and where the caret is.
+        after(window, cx, |pane, _, cx| {
+            pane.show("b".into(), Arc::new(Sheet::file(Text::new(lines(0..5000, &[7], "new")))), cx);
+        });
+        let marks = after(window, cx, |pane, _, _| pane.ruler.marks().to_vec());
+        assert!(marks.is_empty(), "{marks:?}");
+        assert_eq!(after(window, cx, |pane, _, _| pane.ruler.one()), Some((false, 0..2)));
     }
 }

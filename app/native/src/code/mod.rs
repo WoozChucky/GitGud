@@ -14,6 +14,7 @@ mod load;
 mod motion;
 mod pane;
 mod patch;
+mod ruler;
 mod sheet;
 mod surface;
 mod unicode;

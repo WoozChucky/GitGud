@@ -360,10 +360,11 @@ Tests are in `changes.rs`.
 | `code.goto` | Ctrl+G goes to a line, F7 to the next change, Shift+F7 to the one before; with two sides on the one that was pressed last | `code.rs`: `text_is_found_also_where_it_is_hidden`, `a_diff_hides_what_is_equal_and_copies_what_is_selected`, `keys_in_the_text_go_to_matches_and_changes`; `src/code/pane.rs`: `keys_go_to_changes_and_lines_of_one_side` |
 | `code.file` | The whole file of a commit | `code.rs`: `a_file_is_shown_whole_and_with_its_commits`; look |
 | `code.blame` | The commit of each line; pressing it goes there, or says that it is not read | `code.rs`: `a_file_is_shown_whole_and_with_its_commits`, `a_commit_that_is_not_read_is_said`; look |
+| `code.ruler` | The strip over the scrollbar has the changes of a diff, what was found and the caret, also those in hidden lines, at the height of their bar. A press goes to the nearest of them, beside the marks it is one on the scrollbar. Worked out when the rows, the search or the height change, never while scrolling | `src/code/ruler.rs`; `src/code/pane.rs`: `a_click_goes_there`, `scrolling_computes_nothing`, `the_strip_follows_what_is_shown_and_found`; look |
 | `code.speed` | A file of 50,000 lines is there within 0.3 s and scrolls at the speed of the screen; one with nothing in common after about a second | measured in a release build on 24 December 2026: shown 67 to 93 ms after Git answered; at most 5 ms of work for a frame while scrolling, 11 ms when every line changed |
 
 Not there yet: the editor for conflicts; the functions and classes around the
-hidden lines in their bars; the marks in the scrollbar; the frame around the
+hidden lines in their bars; the frame around the
 matching bracket; the brighter guide of the block with the caret; folding and
 the line of the surrounding block in a whole file; columns selected with Alt; and
 the text that says which letter a marked character looks like.

@@ -215,6 +215,11 @@ impl Rows {
         self.rows.get(row).copied()
     }
 
+    /// All rows with their heights, for whoever needs them all.
+    pub fn iter(&self) -> impl Iterator<Item = (Row, f32)> + '_ {
+        self.rows.iter().copied().zip(self.heights.all.iter().copied())
+    }
+
     /// The row that shows a line; `None` when it is hidden.
     pub fn row_of(&self, side: Side, line: u32) -> Option<usize> {
         self.rows.iter().position(|row| {

@@ -97,6 +97,8 @@ pub struct Search {
     /// The side that the matches are of.
     side: Option<Side>,
     matches: Arc<Vec<Range<Place>>>,
+    /// Another number whenever `matches` are others.
+    id: u64,
     /// The pattern cannot be read.
     is_bad: bool,
     work: Option<Work>,
@@ -107,6 +109,7 @@ impl Search {
     pub fn end(&mut self) {
         self.stop();
         (self.matches, self.within) = (Arc::default(), None);
+        self.id += 1;
     }
 
     fn stop(&mut self) {
@@ -125,7 +128,7 @@ impl Search {
         self.is_marking() && self.asked.is_some() != is_split
     }
 
-    fn is_marking(&self) -> bool {
+    pub fn is_marking(&self) -> bool {
         self.bar.as_ref().is_some_and(|bar| bar.asks == Asks::Text)
     }
 
@@ -137,6 +140,11 @@ impl Search {
     #[cfg(test)]
     pub fn set_text(&mut self, text: &str) {
         self.query.text = text.to_owned();
+    }
+
+    #[cfg(test)]
+    pub fn of(matches: Vec<Range<Place>>, side: Option<Side>) -> Self {
+        Self { matches: Arc::new(matches), side, ..Self::default() }
     }
 
     #[cfg(test)]
@@ -157,6 +165,15 @@ impl Search {
 
     pub fn is_open(&self) -> bool {
         self.bar.is_some()
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// All that was found, and the side it is on.
+    pub fn marked(&self) -> (Option<Side>, &[Range<Place>]) {
+        (self.side, &self.matches)
     }
 
     /// Which of the matches is selected, if it is one.
@@ -351,6 +368,7 @@ impl Pane {
                 this.finder.is_bad = found.is_none();
                 this.finder.matches = Arc::new(found.unwrap_or_default());
                 this.finder.side = side;
+                this.finder.id += 1;
                 steps.into_iter().for_each(|step| this.step(step, cx));
                 // Last, because it is this task.
                 this.finder.work = None;

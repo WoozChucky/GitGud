@@ -78,6 +78,8 @@ use crate::theme::{tokens, LINE, LINE_MONO};
 
 /// What a scrollbar takes from the width of what scrolls, as in a browser.
 pub const SCROLLBAR: Pixels = px(11.);
+/// What one scrollbar leaves free at its end for the other one.
+pub const SCROLLBAR_ROOM: Pixels = px(16.);
 
 /// Belongs behind something that has left room for its scrollbar, or not.
 /// Whether it scrolls is only known once it has its size. When that is not what

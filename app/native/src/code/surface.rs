@@ -49,15 +49,19 @@ const REMOVED: u32 = 0xff000033;
 const ADDED_PART: u32 = 0x9ccc2c33;
 const REMOVED_PART: u32 = 0xff000033;
 const SHOWN_AGAIN: u32 = 0x74747429;
+/// The same colours in the strip over the scrollbar, where Monaco has them
+/// twice as strong.
+pub const ADDED_FAR: u32 = 0x9bb95566;
+pub const REMOVED_FAR: u32 = 0xff000066;
 const STRIPES: u32 = 0xcccccc33;
 const SELECTED: u32 = 0x264f78ff;
 const SELECTED_INACTIVE: u32 = 0x3a3d41ff;
 const SAME_TEXT: u32 = 0xadd6ff26;
 const SAME_WORD: u32 = 0x575757b8;
-const MATCH: u32 = 0xea5c0055;
-const CURRENT_MATCH: u32 = 0x515c6aff;
+pub const MATCH: u32 = 0xea5c0055;
+pub const CURRENT_MATCH: u32 = 0x515c6aff;
 const CURRENT_LINE: u32 = 0x282828ff;
-const CARET: u32 = 0xaeafad;
+pub const CARET: u32 = 0xaeafad;
 const GUIDE: u32 = 0x404040ff;
 const HIDDEN_CHARACTER: u32 = 0xc80000ff;
 const MISLEADING: u32 = 0xcca700;

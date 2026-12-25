@@ -6,6 +6,7 @@
 //! what is folded or whether the two files stand side by side.
 
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use gud_app::diffs::HunkView;
@@ -555,7 +556,11 @@ pub struct Arranged {
     /// `u32::MAX` where lines do not continue below.
     room: [u32; 2],
     scale: f32,
+    id: u64,
 }
+
+/// No two arrangements have the same number.
+static ARRANGED: AtomicU64 = AtomicU64::new(0);
 
 /// The heights of rows, in pixels.
 pub const ROW: f32 = 16.;
@@ -581,7 +586,7 @@ impl Arranged {
         let layout = if sheet.is_diff() { layout } else { Layout::Inline };
         let reveal = Reveal::new(&sheet.diff);
         let rows = Rows::new(&sheet.diff, layout, &reveal);
-        let mut this = Self { sheet, layout, reveal, rows, room, scale: 1. };
+        let mut this = Self { sheet, layout, reveal, rows, room, scale: 1., id: 0 };
         this.measure();
         this
     }
@@ -645,7 +650,14 @@ impl Arranged {
         }
     }
 
+    /// Another number whenever the rows or the room for them are others. Not
+    /// when a line turns out to be higher than was guessed.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
     fn measure(&mut self) {
+        self.id = ARRANGED.fetch_add(1, Ordering::Relaxed);
         let heights: Vec<f32> = match &self.sheet.kind {
             Kind::Hunks(hunks) => {
                 let mut heights = vec![self.hunk_row(); self.rows.len()];
@@ -744,6 +756,44 @@ impl Arranged {
                 Content::Line(old.and_then(|old| of(Side::Old, old)), new.and_then(|new| of(Side::New, new)))
             }
             None => Content::Line(None, None),
+        }
+    }
+
+    /// All rows from the top, with their heights.
+    pub fn all(&self) -> impl Iterator<Item = (Row, f32)> + '_ {
+        self.rows.iter()
+    }
+
+    /// The first place of the list that a row stands for on one side.
+    pub fn first_in(&self, row: Row, side: Option<Side>) -> Option<u32> {
+        let (old, new) = match row {
+            Row::Context { old, new } => (Some(old), Some(new)),
+            Row::Removed { old } => (Some(old), None),
+            Row::Added { new } => (None, Some(new)),
+            Row::Pair { old, new } => (old, new),
+            Row::Hidden { region } => {
+                (None, self.reveal.regions().get(region as usize).map(|region| region.hidden_new().start))
+            }
+        };
+        self.place_of(row, old, new, side)
+    }
+
+    /// The last one, which for a bar is that of its last hidden line.
+    pub fn last_in(&self, row: Row, side: Option<Side>) -> Option<u32> {
+        let Row::Hidden { region } = row else { return self.first_in(row, side) };
+        let last = self.reveal.regions().get(region as usize)?.hidden_new().end.checked_sub(1)?;
+        self.sheet.flat_of(Side::New, last)
+    }
+
+    fn place_of(&self, row: Row, old: Option<u32>, new: Option<u32>, side: Option<Side>) -> Option<u32> {
+        let new_place = || self.sheet.flat_of(Side::New, new?);
+        let old_place = || self.sheet.flat_of(Side::Old, old?);
+        match side {
+            // What is hidden did not change, so both sides have it.
+            _ if matches!(row, Row::Hidden { .. }) => new_place(),
+            Some(Side::Old) => old_place(),
+            Some(Side::New) => new_place(),
+            None => new_place().or_else(old_place),
         }
     }
 

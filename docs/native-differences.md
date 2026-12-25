@@ -125,7 +125,7 @@ Not there yet, so left out: checking the spelling of a commit message.
 - **Up and Down on the button of a bar** show 20 more lines, and the line between two sides can be moved with Left and Right.
 - **Files with little in common** are compared for a second instead of five; a line above says when the result is less exact.
 - **Blame** has colours for files with Windows line ends, and shows more than 5,000 lines, where the web page stops.
-- **The strip beside the scrollbar** that shows where changes and matches are in the whole file is missing: the drawing of the text knows only what is in view.
+- **The strip over the scrollbar** also shows where a diff has changed: removed lines on the left, added ones beside them, what was found on the right, with two sides those of both. On the web page only matches and the caret are in it. What was found is orange as in the text, and the selected match grey. A press on a mark goes to the line, not only near it.
 - **Letters that Consolas does not have**, such as Japanese ones, come from the font that Windows chooses for GPUI. It can be narrower than the browser's.
 - **A file whose line ends changed**, and nothing else, says so.
 - **What Git says about a file with conflicts** is cut after 100,000 bytes, and then says so.
