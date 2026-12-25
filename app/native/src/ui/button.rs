@@ -617,7 +617,9 @@ impl RenderOnce for ToggleRow {
             true => (8., 2., tokens.text_sm),
             false => (10., 4., tokens.text_md),
         };
-        div().id(id).flex_none().flex().gap(px(4.)).children(self.0.presses().map(|(_, on, press)| {
+        // In a narrow place they go below each other.
+        let row = div().id(id).flex_none().max_w_full().flex().flex_wrap().gap(px(4.));
+        row.children(self.0.presses().map(|(_, on, press)| {
             let shown = press.shown;
             let label = press.label.clone();
             press
