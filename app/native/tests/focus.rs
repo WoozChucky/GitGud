@@ -268,3 +268,59 @@ fn folders_with_the_same_name_are_told_apart(cx: &mut TestAppContext) {
     poll(&mut ui, &model);
     shows(&mut ui, "what is known of the other", |ui| rows(ui) == ["two/shop #2 Second"]);
 }
+
+#[gpui_kit::test]
+fn another_state_begins_without_the_last_rows(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let [shop, tools] = two(&place, &host);
+    let (mut ui, model) = start(&place, &[&shop, &tools], cx);
+    show(&mut ui, &model, Page::Focus);
+    shows(&mut ui, "both", |ui| rows(ui).len() == 2);
+    let mut closed = pull(3, "Over", 3);
+    closed["state"] = "CLOSED".into();
+    (closed["head_name"], closed["base_name"]) = ("topic".into(), "main".into());
+    closed["labels"] = json!({ "nodes": [] });
+    let answer = json!({ "data": { "repository": { "list": { "nodes": [closed] } } } });
+    host.answers("POST", "/api/graphql", 200, answer);
+    let gate = host.holds("/api/graphql");
+    ui.click("Closed");
+    assert_eq!(rows(&mut ui), [""; 0], "those are open");
+    gate.open();
+    shows(&mut ui, "the others", |ui| rows(ui).len() == 2);
+}
+
+#[gpui_kit::test]
+fn nobody_is_told_that_a_quiet_look_failed(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let [shop, tools] = two(&place, &host);
+    let other = place.other_profile_at(&host, "github", cx);
+    let (mut ui, model) = start(&place, &[&shop, &tools], cx);
+    show(&mut ui, &model, Page::Focus);
+    shows(&mut ui, "both", |ui| rows(ui).len() == 2);
+    let labels = |ui: &mut Ui| {
+        ui.elements().iter().filter_map(|one| one.label().map(str::to_owned)).collect::<Vec<_>>()
+    };
+    let before = labels(&mut ui);
+    // The core refuses all of it.
+    model.read_with(ui.cx, |model, _| model.bridge().core().clone()).switch_profile(other).unwrap();
+    poll(&mut ui, &model);
+    wait(ui.cx, 300);
+    assert_eq!(labels(&mut ui), before);
+}
+
+#[gpui_kit::test]
+fn coming_back_looks_again(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let [shop, tools] = two(&place, &host);
+    let (mut ui, model) = start(&place, &[&shop, &tools], cx);
+    show(&mut ui, &model, Page::Focus);
+    shows(&mut ui, "both", |ui| rows(ui).len() == 2);
+    let asked = host.count("GET", &list("tools"));
+    show(&mut ui, &model, Page::Repositories);
+    wait(ui.cx, 50);
+    show(&mut ui, &model, Page::Focus);
+    until(ui.cx, "it is asked", |_| host.count("GET", &list("tools")) > asked);
+    // One of them is a draft.
+    let said = [TOOLS, SHOP].map(|name| ui.described(name).unwrap());
+    assert!(said[0].starts_with("draft · ana · ") && said[1].starts_with("ana · "), "{said:?}");
+}

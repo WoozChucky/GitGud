@@ -6,10 +6,10 @@ use common::host::Host;
 use common::place::{git, runtime, until, wait, Place};
 use common::whole::{count, fold, is_read, shows, start};
 use common::Ui;
-use gitgud_native::app::{self, AppModel};
+use gitgud_native::app::{self, unsent, AppModel, DraftKey};
 use gitgud_native::settings;
 use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{Entity, TestAppContext};
+use gpui_kit::{AppContext as _, Entity, TestAppContext};
 use gud_integrations::{PrState, PullRequest, UserRef};
 use gud_store::{Session, SessionTab, Settings};
 use gud_ui_core::hosting::Jump;
@@ -363,13 +363,23 @@ fn only_what_the_host_can_do_is_offered(cx: &mut TestAppContext) {
         "sourceRefName": "refs/heads/topic", "targetRefName": "refs/heads/main",
         "creationDate": time,
     }] });
-    for (provider, list, answer, open_on, can_rebase, has_reviews, has_stack) in [
-        ("github", PULLS, json!([pull(1, "One")]), "Open on GitHub", true, true, true),
+    for (provider, list, answer, open_on, url, can_rebase, has_reviews, has_stack) in [
+        (
+            "github",
+            PULLS,
+            json!([pull(1, "One")]),
+            "Open on GitHub",
+            "https://github.invalid/example/shop/pull/1",
+            true,
+            true,
+            true,
+        ),
         (
             "gitlab",
             "/api/v4/projects/example%2Fshop/merge_requests",
             gitlab,
             "Open on GitLab",
+            "https://gitlab.invalid/1",
             false,
             false,
             false,
@@ -379,6 +389,7 @@ fn only_what_the_host_can_do_is_offered(cx: &mut TestAppContext) {
             "/bitbucket/repositories/example/shop/pullrequests",
             bitbucket,
             "Open on Bitbucket",
+            "https://bitbucket.org/example/shop/1",
             true,
             false,
             false,
@@ -388,6 +399,7 @@ fn only_what_the_host_can_do_is_offered(cx: &mut TestAppContext) {
             "/azure/example/project/_apis/git/repositories/shop/pullrequests",
             azure,
             "Open on Azure DevOps",
+            "/azure/example/project/_git/shop/pullrequest/1",
             true,
             false,
             false,
@@ -397,6 +409,7 @@ fn only_what_the_host_can_do_is_offered(cx: &mut TestAppContext) {
             "/codeberg/repos/example/shop/pulls",
             json!([pull(1, "One")]),
             "Open on Codeberg",
+            "https://github.invalid/example/shop/pull/1",
             true,
             true,
             false,
@@ -411,6 +424,9 @@ fn only_what_the_host_can_do_is_offered(cx: &mut TestAppContext) {
         shows(&mut ui, provider, |ui| ui.has("#1 One"));
         ui.click("#1 One");
         shows(&mut ui, provider, |ui| ui.has(open_on));
+        ui.click(open_on);
+        let url = if url.starts_with('/') { host.url(url) } else { url.to_owned() };
+        assert_eq!(ui.opened(), [url], "{provider}");
         assert!(ui.has("Merge"), "{provider}");
         assert_eq!(ui.has(REVIEW) || ui.has("Reviews"), has_reviews, "{provider}");
         assert_eq!(ui.has("Stack"), has_stack, "{provider}");
@@ -443,6 +459,7 @@ fn merging_asks_and_reloads_list_and_repository(cx: &mut TestAppContext) {
     ui.click("Merge strategy");
     ui.click("Squash");
     ui.click("Merge");
+    assert!(ui.has("Merge PR #1 \"One\"?\nThis will squash and merge it on GitHub."), "{:?}", names(&mut ui));
     host.answers("GET", PULLS, 200, json!([]));
     let gate = host.holds(MERGE);
     ui.press("enter");
@@ -1052,6 +1069,176 @@ fn the_filters_are_never_cut_off(cx: &mut TestAppContext) {
         let button = ui.find(closed).bounds();
         assert!(button.right() <= row.right(), "{language}: {button:?} {row:?}");
     }
+}
+
+#[gpui_kit::test]
+fn a_question_is_over_with_its_profile(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let path = place.repo_at(&host, "github");
+    let other = other_profile(&place, &host, &path, cx);
+    host.answers("PUT", MERGE, 200, json!({ "merged": true }));
+    host.answers("GET", PULLS, 200, json!([pull(1, "One")]));
+    answers_parts(&host);
+    let (mut ui, model) = start(&place, &[&path], cx);
+    ui.resize(1400., 1600.);
+    fold(&mut ui, "pulls", true);
+    shows(&mut ui, "the list", |ui| ui.has("#1 One"));
+    ui.click("#1 One");
+    shows(&mut ui, "its card", |ui| ui.has("Merge"));
+    ui.click("Merge");
+    switch(&mut ui, &model, &other);
+    if ui.is_open() {
+        ui.press("enter");
+    }
+    wait(ui.cx, 200);
+    assert_eq!((written(&host), last_error(&mut ui)), (Vec::new(), None), "nobody asked in this one");
+}
+
+/// It was sent from somewhere else, and this picture does not show it yet.
+#[gpui_kit::test]
+fn what_is_being_merged_is_not_asked_about(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let (mut ui, model, path) = detailed(&place, &host, cx);
+    let key = DraftKey::at(&origin(&mut ui, &model, &path), "merge 1");
+    ui.with(|window, cx| {
+        let send =
+            |_, cx: &mut gpui_kit::App| cx.background_spawn(std::future::pending::<Result<(), String>>());
+        unsent(cx).update(cx, |unsent, cx| unsent.send(&key, send, |(), _| (), cx));
+        window.click("merge", cx);
+    });
+    assert!(!ui.is_open());
+}
+
+/// The commit of the merge is at the host. Whether GitGud goes there by itself
+/// is up to the user, but it always looks at what is here.
+#[gpui_kit::test]
+fn after_a_merge_the_repository_is_fetched_and_read(cx: &mut TestAppContext) {
+    for minutes in [0, 60] {
+        let (place, host) = (Place::new(cx), Host::start());
+        let mut settings = Settings::load().unwrap();
+        settings.ui.sync.minutes = minutes;
+        settings.save().unwrap();
+        let (mut ui, model, path) = detailed(&place, &host, cx);
+        host.answers("PUT", MERGE, 200, json!({ "merged": true }));
+        // Nobody watches the folder of another worktree.
+        let beside = place.path("beside");
+        git(&path, &["worktree", "add", "-q", "-b", "beside", &beside]);
+        let has = |ui: &mut Ui, is_gone: bool| {
+            let worktrees = model.read_with(ui.cx, |model, cx| {
+                model.active().and_then(|repo| repo.read(cx).data().worktrees.clone())
+            });
+            worktrees
+                .is_some_and(|all| all.iter().any(|one| !one.is_main && one.prunable.is_some() == is_gone))
+        };
+        shows(&mut ui, "the worktree", |ui| has(ui, false));
+        std::fs::remove_dir_all(&beside).unwrap();
+        wait(ui.cx, 1000);
+        assert!(has(&mut ui, false), "nobody has looked");
+        let mirror = place.mirror(&path);
+        git(&mirror, &["branch", "from-elsewhere"]);
+        let is_fetched =
+            || std::path::Path::new(&path).join(".git/refs/remotes/mirror/from-elsewhere").exists();
+        ui.click("Merge");
+        ui.press("enter");
+        shows(&mut ui, "it is read again", |ui| has(ui, true));
+        assert_eq!(is_fetched(), minutes > 0, "{minutes}");
+    }
+}
+
+#[gpui_kit::test]
+fn the_card_follows_the_list(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let (mut ui, model, _) = detailed(&place, &host, cx);
+    let look = |ui: &mut Ui, pull: Value| {
+        host.answers("GET", PULLS, 200, json!([pull]));
+        ui.with(|_, cx| model.update(cx, |model, cx| model.look_for_news(cx)));
+    };
+    let mut now = pull(1, "Renamed");
+    now["body"] = "With a text".into();
+    look(&mut ui, now.clone());
+    shows(&mut ui, "how it is now", |ui| ui.has("#1 Renamed") && ui.has("With a text"));
+    ui.click("Merge");
+    assert!(names(&mut ui).iter().any(|name| name.contains("\"Renamed\"")), "{:?}", names(&mut ui));
+    ui.press("escape");
+    now["state"] = "closed".into();
+    look(&mut ui, now);
+    shows(&mut ui, "that it is closed", |ui| !ui.has("Merge"));
+    assert!(is_open(&mut ui, "#1 Renamed") && ui.has("Open on GitHub") && !ui.has("Approve"));
+}
+
+#[gpui_kit::test]
+fn only_comments_are_asked_for_when_it_is_closed(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let (mut ui, ..) = listed(&place, &host, json!([pull(2, "Open")]), cx);
+    let mut closed = pull(1, "One");
+    closed["state"] = "CLOSED".into();
+    (closed["head_name"], closed["base_name"]) = ("topic".into(), "main".into());
+    closed["labels"] = json!({ "nodes": [] });
+    let answer = json!({ "data": { "repository": { "list": { "nodes": [closed] } } } });
+    host.answers("POST", "/api/graphql", 200, answer);
+    ui.click("Closed");
+    shows(&mut ui, "the closed one", |ui| ui.has("#1 One"));
+    answers_parts(&host);
+    ui.click("#1 One");
+    until(ui.cx, "its comments", |_| host.count("GET", COMMENTS) == 1);
+    wait(ui.cx, 100);
+    assert_eq!((host.count("GET", REVIEWS), host.count("GET", BELOW), host.count("GET", ON_TOP)), (0, 0, 0));
+}
+
+#[gpui_kit::test]
+fn a_quiet_look_that_fails_takes_nothing_away(cx: &mut TestAppContext) {
+    const ONE: &str = "/api/v3/repos/example/shop/pulls/1";
+    let (place, host) = (Place::new(cx), Host::start());
+    let (mut ui, model, _) = listed(&place, &host, json!([pull(1, "One")]), cx);
+    ui.resize(1400., 1600.);
+    answers_parts(&host);
+    host.answers("GET", REVIEWS, 200, json!([review("APPROVED", "Well done")]));
+    host.answers("GET", COMMENTS, 200, json!([comment(3, "Between us")]));
+    ui.click("#1 One");
+    let is_all = |ui: &mut Ui| {
+        ui.has("Not part of a stack.")
+            && is_reviewed(ui, "Approved")
+            && ui.has("Well done")
+            && ui.has("Between us")
+    };
+    shows(&mut ui, "all parts", is_all);
+    let before = names(&mut ui);
+    for path in [ONE, REVIEWS, COMMENTS] {
+        host.answers("GET", path, 500, json!({ "message": "not now" }));
+    }
+    let asked = [ONE, REVIEWS, COMMENTS].map(|path| host.count("GET", path));
+    ui.with(|_, cx| model.update(cx, |model, cx| model.look_for_news(cx)));
+    until(ui.cx, "it looks again", |_| {
+        [ONE, REVIEWS, COMMENTS]
+            .map(|path| host.count("GET", path))
+            .iter()
+            .zip(&asked)
+            .all(|(now, was)| now > was)
+    });
+    wait(ui.cx, 200);
+    assert_eq!(names(&mut ui), before, "and nobody is told of it");
+}
+
+/// The list that comes after it pushes it down.
+#[gpui_kit::test]
+fn a_jump_stays_in_view_when_the_list_comes_later(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let path = place.repo_at(&host, "github");
+    let list: Vec<_> = (1..=50).map(|number| pull(number, "In the list")).collect();
+    host.answers("GET", PULLS, 200, json!(list));
+    let gate = host.holds(PULLS);
+    let (mut ui, model) = start(&place, &[&path], cx);
+    fold(&mut ui, "pulls", true);
+    until(ui.cx, "it is asked", |_| host.count("GET", PULLS) == 1);
+    let jump =
+        Jump { path: path.clone(), host: origin(&mut ui, &model, &path), pull: known(48, "In the list") };
+    ui.with(|_, cx| model.update(cx, |model, cx| model.jump_to_pull(jump, cx)));
+    shows(&mut ui, "it is open", |ui| is_open(ui, "#48 In the list"));
+    gate.open();
+    shows(&mut ui, "the list", |ui| count(ui, "pulls").as_deref() == Some("50"));
+    ui.with(|window, _| window.refresh());
+    let row = ui.find("#48 In the list").bounds();
+    assert!(row.top().to_f64() > 0. && row.bottom().to_f64() < 700., "{row:?}");
 }
 
 #[gpui_kit::test]

@@ -121,6 +121,14 @@ impl Place {
         git
     }
 
+    /// Another remote of that repository, in a folder. GitGud fetches all of
+    /// them, and Git goes to no server in a test.
+    pub fn mirror(&self, path: &str) -> String {
+        let mirror = self.repo("mirror");
+        git(path, &["remote", "add", "mirror", &mirror]);
+        mirror
+    }
+
     pub fn path(&self, name: &str) -> String {
         self.folder.path().canonicalize().unwrap().join(name).display().to_string().replace(r"\\?\", "")
     }

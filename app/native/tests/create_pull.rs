@@ -344,6 +344,8 @@ fn written_text_can_be_stopped_and_undone(cx: &mut TestAppContext) {
     let gate = host.holds(AI);
     ui.click("Write with AI");
     until(ui.cx, "it is asked", |_| host.count("POST", AI) == 1);
+    let asked = sent(&host, AI)[0]["messages"].to_string();
+    assert!(asked.contains("Branch: topic\\nInto: main\\n"), "{asked}");
     assert!(is_disabled(&mut ui, "Target branch"));
     ui.click("Stop writing");
     gate.open();
@@ -384,9 +386,64 @@ fn without_a_provider_the_settings_are_offered(cx: &mut TestAppContext) {
     assert_eq!(saved(&mut ui, &path), Some(json!({ "title": "Mine", "body": "" })));
 }
 
+#[gpui_kit::test]
+fn a_form_that_is_closed_gets_no_text(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let path = repo(&place, &host, 2);
+    has_ai(&host);
+    writes(&host, "Better\n\nReasons");
+    let (mut ui, model) = opened(&place, &path, cx);
+    shows(&mut ui, "what is new", |ui| ui.has("Commits not in main yet: 2"));
+    ui.write("Mine");
+    let gate = host.holds(AI);
+    ui.click("Write with AI");
+    until(ui.cx, "it is asked", |_| host.count("POST", AI) == 1);
+    ui.press("escape");
+    assert!(!ui.is_open());
+    gate.open();
+    wait(ui.cx, 200);
+    assert_eq!(saved(&mut ui, &path), Some(json!({ "title": "Mine", "body": "" })));
+    open(&mut ui, &model);
+    shows(&mut ui, "the form", |ui| ui.has(TITLE));
+    assert_eq!(value(&mut ui, TITLE), "Mine");
+}
+
+/// What is new is told from the last fetch.
+#[gpui_kit::test]
+fn a_form_fetches_when_it_opens(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let path = repo(&place, &host, 1);
+    place.mirror(&path);
+    let is_fetched = || std::path::Path::new(&path).join(".git/refs/remotes/mirror/main").exists();
+    let mut settings = Settings::load().unwrap();
+    settings.ui.sync.minutes = 0;
+    settings.save().unwrap();
+    let (mut ui, model) = start(&place, &[&path], cx);
+    wait(ui.cx, 100);
+    assert!(!is_fetched());
+    open(&mut ui, &model);
+    until(ui.cx, "the fetch", |_| is_fetched());
+}
+
 fn switch(ui: &mut Ui, model: &Entity<AppModel>, to: &str) {
     ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile(to, cx)));
     until(ui.cx, "it is switched", |cx| model.read_with(cx, |model, _| !model.is_switching()));
+}
+
+/// It is still asked where the branch can go.
+#[gpui_kit::test]
+fn another_profile_does_not_get_the_form(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let path = repo(&place, &host, 2);
+    let other = place.other_profile_at(&host, "github", cx);
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let gate = host.holds(REPO);
+    open(&mut ui, &model);
+    until(ui.cx, "it asks", |_| host.count("GET", REPO) == 1);
+    switch(&mut ui, &model, &other);
+    gate.open();
+    wait(ui.cx, 200);
+    assert!(!ui.has(TITLE) && error(&mut ui).is_none());
 }
 
 /// That it is there is told, but nobody is led to it.
