@@ -1770,7 +1770,7 @@ describe('committing while the index changes', () => {
     const edit = async () => { await click([...document.querySelectorAll('.conflict-actions button')].find(node => node.textContent === 'Edit')!); };
     const save = async () => { await click($('#conflict-edit-save')); await settle(); };
     fake.state.conflicts = [conflict('first')];
-    await act(() => app.workspace.refresh('/src/alpha'));
+    await start({});
     await edit();
     await type($<HTMLTextAreaElement>('#conflict-edit-input'), 'solved');
     fake.state.conflicts = [conflict('second')];

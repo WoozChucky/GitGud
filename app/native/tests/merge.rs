@@ -632,10 +632,12 @@ fn twice(place: &Place) -> String {
     commit(&path, "b.txt", "base\n", "Base of b");
     git(&path, &["checkout", "-q", "-b", "mine"]);
     write(&path, "b.txt", "mine\n");
+    git(&path, &["add", "b.txt"]);
     commit(&path, "a.txt", "first\n", "First");
     commit(&path, "a.txt", "second\n", "Second");
     git(&path, &["checkout", "-q", "main"]);
     write(&path, "b.txt", "main\n");
+    git(&path, &["add", "b.txt"]);
     commit(&path, "a.txt", "main\n", "Main");
     git(&path, &["checkout", "-q", "mine"]);
     stops(&path, &["rebase", "-q", "main"]);
@@ -660,7 +662,8 @@ fn work_on_a_conflict_that_is_over_stays_out_of_the_next_one(cx: &mut TestAppCon
     let repo = front(&mut ui, &model);
     let name = |path: &str| git(path, &["rev-parse", "--short=7", "REBASE_HEAD"]);
     let first = name(&path);
-    solve(&mut ui);
+    ui.with(|_, cx| merge::open(&repo, "a.txt", cx)); // both files have the button
+    sees(&mut ui, "Lines of both sides");
     ui.click("mine, conflict 1: Lines: 1");
     let old = field(&mut ui, "a.txt");
 
@@ -706,7 +709,8 @@ fn the_next_conflict_of_a_file_is_shown(cx: &mut TestAppContext) {
     let path = twice(&place);
     let (mut ui, model) = start(&place, &[&path], cx);
     let repo = front(&mut ui, &model);
-    solve(&mut ui);
+    ui.with(|_, cx| merge::open(&repo, "a.txt", cx)); // both files have the button
+    sees(&mut ui, "Lines of both sides");
     ui.click("mine, conflict 1: Lines: 1");
     ui.click("Save and mark resolved");
     shows(&mut ui, "it is solved", |ui| ui.has("Next: b.txt"));
