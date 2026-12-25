@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::Command;
 use std::sync::OnceLock;
 
-use gud_merge::{is_marked, last_without_end, Edit, Merge, Side, State, Step, MARKER};
+use gud_merge::{is_marked, last_without_end, Edit, Merge, Refused, Side, State, Step, MARKER};
 use tempfile::TempDir;
 
 const FILES: usize = 1000;
@@ -92,13 +92,15 @@ fn versions(random: &mut Random) -> [String; 3] {
     })
 }
 
-fn git(dir: &Path, args: &[&str]) -> bool {
+/// Whether it worked, and what Git said.
+fn git(dir: &Path, args: &[&str]) -> (bool, String) {
     let out = Command::new("git").args(args).current_dir(dir).env("GIT_EDITOR", ":").output().unwrap();
-    out.status.success()
+    (out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned())
 }
 
 fn done(dir: &Path, args: &[&str]) {
-    assert!(git(dir, args), "git {args:?}");
+    let (worked, words) = git(dir, args);
+    assert!(worked, "git {args:?}: {words}");
 }
 
 struct Merged {
@@ -126,14 +128,18 @@ fn merge(seed: u64) -> Merged {
         done(dir, &["commit", "-q", "--allow-empty", "-m", "x"]);
     };
     done(dir, &["init", "-q", "-b", "main"]);
-    for (key, value) in [
-        ("user.name", "Test"),
-        ("user.email", "test@test.invalid"),
-        ("commit.gpgsign", "false"),
-        ("core.autocrlf", "false"),
-        ("core.safecrlf", "false"),
-        ("merge.renames", "false"),
-    ] {
+    let config = [
+        "user.name=Test",
+        "user.email=test@test.invalid",
+        "commit.gpgsign=false",
+        "core.autocrlf=false",
+        "core.safecrlf=false",
+        "merge.renames=false",
+        // Nothing that tidies up in the background while others read.
+        "gc.auto=0",
+        "maintenance.auto=false",
+    ];
+    for (key, value) in config.iter().filter_map(|setting| setting.split_once('=')) {
         done(dir, &["config", key, value]);
     }
     commit(0);
@@ -142,12 +148,19 @@ fn merge(seed: u64) -> Merged {
     done(dir, &["checkout", "-q", "main"]);
     commit(1);
 
-    // Each in a folder of its own, all at once: a thousand files take a while.
+    // All at once, as a thousand files take a while. Each is a copy that writes
+    // its own objects: on Windows, Git fails with "Permission denied" when two
+    // write the same one at the same moment.
     let merge = |name: &'static str, args: &'static [&'static str], stops: bool| {
         let folder = dir.join("trees").join(name);
-        done(dir, &["worktree", "add", "-q", "--detach", &folder.to_string_lossy(), "main"]);
+        let (from, to) = (dir.to_string_lossy().into_owned(), folder.to_string_lossy().into_owned());
         let merge = move || {
-            assert_ne!(git(&folder, args), stops, "git {args:?}");
+            let config = config.iter().flat_map(|setting| ["-c", setting]);
+            let clone = ["clone", "-q", "--shared", "-b", "main"].into_iter().chain(config);
+            done(Path::new(&from), &clone.chain([&*from, &*to]).collect::<Vec<_>>());
+            done(&folder, &["branch", "-q", "side", "origin/side"]);
+            let (worked, words) = git(&folder, args);
+            assert!(worked != stops && !words.contains("error:"), "git {args:?}: {words}");
             let read = |at| std::fs::read_to_string(folder.join(format!("{at}.txt"))).unwrap();
             (0..FILES).map(read).collect::<Vec<_>>()
         };
@@ -172,8 +185,8 @@ fn read(marked: &str, [_, ours, theirs]: &[String; 3]) -> Merge {
     Merge::read(marked, MARKER).unwrap().with_last(last_without_end(ours), last_without_end(theirs))
 }
 
-fn apply(field: &mut String, edits: &[Edit]) {
-    edits.iter().for_each(|edit| field.replace_range(edit.range.clone(), &edit.text));
+fn apply(field: &mut String, edit: &Edit) {
+    field.replace_range(edit.range.clone(), &edit.text);
 }
 
 fn check(merge: &Merge, field: &str) {
@@ -273,16 +286,16 @@ fn whatever_is_done_can_be_undone_and_saved() {
                     let conflict = random.below(count);
                     let side = if random.below(2) == 0 { Side::Ours } else { Side::Theirs };
                     let lines = merge.conflicts()[conflict].side(side).len() as u32;
-                    let edits = match random.below(if types { 12 } else { 7 }) {
-                        0 => vec![merge.tick(conflict, side, 0..lines, true)],
+                    let edit = match random.below(if types { 12 } else { 7 }) {
+                        0 => merge.tick(conflict, side, 0..lines, true),
                         1 | 2 => {
                             let from = random.below(lines as usize + 1) as u32;
                             let to = from + random.below(3) as u32;
-                            vec![merge.tick(conflict, side, from..to, random.below(3) > 0)]
+                            merge.tick(conflict, side, from..to, random.below(3) > 0)
                         }
-                        3 => vec![merge.take_neither(conflict)],
-                        4 => merge.swap(conflict).into_iter().collect(),
-                        5 => vec![merge.reopen(conflict)],
+                        3 => merge.take_neither(conflict),
+                        4 => merge.swap(conflict).unwrap_or_default(),
+                        5 => merge.reopen(conflict),
                         6 if random.below(5) == 0 => merge.take_all(side),
                         6 => merge.undo().unwrap_or_default(),
                         _ => {
@@ -303,19 +316,22 @@ fn whatever_is_done_can_be_undone_and_saved() {
                             };
                             let with =
                                 random.one(&["x", "ü", "\n", " ", "", "one\ntwo", "p\r\nq\n", "end\n"]);
-                            merge.typed(from..to, with).unwrap();
-                            vec![Edit { range: from..to, text: with.to_owned() }]
+                            match merge.typed(from..to, with) {
+                                Ok(typed) => typed.edit,
+                                Err(Refused::Open(_)) => Edit::default(),
+                                Err(Refused::Outside) => panic!("{from}..{to} is in {field:?}"),
+                            }
                         }
                     };
-                    apply(&mut field, &edits);
+                    apply(&mut field, &edit);
                     check(&merge, &field);
                     check_file(&merge, &all.versions[at]);
                     texts.push(field.clone());
                 }
                 let (end, file) = (merge.conflicts().to_vec(), merge.file());
                 let mut steps = 0;
-                while let Some(edits) = merge.undo() {
-                    apply(&mut field, &edits);
+                while let Some(edit) = merge.undo() {
+                    apply(&mut field, &edit);
                     check(&merge, &field);
                     assert!(texts.contains(&field), "{style} {at}: {field:?} was never there");
                     steps += 1;
@@ -324,8 +340,8 @@ fn whatever_is_done_can_be_undone_and_saved() {
                 assert_eq!(merge.file(), *marked);
                 assert_eq!(merge.conflicts(), start.conflicts());
                 for _ in 0..steps {
-                    let edits = merge.redo().unwrap();
-                    apply(&mut field, &edits);
+                    let edit = merge.redo().unwrap();
+                    apply(&mut field, &edit);
                     check(&merge, &field);
                 }
                 assert_eq!((merge.conflicts(), merge.file()), (&end[..], file));
