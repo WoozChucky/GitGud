@@ -8,13 +8,15 @@ use gpui_base::{Scrollbar, TestSupportExt as _};
 use gud_ui_core::history::SettingsTab;
 use gud_ui_core::notices::{Facts, Notice};
 
-use crate::app::{notices, AppModel, NoticeStore};
+use crate::app::{actions, notices, AppModel, NoticeStore};
 use crate::dates;
 use crate::overlay::layer;
 use crate::settings;
 use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
-use crate::ui::{in_sight, tooltip, tooltips_only_in, Anchor, Icon, IconButton, IconName, Press, ToggleRow};
+use crate::ui::{
+    in_sight, tooltip, tooltips_only_in, Anchor, Button, Icon, IconButton, IconName, Press, ToggleRow,
+};
 
 pub struct Bell {
     store: Entity<NoticeStore>,
@@ -36,6 +38,7 @@ fn icon(facts: &Facts) -> IconName {
         Facts::Commits { .. } => IconName::Commit,
         Facts::Pull { .. } | Facts::Pulls { .. } => IconName::Pulls,
         Facts::Issue { .. } | Facts::Issues { .. } => IconName::Ring,
+        Facts::Kept { .. } => IconName::Stash,
         Facts::Error { .. } => IconName::Cross,
         Facts::Native => IconName::Sparkle,
     }
@@ -85,12 +88,12 @@ impl Bell {
         self.store.update(cx, |store, cx| store.change(cx, |all| all.set_read(read, which)));
     }
 
-    /// What a notice leads to; nothing for an error.
+    /// What a notice leads to; nothing for an error and for what has a button.
     fn follow(&mut self, notice: &Notice, window: &mut Window, cx: &mut Context<Self>) {
         self.change(cx, true, |other| other.id == notice.id);
         self.close(window, cx);
         match &notice.facts {
-            Facts::Error { .. } => {}
+            Facts::Error { .. } | Facts::Kept { .. } => {}
             Facts::Update { .. } => window.defer(cx, |window, cx| {
                 AppModel::get(cx).update(cx, |model, cx| model.install_update(window, cx));
             }),
@@ -99,6 +102,19 @@ impl Bell {
                 cx.defer(move |cx| AppModel::get(cx).update(cx, |model, cx| model.open_notice(&notice, cx)));
             }
         }
+    }
+
+    fn bring_back(&self, notice: &Notice, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let Facts::Kept { path, copy, .. } = &notice.facts else { return None };
+        let (path, copy, id) = (path.clone(), copy.clone(), notice.id.clone());
+        let button = Button::new("bring-back", cx.t("notices.bringBack"))
+            .tooltip(cx.t("notices.bringBackTitle"))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.change(cx, true, |other| other.id == id);
+                this.close(window, cx);
+                actions::bring_back(path.clone(), copy.clone(), cx);
+            }));
+        Some(div().flex().mt(px(4.)).child(button))
     }
 
     fn row(&self, notice: &Notice, cx: &mut Context<Self>) -> impl IntoElement {
@@ -139,8 +155,9 @@ impl Bell {
                     .overflow_y_scroll()
                     .line_height(gpui::relative(1.45))
                     .child(text.clone()),
-            );
-        let body = if !is_error {
+            )
+            .children(self.bring_back(notice, cx));
+        let body = if !is_error && !matches!(notice.facts, Facts::Kept { .. }) {
             let mut press = Press::new("follow", text);
             let of = notice.clone();
             press.on_click =

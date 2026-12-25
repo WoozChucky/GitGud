@@ -120,7 +120,7 @@
       "abortHint": "Tudo volta a estar como antes de começar.",
       "skipAsk": "Saltar este commit?",
       "skipHint": "As alterações dele ficam de fora e seguem-se os commits posteriores.",
-      "kept": "Este trabalho também desaparece. O GitGud guarda uma cópia durante 30 dias, e o registo de problemas (Definições, Geral) diz como a recuperar:\n{files}",
+      "kept": "Este trabalho também desaparece. O GitGud guarda uma cópia durante 30 dias. Para a recuperar, prima «Recuperar» na mensagem que se segue ou, mais tarde, no sino:\n{files}",
       "ignored": "O Git ignora estes ficheiros e iria substituí-los. Também ficam na cópia, durante 30 dias, contenham o que contiverem:\n{files}",
       "tooLarge": "São demasiado grandes para a cópia e perdem-se para sempre:\n{files}",
       "repository": "São repositórios próprios, não ficam na cópia e perdem-se para sempre:\n{files}",
@@ -1192,7 +1192,13 @@
     "pull": "{author} abriu o pull request #{number}: {title}",
     "pulls": "{count} pull requests novos",
     "issue": "{author} abriu a issue #{number}: {title}",
-    "issues": "{count} issues novas"
+    "issues": "{count} issues novas",
+    "kept": "O trabalho que não estava em nenhum commit foi guardado numa cópia, durante 30 dias.",
+    "bringBack": "Recuperar",
+    "bringBackTitle": "Escolha uma pasta onde o colocar",
+    "broughtBack": "Está de novo na pasta {folder}.",
+    "broughtBackBranch": "Os seus commits estão na nova branch {branch}.",
+    "broughtBackRenamed": "O Windows não aceita estes nomes, por isso são diferentes:\n{files}"
   },
   "start": {
     "elevated": "O GitGud já está a ser executado como administrador, por isso não é possível abrir nada nele a partir daqui. Use a janela dele, ou feche-o e volte a iniciar o GitGud.",

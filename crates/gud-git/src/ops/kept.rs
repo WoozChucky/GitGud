@@ -491,6 +491,8 @@ fn commits_in(printed: &[u8]) -> Vec<(Named, &[u8])> {
 /// Where a copy was brought back to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct BroughtBack {
+    /// Where it is, as it was asked for.
+    pub folder: String,
     /// A new one at the newest commit of the copy, if it has any.
     pub branch: Option<String>,
     /// Files that could not have their own name on this system, or not beside
@@ -526,6 +528,7 @@ pub async fn bring_back(
 ) -> Result<BroughtBack, GitError> {
     let missing = || GitError::InvalidArg(format!("There is no copy {id}"));
     let tree = refs_of(exec, repo).await?.0.remove(id).ok_or_else(missing)?;
+    let folder = to.to_string_lossy().into_owned();
     let to = place_for(to)?;
     let args = ["ls-tree", "-r", "-z", &tree, "folder/", "index/", "conflict/"];
     let (entries, renamed) = named(&bytes_of(exec, repo, &args, b"").await?)?;
@@ -560,7 +563,7 @@ pub async fn bring_back(
         }
         return Err(GitError::Io(error));
     }
-    Ok(BroughtBack { branch: branch.map(|(name, _)| name), renamed })
+    Ok(BroughtBack { folder, branch: branch.map(|(name, _)| name), renamed })
 }
 
 /// Removes what it has a list of, the last one first.

@@ -23,6 +23,7 @@ use gud_app::lifecycle;
 use gud_app::lifecycle::handover;
 use gud_app::lifecycle::instance::Instance;
 use gud_app::lifecycle::interface::{self, Interface, InterfaceState, OfferAnswer};
+use gud_app::operations::EndedOutput;
 use gud_app::remotes::RemoteOpOutput;
 use gud_app::repos::RepoSummary;
 use gud_app::terminals::TerminalOptions;
@@ -659,24 +660,6 @@ async fn repo_rebase_start(
 }
 
 #[tauri::command]
-async fn repo_rebase_continue(
-    state: State<'_, Core>,
-    profile: Option<ProfileId>,
-    path: String,
-) -> Result<RemoteOpOutput, String> {
-    state.of(profile.as_ref())?.repo_rebase_continue(path).await
-}
-
-#[tauri::command]
-async fn repo_rebase_abort(
-    state: State<'_, Core>,
-    profile: Option<ProfileId>,
-    path: String,
-) -> Result<RemoteOpOutput, String> {
-    state.of(profile.as_ref())?.repo_rebase_abort(path).await
-}
-
-#[tauri::command]
 async fn rebase_todo_pending(state: State<'_, Core>) -> Result<Vec<rebase::TodoInfo>, String> {
     state.rebase_todo_pending().await
 }
@@ -776,7 +759,7 @@ async fn repo_stopped_skip(
     path: String,
     kind: ops::StoppedKind,
     agreed: Option<String>,
-) -> Result<RemoteOpOutput, String> {
+) -> Result<EndedOutput, String> {
     state.of(profile.as_ref())?.repo_stopped_skip(path, kind, agreed).await
 }
 
@@ -787,7 +770,7 @@ async fn repo_stopped_abort(
     path: String,
     kind: ops::StoppedKind,
     agreed: Option<String>,
-) -> Result<RemoteOpOutput, String> {
+) -> Result<EndedOutput, String> {
     state.of(profile.as_ref())?.repo_stopped_abort(path, kind, agreed).await
 }
 
@@ -807,9 +790,9 @@ async fn repo_kept_bring_back(
     profile: Option<ProfileId>,
     path: String,
     id: String,
-    to: String,
+    into: String,
 ) -> Result<ops::BroughtBack, String> {
-    state.of(profile.as_ref())?.repo_kept_bring_back(path, id, to).await
+    state.of(profile.as_ref())?.repo_kept_bring_back(path, id, into).await
 }
 
 // ---- Phase 6 part 6c: external merge tool ----
@@ -846,24 +829,6 @@ async fn repo_cherry_pick(
     oids: Vec<String>,
 ) -> Result<RemoteOpOutput, String> {
     state.of(profile.as_ref())?.repo_cherry_pick(path, oids).await
-}
-
-#[tauri::command]
-async fn repo_cherry_pick_continue(
-    state: State<'_, Core>,
-    profile: Option<ProfileId>,
-    path: String,
-) -> Result<RemoteOpOutput, String> {
-    state.of(profile.as_ref())?.repo_cherry_pick_continue(path).await
-}
-
-#[tauri::command]
-async fn repo_cherry_pick_abort(
-    state: State<'_, Core>,
-    profile: Option<ProfileId>,
-    path: String,
-) -> Result<RemoteOpOutput, String> {
-    state.of(profile.as_ref())?.repo_cherry_pick_abort(path).await
 }
 
 // ---- Commit context menu: reset + revert ----
@@ -1879,8 +1844,6 @@ fn main() {
             forget_credential,
             repo_rebase_start,
             repo_rebase_onto,
-            repo_rebase_continue,
-            repo_rebase_abort,
             rebase_todo_pending,
             rebase_todo_apply,
             rebase_todo_cancel,
@@ -1899,8 +1862,6 @@ fn main() {
             repo_kept_delete,
             repo_kept_bring_back,
             repo_cherry_pick,
-            repo_cherry_pick_continue,
-            repo_cherry_pick_abort,
             repo_reset,
             repo_revert,
             repo_merge,

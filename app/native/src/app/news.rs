@@ -147,7 +147,7 @@ impl AppModel {
     /// that was closed is opened again.
     pub fn open_notice(&mut self, notice: &Notice, cx: &mut Context<Self>) {
         match &notice.facts {
-            Facts::Error { .. } | Facts::Update { .. } => {}
+            Facts::Error { .. } | Facts::Update { .. } | Facts::Kept { .. } => {}
             // This is that interface, so what is left is the way back.
             Facts::Native => cx.defer(|cx| open_settings(SettingsTab::General, cx)),
             Facts::Issue { url, .. } => {

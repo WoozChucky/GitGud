@@ -75,7 +75,7 @@ export function fakeBackend() {
     repo_submodules: () => [],
     commit_message: ({ oid: id }) => 'Message of ' + Number.parseInt(id, 16) + '\n\nBody',
     commit_details: async args => ({ message: await handlers.commit_message(args), files: parts.commitFiles(args) }),
-    repo_to_merge: () => ({ NotAsText: 'NoConflict' }), repo_stopped: args => parts.stopped(args), repo_stopped_continue: () => done, repo_stopped_loses: () => ({ files: [], commits: [], not_kept: [], seen: '' }), repo_stopped_skip: () => done, repo_stopped_abort: () => done, repo_kept: () => [], repo_kept_delete: () => null, repo_kept_bring_back: () => ({ branch: null, renamed: [] }),
+    repo_to_merge: () => ({ NotAsText: 'NoConflict' }), repo_stopped: args => parts.stopped(args), repo_stopped_continue: () => done, repo_stopped_loses: () => ({ files: [], commits: [], not_kept: [], seen: '' }), repo_stopped_skip: () => done, repo_stopped_abort: () => done, repo_kept: () => [], repo_kept_delete: () => null, repo_kept_bring_back: ({ into }) => ({ folder: into, branch: null, renamed: [] }),
     stage_files: ({ paths }) => { state.entries = state.entries.map(entry => paths.includes(entry.Untracked?.path) ? { Modified: { path: entry.Untracked.path, xy: 'A.' } } : entry); },
     unstage_files: () => null, discard_files: () => null, commit: () => { state.entries = []; },
     checkout_branch: () => done, fetch_remote: () => done, fetch_in_background: () => ({ ran: true, has_news: true }), repo_stash_pop: () => done, delete_branch: () => null, delete_remote_branch: () => done, commits_only_on: () => 0,

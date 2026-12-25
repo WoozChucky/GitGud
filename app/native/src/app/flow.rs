@@ -20,6 +20,7 @@ use std::pin::pin;
 use futures::future::{select, Either};
 use gpui::{App, AsyncWindowContext, Entity, Task, Window};
 use gud_app::account::OTHER_PROFILE;
+use gud_app::operations::EndedOutput;
 use gud_app::remotes::RemoteOpOutput;
 use gud_app::Core;
 use gud_ui_core::repo::{judge, titles, Failure, Operation, Scope};
@@ -40,6 +41,12 @@ pub trait Output: Send + 'static {
 impl Output for () {
     fn parts(&self) -> (Option<i32>, &str, &str) {
         (Some(0), "", "")
+    }
+}
+
+impl Output for EndedOutput {
+    fn parts(&self) -> (Option<i32>, &str, &str) {
+        (self.code, &self.stdout, &self.stderr)
     }
 }
 

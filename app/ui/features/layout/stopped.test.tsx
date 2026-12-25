@@ -104,6 +104,41 @@ it('aborting_asks_first', async () => {
   }
 });
 
+it('what_an_abort_took_is_brought_back', async () => {
+  const KEPT = 'Work that was in no commit was kept as a copy, for 30 days.';
+  fake.handlers.repo_stopped_abort = () => { over(); return { ...done, kept: '20261225-abc' }; };
+  fake.handlers.repo_kept_bring_back = () => ({ folder: 'D:\\back\\alpha-kept-20261225-abc', branch: 'kept-20261225-abc', renamed: [{ path: 'folder/a:b', to: 'folder/a_b' }] });
+  await look(waits('merge'), 1);
+  await click(button('Abort')!);
+  await settle();
+  await answer('Abort');
+  expect($('.toast-msg').textContent).toBe(KEPT);
+  // Who changes his mind has nothing done.
+  await click($('#toast .toast-action'));
+  await settle();
+  expect(fake.calls('repo_kept_bring_back')).toEqual([]);
+
+  fake.handlers.pick_folder = () => 'D:\\back';
+  await click($('#notice-bell > button'));
+  expect($('.notice.kept .notice-text').textContent).toBe(KEPT);
+  await click($('.notice.kept .notice-action'));
+  await settle();
+  expect(fake.calls('repo_kept_bring_back')).toEqual([expect.objectContaining({ path: PATH, id: '20261225-abc', into: 'D:\\back' })]);
+  expect($('.toast-msg').textContent).toBe([
+    'It is back in the folder D:\\back\\alpha-kept-20261225-abc.', 'Its commits are in the new branch kept-20261225-abc.',
+    'Windows cannot have these names, so they are different:\nfolder/a:b → folder/a_b',
+  ].join('\n'));
+});
+
+it('a_copy_is_told_behind_the_bell_when_more_waits', async () => {
+  fake.handlers.repo_stopped_skip = () => ({ code: 1, stdout: '', stderr: 'CONFLICT', kept: '20261225-abc' });
+  await look(waits('cherry_pick'));
+  await click(button('Skip')!);
+  await settle();
+  expect($('#toast.error')).not.toBeNull(); // what went wrong is told first
+  expect(app.notices.store.get().items.map(item => [item.kind, item.read])).toEqual([['kept', false], ['error', true]]);
+});
+
 it('the_message_of_the_merge_is_there_but_never_over_an_own_one', async () => {
   await look(waits('merge'), 1);
   expect(summary().value).toBe(PREPARED);

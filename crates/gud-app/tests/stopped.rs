@@ -35,15 +35,23 @@ async fn a_stopped_merge_is_solved_or_ended() {
     assert_eq!(losses.files.iter().map(|file| &*file.path).collect::<Vec<_>>(), ["clean.txt"]);
     let error = core.repo_stopped_abort(path.clone(), kind, None).await.err().unwrap();
     assert!(error.contains("clean.txt"), "{error}");
-    core.repo_stopped_abort(path.clone(), kind, Some(losses.seen)).await.unwrap();
+    let ended = core.repo_stopped_abort(path.clone(), kind, Some(losses.seen)).await.unwrap();
     assert_eq!(core.repo_stopped(path.clone()).await.unwrap(), None);
     assert!(core.repo_stopped_skip(path.clone(), kind, None).await.is_err());
 
     // It was agreed to, and there is a way back all the same.
     let kept = core.repo_kept(path.clone()).await.unwrap();
-    let to = tmp.path().join("back");
-    core.repo_kept_bring_back(path.clone(), kept[0].id.clone(), text(&to)).await.unwrap();
-    assert_eq!(std::fs::read_to_string(to.join("index/clean.txt")).unwrap().trim_end(), "changed further");
+    assert_eq!(ended.kept.as_ref(), Some(&kept[0].id));
+    // Each time into a folder of its own, so nothing is ever written over.
+    let into = tmp.path().join("back");
+    std::fs::create_dir(&into).unwrap();
+    let name = format!("{}-kept-{}", repo.file_name().unwrap().to_string_lossy(), kept[0].id);
+    for name in [name.clone(), format!("{name}-2")] {
+        let back = core.repo_kept_bring_back(path.clone(), kept[0].id.clone(), text(&into)).await.unwrap();
+        assert_eq!(back.folder, text(&into.join(name)));
+        let staged = std::path::Path::new(&back.folder).join("index/clean.txt");
+        assert_eq!(std::fs::read_to_string(staged).unwrap().trim_end(), "changed further");
+    }
     let noted = gud_app::problems::recent_problems();
     let commands = gud_git::ops::kept::way_back(&kept[0].id);
     assert!(commands.lines().all(|command| noted.contains(command)) && !noted.contains(&path), "{noted}");

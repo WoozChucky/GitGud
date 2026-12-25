@@ -12,6 +12,7 @@ use gitgud_native::app::AppModel;
 use gpui_kit::{Entity, TestAppContext};
 
 const SUMMARY: &str = "Commit summary";
+const KEPT: &str = "Work that was in no commit was kept as a copy, for 30 days.";
 
 /// `main` and `other` have both changed the same file. `other` has a new one
 /// besides, and `main` waits in this operation.
@@ -46,6 +47,10 @@ fn is_over(ui: &mut Ui, model: &Entity<AppModel>) {
     });
 }
 
+fn read(path: &str, file: &str) -> String {
+    std::fs::read_to_string(format!("{path}/{file}")).unwrap()
+}
+
 fn stage(path: &str, text: &str) {
     write(path, "a.txt", text);
     git(path, &["add", "a.txt"]);
@@ -70,6 +75,49 @@ fn a_stopped_merge_and_revert_have_a_banner(cx: &mut TestAppContext) {
         stage(path, "solved\n");
         shows(&mut ui, "it can go on", |ui| ui.find("Continue").disabled() != Some(true));
     }
+}
+
+/// Behind the button of the message, and later behind the bell.
+#[gpui_kit::test]
+fn what_an_abort_took_is_brought_back(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = waits(&place, "a", &["merge", "-q", "other"]);
+    write(&path, "a.txt", "solved by hand\n");
+    let into = std::path::PathBuf::from(place.repo("into"));
+    let (mut ui, model) = start(&place, &[&path], cx);
+    sees(&mut ui, "Abort");
+    ui.click("Abort");
+    sees(&mut ui, "Abort the merge?");
+    ui.press("enter");
+    is_over(&mut ui, &model);
+    sees(&mut ui, KEPT);
+    let folders = || {
+        let all = std::fs::read_dir(&into).unwrap().map(|entry| entry.unwrap().path());
+        all.filter(|path| path.to_string_lossy().contains("a-kept-")).collect::<Vec<_>>()
+    };
+
+    // Who changes his mind has nothing done.
+    ui.click("Bring back");
+    ui.cx.simulate_path_prompt_response(|_| None);
+    ui.wait(1);
+    assert!(folders().is_empty());
+
+    ui.click("Notifications");
+    ui.click("Bring back");
+    let chosen = into.clone();
+    ui.cx.simulate_path_prompt_response(move |options| {
+        assert!(options.directories && !options.files);
+        Some(vec![chosen])
+    });
+    shows(&mut ui, "it is back", |ui| {
+        ui.elements()
+            .iter()
+            .any(|of| of.label().is_some_and(|label| label.starts_with("It is back in the folder ")))
+    });
+    let [folder] = &folders()[..] else { panic!("{:?}", folders()) };
+    let text = std::fs::read_to_string(folder.join("folder/a.txt")).unwrap();
+    assert_eq!(text, "solved by hand\n");
+    assert_eq!(read(&path, "a.txt"), "ours\n", "what is there now stays");
 }
 
 /// In all four, with what goes with them.
@@ -103,7 +151,7 @@ fn aborting_asks_first(cx: &mut TestAppContext) {
         assert_eq!(git(&path, &["log", "-1", "--format=%s", "main"]), "Ours", "{name}");
         assert_eq!(summary(&mut ui), "", "the message of what is over");
         // Git alone would have thrown this one away.
-        assert_eq!(std::fs::read_to_string(format!("{path}/own.txt")).unwrap(), "own work\n", "{name}");
+        assert_eq!(read(&path, "own.txt"), "own work\n", "{name}");
     }
 }
 

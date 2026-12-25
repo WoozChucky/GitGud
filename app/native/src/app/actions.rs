@@ -5,18 +5,20 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui::{point, px, App, Bounds, Entity, PathPromptOptions, Pixels, Point, Task, Window};
+use gud_app::account::OTHER_PROFILE;
 use gud_app::external::{open_in_browser, ExternalTarget};
 use gud_git::ops::How;
 use gud_git::{StatusReport, Stopped, StoppedKind};
 use gud_ui_core::changes::{Change, Discard};
 use gud_ui_core::menus::{delete_remote_branch, Action, Entry, ResetMode, Start};
+use gud_ui_core::notices::Facts;
 use gud_ui_core::repo::{after_pull, find_stash, AfterPull, Operation, Push, RemoteCheckout, Review};
 use gud_ui_core::{stopped, t, Label};
 
 use super::flow::{self, Ended, Flow};
-use super::{drafts, now, settings, tell, tell_error, AppModel, RepoState};
+use super::{drafts, notices, now, settings, tell, tell_error, ticket, AppModel, RepoState};
 use crate::hosting::create_pull;
-use crate::overlay::{self, FormField, Menu, MenuItem, PromptDialog};
+use crate::overlay::{self, FormField, Menu, MenuItem, PromptDialog, Toast};
 use crate::texts::{texts, Translate as _};
 use crate::ui::SelectOption;
 use crate::{assist, clipboard};
@@ -827,15 +829,68 @@ pub fn end(repo: &Entity<RepoState>, kind: StoppedKind, how: How, window: &mut W
         }
         let agreed = Some(losses.seen);
         let operation = if how == How::Abort { Operation::Abort } else { Operation::Skip };
+        let mut copy = None;
         let work = move |core: gud_app::Core, path| async move {
             match how {
                 How::Abort => core.repo_stopped_abort(path, kind, agreed).await,
                 How::Skip => core.repo_stopped_skip(path, kind, agreed).await,
             }
         };
-        let ended = flow.run(operation, work).await;
-        flow.say(ended, None);
+        let steps = async |flow: &mut Flow| {
+            let ended = flow.ask_core(work).await;
+            copy = ended.as_ref().ok().and_then(|ended| ended.kept.clone());
+            Some(ended)
+        };
+        let ended = flow.run_steps(None, operation, steps).await;
+        // What went wrong is told first, and the copy only behind the bell.
+        let is_over = flow.say(ended, None);
+        if let Some(copy) = copy.filter(|_| flow.holds()) {
+            let path = flow.read(|repo| repo.path().to_owned());
+            flow.with(|cx| tell_kept(path, copy, is_over, cx));
+        }
     });
+}
+
+/// Tells of a copy that was made before something was ended.
+fn tell_kept(path: String, copy: String, has_place: bool, cx: &mut App) {
+    let repo = AppModel::get(cx).read(cx).label(&path);
+    let facts = Facts::Kept { path: path.clone(), repo, copy: copy.clone() };
+    if has_place {
+        let toast = Toast::new(facts.label().text(&texts(cx)));
+        let (label, hint) = (cx.t("notices.bringBack"), cx.t("notices.bringBackTitle"));
+        let toast = toast.action(label, hint, move |_, cx| bring_back(path.clone(), copy.clone(), cx));
+        overlay::show_toast(toast, cx);
+    }
+    notices(cx).update(cx, |notices, cx| notices.add(facts, has_place, cx));
+}
+
+/// Asks for a folder and puts such a copy into a new one inside of it. The
+/// repository does not have to be open.
+pub fn bring_back(path: String, copy: String, cx: &mut App) {
+    let (picked, ticket) = (pick_folder(cx), ticket(cx));
+    let core = AppModel::get(cx).read(cx).bridge().core().clone();
+    cx.spawn(async move |cx| {
+        let into = match picked.await {
+            Ok(Some(into)) => into,
+            Ok(None) => return,
+            Err(error) => return cx.update(|cx| tell_error(error, cx)),
+        };
+        if !ticket.holds() {
+            return cx.update(|cx| tell_error(OTHER_PROFILE, cx));
+        }
+        let work = |core: gud_app::Core| async move { core.repo_kept_bring_back(path, copy, into).await };
+        let back = core.run(work).await;
+        cx.update(|cx| match back {
+            Ok(back) => {
+                let texts = texts(cx);
+                let lines: Vec<_> =
+                    stopped::brought_back(&back).iter().map(|line| line.text(&texts)).collect();
+                tell(lines.join("\n"), cx);
+            }
+            Err(error) => tell_error(error, cx),
+        });
+    })
+    .detach();
 }
 
 // ---- branches ----

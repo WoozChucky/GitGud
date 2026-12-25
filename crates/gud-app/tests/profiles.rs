@@ -11,6 +11,7 @@ use std::task::Poll;
 
 use common::{init_repo, text, until, Events};
 use gud_app::{Core, Event};
+use gud_git::StoppedKind;
 use gud_ipc::protocol::{AskPassRequest, PromptKind, DOMAIN_ASK_PASS};
 use gud_ipc::DomainHandler;
 use gud_store::{DamagedFile, ProfileDraft, Profiles, Session, SessionTab, Settings, Vault};
@@ -565,9 +566,9 @@ async fn nothing_is_committed_for_an_unknown_profile() {
         core.repo_merge(path(), side(), None).await.map(drop),
         core.repo_rebase_start(path(), side()).await.map(drop),
         core.repo_rebase_onto(path(), side()).await.map(drop),
-        core.repo_rebase_continue(path()).await.map(drop),
+        core.repo_stopped_continue(path(), StoppedKind::Rebase).await.map(drop),
         core.repo_cherry_pick(path(), vec!["HEAD".into()]).await.map(drop),
-        core.repo_cherry_pick_continue(path()).await.map(drop),
+        core.repo_stopped_continue(path(), StoppedKind::CherryPick).await.map(drop),
         core.repo_revert(path(), "HEAD".into(), None).await.map(drop),
         core.repo_tag_create(path(), "v1".into(), None, Some("One".into()), false).await.map(drop),
     ];

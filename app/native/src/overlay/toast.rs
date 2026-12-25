@@ -1,34 +1,62 @@
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
     deferred, div, prelude::*, px, Animation, AnimationExt as _, App, Element, Role, SharedString, Task,
+    Window,
 };
 use gpui_base::{Easing, TestSupportExt as _};
 
 use super::{layer, Overlay};
 use crate::texts::Translate as _;
 use crate::theme::tokens;
-use crate::ui::{Icon, IconName, Live, Press};
+use crate::ui::{Button, Icon, IconName, Live, Press};
 
 /// A message in the corner that goes by itself.
 #[derive(Clone)]
 pub struct Toast {
     message: SharedString,
     is_error: bool,
+    action: Option<Action>,
+}
+
+type Act = Rc<dyn Fn(&mut Window, &mut App)>;
+
+#[derive(Clone)]
+struct Action {
+    label: SharedString,
+    hint: SharedString,
+    act: Act,
 }
 
 impl Toast {
     pub fn new(message: impl Into<SharedString>) -> Self {
-        Self { message: message.into(), is_error: false }
+        Self { message: message.into(), is_error: false, action: None }
     }
 
     /// Stays longer.
     pub fn error(message: impl Into<SharedString>) -> Self {
-        Self { message: message.into(), is_error: true }
+        Self { message: message.into(), is_error: true, action: None }
+    }
+
+    /// Something to do about it. It stays longer then, but goes all the same, so
+    /// there has to be another way to the same.
+    pub fn action(
+        mut self,
+        label: impl Into<SharedString>,
+        hint: impl Into<SharedString>,
+        act: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.action = Some(Action { label: label.into(), hint: hint.into(), act: Rc::new(act) });
+        self
     }
 
     fn time(&self) -> Duration {
-        Duration::from_millis(if self.is_error { 8000 } else { 3500 })
+        Duration::from_millis(match self.action {
+            Some(_) => 12000,
+            None if self.is_error => 8000,
+            None => 3500,
+        })
     }
 }
 
@@ -77,7 +105,15 @@ impl Shown {
             .hover(|style| style.bg(tokens.btn_bg_hover).text_color(tokens.fg))
             .active(|style| style.bg(tokens.btn_bg_active))
             .child(Icon::new(IconName::Cross).size(px(12.)));
-        let card = card(&self.toast, cx).child(Live::quiet(close.into_element()));
+        let act = self.toast.action.clone().map(|Action { label, hint, act }| {
+            let this = cx.weak_entity();
+            let button = Button::new("act", label).tooltip(hint).on_click(move |_, window, cx| {
+                let _ = this.update(cx, |this, cx| this.close_toast(id, cx));
+                act(window, cx);
+            });
+            Live::quiet(div().flex_none().child(button))
+        });
+        let card = card(&self.toast, cx).children(act).child(Live::quiet(close.into_element()));
         // Each message comes in anew.
         let enter =
             Animation::new(Duration::from_millis(180)).with_easing(|part| Easing::EaseOut.sample(part));
@@ -91,7 +127,7 @@ impl Shown {
 /// Without its close button.
 fn card(toast: &Toast, cx: &App) -> Live<impl Element + ParentElement + Styled + use<>> {
     let tokens = tokens(cx);
-    let Toast { message, is_error } = toast.clone();
+    let Toast { message, is_error, .. } = toast.clone();
     let colour = if is_error { tokens.red } else { tokens.accent };
     let icon = if is_error { IconName::Cross } else { IconName::Check };
     let card = crate::ui::text(cx)

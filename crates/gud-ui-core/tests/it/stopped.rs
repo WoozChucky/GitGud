@@ -1,5 +1,5 @@
 use gud_git::ops::ending::{How, Losses, LostFile, NotKept, Why, Work};
-use gud_git::ops::Named;
+use gud_git::ops::{BroughtBack, Named, Renamed};
 use gud_git::{Stopped, StoppedKind};
 use gud_i18n::Texts;
 use gud_ui_core::composer::Files;
@@ -92,4 +92,16 @@ fn very_many_files_are_counted() {
     let (_, lines) = before_end(StoppedKind::Merge, How::Abort, &Losses { files, ..Losses::default() });
     let text = says(&lines[0]);
     assert!(text.ends_with("f7\n… (+492)"), "{text}");
+}
+
+#[test]
+fn it_says_where_the_copy_is() {
+    let folder = || "D:/back/shop-kept-1".to_owned();
+    let plain = BroughtBack { folder: folder(), branch: None, renamed: vec![] };
+    let lines = |back: &BroughtBack| brought_back(back).iter().map(says).collect::<Vec<_>>();
+    assert_eq!(lines(&plain), ["It is back in the folder D:/back/shop-kept-1."]);
+    let renamed = vec![Renamed { path: "folder/a:b".into(), to: "folder/a_b".into() }];
+    let lines = lines(&BroughtBack { folder: folder(), branch: Some("kept-1".into()), renamed });
+    assert_eq!(lines[1], "Its commits are in the new branch kept-1.");
+    assert!(lines[2].ends_with(":\nfolder/a:b → folder/a_b"), "{lines:?}");
 }

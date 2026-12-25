@@ -353,7 +353,7 @@ of a repository or the id of a profile where it is about one.
   meanwhile, it begins anew, with a new question if other things would be lost.
   Only the last tenths of a second before Git replaces the files stay open. Files
   over 16 MB, what is beyond 64 MB together, and repositories inside a folder that
-  goes are in no copy. The commands that do not ask refuse to end anything then.
+  goes are in no copy.
 - **Files that Git ignores can be in such a copy**, for example one with passwords,
   when Git would replace them. The question has to say in a plain sentence that
   they stay in the repository for 30 days. A clone, a fetch or a push does not take
@@ -362,9 +362,10 @@ of a repository or the id of a profile where it is about one.
 - A copy goes after 30 days, and not before 14 days after GitGud has found it to be
   that old: a wrong clock must not take a young one away. Refs that do not look
   exactly like those of GitGud are never touched. `repo_kept` lists the copies,
-  `repo_kept_delete` removes one, and `repo_kept_bring_back` writes one into an
-  empty folder, all of it or nothing. The problem log has the commands for that
-  without GitGud.
+  `repo_kept_delete` removes one, and `repo_kept_bring_back` writes one into a
+  new folder, all of it or nothing. The message after the ending and the entry
+  behind the bell have a button for that. The problem log has the commands for
+  it without GitGud.
 - Settings, integrations included, belong to the profile, never to a repository.
   No tab is highlighted while they are open; choosing one leaves settings.
 - "Write with AI" describes what the commit button would commit: the staged

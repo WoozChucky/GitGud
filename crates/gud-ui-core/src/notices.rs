@@ -53,6 +53,12 @@ pub enum Facts {
         repo: String,
         count: usize,
     },
+    /// Work that was in no commit when something was ended, and its copy.
+    Kept {
+        path: String,
+        repo: String,
+        copy: String,
+    },
     Error {
         text: String,
     },
@@ -70,6 +76,7 @@ impl Facts {
             Facts::Issue { path, number, .. } => format!("issue\0{path}\0{number}"),
             Facts::Pulls { path, .. } => format!("pulls\0{path}"),
             Facts::Issues { path, .. } => format!("issues\0{path}"),
+            Facts::Kept { path, copy, .. } => format!("kept\0{path}\0{copy}"),
             Facts::Error { text } => format!("error:{text}"),
             Facts::Native => "native".into(),
         }
@@ -83,7 +90,8 @@ impl Facts {
             | Facts::Pull { repo, .. }
             | Facts::Issue { repo, .. }
             | Facts::Pulls { repo, .. }
-            | Facts::Issues { repo, .. } => Some(repo),
+            | Facts::Issues { repo, .. }
+            | Facts::Kept { repo, .. } => Some(repo),
         }
     }
 
@@ -101,6 +109,7 @@ impl Facts {
             Facts::Issue { number, title, author, .. } => one(t("notices.issue"), number, title, author),
             Facts::Pulls { count, .. } => t("notices.pulls").with("count", count),
             Facts::Issues { count, .. } => t("notices.issues").with("count", count),
+            Facts::Kept { .. } => t("notices.kept"),
             Facts::Error { text } => Label::Plain(text.clone()),
             Facts::Native => t("interface.offerTitle"),
         }

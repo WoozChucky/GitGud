@@ -884,22 +884,6 @@
       "kind": "async",
       "returns": "Result<RemoteOpOutput, String>"
     },
-    "repo_cherry_pick_abort": {
-      "args": {
-        "path": "String",
-        "profile": "Option<ProfileId>"
-      },
-      "kind": "async",
-      "returns": "Result<RemoteOpOutput, String>"
-    },
-    "repo_cherry_pick_continue": {
-      "args": {
-        "path": "String",
-        "profile": "Option<ProfileId>"
-      },
-      "kind": "async",
-      "returns": "Result<RemoteOpOutput, String>"
-    },
     "repo_conflicts": {
       "args": {
         "path": "String"
@@ -977,9 +961,9 @@
     "repo_kept_bring_back": {
       "args": {
         "id": "String",
+        "into": "String",
         "path": "String",
-        "profile": "Option<ProfileId>",
-        "to": "String"
+        "profile": "Option<ProfileId>"
       },
       "kind": "async",
       "returns": "Result<BroughtBack, String>"
@@ -1106,22 +1090,6 @@
       "kind": "async",
       "returns": "Result<RemoteOpOutput, String>"
     },
-    "repo_rebase_abort": {
-      "args": {
-        "path": "String",
-        "profile": "Option<ProfileId>"
-      },
-      "kind": "async",
-      "returns": "Result<RemoteOpOutput, String>"
-    },
-    "repo_rebase_continue": {
-      "args": {
-        "path": "String",
-        "profile": "Option<ProfileId>"
-      },
-      "kind": "async",
-      "returns": "Result<RemoteOpOutput, String>"
-    },
     "repo_rebase_onto": {
       "args": {
         "base": "String",
@@ -1244,7 +1212,7 @@
         "profile": "Option<ProfileId>"
       },
       "kind": "async",
-      "returns": "Result<RemoteOpOutput, String>"
+      "returns": "Result<EndedOutput, String>"
     },
     "repo_stopped_continue": {
       "args": {
@@ -1272,7 +1240,7 @@
         "profile": "Option<ProfileId>"
       },
       "kind": "async",
-      "returns": "Result<RemoteOpOutput, String>"
+      "returns": "Result<EndedOutput, String>"
     },
     "repo_submodule_update": {
       "args": {
@@ -1750,13 +1718,8 @@
     "BroughtBack": {
       "fields": {
         "branch": "Option<String>",
+        "folder": "String",
         "renamed": "Vec<Renamed>"
-      }
-    },
-    "CherryPickStatus": {
-      "fields": {
-        "in_progress": "bool",
-        "picked_oid": "Option<String>"
       }
     },
     "Comment": {
@@ -1840,6 +1803,14 @@
       "fields": {
         "name": "String",
         "program": "String"
+      }
+    },
+    "EndedOutput": {
+      "fields": {
+        "code": "Option<i32>",
+        "kept": "Option<String>",
+        "stderr": "String",
+        "stdout": "String"
       }
     },
     "ExternalTarget": {
@@ -2137,11 +2108,10 @@
     "Overview": {
       "fields": {
         "branches": "Vec<BranchInfo>",
-        "cherry_pick": "Option<CherryPickStatus>",
         "complete": "bool",
         "conflicts": "Vec<ConflictFile>",
-        "rebase": "Option<RebaseStatus>",
-        "status": "StatusReport"
+        "status": "StatusReport",
+        "stopped": "Option<Stopped>"
       }
     },
     "PrStack": {
@@ -2303,14 +2273,6 @@
             "file_was_changed": "bool"
           }
         }
-      }
-    },
-    "RebaseStatus": {
-      "fields": {
-        "backend": "Option<String>",
-        "head_name": "Option<String>",
-        "in_progress": "bool",
-        "onto": "Option<String>"
       }
     },
     "RefInfo": {
@@ -2533,7 +2495,6 @@
     },
     "Stopped": {
       "fields": {
-        "is_empty": "bool",
         "kind": "StoppedKind",
         "message": "String",
         "oid": "Option<String>",

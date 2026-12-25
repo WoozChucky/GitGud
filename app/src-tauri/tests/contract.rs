@@ -1362,8 +1362,8 @@ fn every_registered_command_exists() {
     let now = workspace();
     let unknown: Vec<_> = now.registered.iter().filter(|name| !now.functions.contains(name)).collect();
     assert!(unknown.is_empty(), "in generate_handler!, but no #[tauri::command]: {unknown:?}");
-    assert_eq!(now.registered.len(), 200);
-    assert_eq!(now.json["commands"].as_object().unwrap().len(), 200);
+    assert_eq!(now.registered.len(), 196);
+    assert_eq!(now.json["commands"].as_object().unwrap().len(), 196);
 }
 
 // ---- the reader itself, on a small program ----

@@ -2,6 +2,7 @@
 //! about it, how it goes on, and what to ask before it ends.
 
 use gud_git::ops::ending::{How, Losses, Why, Work};
+use gud_git::ops::BroughtBack;
 use gud_git::{Stopped, StoppedKind};
 
 use crate::composer::Files;
@@ -114,6 +115,15 @@ pub fn before_end(kind: StoppedKind, how: How, losses: &Losses) -> (Question, Ve
         without(Why::Name).map(|files| t("merge.stopped.name").with("files", files)),
     ];
     (question, said.into_iter().flatten().collect())
+}
+
+/// Where a copy is after it was brought back.
+pub fn brought_back(back: &BroughtBack) -> Vec<Label> {
+    let mut said = vec![t("notices.broughtBack").with("folder", &back.folder)];
+    said.extend(back.branch.as_ref().map(|branch| t("notices.broughtBackBranch").with("branch", branch)));
+    let renamed = list(back.renamed.iter().map(|one| format!("{} → {}", one.path, one.to)));
+    said.extend(renamed.map(|files| t("notices.broughtBackRenamed").with("files", files)));
+    said
 }
 
 fn list(names: impl Iterator<Item = String>) -> Option<String> {

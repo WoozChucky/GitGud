@@ -2,6 +2,7 @@
 
 use gud_git::ops::{self, StoppedKind};
 use gud_git::GitError;
+use serde::Serialize;
 
 use crate::remotes::{remote_out, RemoteOpOutput};
 use crate::run::RunningKind;
@@ -31,20 +32,6 @@ impl Core {
         Ok(remote_out(run))
     }
 
-    pub async fn repo_rebase_continue(&self, path: String) -> Result<RemoteOpOutput, String> {
-        let _running = self.begin(RunningKind::Change, &path)?;
-        let run = ops::rebase::rebase_continue(&self.author()?, std::path::Path::new(&path))
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok(remote_out(run))
-    }
-
-    pub async fn repo_rebase_abort(&self, path: String) -> Result<RemoteOpOutput, String> {
-        let _running = self.begin(RunningKind::Change, &path)?;
-        let ended = ops::rebase::rebase_abort(self.executor(), std::path::Path::new(&path)).await;
-        noted(ended)
-    }
-
     /// `git cherry-pick <oid>...`. A conflict stop exits non-zero and stays in
     /// progress — inspect `repo_overview`, resolve with the conflict
     /// resolver (operation-agnostic, serves cherry-pick), then continue/abort.
@@ -56,20 +43,6 @@ impl Core {
             .await
             .map_err(|e| e.to_string())?;
         Ok(remote_out(run))
-    }
-
-    pub async fn repo_cherry_pick_continue(&self, path: String) -> Result<RemoteOpOutput, String> {
-        let _running = self.begin(RunningKind::Change, &path)?;
-        let run = ops::cherry::cherry_pick_continue(&self.author()?, std::path::Path::new(&path))
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok(remote_out(run))
-    }
-
-    pub async fn repo_cherry_pick_abort(&self, path: String) -> Result<RemoteOpOutput, String> {
-        let _running = self.begin(RunningKind::Change, &path)?;
-        let ended = ops::cherry::cherry_pick_abort(self.executor(), std::path::Path::new(&path)).await;
-        noted(ended)
     }
 
     // Commit context menu: reset + revert. Reset moves
@@ -157,7 +130,7 @@ impl Core {
         path: String,
         kind: StoppedKind,
         agreed: Option<String>,
-    ) -> Result<RemoteOpOutput, String> {
+    ) -> Result<EndedOutput, String> {
         let _running = self.begin(RunningKind::Change, &path)?;
         let repo = std::path::Path::new(&path);
         noted(ops::ending::skip(&self.author()?, repo, kind, agreed.as_deref()).await)
@@ -170,7 +143,7 @@ impl Core {
         path: String,
         kind: StoppedKind,
         agreed: Option<String>,
-    ) -> Result<RemoteOpOutput, String> {
+    ) -> Result<EndedOutput, String> {
         let _running = self.begin(RunningKind::Change, &path)?;
         let repo = std::path::Path::new(&path);
         noted(ops::ending::abort(self.executor(), repo, kind, agreed.as_deref()).await)
@@ -188,30 +161,49 @@ impl Core {
         ops::kept::delete(self.executor(), std::path::Path::new(&path), &id).await.map_err(|e| e.to_string())
     }
 
-    /// Writes one of them into a new or empty folder, and names its commits by a
-    /// new branch. Nothing else is changed. `to` is a full path.
+    /// Writes one of them into a new folder inside of `into`, and names its commits
+    /// by a new branch. Nothing else is changed.
     pub async fn repo_kept_bring_back(
         &self,
         path: String,
         id: String,
-        to: String,
+        into: String,
     ) -> Result<ops::BroughtBack, String> {
         let _running = self.begin(RunningKind::Change, &path)?;
-        let [repo, to] = [&path, &to].map(std::path::Path::new);
-        ops::kept::bring_back(self.executor(), repo, &id, to).await.map_err(|e| e.to_string())
+        let repo = std::path::Path::new(&path);
+        let name = repo.file_name().unwrap_or_default().to_string_lossy();
+        let mut to = std::path::Path::new(&into).join(format!("{name}-kept-{id}"));
+        let mut number = 1;
+        while to.symlink_metadata().is_ok() {
+            number += 1;
+            to.set_file_name(format!("{name}-kept-{id}-{number}"));
+        }
+        ops::kept::bring_back(self.executor(), repo, &id, &to).await.map_err(|e| e.to_string())
     }
 }
 
+/// How an abort or a skip went.
+#[derive(Debug, Clone, Serialize)]
+pub struct EndedOutput {
+    /// `None` when the process was killed before exiting.
+    pub code: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+    /// The id of the copy of what was in no commit. Also when Git failed, or
+    /// stopped at the next commit.
+    pub kept: Option<String>,
+}
+
 /// Without GitGud the copy has to be found too, so the way is in the log.
-fn noted(ended: Result<ops::Ended, GitError>) -> Result<RemoteOpOutput, String> {
+fn noted(ended: Result<ops::Ended, GitError>) -> Result<EndedOutput, String> {
     let ops::Ended { run, kept } = ended.map_err(|e| e.to_string())?;
-    if let Some(id) = kept {
+    if let Some(id) = &kept {
         // No path: these notes are added to bug reports.
         crate::problems::note(&format!(
             "not a problem: before something was ended, the work that is in no commit was copied. To get \
              it, in the repository: {}",
-            ops::kept::way_back(&id).replace('\n', " and then: ")
+            ops::kept::way_back(id).replace('\n', " and then: ")
         ));
     }
-    Ok(remote_out(run))
+    Ok(EndedOutput { code: run.code, stdout: run.stdout, stderr: run.stderr, kept })
 }

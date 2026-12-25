@@ -1,6 +1,6 @@
 import type { Translate } from '../shared/shell';
 import { joinMessage, splitMessage, type CommitDraft } from './drafts';
-import type { Losses, Stopped } from './types';
+import type { BroughtBack, Losses, Stopped } from './types';
 
 // What is said about a merge, revert, cherry-pick or rebase that waits, how it
 // goes on, and what to ask before it ends. The rules for the native interface
@@ -61,6 +61,14 @@ export function askBeforeEnd(kind: Stopped['kind'], how: How, { files, commits, 
   return how === 'abort'
     ? { title: t(ABORT[kind]), message: [t('merge.stopped.abortHint'), ...lines].join('\n\n'), confirmLabel: t('common.abort'), danger: true }
     : { title: t('merge.stopped.skipAsk'), message: [t('merge.stopped.skipHint'), ...lines].join('\n\n'), confirmLabel: t('merge.stopped.skip') };
+}
+
+/** Where a copy is after it was brought back. */
+export function broughtBack({ folder, branch, renamed }: BroughtBack, t: Translate): string {
+  const lines = [t('notices.broughtBack', { folder })];
+  if (branch !== null) lines.push(t('notices.broughtBackBranch', { branch }));
+  if (renamed.length) lines.push(t('notices.broughtBackRenamed', { files: list(renamed.map(({ path, to }) => `${path} → ${to}`)) }));
+  return lines.join('\n');
 }
 
 export const losesNothing = ({ files, commits, not_kept: notKept }: Losses) => !files.length && !commits.length && !notKept.length;

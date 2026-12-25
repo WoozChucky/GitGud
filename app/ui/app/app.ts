@@ -9,7 +9,8 @@ import { News } from './news';
 import { Notices, type Notice } from './notices';
 import { Store } from './store';
 import { Sync, type Fetched } from './sync';
-import type { UiSettings } from './types';
+import { broughtBack } from './stopped';
+import type { BroughtBack, UiSettings } from './types';
 import { uiState } from './ui-state';
 import { Workspace, type RepoTab } from './workspace';
 import { confirmDialog, openAbout, showToast } from '../features/overlays/overlays';
@@ -18,7 +19,7 @@ import type { FocusItem } from '../features/pull-requests/FocusFeed';
 import type { PullJump, PullRequest } from '../shared/hosting';
 import { inWords, OF_THE_ACTIVE_PROFILE } from '../shared/refusals';
 import type { HostStatus } from '../shared/repoItems';
-import type { Shell } from '../shared/shell';
+import type { Shell, ToastAction } from '../shared/shell';
 import { forgetUnsent } from '../shared/unsent';
 
 export type Profile = { id: string; name: string; color: string; git_name: string; git_email: string };
@@ -153,7 +154,7 @@ export class App {
     this.interfaces = new Interfaces({ backend, notices: this.notices, t: () => this.translate, notify: this.notify, confirm: options => this.commands.confirm(options), leave: this.settle });
     this.history = new History(this.store, this.workspace);
     this.commands = new Commands({
-      backend, workspace: this.workspace, drafts: this.drafts, notify: this.notify, t: () => this.translate, ui: () => this.store.get().ui, fetched: path => this.sync.fetched(path),
+      backend, workspace: this.workspace, drafts: this.drafts, notify: this.notify, t: () => this.translate, ui: () => this.store.get().ui, fetched: path => this.sync.fetched(path), kept: this.tellKept,
       profile: () => this.store.get().profile, ai: () => this.store.get().ai, shell: this.shell,
       showPull: jump => { this.news.known(jump.repoPath, 'pulls', jump.pr.number); this.store.set(({ poll }) => ({ poll: poll + 1, pullJump: jump })); },
     });
@@ -180,8 +181,8 @@ export class App {
 
   get t() { return this.translate; }
   /** Errors can be read again later; they were seen, so they do not count as unread. */
-  notify = (message: string, isError = false): void => {
-    showToast(message, isError, this.translate);
+  notify = (message: string, isError = false, action?: ToastAction): void => {
+    showToast(message, isError, this.translate, action);
     if (isError) this.notices.add({ kind: 'error', text: message }, true);
   };
   fail = (error: unknown): void => this.notify(String(error), true);
@@ -576,9 +577,26 @@ export class App {
     if (message !== null && joinMessage(this.drafts.get(path).draft) === joinMessage(splitMessage(message))) this.drafts.change(path, { summary: '', description: '' });
   }
 
+  /** Tells of a copy that was made before something was ended. */
+  private tellKept = (path: string, copy: string, hasPlace: boolean): void => {
+    if (hasPlace) this.notify(this.t('notices.kept'), false, { label: this.t('notices.bringBack'), title: this.t('notices.bringBackTitle'), act: () => void this.bringBack(path, copy) });
+    this.notices.add({ kind: 'kept', path, repo: this.workspace.label(path), copy }, hasPlace);
+  };
+  /** Asks for a folder and puts such a copy into a new one inside of it. The
+   * repository does not have to be open. */
+  bringBack = async (path: string, copy: string): Promise<void> => {
+    const stays = this.workspace.sameProfile();
+    try {
+      const into = await this.backend.invoke<string | null>('pick_folder');
+      if (into === null) return;
+      if (!await stays()) throw this.t('toasts.otherProfile');
+      this.notify(broughtBack(await this.backend.invoke<BroughtBack>('repo_kept_bring_back', { path, id: copy, into }), this.t));
+    } catch (error) { this.fail(error); }
+  };
+
   openNotice = async (notice: Notice): Promise<void> => {
     this.notices.setRead(true, item => item.id === notice.id);
-    if (notice.kind === 'error') return;
+    if (notice.kind === 'error' || notice.kind === 'kept') return;
     if (notice.kind === 'update') return this.installUpdate();
     if (notice.kind === 'native') return this.interfaces.show();
     if (notice.kind === 'issue') return this.commands.openWeb(notice.url);

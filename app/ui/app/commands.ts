@@ -10,7 +10,7 @@ import { isStaged, isUnstaged, namesOn, splitChanges } from './changes';
 import { copyText } from './clipboard';
 import { joinMessage, type Drafts } from './drafts';
 import { branchUrl, commitUrl, pullRequestUrl, splitRemoteRef } from './links';
-import type { Branch, ConflictFile, GraphRow, Losses, OpOutput, Remote, RemoteBranch, StashEntry, Status, Stopped, Submodule, Tag, UiSettings, Worktree } from './types';
+import type { Branch, ConflictFile, EndedOutput, GraphRow, Losses, OpOutput, Remote, RemoteBranch, StashEntry, Status, Stopped, Submodule, Tag, UiSettings, Worktree } from './types';
 import { askBeforeContinue, askBeforeEnd, losesNothing, type How } from './stopped';
 import { failureReason, type Notify, type OperationOptions, type Workspace } from './workspace';
 
@@ -37,6 +37,8 @@ export type CommandContext = {
   showPull: (jump: PullJump) => void;
   /** The remotes have just been asked for news. */
   fetched: (path: string) => void;
+  /** Something was ended, and what was in no commit is in this copy. */
+  kept: (path: string, copy: string, hasPlace: boolean) => void;
 };
 
 /** Everything the user can do to a repository. Each command captures its path
@@ -262,9 +264,17 @@ export class Commands {
       this.notify(this.t('toasts.otherProfile'), true);
       return false;
     }
-    const agreed = losses.seen;
-    return how === 'abort' ? this.operate(path, this.t('common.abort'), 'repo_stopped_abort', { kind, agreed })
-      : this.operate(path, this.t('merge.stopped.skip'), 'repo_stopped_skip', { kind, agreed }, { conflict: this.t('toasts.stoppedOnConflicts') });
+    const args = { path, kind, agreed: losses.seen }, copies: string[] = [];
+    const end = async () => {
+      const ended = await (how === 'abort' ? this.invoke<EndedOutput>('repo_stopped_abort', args) : this.invoke<EndedOutput>('repo_stopped_skip', args));
+      if (ended.kept) copies.push(ended.kept);
+      return ended;
+    };
+    const title = this.t(how === 'abort' ? 'common.abort' : 'merge.stopped.skip');
+    const isOver = await this.workspace.operate(path, title, end, how === 'abort' ? {} : { conflict: this.t('toasts.stoppedOnConflicts') });
+    // What went wrong is told first, and the copy only behind the bell.
+    if (copies.length && await stays()) copies.forEach(copy => this.context.kept(path, copy, isOver));
+    return isOver;
   };
 
   private revert = async (path: string, oid: string, parents: string[]): Promise<void> => {

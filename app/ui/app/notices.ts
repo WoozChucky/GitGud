@@ -9,6 +9,8 @@ export type NoticeFacts =
   | About & { kind: 'pull' | 'issue'; number: number; title: string; author: string; url: string }
   /** Too many at once to list each. */
   | About & { kind: 'pulls' | 'issues'; count: number }
+  /** Work that was in no commit when something was ended, and its copy. */
+  | About & { kind: 'kept'; copy: string }
   | { kind: 'error'; text: string }
   /** The native interface can be tried. */
   | { kind: 'native' };
@@ -24,6 +26,7 @@ function idOf(facts: NoticeFacts): string {
     case 'commits': return ['commits', facts.path, facts.upstream].join('\0');
     case 'pull': case 'issue': return [facts.kind, facts.path, facts.number].join('\0');
     case 'pulls': case 'issues': return [facts.kind, facts.path].join('\0');
+    case 'kept': return ['kept', facts.path, facts.copy].join('\0');
     case 'error': return 'error:' + facts.text;
     case 'native': return 'native';
   }

@@ -189,6 +189,7 @@ The tests are in `settings.rs` unless another file is named.
 | `repo.stash` | Pop, apply and delete take the stash that was meant, also when others came or went meanwhile | `model.rs`: `a_stash_is_the_one_that_was_meant` |
 | `repo.push` | Publishes a branch the first time, then goes where it follows | `core/repo.rs`: `publishes_a_branch_the_first_time`, `goes_where_the_branch_follows` |
 | `repo.stopped` | A merge, revert, cherry-pick or rebase that waits has a banner. It goes on, is left out when nothing is left of it, or is aborted after a question that names what goes with it; ended elsewhere, the banner goes by itself | `stopped.rs`, with the same tests in `stopped.test.tsx` |
+| `repo.kept` | Work that an abort or a skip took is brought back into a folder that is asked for, from the message about it and from the bell | `what_an_abort_took_is_brought_back`, in both interfaces |
 | `repo.prepared` | The message that Git has prepared is in the box, never over an own one, and goes with its operation | `the_message_of_the_merge_is_there_but_never_over_an_own_one`, `gud-ui-core`: `drafts.rs` |
 | `repo.forms` | Branch, tag, remote, worktree, stash, patch; an error stays in the form | `model.rs`: `a_form_makes_a_branch_and_shows_why_it_cannot`; pair: `branch`; the others by hand |
 | `repo.panes` | The widths are the same for all repositories, and remembered | `shell.rs`: `the_width_of_a_pane_is_remembered` |

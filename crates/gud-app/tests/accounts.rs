@@ -23,6 +23,7 @@ use gud_app::lifecycle::interface::Interface;
 use gud_app::remotes::RemoteOpOutput;
 use gud_app::sign_in::{GitHubAddresses, GitLabAddresses};
 use gud_app::{Core, Event, ProfileId, RunningKind, ADDRESS_WITH_LOGIN};
+use gud_git::StoppedKind;
 use gud_integrations::oauth::{OAUTH_CALLBACK_PATH, OAUTH_CALLBACK_PORT};
 use gud_integrations::RepoRef;
 use gud_store::ai::ProviderConfig;
@@ -910,6 +911,14 @@ fn yes(run: RemoteOpOutput) -> Result<(), String> {
     }
 }
 
+async fn give_up(core: Core, path: String, kind: StoppedKind) -> Result<(), String> {
+    let ended = core.repo_stopped_abort(path, kind, None).await?;
+    match ended.code {
+        Some(0) => Ok(()),
+        _ => Err(ended.stderr),
+    }
+}
+
 /// Everything that writes a commit or a tag, for a repository made for it.
 fn writing() -> Vec<Writing> {
     const LAST: &[&str] = &["log", "-1", "--format=%cn"];
@@ -1055,13 +1064,13 @@ fn writing_out(tmp: &TempDir) -> Vec<(OnRepository, &'static [&'static [&'static
         (
             of(
                 "give up a rebase",
-                |core, path| async move { core.repo_rebase_abort(path).await.and_then(yes) },
+                |core, path| async move { give_up(core, path, StoppedKind::Rebase).await },
             ),
             &[&["rebase", "topic"]],
         ),
         (
             of("give up a cherry-pick", |core, path| async move {
-                core.repo_cherry_pick_abort(path).await.and_then(yes)
+                give_up(core, path, StoppedKind::CherryPick).await
             }),
             &[&["cherry-pick", "topic"]],
         ),

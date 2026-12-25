@@ -7,7 +7,7 @@ import type { Translate } from '../../shared/shell';
 import { Toggle } from '../../shared/Toggle';
 import './notices.css';
 
-const ICONS: Record<Notice['kind'], IconName> = { update: 'pull', commits: 'commit', pull: 'pulls', pulls: 'pulls', issue: 'ring', issues: 'ring', error: 'cross', native: 'sparkle' };
+const ICONS: Record<Notice['kind'], IconName> = { update: 'pull', commits: 'commit', pull: 'pulls', pulls: 'pulls', issue: 'ring', issues: 'ring', kept: 'stash', error: 'cross', native: 'sparkle' };
 
 function textOf(notice: Notice, t: Translate): string {
   switch (notice.kind) {
@@ -15,6 +15,7 @@ function textOf(notice: Notice, t: Translate): string {
     case 'commits': return t(notice.count === 1 ? 'notices.commit' : 'notices.commits', { count: notice.count, upstream: notice.upstream });
     case 'pull': case 'issue': return t('notices.' + notice.kind, { number: notice.number, title: notice.title, author: notice.author });
     case 'pulls': case 'issues': return t('notices.' + notice.kind, { count: notice.count });
+    case 'kept': return t('notices.kept');
     case 'error': return notice.text;
     case 'native': return t('interface.offerTitle');
   }
@@ -55,7 +56,7 @@ function NoticeList({ onClose }: { onClose: () => void }) {
   const update = useAppState(state => state.update);
   const [filter, setFilter] = useState<'all' | 'unread'>('all');
   const shown = filter === 'all' ? items : items.filter(item => !item.read);
-  const leads = (notice: Notice) => notice.kind === 'update' ? notice.version === update?.version : notice.kind !== 'error';
+  const leads = (notice: Notice) => notice.kind === 'update' ? notice.version === update?.version : notice.kind !== 'error' && notice.kind !== 'kept';
   const action = (label: string, icon: IconName, onClick: () => void, disabled = false) =>
     <button className="icon-btn" title={label} aria-label={label} disabled={disabled} onClick={onClick}><Icon name={icon}/></button>;
 
@@ -74,6 +75,8 @@ function NoticeList({ onClose }: { onClose: () => void }) {
         <span className="notice-head"><span className="notice-from">{notice.kind === 'error' ? t('notices.error') : 'repo' in notice ? notice.repo : 'GitGud'}</span>
           <time title={new Date(notice.at).toLocaleString()}>{app.formatTime(notice.at / 1000)}</time></span>
         <span className="notice-text">{textOf(notice, t)}</span>
+        {notice.kind === 'kept' && <button className="notice-action" title={t('notices.bringBackTitle')}
+          onClick={() => { notices.setRead(true, item => item.id === notice.id); onClose(); void app.bringBack(notice.path, notice.copy); }}>{t('notices.bringBack')}</button>}
       </>;
       return <li key={notice.id} className={'notice ' + notice.kind + (notice.read ? '' : ' unread')}>
         <Icon name={ICONS[notice.kind]}/>

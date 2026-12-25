@@ -120,7 +120,7 @@
       "abortHint": "Everything goes back to where it was before it began.",
       "skipAsk": "Skip this commit?",
       "skipHint": "Its changes are left out, and the commits after it follow.",
-      "kept": "This work goes with it. GitGud keeps a copy for 30 days, and the problem log (Settings, General) says how to get it back:\n{files}",
+      "kept": "This work goes with it. GitGud keeps a copy for 30 days. To get it back, press \"Bring back\" in the message that follows, or later behind the bell:\n{files}",
       "ignored": "Git ignores these and would replace them. They are in the copy too, for 30 days, whatever they contain:\n{files}",
       "tooLarge": "These are too large for the copy and are lost for good:\n{files}",
       "repository": "These are repositories of their own, are not in the copy and are lost for good:\n{files}",
@@ -1192,7 +1192,13 @@
     "pull": "{author} opened pull request #{number}: {title}",
     "pulls": "{count} new pull requests",
     "issue": "{author} opened issue #{number}: {title}",
-    "issues": "{count} new issues"
+    "issues": "{count} new issues",
+    "kept": "Work that was in no commit was kept as a copy, for 30 days.",
+    "bringBack": "Bring back",
+    "bringBackTitle": "Choose a folder to put it in",
+    "broughtBack": "It is back in the folder {folder}.",
+    "broughtBackBranch": "Its commits are in the new branch {branch}.",
+    "broughtBackRenamed": "Windows cannot have these names, so they are different:\n{files}"
   },
   "start": {
     "elevated": "GitGud is already running as administrator, so nothing can be opened in it from here. Use its window, or close it and start GitGud again.",
