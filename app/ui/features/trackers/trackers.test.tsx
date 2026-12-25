@@ -143,16 +143,16 @@ describe('Jira', () => {
     expect($('#jira-notice').textContent).toContain('away');
     expect($<HTMLTextAreaElement>('#jira-comment-input').value).toBe('Mine');
   });
-  it('closes the issue when another account is connected, which can have the same key', async () => {
+  it.each([{ login: 'other' }, { site: 'https://other.test' }])('closes the issue when another account is connected, which can have the same key: %o', async other => {
     await render();
     await click($('.pulls-row'));
     await settle();
     await render({ revision: 1 });
     expect($('#jira-detail')).not.toBeNull();
-    handlers.jira_status = () => ({ account: { ...account('jira'), login: 'other' } });
+    handlers.jira_status = () => ({ account: { ...account('jira'), ...other } });
     await render({ revision: 2 });
     expect($('#jira-detail')).toBeNull();
-    expect(calls('jira_issue').filter(args => (args as { account: TrackerAccount }).account.login === 'other')).toEqual([]);
+    expect(calls('jira_issue').map(args => (args as { account: TrackerAccount }).account)).not.toContainEqual({ ...account('jira'), ...other });
   });
   it('ignores a detail that arrives after another issue was opened', async () => {
     const slow = deferred<TrackerIssue>();

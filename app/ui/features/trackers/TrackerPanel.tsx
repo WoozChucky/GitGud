@@ -59,8 +59,9 @@ export function TrackerPanel({ tracker, shell, active, revision, onCount }: Trac
       const { account } = status;
       setAccount(account);
       // Another account can have another ticket with this key.
-      if (seen.current && account?.login !== seen.current) setSelected(null);
-      seen.current = account?.login ?? null;
+      const now = account && [account.site, account.login].join('\0');
+      if (seen.current && now !== seen.current) setSelected(null);
+      seen.current = now;
       if (!account) return settle({ kind: 'disconnected' }, null);
       let scope: string | null = null;
       if (config.hasBoards) {
