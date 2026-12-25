@@ -3349,6 +3349,7 @@ describe('what is sent with an account', () => {
     await settle();
     await type($<HTMLInputElement>('#clone-panel input'), 'https://x/tool.git');
     const opened = fake.calls('open_repo').length, arrive = await switching();
+    const read = ['list_recent', 'list_favorites'].map(command => fake.calls(command).length);
     await act(async () => { $('#clone-panel').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
     await settle();
     expect($('.clone-main').parentElement!.textContent).toContain(OTHER);
@@ -3365,6 +3366,8 @@ describe('what is sent with an account', () => {
       expect(fake.calls(command).length, command).toBe(command === 'open_repo' ? opened : 0);
     }
     expect(fake.calls('clone_repo')).toEqual([]);
+    // Nor are the lists read again: they would be those of the next one.
+    expect(['list_recent', 'list_favorites'].map(command => fake.calls(command).length)).toEqual(read);
     await arrive();
     await act(async () => { await app.setFavorite('/src/delta', true); });
     expect(fake.calls('add_favorite')).toEqual([{ path: '/src/delta' }]);
