@@ -209,16 +209,48 @@ async fn list_prs_query_and_state_mapping() {
     assert!(r2.path.contains("state=MERGED"), "{}", r2.path);
     let _ = a.list_prs(&repo(), PrState::Closed, 50).await.unwrap();
     let r3 = rx.recv().await.unwrap();
-    assert!(r3.path.contains("state=DECLINED"), "{}", r3.path);
+    assert!(r3.path.contains("state=DECLINED&state=SUPERSEDED"), "{}", r3.path);
 }
 
+/// It may put fewer on a page than it is asked for, and names the next one.
 #[tokio::test]
-async fn list_prs_caps_pagelen_at_100() {
-    let (base, mut rx) = mock_server(vec![ok(r#"{"values":[]}"#)]).await;
+async fn list_prs_reads_as_many_pages_as_it_takes() {
+    let page = |ids: std::ops::RangeInclusive<u32>, next: &str| {
+        let one = |id| format!(r#"{{"type":"pullrequest","id":{id},"title":"T","state":"OPEN"}}"#);
+        let values = ids.map(one).collect::<Vec<_>>().join(",");
+        ok(&*format!(r#"{{"values":[{values}]{next}}}"#).leak())
+    };
+    let (base, mut rx) = mock_server(vec![
+        page(1..=30, r#","next":"https://evil.invalid/x""#),
+        page(31..=60, r#","next":"https://evil.invalid/x?pagelen=30&page=a%2Bb""#),
+        page(61..=90, r#","next":"https://evil.invalid/x?page=4""#),
+    ])
+    .await;
+    let found = adapter(&base).list_prs(&repo(), PrState::Open, 70).await.unwrap();
+    assert_eq!(found.iter().map(|pull| pull.number).collect::<Vec<_>>(), Vec::from_iter(1..=70));
+    let asked = [rx.recv().await.unwrap(), rx.recv().await.unwrap(), rx.recv().await.unwrap()];
+    for (request, page) in
+        asked.iter().zip(["pagelen=50&page=1", "pagelen=50&page=2", "pagelen=50&page=a%2Bb"])
+    {
+        assert!(request.path.starts_with("/repositories/workspace/repo/pullrequests?"), "{}", request.path);
+        assert!(request.path.ends_with(page), "{}", request.path);
+    }
+}
+
+/// Only the type is always there, says its description, which also has the text
+/// under another name than the one to send it with.
+#[tokio::test]
+async fn a_pull_request_is_read_with_what_there_is() {
+    let (base, _rx) = mock_server(vec![
+        ok(r#"{"type":"pullrequest","id":7,"title":"T","state":"OPEN","summary":{"type":"rendered","raw":"Why","markup":"markdown","html":"<p>Why</p>"},
+            "source":{"repository":null,"branch":{"name":"x"},"commit":null},"destination":{"branch":{"name":"main"}}}"#),
+        ok(r#"{"type":"pullrequest","id":8,"title":"T","state":"OPEN","description":"","summary":{"raw":"Why"}}"#),
+    ])
+    .await;
     let a = adapter(&base);
-    let _ = a.list_prs(&repo(), PrState::Open, 500).await.unwrap();
-    let r = rx.recv().await.unwrap();
-    assert!(r.path.contains("pagelen=100"), "{}", r.path);
+    let pull = a.get_pr(&repo(), 7).await.unwrap();
+    assert_eq!((pull.body.as_str(), pull.source_branch.as_str(), pull.head_commit), ("Why", "x", None));
+    assert_eq!(a.get_pr(&repo(), 8).await.unwrap().number, 8);
 }
 
 #[tokio::test]
@@ -244,13 +276,13 @@ async fn get_pr_parses_single_object() {
 #[tokio::test]
 async fn merge_pr_sends_strategy_and_maps_responses() {
     // 200 (merged now), 202 (merge queue accepted, Location header),
-    // 200 again (rebase success), 409 (conflict → NotMergeable),
+    // 200 again (rebase success), 409 (a branch changed meanwhile),
     // 400 (strategy not allowed → Http).
     let (base, mut rx) = mock_server(vec![
         ok(r#"{"id":42,"state":"MERGED"}"#),
         ("202 Accepted", "", vec![("Location", "https://bitbucket.org/2.0/queues/entry/1")]),
         ok(r#"{"id":42,"state":"MERGED"}"#),
-        ("409 Conflict", r#"{"type":"error","detail":"PR cannot be merged"}"#, vec![]),
+        ("409 Conflict", "", vec![]),
         (
             "400 Bad Request",
             r#"{"type":"error","detail":"merge_strategy 'rebase_merge' is not allowed"}"#,
@@ -278,9 +310,9 @@ async fn merge_pr_sends_strategy_and_maps_responses() {
     let r = rx.recv().await.unwrap();
     assert!(r.body.contains("\"merge_strategy\":\"rebase_merge\""), "{}", r.body);
 
-    // 409 = conflict signal → NotMergeable (GitHub 405 / GitLab 405 parity).
+    // It is not about conflicts: those are a 400 with their reason.
     let err = a.merge_pr(&repo(), 42, MergeMethod::Merge, None).await.unwrap_err();
-    assert!(matches!(err, IntegrationsError::NotMergeable), "{err:?}");
+    assert!(err.to_string().contains("changed meanwhile"), "{err}");
     assert!(!err.to_string().contains("SECRETTOKEN"));
 
     // 400 = repo settings refused the strategy → Http with the snippet.
@@ -352,6 +384,20 @@ async fn a_comment_is_read_as_bitbucket_describes_it() {
         ("530189023", "lgtm", "Carol")
     );
     assert_eq!(a.list_comments(&repo(), 7).await.unwrap().comments, [sent]);
+}
+
+/// Bitbucket keeps the place of a deleted one, and shows a person those of
+/// their review that is not sent yet.
+#[tokio::test]
+async fn only_comments_that_others_can_read_are_shown() {
+    let (base, _rx) = mock_server(vec![
+        ok(r#"{"next":"https://x/?page=2","values":[{"type":"pullrequest_comment","id":9,"deleted":true},
+            {"type":"pullrequest_comment","id":8,"deleted":false,"pending":true,"content":{"raw":"not yet"}}]}"#),
+        ok(r#"{"values":[{"type":"pullrequest_comment","id":7,"content":{"raw":"said"}}]}"#),
+    ])
+    .await;
+    let all = adapter(&base).list_comments(&repo(), 7).await.unwrap();
+    assert_eq!(all.comments.iter().map(|one| one.body.as_str()).collect::<Vec<_>>(), ["said"]);
 }
 
 #[tokio::test]
@@ -508,7 +554,8 @@ async fn create_pr() {
 async fn repo_info_and_branches() {
     let (base, mut rx) = mock_server(vec![
         ok(r#"{"mainbranch":{"name":"main"},"parent":{"full_name":"up/repo"}}"#),
-        ok(r#"{"values":[{"name":"main"},{"name":"fix/a"}]}"#),
+        ok(r#"{"values":[{"name":"main"}],"next":"https://x/?page=2"}"#),
+        ok(r#"{"values":[{"name":"fix/a"}]}"#),
     ])
     .await;
     let a = adapter(&base);
@@ -558,18 +605,28 @@ async fn account_repos_come_from_every_workspace_and_page() {
 #[tokio::test]
 async fn only_the_commits_that_were_seen_are_merged() {
     let now = r#"{"id":42,"title":"T","state":"OPEN","source":{"branch":{"name":"x"},"commit":{"hash":"0123456789ab"}},"destination":{"branch":{"name":"main"}},"created_on":"","updated_on":"","links":{"html":{"href":""}}}"#;
-    let (base, mut rx) = mock_server(vec![ok(now), ok(now), ok("{}")]).await;
+    let (base, mut rx) = mock_server(vec![
+        ok(now),
+        ok(now),
+        ("409 Conflict", "", vec![]),
+        ok(&*now.replace("0123456789ab", "ffff56789abc").leak()),
+        ok(now),
+        ok("{}"),
+    ])
+    .await;
     let a = adapter(&base);
     let error = a.merge_pr(&repo(), 42, MergeMethod::Merge, Some("ba9876543210")).await.unwrap_err();
     assert!(matches!(error, IntegrationsError::NewCommits), "{error:?}");
+    // One came right between the look and the merge.
+    let error = a.merge_pr(&repo(), 42, MergeMethod::Merge, Some("0123456789ab")).await.unwrap_err();
+    assert!(matches!(error, IntegrationsError::NewCommits), "{error:?}");
     // It gives the beginning of a hash.
     a.merge_pr(&repo(), 42, MergeMethod::Merge, Some("0123456789abcdef")).await.unwrap();
-    let methods = [rx.recv().await.unwrap(), rx.recv().await.unwrap(), rx.recv().await.unwrap()];
-    assert_eq!(
-        methods.map(|request| request.method),
-        ["GET", "GET", "POST"],
-        "nothing was sent for the first"
-    );
+    let mut methods = Vec::new();
+    for _ in 0..6 {
+        methods.push(rx.recv().await.unwrap().method);
+    }
+    assert_eq!(methods, ["GET", "GET", "POST", "GET", "GET", "POST"], "nothing was sent for the first");
 }
 
 /// The newest first. The address of the next page is not followed.
