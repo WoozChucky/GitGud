@@ -4,7 +4,7 @@ mod common;
 
 use common::host::Host;
 use common::place::{runtime, until, wait, Place};
-use common::whole::{count, fold, shows, start};
+use common::whole::{comments_fill_their_list, count, fold, shows, start, uneven_comments};
 use common::Ui;
 use gitgud_native::app::{self, AppModel, DraftKey, Page};
 use gitgud_native::memory;
@@ -652,4 +652,17 @@ fn a_card_stays_when_the_boards_cannot_be_read(cx: &mut TestAppContext) {
     ui.with(|window, cx| window.within("trello").click("refresh", cx));
     shows(&mut ui, "the error", |ui| ui.has("Retry"));
     assert_eq!(ui.find(PLACEHOLDER).value(), Some("Mine"));
+}
+
+#[gpui_kit::test]
+fn the_field_covers_no_comment_of_a_ticket(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = jira(&place, &["GUD-1"]);
+    let says = |(id, body): (u64, _)| json!({ "id": id.to_string(), "body": body, "author": { "displayName": "Linus" } });
+    let comments = json!({ "total": 3, "comments": uneven_comments().map(says) });
+    host.answers("GET", &of("GUD-1", "/comment"), 200, comments);
+    let (mut ui, _) = listed(&place, "jira", cx);
+    press_line(&mut ui, "GUD-1");
+    shows(&mut ui, "its comments", |ui| tree(ui).contains("The end"));
+    comments_fill_their_list(700., &mut ui);
 }

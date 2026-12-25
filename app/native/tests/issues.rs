@@ -5,7 +5,7 @@ mod common;
 
 use common::host::Host;
 use common::place::{git, runtime, until, wait, Place};
-use common::whole::{count, fold, shows, start};
+use common::whole::{comments_fill_their_list, count, fold, shows, start, uneven_comments};
 use common::Ui;
 use gitgud_native::app::{self, AppModel, DraftKey};
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
@@ -513,6 +513,18 @@ fn late_comments_do_not_get_into_another_issue(cx: &mut TestAppContext) {
     gate.open();
     wait(ui.cx, 100);
     assert!(!tree(&mut ui).contains("Of the first"));
+}
+
+#[gpui_kit::test]
+fn the_field_covers_no_comment_of_an_issue(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let path = place.repo_at(&host, "github");
+    lists(&host, &[issue(12, "One")]);
+    host.answers("GET", &comments_of(12), 200, json!(uneven_comments().map(|(id, body)| comment(id, &body))));
+    let (mut ui, _) = listed(&place, &path, cx);
+    ui.click("#12 One");
+    shows(&mut ui, "the comments", |ui| tree(ui).contains("The end"));
+    comments_fill_their_list(1400., &mut ui);
 }
 
 /// An answer to the choice before the last one.

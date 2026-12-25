@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use gitgud_native::app::AppModel;
 use gitgud_native::shell::{self, Shell};
 use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
-use gpui_kit::{Entity, TestAppContext};
+use gpui_kit::{point, px, Entity, TestAppContext};
 use gud_store::{Session, SessionTab};
 
 use super::place::{until, wait, Place};
@@ -91,4 +91,36 @@ pub fn fold(ui: &mut Ui, section: &str, is_open: bool) {
 /// The number in the heading of a section.
 pub fn count(ui: &mut Ui, section: &str) -> Option<String> {
     head(ui, section)?.description().map(Into::into)
+}
+
+/// Comments of one line and of more, with words that do not fill their lines.
+pub fn uneven_comments() -> [(u64, String); 3] {
+    let long = "Internationalisation unquestionably misunderstandings ".repeat(3);
+    [(1, "Short".into()), (2, long), (3, "One line\n\nand another one\n\nThe end".into())]
+}
+
+/// The list is as high as the comments in it with what is between them: the
+/// field begins right below the last one. Also with a scrollbar, and where a
+/// pixel is no whole number of others.
+pub fn comments_fill_their_list(height: f32, ui: &mut Ui) {
+    for scale in [1., 1.25, 1.5, 2.] {
+        ui.scale(scale);
+        ui.resize(1200., height);
+        wait(ui.cx, 50);
+        // The end of the sidebar, for those that are there.
+        ui.wheel(point(px(130.), px(300.)), -5000.);
+        wait(ui.cx, 50);
+        let all = ui.elements();
+        let named = |is_it: fn(&str) -> bool| {
+            let found = all.iter().filter(move |element| element.label().is_some_and(is_it));
+            found.map(|element| element.bounds())
+        };
+        // Which comes last depends on the server.
+        let last = named(|name| name == "Short" || name.ends_with("The end"));
+        let last = last.max_by_key(|last| last.bottom()).unwrap();
+        let field = named(|name| name == "Write a comment…").next().unwrap();
+        // What is around a comment, the gap, and the line around the field.
+        let gap = field.top() - last.bottom();
+        assert!(gap >= px(15.) && gap <= px(17.), "{scale}: {gap:?}");
+    }
 }

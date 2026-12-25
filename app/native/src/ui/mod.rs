@@ -31,6 +31,7 @@ mod splitter;
 mod sticky;
 mod tab_list;
 mod type_ahead;
+mod widths;
 mod write_button;
 
 use gpui::{

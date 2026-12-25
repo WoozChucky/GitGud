@@ -4,7 +4,7 @@ mod common;
 
 use common::host::Host;
 use common::place::{git, runtime, until, wait, Place};
-use common::whole::{count, fold, is_read, shows, start};
+use common::whole::{comments_fill_their_list, count, fold, is_read, shows, start, uneven_comments};
 use common::Ui;
 use gitgud_native::app::{self, unsent, AppModel, DraftKey};
 use gitgud_native::settings;
@@ -1578,4 +1578,17 @@ fn a_screen_reader_hears_what_the_look_says(cx: &mut TestAppContext) {
     shows(&mut ui, "its stack", |ui| ui.has("#4 Below"));
     assert!(said(&mut ui, "#4 Below").starts_with("merged · ana · "));
     assert!(ui.has("topic → main · by ana"));
+}
+
+#[gpui_kit::test]
+fn the_field_covers_no_comment_of_a_pull_request(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let (mut ui, _, _) = detailed(&place, &host, cx);
+    host.answers("GET", COMMENTS, 200, json!(uneven_comments().map(|(id, body)| comment(id, &body))));
+    ui.click("#1 One");
+    ui.click("#1 One");
+    shows(&mut ui, "its comments", |ui| {
+        ui.with(|window, _| window.debug_a11y_tree_json()).unwrap().contains("The end")
+    });
+    comments_fill_their_list(1600., &mut ui);
 }

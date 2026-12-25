@@ -13,6 +13,7 @@ use gpui::{
 };
 
 use super::in_sight;
+use super::widths::Widths;
 
 /// What the rows are, and what is known of those that are not drawn.
 pub trait Listed: 'static {
@@ -57,7 +58,7 @@ pub struct InView<L> {
 }
 
 impl<L: Listed> Element for InView<L> {
-    type RequestLayoutState = ();
+    type RequestLayoutState = Widths;
     type PrepaintState = Vec<AnyElement>;
 
     fn id(&self) -> Option<ElementId> {
@@ -74,16 +75,14 @@ impl<L: Listed> Element for InView<L> {
         _: Option<&InspectorElementId>,
         window: &mut Window,
         _: &mut App,
-    ) -> (LayoutId, ()) {
+    ) -> (LayoutId, Widths) {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
         let (listed, reading) = (self.listed.clone(), self.reading.clone());
+        let widths = Widths::default();
+        let asked = widths.clone();
         let layout = window.request_measured_layout(style, move |known, available, window, cx| {
-            let width = known.width.unwrap_or(match available.width {
-                AvailableSpace::Definite(width) => width,
-                AvailableSpace::MinContent => px(0.),
-                AvailableSpace::MaxContent => px(720.),
-            });
+            let width = asked.asked(known, available);
             reading.is_measuring.set(listed.measure(width, window, cx));
             let mut height = px(0.);
             for at in 0..listed.count() {
@@ -91,7 +90,7 @@ impl<L: Listed> Element for InView<L> {
             }
             size(width, (height - L::GAP).max(px(0.)))
         });
-        (layout, ())
+        (layout, widths)
     }
 
     fn prepaint(
@@ -99,12 +98,12 @@ impl<L: Listed> Element for InView<L> {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        (): &mut (),
+        widths: &mut Widths,
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<AnyElement> {
         let view = window.content_mask().bounds;
-        let (listed, reading, width) = (&*self.listed, &*self.reading, bounds.size.width);
+        let (listed, reading, width) = (&*self.listed, &*self.reading, widths.of(bounds));
         let count = listed.count();
         let mut laid_out = px(0.);
         let mut tops = Vec::with_capacity(count);
@@ -176,7 +175,7 @@ impl<L: Listed> Element for InView<L> {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
-        (): &mut (),
+        _: &mut Widths,
         drawn: &mut Vec<AnyElement>,
         window: &mut Window,
         cx: &mut App,

@@ -21,6 +21,7 @@ use super::lines::{Line, Lines, Marker, Part, Words};
 use super::Markdown;
 use crate::theme::{tokens, Tokens};
 use crate::ui::press::tip_beside;
+use crate::ui::widths::Widths;
 use crate::ui::{in_sight, pace, ring, tooltip, SCROLLBAR};
 
 /// So much of a text is measured before it is in view, in microseconds: see
@@ -951,7 +952,7 @@ fn is_drag(event: &gpui::ClickEvent) -> bool {
 }
 
 impl Element for Body {
-    type RequestLayoutState = ();
+    type RequestLayoutState = Widths;
     type PrepaintState = Drawn;
 
     fn id(&self) -> Option<ElementId> {
@@ -968,19 +969,17 @@ impl Element for Body {
         _: Option<&InspectorElementId>,
         window: &mut Window,
         _: &mut App,
-    ) -> (LayoutId, ()) {
+    ) -> (LayoutId, Widths) {
         let mut style = Style::default();
         style.size.width = relative(1.).into();
         let sheet = self.sheet.clone();
+        let widths = Widths::default();
+        let asked = widths.clone();
         let layout = window.request_measured_layout(style, move |known, available, window, cx| {
-            let width = known.width.unwrap_or(match available.width {
-                AvailableSpace::Definite(width) => width,
-                AvailableSpace::MinContent => px(0.),
-                AvailableSpace::MaxContent => px(720.),
-            });
+            let width = asked.asked(known, available);
             size(width, if width > px(0.) { sheet.measure(width, true, window, cx) } else { px(0.) })
         });
-        (layout, ())
+        (layout, widths)
     }
 
     fn prepaint(
@@ -988,12 +987,12 @@ impl Element for Body {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        (): &mut (),
+        widths: &mut Widths,
         window: &mut Window,
         cx: &mut App,
     ) -> Drawn {
         let sheet = self.sheet.clone();
-        let width = bounds.size.width;
+        let width = widths.of(bounds);
         let laid_out = sheet.measure(width, false, window, cx);
         sheet.seen.borrow_mut().clear();
         let view = window.content_mask().bounds;
@@ -1073,7 +1072,7 @@ impl Element for Body {
         _: Option<&GlobalElementId>,
         _: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        (): &mut (),
+        _: &mut Widths,
         drawn: &mut Drawn,
         window: &mut Window,
         cx: &mut App,
