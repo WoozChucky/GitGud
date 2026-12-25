@@ -18,7 +18,7 @@ jobs:
   build:
     name: Installer
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     defaults:
       run:
         shell: pwsh
@@ -36,6 +36,9 @@ jobs:
       - run: npm ci
       - run: npm run build:frontend
       - run: cargo build --release --locked -p gud-askpass -p gud-seqeditor -p gud-editor -p gud-unzip -p gud-cli
+      # On its own: together with the others, each would get what only another one
+      # asks of the crates they share.
+      - run: cargo build --release --locked -p gitgud-native
       - run: ./tools/fetch-bundled-git.ps1
       - run: node tools/licenses.mjs target/licenses.txt
       - name: It must not accept a feed or a key made for a test
@@ -51,11 +54,17 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
       - name: Everything runs without the Visual C++ runtime
-        run: node tools/check-imports.mjs target/release/gitgud.exe target/release/gud-askpass.exe target/release/gud-seqeditor.exe target/release/gud-editor.exe target/release/gud-unzip.exe target/release/gud.exe
+        run: node tools/check-imports.mjs target/release/gitgud.exe target/release/gitgud-native.exe target/release/gud-askpass.exe target/release/gud-seqeditor.exe target/release/gud-editor.exe target/release/gud-unzip.exe target/release/gud.exe
       - run: node tools/release.mjs collect target/dist $env:GITHUB_REPOSITORY
       - name: Install, update and uninstall
-        timeout-minutes: 10
-        run: ./tools/test-installer.ps1 (Get-Item target/dist/GitGud-Setup.exe)
+        timeout-minutes: 15
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # What users have today has to be able to update to this.
+          gh release download --pattern GitGud-Setup.exe --dir target/published
+          if ($LASTEXITCODE -ne 0) { throw 'there is no published installer' }
+          ./tools/test-installer.ps1 (Get-Item target/dist/GitGud-Setup.exe) -Published (Get-Item target/published/GitGud-Setup.exe)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release

@@ -1,12 +1,15 @@
 # Installs, updates and uninstalls GitGud silently. For CI only: it replaces an
 # installed copy, so it refuses to run where GitGud is installed already.
-param([Parameter(Mandatory)][string]$Setup)
+#
+# -Published is the installer of the version users have, from which this one has
+# to be able to update.
+param([Parameter(Mandatory)][string]$Setup, [string]$Published)
 
 $ErrorActionPreference = 'Stop'
 $Dir = Join-Path $env:LOCALAPPDATA 'GitGud'
 if (Test-Path "$Dir\gitgud.exe") { throw "GitGud is already installed in $Dir" }
 # Everything of ours that can be running and so be locked when an update comes.
-$Programs = 'gitgud.exe', 'gud-askpass.exe', 'gud-seqeditor.exe', 'gud-editor.exe', 'gud-unzip.exe'
+$Programs = 'gitgud.exe', 'gitgud-native.exe', 'gud-askpass.exe', 'gud-seqeditor.exe', 'gud-editor.exe', 'gud-unzip.exe'
 $Genuine = @{}
 
 function Invoke-Setup([string]$File, [string[]]$Arguments) {
@@ -65,6 +68,51 @@ function Start-Helper {
 function Assert-Closed([Diagnostics.Process]$Helper) {
     if (-not $Helper.WaitForExit(5000)) { $Helper.Kill(); throw 'gud-askpass.exe still runs' }
     Write-Host 'ok: the running helper was closed'
+}
+
+# Starts GitGud with settings of its own, and native as the choice of the user.
+# Returns the program whose window opened, and what gitgud.exe said.
+function Start-Chosen {
+    $folder = Join-Path ([IO.Path]::GetTempPath()) "gitgud-chosen-$([Guid]::NewGuid())"
+    $null = New-Item -ItemType Directory $folder
+    Set-Content "$folder\interface.json" '{"interface":"native"}'
+    # Pictures of authors would come from the network.
+    Set-Content "$folder\settings.toml" "[ui.display]`ngraph_avatars = false"
+    $start = [Diagnostics.ProcessStartInfo]::new("$Dir\gitgud.exe")
+    $start.Environment['GUD_CONFIG_DIR'] = $folder
+    $start.RedirectStandardError = $true
+    $main = [Diagnostics.Process]::Start($start)
+    $said = $main.StandardError.ReadLineAsync()
+    if (-not $said.Wait(30000)) { throw 'gitgud.exe does not say what it opens' }
+    for ($i = 0; $i -lt 60; $i++) {
+        # With native, gitgud.exe has ended once the window is there.
+        $native = Get-Process gitgud-native -ErrorAction Ignore | Where-Object Path -eq "$Dir\gitgud-native.exe"
+        if ($main.HasExited -and $native) { return $native, $said.Result }
+        if (-not $main.HasExited -and -not $native -and $main.MainWindowHandle -ne 0) { return $main, $said.Result }
+        Start-Sleep 1
+        $main.Refresh()
+    }
+    throw "nothing opened; gitgud.exe said: $($said.Result)"
+}
+function Assert-Opens([string]$Name, [string]$Reason) {
+    $program, $said = Start-Chosen
+    if ($program.ProcessName -ne $Name) { throw "$($program.ProcessName) opened, not ${Name}: $said" }
+    if ($said -notlike "*$Reason*") { throw "gitgud.exe said '$said', not '$Reason'" }
+    Write-Host "ok: $Name opens, $Reason"
+    $program
+}
+function Stop-App([Diagnostics.Process]$Program) {
+    $Program | Stop-Process -Force
+    $Program.WaitForExit()
+}
+
+if ($Published) {
+    Write-Host '-- over the version users have'
+    Invoke-Setup $Published '/S', '/NOBUNDLEDGIT'
+    Write-Host "ok: version $((Get-Item "$Dir\gitgud.exe").VersionInfo.ProductVersion) is installed"
+    Invoke-Setup $Setup '/S', '/UPDATE'
+    Assert-Updated
+    Assert-Path 'git' $false
 }
 
 Write-Host '-- without the bundled Git, which an update must not add'
@@ -130,11 +178,32 @@ Write-Host "ok: version $($app.MainModule.FileVersionInfo.ProductVersion) opened
 $app | Stop-Process -Force
 $app.WaitForExit()
 
-Write-Host '-- uninstall, also while a helper runs'
+Write-Host '-- native, which opens when it was chosen, and is closed by an update'
+$native = Assert-Opens 'gitgud-native' 'as chosen'
+Edit-Programs
+Invoke-Setup $Setup '/S', '/UPDATE'
+if (-not $native.WaitForExit(5000)) { throw 'gitgud-native.exe still runs' }
+Assert-Updated
+
+Write-Host '-- web instead of a native program that is not whole, or not there'
+$file = "$Dir\gitgud-native.exe"
+$cut = [IO.File]::Open($file, 'Open')
+try { $cut.SetLength($cut.Length / 2) } finally { $cut.Dispose() }
+Stop-App (Assert-Opens 'gitgud' 'there is no native program of this version')
+Copy-Item "$env:SystemRoot\System32\where.exe" $file # of another version
+Stop-App (Assert-Opens 'gitgud' 'there is no native program of this version')
+Remove-Item $file
+Stop-App (Assert-Opens 'gitgud' 'there is no native program of this version')
+Invoke-Setup $Setup '/S', '/UPDATE'
+Assert-Updated
+
+Write-Host '-- uninstall, also while a helper and native run'
+$native = Assert-Opens 'gitgud-native' 'as chosen'
 $helper = Start-Helper
 Start-Process "$Dir\uninstall.exe" '/S' -Wait
 # The uninstaller continues as a copy of itself.
 for ($i = 0; $i -lt 60 -and (Test-Path $Dir); $i++) { Start-Sleep 1 }
 Assert-Closed $helper
+if (-not $native.WaitForExit(5000)) { throw 'gitgud-native.exe still runs' }
 if (Test-Path $Dir) { throw "left behind: $(Get-ChildItem $Dir -Name)" }
 Write-Host 'ok: nothing left behind'

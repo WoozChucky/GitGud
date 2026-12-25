@@ -56,8 +56,7 @@ Var BundledGitSkip        ; 1 = do not install bundled git
 Var BundledGitExit        ; scratch: gud-unzip exit code
 Var BundledGitTry         ; scratch: attempts to rename git.new
 
-; A program added to the installer has to be added here. gitgud-native.exe
-; is not part of it yet, but a newer version may have left one.
+; A program added to the installer has to be added here.
 !macro GITGUD_CLOSE exe
   ${If} ${FileExists} "$INSTDIR\${exe}"
     !insertmacro CheckIfAppIsRunning "$INSTDIR\${exe}" "${PRODUCTNAME}"

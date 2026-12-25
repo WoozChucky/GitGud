@@ -52,13 +52,13 @@ jobs:
             tree=$(cargo tree -p $program -e no-dev --target x86_64-pc-windows-msvc -f '{p} [{f}]')
             grep -E 'gud-integrations .*\[\]$' <<< "$tree"
             # `! grep` would not end this step.
-            if grep -E 'test-hosts|memory-credentials' <<< "$tree"; then exit 1; fi
+            if grep -E 'test-hosts|memory-credentials|probe' <<< "$tree"; then exit 1; fi
           done
 
   rust:
     name: Rust on Windows
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0

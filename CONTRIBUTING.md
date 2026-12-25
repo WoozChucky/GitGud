@@ -55,7 +55,7 @@ what you fixed or added.
 | `app/ui` | React frontend: `app` is the shell, `features` the screens |
 | `app/frontend` | Page the bundle loads into, and vendored Monaco and xterm.js |
 | `app/src-tauri` | Desktop app and the commands the frontend calls |
-| `app/native` | The same interface drawn with GPUI, without a browser. Not shipped yet: see `app/native/README.md`, and try it with `cargo run -p gitgud-native -- --interface native` |
+| `app/native` | The same interface drawn with GPUI, without a browser. The installer brings it along as `gitgud-native.exe`: see `app/native/README.md`, and try it with `cargo run -p gitgud-native -- --interface native` |
 | `crates/gud-app` | What GitGud does, whichever interface shows it: no Tauri, no window |
 | `crates/gud-ui-core` | What the native interface decides, without drawing: menus, tabs, drafts, notices |
 | `crates/gud-merge` | Reads the conflicts Git marked in a file, and what is taken from each side; no window |
@@ -81,7 +81,9 @@ what you fixed or added.
 npm run tauri build
 ```
 
-The result is in `target/release/bundle/nsis`.
+The result is in `target/release/bundle/nsis`. It has no native interface, which
+GitGud then does not offer. Releases do, and the licenses of everything in them;
+for one like that, see the steps in `.github/workflows/release.yml`.
 
 ## Releasing (maintainers)
 
