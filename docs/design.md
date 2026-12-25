@@ -208,24 +208,32 @@ of a repository or the id of a profile where it is about one.
   as during a build, it comes after 2 s, then 4, 8 and 16 s.
 - Staging, unstaging and discarding reread status and conflicts only
   (`changes: 'files'`), and so does a change of files or of what is staged that
-  the watcher tells of (`is_only_files` in `gud-watch`); everything else rereads
+  the watcher tells of (`heard` in `gud-watch`); everything else rereads
   the whole repository. In doubt it is everything else: names that begin with
   `.git`, folders that come or go where there are worktrees or submodules, and
-  events that do not say what has changed. A settings file with another name that
-  Git includes from the folder is read again when the window gets the focus.
+  events that do not say what has changed.
+- Three things are shown that no watched file tells of: settings that Git includes
+  from a file with another name, the folder of another worktree that was deleted by
+  hand, and a tag made in a submodule. They are read when the window gets the focus,
+  and with the next change of files when everything was last read five minutes ago
+  (`FULL_AGAIN`) or something could not be read then.
 - The watcher also tells when the last change was. A refresh that began after it
   and could read everything has seen it, so nothing is read again (`Refresh` in
   `gud-ui-core`, `refresh` in `workspace.ts`). That is how a command of GitGud is
-  followed by one refresh and not by two.
+  followed by one refresh and not by two. So whatever fails, or is dropped because
+  something else came first, has to say that it did not read everything.
 - On Windows every start of a program costs time, and the `git` in the `PATH` is
   a wrapper: a question costs three processes, the wrapper, a console and Git.
   `GitExecutor::plain` starts Git itself and without a console, but Git then
   misses what the wrapper sets up (`PATH`, `HOME`), so it is only for questions
-  that start nothing else. `status` can run filters, a fetch needs helpers, and
+  that start nothing else. Only the wrapper of Git for Windows is passed by, known
+  by the folders beside it; another one may set up something of its own. `status` can run filters, a fetch needs helpers, and
   whatever changes something runs hooks: those keep the wrapper.
 - What a refresh reads is asked together (`repo_files`, `repo_overview`,
   `repo_lists`), so that nothing is asked twice. They do not keep answers for the
-  next time: which files an answer comes from is Git's business.
+  next time: which files an answer comes from is Git's business. Remote branches,
+  tags and stashes are one question; when that fails, because of one broken ref,
+  each is asked for by itself.
 - Settings, integrations included, belong to the profile, never to a repository.
   No tab is highlighted while they are open; choosing one leaves settings.
 - "Write with AI" describes what the commit button would commit: the staged

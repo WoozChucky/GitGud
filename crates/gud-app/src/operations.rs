@@ -47,7 +47,7 @@ impl Core {
     }
 
     /// `git cherry-pick <oid>...`. A conflict stop exits non-zero and stays in
-    /// progress — inspect `repo_cherry_pick_status`, resolve with the conflict
+    /// progress — inspect `repo_overview`, resolve with the conflict
     /// resolver (operation-agnostic, serves cherry-pick), then continue/abort.
     /// Merge commits need `-m N` (out of scope; git's error surfaces).
     pub async fn repo_cherry_pick(&self, path: String, oids: Vec<String>) -> Result<RemoteOpOutput, String> {
