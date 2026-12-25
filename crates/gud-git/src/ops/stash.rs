@@ -46,7 +46,7 @@ pub async fn stash_list(exec: &GitExecutor, repo: &Path) -> Result<Vec<StashEntr
 pub(super) async fn stash_entries(exec: &GitExecutor, repo: &Path) -> Result<Vec<StashEntry>, GitError> {
     let args =
         ["log", "--no-show-signature", STASH_FORMAT, "--walk-reflogs", "--first-parent", "refs/stash", "--"];
-    exec.plain().await.run_ok(repo, &args).await.map(|run| parse_list(&run.stdout))
+    exec.plain().run_ok(repo, &args).await.map(|run| parse_list(&run.stdout))
 }
 
 fn parse_list(printed: &str) -> Vec<StashEntry> {

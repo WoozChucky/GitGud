@@ -5,8 +5,8 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use super::branch::{remotes, RemoteBranchInfo, RemoteInfo};
-use super::stash::{stash_entries, StashEntry};
+use super::branch::{remotes, unattended, RemoteBranchInfo, RemoteInfo};
+use super::stash::{stash_entries, stash_list, StashEntry};
 use super::tag::TagInfo;
 use super::worktree::{worktree_list, WorktreeInfo};
 use crate::executor::{GitError, GitExecutor};
@@ -25,25 +25,38 @@ pub struct RepoLists {
 
 /// What cannot be read counts as not there.
 pub async fn lists(exec: &GitExecutor, repo: &Path) -> RepoLists {
-    let of_refs = async {
-        let refs = read_refs(exec, repo, &["refs/remotes", "refs/tags", "refs/stash"]).await?;
-        // `git stash list` asks nothing more either when this ref is not there.
-        let stashes = if refs.has_stash { stash_entries(exec, repo).await } else { Ok(Vec::new()) };
-        Ok::<_, GitError>((refs, stashes))
-    };
-    let (of_refs, remotes, worktrees) = tokio::join!(of_refs, remotes(exec, repo), worktree_list(exec, repo));
-    let (refs, stashes, has_refs) = match of_refs {
-        Ok((refs, stashes)) => (refs, stashes, true),
-        Err(_) => (Refs::default(), Ok(Vec::new()), false),
-    };
+    let (of_refs, remotes, worktrees) =
+        tokio::join!(of_refs(exec, repo), remotes(exec, repo), worktree_list(exec, repo));
+    let (branches, tags, stashes) = of_refs;
     RepoLists {
-        complete: has_refs && stashes.is_ok() && remotes.is_ok() && worktrees.is_ok(),
+        complete: branches.is_ok() && tags.is_ok() && stashes.is_ok() && remotes.is_ok() && worktrees.is_ok(),
         remotes: remotes.unwrap_or_default(),
-        remote_branches: refs.remote_branches,
-        tags: refs.tags,
+        remote_branches: branches.map(|refs| refs.remote_branches).unwrap_or_default(),
+        tags: tags.map(|refs| refs.tags).unwrap_or_default(),
         stashes: stashes.unwrap_or_default(),
         worktrees: worktrees.unwrap_or_default(),
     }
+}
+
+type OfRefs = (Result<Refs, GitError>, Result<Refs, GitError>, Result<Vec<StashEntry>, GitError>);
+
+/// Remote branches, tags and stashes.
+async fn of_refs(exec: &GitExecutor, repo: &Path) -> OfRefs {
+    let kinds = ["refs/remotes", "refs/tags", "refs/stash"];
+    if let Ok(mut refs) = read_refs(&exec.plain(), repo, &kinds).await {
+        // `git stash list` asks nothing more either when this ref is not there.
+        let stashes = if refs.has_stash { stash_entries(exec, repo).await } else { Ok(Vec::new()) };
+        let tags = Refs { tags: std::mem::take(&mut refs.tags), ..Refs::default() };
+        return (Ok(refs), Ok(tags), stashes);
+    }
+    // A single broken ref fails them all, so each by itself. In a partial clone
+    // Git may also have to fetch something first, with all that it needs.
+    let exec = &unattended(exec, repo).await.unwrap_or_else(|_| exec.without_prompts());
+    tokio::join!(
+        read_refs(exec, repo, &kinds[..1]),
+        read_refs(exec, repo, &kinds[1..2]),
+        stash_list(exec, repo)
+    )
 }
 
 /// Real control bytes: `for-each-ref` does not interpret `\x` escapes.
@@ -60,7 +73,7 @@ pub(super) struct Refs {
 pub(super) async fn read_refs(exec: &GitExecutor, repo: &Path, kinds: &[&str]) -> Result<Refs, GitError> {
     let args = [&["for-each-ref", FORMAT], kinds].concat();
     // Lossy for the subject, which may be in an undeclared encoding.
-    exec.plain().await.run_ok_lossy(repo, &args).await.map(|run| parse(&run.stdout))
+    exec.run_ok_lossy(repo, &args).await.map(|run| parse(&run.stdout))
 }
 
 fn parse(printed: &str) -> Refs {

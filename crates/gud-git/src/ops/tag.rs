@@ -33,7 +33,7 @@ pub struct TagInfo {
 
 /// All local tags, sorted by name (for-each-ref orders by full refname).
 pub async fn tags(exec: &GitExecutor, repo: &Path) -> Result<Vec<TagInfo>, GitError> {
-    super::lists::read_refs(exec, repo, &["refs/tags"]).await.map(|refs| refs.tags)
+    super::lists::read_refs(&exec.plain(), repo, &["refs/tags"]).await.map(|refs| refs.tags)
 }
 
 /// `git tag [-f] [-a -m <message>] <name> [<target>]`.

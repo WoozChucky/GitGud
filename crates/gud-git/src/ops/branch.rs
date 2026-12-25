@@ -45,7 +45,7 @@ const BRANCH_FORMAT: &str =
 /// Local branches with upstream tracking info.
 pub async fn branches(exec: &GitExecutor, repo: &Path) -> Result<Vec<BranchInfo>, GitError> {
     // Lossy for the subject, which may be in an undeclared encoding.
-    let run = exec.plain().await.run_ok_lossy(repo, &["for-each-ref", BRANCH_FORMAT, "refs/heads"]).await?;
+    let run = exec.plain().run_ok_lossy(repo, &["for-each-ref", BRANCH_FORMAT, "refs/heads"]).await?;
     let mut out = Vec::new();
     for rec in run.stdout.split('\x1e') {
         let rec = rec.trim();
@@ -140,7 +140,7 @@ pub async fn checkout(exec: &GitExecutor, repo: &Path, target: &str) -> Result<G
 
 /// Configured remotes with their fetch URLs.
 pub async fn remotes(exec: &GitExecutor, repo: &Path) -> Result<Vec<RemoteInfo>, GitError> {
-    let run = exec.plain().await.run_ok(repo, &["remote", "-v"]).await?;
+    let run = exec.plain().run_ok(repo, &["remote", "-v"]).await?;
     Ok(parse_remotes(&run.stdout))
 }
 
@@ -183,7 +183,7 @@ pub async fn remove_remote(exec: &GitExecutor, repo: &Path, name: &str) -> Resul
 /// section. `%(refname:short)` keeps the remote prefix; split at
 /// the first `/`. The symbolic `origin/HEAD` alias is skipped (not a branch).
 pub async fn remote_branches(exec: &GitExecutor, repo: &Path) -> Result<Vec<RemoteBranchInfo>, GitError> {
-    super::lists::read_refs(exec, repo, &["refs/remotes"]).await.map(|refs| refs.remote_branches)
+    super::lists::read_refs(&exec.plain(), repo, &["refs/remotes"]).await.map(|refs| refs.remote_branches)
 }
 
 /// `git fetch <remote|origin>` (empty = all remotes: `git fetch --all`).
@@ -199,15 +199,7 @@ pub async fn fetch(exec: &GitExecutor, repo: &Path, remote: &str) -> Result<GitR
 /// and an ordinary [`fetch`] can ask. Tells whether it brought anything: Git
 /// names each ref it changes, and says nothing when it changes none.
 pub async fn fetch_quietly(exec: &GitExecutor, repo: &Path, limit: Duration) -> Result<bool, GitError> {
-    let mut exec = exec
-        .clone()
-        .with_env("GIT_ASKPASS", "")
-        .with_env("SSH_ASKPASS", "")
-        // Git Credential Manager would open its own sign-in window.
-        .with_env("GCM_INTERACTIVE", "never");
-    if let Some(ssh) = batch_ssh(&exec, repo).await? {
-        exec = exec.with_env("GIT_SSH_COMMAND", ssh);
-    }
+    let exec = unattended(exec, repo).await?;
     let mut lines = Vec::new();
     // FETCH_HEAD belongs to the fetches somebody runs on purpose.
     let args = ["fetch", "--all", "--prune", "--no-write-fetch-head"];
@@ -224,6 +216,15 @@ pub async fn fetch_quietly(exec: &GitExecutor, repo: &Path, limit: Duration) -> 
     }
 }
 
+/// For commands that may talk to a remote while nobody is there to answer.
+pub(super) async fn unattended(exec: &GitExecutor, repo: &Path) -> Result<GitExecutor, GitError> {
+    let exec = exec.without_prompts();
+    Ok(match batch_ssh(&exec, repo).await? {
+        Some(ssh) => exec.with_env("GIT_SSH_COMMAND", ssh),
+        None => exec,
+    })
+}
+
 /// The configured ssh command, told not to ask for anything. `None` leaves
 /// ssh alone: other programs do not know the option.
 async fn batch_ssh(exec: &GitExecutor, repo: &Path) -> Result<Option<String>, GitError> {
@@ -233,7 +234,7 @@ async fn batch_ssh(exec: &GitExecutor, repo: &Path) -> Result<Option<String>, Gi
     let command = match std::env::var("GIT_SSH_COMMAND") {
         Ok(command) => command,
         Err(_) => {
-            let run = exec.plain().await.run(repo, &["config", "--get", "core.sshCommand"]).await?;
+            let run = exec.plain().run(repo, &["config", "--get", "core.sshCommand"]).await?;
             run.stdout.trim().to_string()
         }
     };

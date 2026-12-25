@@ -182,7 +182,7 @@ impl<'a> CliGraphSource<'a> {
     ) -> Result<Vec<LogEntry>, GitError> {
         let Walk { args, input } = self.walk(repo, limit, exclude, head_oid, &[LOG_FORMAT]).await?;
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let exec = self.exec.plain().await;
+        let exec = self.exec.plain();
         // Lossy: one commit in an undeclared encoding must not hide the rest.
         let run = match input {
             Some(input) => exec.run_lossy_with_stdin(repo, &refs, input.as_bytes()).await?,
@@ -239,7 +239,7 @@ impl<'a> CliGraphSource<'a> {
     /// tag `v1` as well.
     async fn visible_branches(&self, repo: &Path, exclude: &[String]) -> Result<Vec<String>, GitError> {
         let format = "--format=%(refname:short) %(refname)";
-        let run = self.exec.plain().await.run_ok(repo, &["for-each-ref", format, "refs/heads"]).await?;
+        let run = self.exec.plain().run_ok(repo, &["for-each-ref", format, "refs/heads"]).await?;
         Ok(run
             .stdout
             .lines()
@@ -410,7 +410,7 @@ async fn fetch_refs(exec: &GitExecutor, repo: &Path) -> Result<Vec<RawRef>, GitE
 /// Also has the refs that replace one commit by another, which are not shown.
 async fn list_refs(exec: &GitExecutor, repo: &Path) -> Result<String, GitError> {
     let args = ["for-each-ref", REF_FORMAT, "refs/heads", "refs/tags", "refs/remotes", "refs/replace"];
-    exec.plain().await.run_ok(repo, &args).await.map(|run| run.stdout)
+    exec.plain().run_ok(repo, &args).await.map(|run| run.stdout)
 }
 
 fn parse_refs(listed: &str) -> Vec<RawRef> {
@@ -503,7 +503,7 @@ pub async fn stream_if_changed(
     mut on_model: impl FnMut(HistoryState, Arc<GraphModel>),
 ) -> Result<Streamed, GitError> {
     let mut cancel = pin!(cancel);
-    let exec = &exec.plain().await;
+    let exec = &exec.plain();
     // One more than wanted shows whether there are more.
     let ask = limit.map(|n| n.saturating_add(1));
     let start = async {
@@ -816,7 +816,7 @@ impl Records {
 
 /// Both of the following with one command, except before the first commit.
 async fn head(exec: &GitExecutor, repo: &Path) -> Result<HeadState, GitError> {
-    let exec = &exec.plain().await;
+    let exec = &exec.plain();
     // `loose` shortens the name as `symbolic-ref --short` does.
     let run = exec.run(repo, &["rev-parse", "HEAD", "--abbrev-ref=loose", "HEAD"]).await?;
     let mut said = run.stdout.lines();

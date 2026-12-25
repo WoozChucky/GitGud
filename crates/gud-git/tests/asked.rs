@@ -194,10 +194,174 @@ async fn an_answer_is_only_kept_as_long_as_was_asked_for() {
     assert_eq!(head(once.clone()).await, first);
     assert_eq!(asked(), 1);
     assert_ne!(head(exec.once()).await, first, "another copy asks anew");
-    assert_ne!(head(exec).await, first);
+    assert_ne!(head(exec.clone()).await, first);
+    // The same question elsewhere is another one.
+    let other = tmp.path().join("origin.git");
+    let (once, question) = (exec.once(), ["rev-parse", "--absolute-git-dir"]);
+    let here = once.run_ok(&repo, &question).await.unwrap().stdout;
+    assert_ne!(once.run_ok(&other, &question).await.unwrap().stdout, here);
     // One that could not even start is no answer.
     let gone = GitExecutor::with_bin(tmp.path().join("git.exe")).once();
     assert!(gone.run(&repo, &["version"]).await.is_err() && gone.run(&repo, &["version"]).await.is_err());
+}
+
+/// One ref that names nothing hides no more than its own list.
+#[tokio::test]
+async fn a_broken_ref_only_costs_its_own_list() {
+    let tmp = TempDir::new().unwrap();
+    let repo = repo(&tmp);
+    let exec = &GitExecutor::system();
+    git(&repo, &["tag", "v1"]);
+    std::fs::write(repo.join("a.txt"), "two").unwrap();
+    git(&repo, &["stash", "-q"]);
+    let whole = ops::lists(exec, &repo).await;
+    assert!(whole.complete);
+    assert_eq!((whole.remote_branches.len(), whole.tags.len(), whole.stashes.len()), (2, 1, 1));
+
+    for (broken, wanted) in [
+        ("refs/tags/v0", ops::RepoLists { tags: vec![], ..whole.clone() }),
+        ("refs/remotes/origin/a", ops::RepoLists { remote_branches: vec![], ..whole.clone() }),
+    ] {
+        let file = repo.join(".git").join(broken);
+        std::fs::write(&file, "1234567890123456789012345678901234567890\n").unwrap();
+        let read = ops::lists(exec, &repo).await;
+        assert_eq!(read, ops::RepoLists { complete: false, ..wanted }, "{broken}");
+        std::fs::remove_file(file).unwrap();
+    }
+    assert_eq!(ops::lists(exec, &repo).await, whole);
+}
+
+/// A Git in which one command does not work. It is no wrapper that is known, so
+/// what it does also counts for plain reads.
+#[cfg(windows)]
+fn failing(tmp: &TempDir, command: &str) -> GitExecutor {
+    let bin = tmp.path().join("git.cmd");
+    let script = "@if \"%~1\"==\"%FAILS%\" exit /b 1\r\n@git.exe %*\r\n";
+    std::fs::write(&bin, script).unwrap();
+    GitExecutor::with_bin(bin).with_env("FAILS", command)
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn what_could_not_be_read_is_told() {
+    let tmp = TempDir::new().unwrap();
+    let repo = repo(&tmp);
+    std::fs::write(repo.join("a.txt"), "two").unwrap();
+    git(&repo, &["stash", "-q"]);
+    let whole = ops::lists(&failing(&tmp, "nothing"), &repo).await;
+    assert_eq!(whole, ops::lists(&GitExecutor::system(), &repo).await);
+    for (command, left) in [
+        ("remote", ops::RepoLists { remotes: vec![], ..whole.clone() }),
+        ("worktree", ops::RepoLists { worktrees: vec![], ..whole.clone() }),
+        ("log", ops::RepoLists { stashes: vec![], ..whole.clone() }),
+        ("for-each-ref", ops::RepoLists { remote_branches: vec![], tags: vec![], ..whole.clone() }),
+    ] {
+        let read = ops::lists(&failing(&tmp, command), &repo).await;
+        assert_eq!(read, ops::RepoLists { complete: false, ..left }, "{command}");
+    }
+
+    git(&repo, &["checkout", "-q", "-b", "other", "HEAD"]);
+    commit(&repo, "a.txt", "theirs");
+    git(&repo, &["checkout", "-q", "main"]);
+    commit(&repo, "a.txt", "ours");
+    assert!(!try_git(&repo, &["cherry-pick", "other"]).0);
+    let whole = ops::overview(&failing(&tmp, "nothing"), &repo).await.unwrap();
+    assert!(whole.complete && whole.conflicts.len() == 1);
+    let read = ops::overview(&failing(&tmp, "ls-files"), &repo).await.unwrap();
+    assert_eq!(read, ops::Overview { conflicts: vec![], complete: false, ..whole.clone() });
+    let read = ops::overview(&failing(&tmp, "rev-parse"), &repo).await.unwrap();
+    assert_eq!(read, ops::Overview { rebase: None, cherry_pick: None, complete: false, ..whole });
+    assert!(ops::overview(&failing(&tmp, "status"), &repo).await.is_err());
+}
+
+/// In a partial clone a ref can name what is not there, which Git then fetches.
+#[tokio::test]
+async fn a_look_at_the_refs_never_asks_for_a_password() {
+    let tmp = TempDir::new().unwrap();
+    let origin = repo(&tmp);
+    git(&origin, &["config", "uploadpack.allowFilter", "true"]);
+    git(&origin, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
+    let url = format!("file:///{}", origin.to_string_lossy().replace('\\', "/").trim_start_matches('/'));
+    git(tmp.path(), &["clone", "-q", "--no-checkout", "--filter=tree:0", &url, "part"]);
+    let part = tmp.path().join("part");
+    let read = git(&part, &["cat-file", "-p", "HEAD"]);
+    let tree = read.lines().next().unwrap().strip_prefix("tree ").unwrap();
+    std::fs::write(part.join(".git/refs/tags/tree"), format!("{tree}\n")).unwrap();
+
+    // One that cannot be reached: ssh is started, and what it is told is noted.
+    git(&part, &["config", "remote.origin.url", "ssh://a.invalid/x"]);
+    let ssh = "f() { echo \"[$GIT_ASKPASS][$SSH_ASKPASS][$GCM_INTERACTIVE] $*\" >> .git/asked; exit 1; }; f";
+    git(&part, &["config", "core.sshCommand", ssh]);
+    let exec = &GitExecutor::system()
+        .with_askpass(gud_git::AskpassConfig { bin: "askpass".into(), socket_port: None });
+    let lists = ops::lists(exec, &part).await;
+    assert_eq!((lists.complete, lists.tags.len(), lists.remote_branches.len()), (false, 0, 1), "{lists:?}");
+    let asked = std::fs::read_to_string(part.join(".git/asked")).unwrap();
+    assert!(asked.lines().count() >= 1, "{asked}");
+    assert!(asked.lines().all(|line| line.starts_with("[][][never] ")), "{asked}");
+    assert!(asked.lines().last().unwrap().contains("BatchMode=yes"), "{asked}");
+
+    git(&part, &["config", "remote.origin.url", &url]);
+    let lists = ops::lists(exec, &part).await;
+    assert!(lists.complete && lists.tags.len() == 1, "Git has fetched it");
+}
+
+/// Neither starts the program that checks a signature, whatever the settings
+/// say. What it says would stand between the answers.
+#[tokio::test]
+async fn a_signature_is_in_nobodys_way() {
+    let tmp = TempDir::new().unwrap();
+    let repo = repo(&tmp);
+    let exec = &GitExecutor::system();
+    let gpg = tmp.path().join("gpg.sh");
+    std::fs::write(&gpg, "#!/bin/sh\necho checked >> .git/checked\necho 'gpg: Good' >&2\n").unwrap();
+    git(&repo, &["config", "gpg.program", &gpg.to_string_lossy().replace('\\', "/")]);
+    git(&repo, &["config", "log.showSignature", "true"]);
+    std::fs::write(repo.join("a.txt"), "two").unwrap();
+    git(&repo, &["stash", "-q"]);
+    // The same commit and stash with a signature.
+    let signed = |of: &str| {
+        let read = git(&repo, &["cat-file", "commit", of]) + "\n";
+        let (head, message) = read.split_once("\n\n").unwrap();
+        let sign = "gpgsig -----BEGIN PGP SIGNATURE-----\n \n abc\n -----END PGP SIGNATURE-----";
+        std::fs::write(repo.join(".git/new"), format!("{head}\n{sign}\n\n{message}")).unwrap();
+        git(&repo, &["hash-object", "-t", "commit", "-w", ".git/new"])
+    };
+    let (commit, stash) = (signed("HEAD"), signed("stash@{0}"));
+    git(&repo, &["stash", "clear"]);
+    git(&repo, &["stash", "store", "-m", "signed", &stash]);
+    let checked = repo.join(".git/checked");
+    assert!(git(&repo, &["show", &commit]).contains("gpg: Good") && checked.exists(), "Git would check it");
+    std::fs::remove_file(&checked).unwrap();
+
+    let read = ops::commit_details(exec, &repo, &commit).await.unwrap();
+    assert_eq!((&*read.message, read.files.len()), ("one", 1));
+    let stashes = ops::lists(exec, &repo).await.stashes;
+    let stashes: Vec<_> = stashes.iter().map(|stash| (&*stash.index, &*stash.oid)).collect();
+    assert_eq!(stashes, [("stash@{0}", &*stash)]);
+    assert!(!checked.exists(), "nobody asked for that");
+}
+
+/// Only Git on other systems can add such a name, but its commits come here.
+#[tokio::test]
+async fn a_name_in_another_encoding_hides_nothing() {
+    use std::io::Write;
+    let tmp = TempDir::new().unwrap();
+    let repo = repo(&tmp);
+    let mut import = Command::new("git")
+        .args(["fast-import", "--quiet"])
+        .current_dir(&repo)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let start = b"commit refs/heads/old\ncommitter A <a@b> 1700000000 +0000\ndata 7\nMessage\n";
+    let files = b"M 100644 inline caf\xe9.txt\ndata 1\nx\nM 100644 inline b.txt\ndata 1\ny\n";
+    import.stdin.take().unwrap().write_all(&[&start[..], &files[..]].concat()).unwrap();
+    assert!(import.wait().unwrap().success());
+    let read = ops::commit_details(&GitExecutor::system(), &repo, "old").await.unwrap();
+    assert_eq!(read.message, "Message");
+    let files: Vec<_> = read.files.iter().map(|file| (&*file.status, &*file.path)).collect();
+    assert_eq!(files, [("A", "b.txt"), ("A", "caf\u{fffd}.txt")]);
 }
 
 #[tokio::test]
@@ -277,10 +441,10 @@ async fn git_without_its_wrapper_is_the_same_git_with_the_same_settings() {
     let wrapper = place.ancestors().nth(3).unwrap().join("cmd").join("git.exe");
     assert!(wrapper.is_file(), "Git for Windows has it here: {}", wrapper.display());
     let exec = GitExecutor::with_bin(&wrapper);
-    let plain = exec.plain().await;
+    let plain = exec.plain();
     assert_eq!(plain.bin().file_name().unwrap(), "git.exe");
     assert_ne!(plain.bin(), wrapper);
-    assert_eq!(plain.plain().await.bin(), plain.bin());
+    assert_eq!(plain.plain().bin(), plain.bin());
     assert_eq!(exec.bin(), wrapper, "for all that may start something it stays");
 
     // Also where nobody has set HOME, as when it is started from Explorer.
@@ -309,7 +473,7 @@ async fn git_without_its_wrapper_is_the_same_git_with_the_same_settings() {
     }
     // What is no git, or is not there any more, has no other one.
     let other = GitExecutor::with_bin("cmd");
-    assert_eq!(other.plain().await.bin(), Path::new("cmd"));
+    assert_eq!(other.plain().bin(), Path::new("cmd"));
 }
 
 /// Hooks, aliases and filters get the environment they always had.
@@ -320,7 +484,6 @@ async fn what_starts_something_else_still_gets_all_that_git_sets_up() {
     let repo = repo(&tmp);
     let place = PathBuf::from(git(&repo, &["--exec-path"]));
     let exec = GitExecutor::with_bin(place.ancestors().nth(3).unwrap().join("cmd").join("git.exe"));
-    exec.plain().await;
     let note = |name: &str| {
         format!("#!/bin/sh\nprintf '%s' \"$MSYSTEM\" > \"{name}\"; command -v sed >> \"{name}\"\n")
     };

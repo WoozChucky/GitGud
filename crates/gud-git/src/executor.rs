@@ -174,8 +174,7 @@ pub struct GitExecutor {
     watcher: Option<Arc<dyn CommandWatcher>>,
     /// See [`for_reading`](GitExecutor::for_reading).
     is_for_reading: bool,
-    /// See [`plain`](GitExecutor::plain). None when there is only `bin`.
-    real: Arc<OnceCell<Option<PathBuf>>>,
+    /// See [`plain`](GitExecutor::plain).
     is_plain: bool,
     /// See [`once`](GitExecutor::once).
     answers: Option<Arc<Answers>>,
@@ -250,7 +249,6 @@ impl GitExecutor {
             scope: Arc::default(),
             watcher: None,
             is_for_reading: false,
-            real: Arc::default(),
             is_plain: false,
             answers: None,
         }
@@ -267,7 +265,6 @@ impl GitExecutor {
             scope: Arc::default(),
             watcher: None,
             is_for_reading: false,
-            real: Arc::default(),
             is_plain: false,
             answers: None,
         }
@@ -335,6 +332,16 @@ impl GitExecutor {
         Self { answers: Some(Arc::default()), ..self.clone() }
     }
 
+    /// A copy whose commands cannot ask for a password, for what nobody waits
+    /// for: a remote that needs one fails.
+    pub fn without_prompts(&self) -> Self {
+        self.clone()
+            .with_env("GIT_ASKPASS", "")
+            .with_env("SSH_ASKPASS", "")
+            // Git Credential Manager would open its own sign-in window.
+            .with_env("GCM_INTERACTIVE", "never")
+    }
+
     /// A copy for questions that git answers by itself, from its refs, commits
     /// and settings: `rev-parse`, `for-each-ref`, `log` without changes, and
     /// the like.
@@ -346,31 +353,41 @@ impl GitExecutor {
     /// that can start a hook, a filter, a helper, ssh or a program of the user.
     /// That is also any command which looks at files in the folder or at what
     /// changed in them, such as `status`, `diff` and `show`.
-    pub async fn plain(&self) -> Self {
-        let mut plain = self.clone();
-        let real = self.real.get_or_init(|| self.find_real()).await;
-        // An update of Git may have taken it away since.
-        if let Some(real) = real.as_ref().filter(|real| real.is_file()) {
-            (plain.bin, plain.is_plain) = (real.clone(), true);
-        }
-        plain
+    ///
+    /// One thing can still start: in a partial clone git fetches an object that
+    /// a ref names and that is not there. That may fail for want of what the
+    /// wrapper sets up, but never asks for a password.
+    pub fn plain(&self) -> Self {
+        let Some(real) = self.real() else { return self.clone() };
+        Self { bin: real, is_plain: true, ..self.without_prompts() }
     }
 
-    /// Where git says that it is itself. On Windows only.
-    async fn find_real(&self) -> Option<PathBuf> {
-        const PLACE: &str = "GIT_EXEC_PATH"; // it would say what this says
+    /// The program that `bin` starts, if that is known to be the wrapper of Git
+    /// for Windows: another one may set up something of its own. Looks each
+    /// time, because an update can move it.
+    fn real(&self) -> Option<PathBuf> {
+        const SYSTEMS: [&str; 4] = ["mingw64", "clangarm64", "ucrt64", "mingw32"];
+        // Somebody wants to have other parts of Git than those beside it.
+        const PLACE: &str = "GIT_EXEC_PATH";
         let is_told = std::env::var_os(PLACE).is_some() || self.extra_env.iter().any(|(key, _)| key == PLACE);
-        let is_git = self.bin.file_stem().is_some_and(|name| name.eq_ignore_ascii_case("git"));
-        if !cfg!(windows) || is_told || !is_git {
+        let is_named = |path: &Path, names: &[&str]| {
+            path.file_name().is_some_and(|name| names.iter().any(|other| name.eq_ignore_ascii_case(other)))
+        };
+        if !cfg!(windows) || is_told || !is_named(&self.bin, &["git.exe"]) {
             return None;
         }
-        let id = self.command_id();
-        let mut ask = self.build_command(&std::env::temp_dir(), &["--exec-path"], &id, Stdio::null());
-        let said = ask.output().await.ok().filter(|said| said.status.success())?;
-        // C:/Program Files/Git/mingw64/libexec/git-core
-        let folder = PathBuf::from(String::from_utf8(said.stdout).ok()?.trim());
-        let real = folder.ancestors().nth(2)?.join("bin").join("git.exe");
-        (real.is_absolute() && real.is_file()).then_some(real)
+        let folder = self.bin.parent()?;
+        let root = folder.parent()?;
+        let of = |system: &Path| {
+            let git = system.join("bin").join("git.exe");
+            (git.is_file() && system.join("libexec").join("git-core").is_dir()).then_some(git)
+        };
+        if is_named(folder, &["bin"]) && is_named(root, &SYSTEMS) {
+            return of(root);
+        }
+        let mut found = SYSTEMS.iter().filter_map(|system| of(&root.join(system)));
+        let real = found.next().filter(|_| is_named(folder, &["cmd", "bin"]))?;
+        found.next().is_none().then_some(real)
     }
 
     /// Applies to every git command started from now on, by this executor
@@ -997,6 +1014,81 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(run.stdout.trim(), "UNSET");
+    }
+
+    /// Files where Git for Windows has them.
+    #[cfg(windows)]
+    fn installed(root: &Path, systems: &[&str]) -> PathBuf {
+        for system in systems {
+            std::fs::create_dir_all(root.join(system).join("libexec/git-core")).unwrap();
+            std::fs::create_dir_all(root.join(system).join("bin")).unwrap();
+            std::fs::write(root.join(system).join("bin").join("git.exe"), "").unwrap();
+        }
+        std::fs::create_dir_all(root.join("cmd")).unwrap();
+        for name in ["git.exe", "git.cmd", "other.exe"] {
+            std::fs::write(root.join("cmd").join(name), "").unwrap();
+        }
+        root.join("cmd").join("git.exe")
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_the_wrapper_of_git_for_windows_is_passed_by() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path();
+        let plain = |bin: &Path| GitExecutor::with_bin(bin).plain().bin().to_path_buf();
+        let one = installed(&root.join("one"), &["mingw64"]);
+        let real = root.join("one").join("mingw64").join("bin").join("git.exe");
+        assert_eq!(plain(&one), real);
+        assert_eq!(plain(&real), real);
+        let console = |bin: &Path| GitExecutor::with_bin(bin).plain().is_plain;
+        assert!(console(&one) && console(&real));
+
+        // Whatever somebody else has made sets up something.
+        for other in ["git.cmd", "other.exe"] {
+            let other = one.with_file_name(other);
+            assert_eq!(plain(&other), other);
+            assert!(!console(&other));
+        }
+        let shims = root.join("one").join("shims");
+        std::fs::create_dir(&shims).unwrap();
+        std::fs::write(shims.join("git.exe"), "").unwrap();
+        assert_eq!(plain(&shims.join("git.exe")), shims.join("git.exe"));
+        assert_eq!(plain(Path::new("git")), Path::new("git"));
+        let two = installed(&root.join("two"), &["mingw64", "clangarm64"]);
+        assert_eq!(plain(&two), two, "nobody knows which");
+    }
+
+    /// What was found is not kept: an update takes it away or brings another.
+    #[cfg(windows)]
+    #[test]
+    fn an_update_of_git_counts_at_once() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let exec = GitExecutor::with_bin(installed(tmp.path(), &["mingw64"]));
+        let real = |system: &str| tmp.path().join(system).join("bin").join("git.exe");
+        assert_eq!(exec.plain().bin(), real("mingw64"));
+        std::fs::remove_file(real("mingw64")).unwrap();
+        assert_eq!(exec.plain().bin(), exec.bin(), "it is gone");
+        installed(tmp.path(), &["clangarm64"]);
+        assert_eq!(exec.plain().bin(), real("clangarm64"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn who_names_the_parts_of_git_gets_those() {
+        let exec = GitExecutor::system();
+        if std::env::var_os("GIT_EXEC_PATH").is_some() {
+            assert!(!exec.plain().is_plain);
+            return;
+        }
+        assert!(exec.plain().is_plain, "{:?}", exec.bin());
+        assert!(!exec.with_env("GIT_EXEC_PATH", "C:/other").plain().is_plain);
+        // The same where the whole program was started with it.
+        let name = "executor::tests::who_names_the_parts_of_git_gets_those";
+        let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+        let ended = again.args([name, "--exact"]).env("GIT_EXEC_PATH", "C:/other").output().unwrap();
+        let said = String::from_utf8_lossy(&ended.stdout);
+        assert!(ended.status.success() && said.contains("1 passed"), "{said}");
     }
 
     /// `run_bytes` keeps stdout verbatim (blob extraction): bytes

@@ -334,14 +334,15 @@ fn parse_statuses(printed: &str) -> Vec<CommitFileStatus> {
 pub struct CommitDetails {
     /// As [`commit_message`] has it.
     pub message: String,
-    /// As [`commit_file_statuses`] has them.
+    /// As [`commit_file_statuses`] has them. Bytes that are no UTF-8 are replaced.
     pub files: Vec<CommitFileStatus>,
 }
 
 /// Message and files of a commit with one command.
 pub async fn commit_details(exec: &GitExecutor, repo: &Path, oid: &str) -> Result<CommitDetails, GitError> {
+    // Lossy: a name in another encoding must not hide the message.
+    let run = exec.run_ok_lossy(repo, &[&STATUSES[..], &["--format=%B%x00", oid]].concat()).await?;
     // A message cannot contain the NUL that ends it.
-    let run = exec.run_ok(repo, &[&STATUSES[..], &["--format=%B%x00", oid]].concat()).await?;
     let (message, files) = run.stdout.split_once('\0').unwrap_or((&run.stdout, ""));
     Ok(CommitDetails { message: message.trim_end().to_string(), files: parse_statuses(files) })
 }

@@ -41,7 +41,7 @@ pub struct Overview {
 pub async fn overview(exec: &GitExecutor, repo: &Path) -> Result<Overview, GitError> {
     let exec = &exec.once();
     // These two only look where the Git folder is and what a mark in it names.
-    let plain = &exec.plain().await;
+    let plain = &exec.plain();
     let must = async { tokio::try_join!(status(exec, repo), branches(exec, repo)) };
     let (must, conflicts, rebase, cherry_pick) = tokio::join!(
         must,
