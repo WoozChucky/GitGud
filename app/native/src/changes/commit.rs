@@ -477,7 +477,6 @@ impl CommitView {
 
 impl Render for CommitView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.has_bar = self.list.max_offset_for_scrollbar().y > px(0.);
         let now = self.list.clone();
         let role = if self.in_folders { Role::Tree } else { Role::ListBox };
         div()
@@ -491,7 +490,12 @@ impl Render for CommitView {
             .relative()
             .size_full()
             .child(list(self.list.clone(), cx.processor(Self::item)).size_full())
-            .child(room_for_bar(self.has_bar, move || now.max_offset_for_scrollbar().y > px(0.), cx))
+            .child(room_for_bar(
+                self.has_bar,
+                move |_, _| now.max_offset_for_scrollbar().y > px(0.),
+                |this, bar| this.has_bar = bar,
+                cx,
+            ))
             .child(Scrollbar::vertical(&self.list))
     }
 }

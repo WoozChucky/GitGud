@@ -51,18 +51,25 @@ use crate::theme::{tokens, LINE, LINE_MONO};
 /// What a scrollbar takes from the width of what scrolls, as in a browser.
 pub const SCROLLBAR: Pixels = px(11.);
 
-/// Belongs behind something that has left room for its scrollbar, or not, as it
-/// was in the picture before. Draws the view again when that was wrong: whether
-/// something scrolls is only known once it has its size.
+/// Belongs behind something that has left room for its scrollbar, or not.
+/// Whether it scrolls is only known once it has its size. When that is not what
+/// it has room for, `set` tells the view, which is drawn again.
 pub fn room_for_bar<V: 'static>(
     has_room: bool,
-    scrolls: impl FnOnce() -> bool + 'static,
+    scrolls: impl FnOnce(&mut Window, &mut App) -> bool + 'static,
+    set: impl FnOnce(&mut V, bool) + 'static,
     cx: &Context<V>,
 ) -> impl IntoElement {
     let view = cx.weak_entity();
-    let look = move |_: Bounds<Pixels>, _: &mut Window, cx: &mut App| {
-        if scrolls() != has_room {
-            cx.defer(move |cx| drop(view.update(cx, |_, cx| cx.notify())));
+    let look = move |_: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+        let now = scrolls(window, cx);
+        if now != has_room {
+            cx.defer(move |cx| {
+                let _ = view.update(cx, |view, cx| {
+                    set(view, now);
+                    cx.notify();
+                });
+            });
         }
     };
     canvas(look, |_, _, _, _| ()).absolute()

@@ -4,8 +4,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui::{
-    div, list, prelude::*, px, AnyElement, App, Context, Entity, Focusable as _, FontWeight, ListAlignment,
-    ListState, Role, SharedString, Subscription, Window,
+    div, list, prelude::*, px, size, AnyElement, App, AvailableSpace, Context, Entity, Focusable as _,
+    FontWeight, ListAlignment, ListState, Role, SharedString, Subscription, Window,
 };
 use gpui_base::{Scrollbar, TestSupportExt as _};
 use gud_git::ops::conflicts::ConflictFile;
@@ -33,6 +33,8 @@ pub struct ConflictsView {
     busy: HashSet<String>,
     list: ListState,
     scroll: gpui::ScrollHandle,
+    /// Whether these have a scrollbar, for which there has to be room.
+    has_bar: bool,
     _changes: Subscription,
 }
 
@@ -45,6 +47,7 @@ impl ConflictsView {
             busy: HashSet::new(),
             list: ListState::new(0, ListAlignment::Top, px(100.)),
             scroll: gpui::ScrollHandle::new(),
+            has_bar: false,
             _changes: cx.observe(repo, |this, _, cx| this.follow(cx)),
         };
         this.follow(cx);
@@ -106,6 +109,10 @@ impl ConflictsView {
                 flow.tell(t("tabs.changes.toolLaunched").with("tool", tool));
             }
         });
+    }
+
+    fn rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        (0..self.files.len()).filter_map(|at| self.row(at, cx)).collect()
     }
 
     fn row(&self, at: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -236,9 +243,22 @@ impl Render for ConflictsView {
                 .child(list(self.list.clone(), row).size_full())
                 .child(Scrollbar::vertical(&self.list))
         } else {
-            let bar = self.scroll.max_offset().y > px(0.);
+            let bar = self.has_bar;
             let now = self.scroll.clone();
-            let rows: Vec<_> = (0..self.files.len()).filter_map(|at| self.row(at, cx)).collect();
+            // With the bar the buttons can need another line, and then they
+            // would keep it although all of them fit without one.
+            let of = cx.weak_entity();
+            let scrolls = move |window: &mut Window, cx: &mut App| {
+                if !bar {
+                    return now.max_offset().y > px(0.);
+                }
+                let rows = of.update(cx, |this, cx| div().w_full().flex().flex_col().children(this.rows(cx)));
+                let Ok(rows) = rows else { return bar };
+                let room =
+                    size(AvailableSpace::Definite(now.bounds().size.width), AvailableSpace::MinContent);
+                rows.into_any_element().layout_as_root(room, window, cx).height > most
+            };
+            let rows = self.rows(cx);
             files
                 .flex()
                 .flex_col()
@@ -251,7 +271,7 @@ impl Render for ConflictsView {
                         .when(bar, |this| this.pr(SCROLLBAR))
                         .children(rows),
                 )
-                .child(room_for_bar(bar, move || now.max_offset().y > px(0.), cx))
+                .child(room_for_bar(bar, scrolls, |this, bar| this.has_bar = bar, cx))
                 .child(Scrollbar::vertical(&self.scroll))
         };
         div()

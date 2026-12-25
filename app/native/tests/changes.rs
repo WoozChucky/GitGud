@@ -2249,24 +2249,28 @@ fn only_a_side_that_is_there_can_be_chosen(cx: &mut TestAppContext) {
     assert_eq!(file(&by_theirs), changed);
 }
 
+/// A rebase that has stopped at conflicts in this many files.
+fn conflicts_in(path: &str, files: usize) {
+    let change = |text: &str| {
+        (0..files).for_each(|at| write(path, &format!("file{at:02}.txt"), text));
+        git(path, &["add", "."]);
+        git(path, &["commit", "-q", "-m", text]);
+    };
+    change("base\n");
+    git(path, &["checkout", "-q", "-b", "other"]);
+    change("theirs\n");
+    git(path, &["checkout", "-q", "main"]);
+    change("ours\n");
+    stops(path, &["rebase", "-q", "other"]);
+}
+
 /// They are above everything else, and must not push it out of the window: both
 /// lists show a file at least, and the button to commit is always there.
 #[gpui_kit::test]
 fn many_conflicts_leave_the_rest_within_reach(cx: &mut TestAppContext) {
     let place = Place::new(cx);
     let path = place.repo("a");
-    let files = ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"];
-    let change = |text: &str| {
-        files.iter().for_each(|file| write(&path, file, text));
-        git(&path, &["add", "."]);
-        git(&path, &["commit", "-q", "-m", text]);
-    };
-    change("base\n");
-    git(&path, &["checkout", "-q", "-b", "other"]);
-    change("theirs\n");
-    git(&path, &["checkout", "-q", "main"]);
-    change("ours\n");
-    stops(&path, &["rebase", "-q", "other"]);
+    conflicts_in(&path, 5);
     write(&path, "z.txt", "new\n");
     git(&path, &["add", "z.txt"]);
     let (mut ui, _) = start(&place, &[&path], cx);
@@ -2309,6 +2313,41 @@ fn many_conflicts_leave_the_rest_within_reach(cx: &mut TestAppContext) {
     let last = list(&mut ui, "staged").pop().unwrap();
     assert_eq!(last.selected(), Some(true), "{last:?}");
     assert!(last.visible() && last.bounds().bottom() <= top, "{last:?} above {top}");
+}
+
+/// Whether there is a scrollbar says the room for the files, and not whether
+/// there was one before.
+#[gpui_kit::test]
+fn conflicts_look_the_same_after_the_window_was_small(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    conflicts_in(&path, 5);
+    let (mut ui, _) = start(&place, &[&path], cx);
+    let places = |ui: &mut Ui| {
+        let all = ui.elements().into_iter().filter(|one| one.role() == Some(Role::Button));
+        all.map(|one| (one.label().map(str::to_owned), one.bounds())).collect::<Vec<_>>()
+    };
+    let ends = |ui: &mut Ui| {
+        let top = |label| ui.with(|window, _| window.find_all_by_label(label)[0].bounds().top());
+        ["Open in tool", "Delete"].map(top)
+    };
+    // The step is less than a scrollbar, so one of these widths has room for
+    // the buttons only without one.
+    ui.resize(1500., 900.);
+    ui.tab_to("Resize the right panel");
+    let mut fitted = Vec::new();
+    for _ in 0..25 {
+        ui.press("left");
+        ui.resize(1500., 1600.);
+        ui.resize(1500., 900.);
+        let before = places(&mut ui);
+        let [first, last] = ends(&mut ui);
+        fitted.push(first == last);
+        ui.resize(1500., 600.);
+        ui.resize(1500., 900.);
+        assert_eq!(places(&mut ui), before);
+    }
+    assert!(fitted.contains(&false) && fitted.contains(&true), "{fitted:?}");
 }
 
 /// Git swaps the sides in a rebase, and only the hint says so.

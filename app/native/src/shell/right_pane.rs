@@ -27,6 +27,8 @@ pub struct RightPane {
     conflicts: Option<Entity<Guard<ConflictsView>>>,
     /// Everything but the commit box, which is always in view.
     column: ScrollHandle,
+    /// Whether that has a scrollbar, for which there has to be room.
+    has_bar: bool,
     more: Anchor,
     is_more_open: bool,
     _changes: Subscription,
@@ -47,6 +49,7 @@ impl RightPane {
             commit: None,
             conflicts: None,
             column,
+            has_bar: false,
             more: Anchor::default(),
             is_more_open: false,
             _changes: cx.observe_in(repo, window, |this, _, window, cx| this.update(window, cx)),
@@ -277,7 +280,7 @@ impl Render for RightPane {
                 )
             }
         };
-        let scrolls = self.column.max_offset().y > px(0.);
+        let scrolls = self.has_bar;
         let column = div()
             .id("right-pane")
             .test_support()
@@ -291,7 +294,12 @@ impl Render for RightPane {
             .children(self.conflicts.clone().map(|view| div().flex_none().child(view)))
             .child(content);
         let now = self.column.clone();
-        let look = room_for_bar(scrolls, move || now.max_offset().y > px(0.), cx);
+        let look = room_for_bar(
+            scrolls,
+            move |_, _| now.max_offset().y > px(0.),
+            |this, bar| this.has_bar = bar,
+            cx,
+        );
         div()
             .size_full()
             .flex()
