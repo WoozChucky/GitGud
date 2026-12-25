@@ -222,6 +222,15 @@ fn an_issue_scrolls_by_keyboard(cx: &mut TestAppContext) {
     let end = moves("end");
     assert!(end > page, "{end}");
     assert_eq!(moves("home"), -40. - end);
+    // Whoever writes moves the cursor with them.
+    moves("end");
+    ui.click(PLACEHOLDER);
+    ui.write("Mine");
+    let before = top(&mut ui);
+    for key in ["home", "up", "pageup", "shift-space"] {
+        ui.press(key);
+        assert_eq!(top(&mut ui), before, "{key}");
+    }
 }
 
 #[gpui_kit::test]
@@ -441,6 +450,49 @@ fn an_issue_that_somebody_closes_says_so(cx: &mut TestAppContext) {
     host.answers("GET", &cb_list("open"), 200, json!([cb_issue(12, "One", "open")]));
     poll(&mut ui);
     shows(&mut ui, "it is open again", |ui| !is_closed(ui));
+}
+
+/// The answer about what became of it can be older than the next list.
+#[gpui_kit::test]
+fn an_old_search_does_not_close_an_issue(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let path = place.repo_at(&host, "codeberg");
+    host.answers("GET", &cb_list("open"), 200, json!([cb_issue(12, "One", "open")]));
+    host.answers("GET", "/codeberg/repos/example/shop/issues/12/comments", 200, json!([]));
+    let (mut ui, model) = listed(&place, &path, cx);
+    let poll = |ui: &mut Ui| ui.with(|_, cx| model.update(cx, |model, cx| model.look_for_news(cx)));
+    ui.click("#12 One");
+    let gate = host.holds(&cb_list("closed"));
+    host.answers("GET", &cb_list("closed"), 200, json!([cb_issue(12, "One", "closed")]));
+    host.answers("GET", &cb_list("open"), 200, json!([]));
+    poll(&mut ui);
+    until(ui.cx, "it is looked for", |_| host.count("GET", &cb_list("closed")) == 1);
+    host.answers("GET", &cb_list("open"), 200, json!([cb_issue(12, "Open again", "open")]));
+    poll(&mut ui);
+    shows(&mut ui, "the next list", |ui| tree(ui).contains("Open again"));
+    gate.open();
+    wait(ui.cx, 100);
+    assert!(tree(&mut ui).contains("Status: Open"));
+}
+
+/// The same the other way round.
+#[gpui_kit::test]
+fn an_issue_that_somebody_opens_again_says_so(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let path = place.repo_at(&host, "codeberg");
+    host.answers("GET", &cb_list("open"), 200, json!([]));
+    host.answers("GET", &cb_list("closed"), 200, json!([cb_issue(7, "Old", "closed")]));
+    host.answers("GET", "/codeberg/repos/example/shop/issues/7/comments", 200, json!([]));
+    let (mut ui, model) = listed(&place, &path, cx);
+    ui.click("Closed");
+    shows(&mut ui, "the closed ones", |ui| has(ui, 7));
+    ui.click("#7 Old");
+    assert!(tree(&mut ui).contains("Status: Closed"));
+    host.answers("GET", &cb_list("open"), 200, json!([cb_issue(7, "Old", "open")]));
+    host.answers("GET", &cb_list("closed"), 200, json!([]));
+    ui.with(|_, cx| model.update(cx, |model, cx| model.look_for_news(cx)));
+    shows(&mut ui, "it is told", |ui| tree(ui).contains("#7 was opened again meanwhile."));
+    assert!(tree(&mut ui).contains("Status: Open"));
 }
 
 /// The comments of the one that was open before come late.

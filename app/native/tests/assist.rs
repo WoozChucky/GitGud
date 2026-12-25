@@ -425,7 +425,9 @@ fn a_message_waits_for_the_files_that_are_staged(cx: &mut TestAppContext) {
     shows(&mut ui, "the message", |ui| text(ui, SUMMARY) == "About it");
 }
 
-/// The provider of the other profile gets nothing of this one.
+/// The provider of the other profile gets nothing of this one. The core refuses
+/// it too, so this stays green without the check in `assist/write.rs`, which only
+/// saves the question.
 #[gpui_kit::test]
 fn nothing_is_sent_after_the_profile_changed(cx: &mut TestAppContext) {
     let place = Place::new(cx);

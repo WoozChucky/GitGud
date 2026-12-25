@@ -619,3 +619,37 @@ fn a_ticket_that_comes_twice_is_there_twice(cx: &mut TestAppContext) {
     shows(&mut ui, "the ticket", |ui| ui.has(PLACEHOLDER));
     assert_eq!(tree(&mut ui).matches("Not *Markdown*").count(), 1);
 }
+
+/// The next account can have another ticket with the same key.
+#[gpui_kit::test]
+fn the_tickets_go_with_their_account(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = jira(&place, &["GUD-1"]);
+    let (mut ui, model) = listed(&place, "jira", cx);
+    press_line(&mut ui, "GUD-1");
+    shows(&mut ui, "the field", |ui| ui.has(PLACEHOLDER));
+    let gate = host.holds(SEARCH);
+    gud_store::Settings::load().unwrap().vault().set_token("jira", "new-token").unwrap();
+    ui.with(|_, cx| model.update(cx, |model, cx| model.accounts_changed(cx)));
+    until(ui.cx, "the new account asks", |_| host.count("GET", SEARCH) == 2);
+    assert!(line(&mut ui, "GUD-1").is_none() && !ui.has(PLACEHOLDER));
+    gate.open();
+    shows(&mut ui, "its own list", |ui| line(ui, "GUD-1").is_some());
+    assert!(!ui.has(PLACEHOLDER), "only a press opens one");
+}
+
+/// An error says nothing about who is logged in.
+#[gpui_kit::test]
+fn a_card_stays_when_the_boards_cannot_be_read(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = trello(&place);
+    let (mut ui, _) = listed(&place, "trello", cx);
+    press_line(&mut ui, "Card c1");
+    shows(&mut ui, "the field", |ui| ui.has(PLACEHOLDER));
+    ui.click(PLACEHOLDER);
+    ui.write("Mine");
+    host.answers("GET", "/trello/members/me/boards", 500, json!({}));
+    ui.with(|window, cx| window.within("trello").click("refresh", cx));
+    shows(&mut ui, "the error", |ui| ui.has("Retry"));
+    assert_eq!(ui.find(PLACEHOLDER).value(), Some("Mine"));
+}

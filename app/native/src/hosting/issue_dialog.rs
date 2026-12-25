@@ -1,8 +1,8 @@
 //! One issue: what it says and its comments, with a field for another one.
 
 use gpui::{
-    div, prelude::*, px, AnyElement, App, Context, Entity, FocusHandle, Focusable as _, FontWeight,
-    HighlightStyle, Role, ScrollHandle, SharedString, Subscription, Task, Window,
+    div, prelude::*, px, AnyElement, App, Context, Entity, FocusHandle, FontWeight, HighlightStyle, Role,
+    ScrollHandle, SharedString, Subscription, Task, Window,
 };
 use gpui_base::{Scrollbar, SelectableText, TestSupportExt as _};
 use gud_app::hosting::Host;
@@ -326,9 +326,9 @@ impl Render for IssueDialog {
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .on_key_down(cx.listener(|this, event, window, cx| {
-                let writes = this.comments.focus_handle(cx).contains_focused(window, cx);
+                // The field for a comment keeps the other keys for its cursor.
                 let with_space = this.text.is_focused(window);
-                if !writes && scroll_by_key(event, with_space, &this.scroll, window) {
+                if scroll_by_key(event, with_space, &this.scroll, window) {
                     cx.stop_propagation();
                 }
             }))

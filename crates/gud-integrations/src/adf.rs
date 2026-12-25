@@ -291,6 +291,18 @@ mod tests {
         json!({ "type": "paragraph", "content": [{ "type": "text", "text": text }] })
     }
 
+    /// A line of a table is one line.
+    #[test]
+    fn line_breaks_in_a_cell_become_spaces() {
+        let broken = json!({ "type": "paragraph", "content": [
+            { "type": "text", "text": "one" }, { "type": "hardBreak" }, { "type": "text", "text": "two" },
+        ] });
+        let cell = |content: Value| json!({ "type": "tableCell", "content": content });
+        let row = json!({ "type": "tableRow", "content": [cell(json!([broken, paragraph("three")])), cell(json!([paragraph("4")]))] });
+        let table = doc(json!([{ "type": "table", "content": [row] }]));
+        assert_eq!(plain(&table).as_deref(), Some("one two three | 4"));
+    }
+
     #[test]
     fn a_document_becomes_text() {
         let item = |content: Value| json!({ "type": "listItem", "content": content });
