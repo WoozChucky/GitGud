@@ -5,12 +5,12 @@ use std::rc::Rc;
 
 use gpui::{
     div, prelude::*, px, AnyElement, App, Context, Entity, FocusHandle, Focusable, Global, ListAlignment,
-    ListState, Role, SharedString, Subscription, Window,
+    ListOffset, ListState, Role, SharedString, Subscription, Window,
 };
 use gpui_base::{Scrollbar, TestSupportExt as _};
 use gud_app::pulls::{FocusFeed, FocusPr};
 use gud_integrations::PrState;
-use gud_ui_core::hosting::Jump;
+use gud_ui_core::hosting::{Jump, LineIds};
 
 use crate::app::{AppModel, Page};
 use crate::bridge::Epoch;
@@ -196,8 +196,10 @@ fn with_unread<'a>(
 
 pub struct FocusView {
     feed: Entity<Feed>,
-    /// Those that `list` was made for.
+    /// Those that `list` was made for, and what tells them apart.
     items: Items,
+    lines: Rc<Vec<u64>>,
+    ids: LineIds<(String, u64)>,
     list: TabRows,
     focus: FocusHandle,
     _changes: Subscription,
@@ -213,6 +215,8 @@ impl FocusView {
             _changes: cx.observe(&feed, |this, _, cx| this.follow(cx)),
             feed,
             items: Rc::default(),
+            lines: Rc::default(),
+            ids: LineIds::default(),
             list: TabRows::new(ListState::new(0, ListAlignment::Top, px(200.))),
             focus: cx.focus_handle(),
         };
@@ -223,15 +227,34 @@ impl FocusView {
     fn follow(&mut self, cx: &mut Context<Self>) {
         let items = self.feed.read(cx).items.clone().unwrap_or_default();
         if !Rc::ptr_eq(&items, &self.items) {
-            // Only what changed is measured again, and the place stays.
+            let lines = self.ids.of(items.iter().map(|item| (item.repo_path.clone(), item.pr.number)));
+            let stays = self.in_view(&lines);
+            // Only what changed is measured again.
             let is_same = |(a, b): &(&Rc<FocusPr>, &Rc<FocusPr>)| {
                 a.repo_path == b.repo_path && a.host == b.host && a.pr == b.pr
             };
             let same = self.items.iter().zip(&*items).take_while(is_same).count();
             self.list.list.splice(same..self.items.len(), items.len() - same);
-            self.items = items;
+            // GPUI would go on behind what is new, even when that is everything.
+            self.list.list.scroll_to(stays.unwrap_or_default());
+            (self.items, self.lines) = (items, Rc::new(lines));
         }
         cx.notify();
+    }
+
+    /// Where to scroll to among `lines`, so that the first one in view stays
+    /// where it is, or the next one that is still there. Who is at the top sees
+    /// what is new there.
+    fn in_view(&self, lines: &[u64]) -> Option<ListOffset> {
+        let top = self.list.list.logical_scroll_top();
+        if top.item_ix == 0 && top.offset_in_item <= px(0.) {
+            return None;
+        }
+        self.lines.iter().enumerate().skip(top.item_ix).find_map(|(at, id)| {
+            let offset_in_item = if at == top.item_ix { top.offset_in_item } else { px(0.) };
+            let item_ix = lines.iter().position(|line| line == id)?;
+            Some(ListOffset { item_ix, offset_in_item })
+        })
     }
 
     fn head(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -360,11 +383,8 @@ impl Render for FocusView {
             let place = div().id("notes").flex_none().max_h(gpui::relative(0.4)).overflow_y_scroll();
             place.px(px(14.)).py(px(6.)).text_color(tokens.fg_dim).children(notes)
         });
-        let items = self.items.clone();
-        let key = move |at: usize, _: &App| {
-            let item = items.get(at)?;
-            Some(format!("{}#{}", item.repo_path, item.pr.number).into())
-        };
+        let lines = self.lines.clone();
+        let key = move |at: usize, _: &App| Some(lines.get(at)?.to_string().into());
         let rows = tab_list(&self.list, key, cx.processor(|this, at, _, cx| this.row(at, cx)));
         let list =
             div().relative().flex_1().min_h_0().child(rows).child(Scrollbar::vertical(&self.list.list));

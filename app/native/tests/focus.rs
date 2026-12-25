@@ -203,6 +203,45 @@ fn a_repository_whose_folder_is_gone_is_not_asked(cx: &mut TestAppContext) {
 }
 
 /// Two folders with the same name, and the same is wrong with both.
+/// Also the same one from two folders of a repository.
+#[gpui_kit::test]
+fn an_answer_can_have_the_same_twice(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let [shop, tools] = two(&place, &host);
+    host.answers("GET", &list("tools"), 200, json!([pull(2, "Of the tools", 2), pull(2, "Of the tools", 2)]));
+    let (mut ui, model) = start(&place, &[&shop, &tools], cx);
+    show(&mut ui, &model, Page::Focus);
+    shows(&mut ui, "all", |ui| rows(ui) == [TOOLS, TOOLS, SHOP]);
+}
+
+/// A look that nobody waits for moves nothing away from who reads it.
+#[gpui_kit::test]
+fn what_is_read_stays_where_it_is(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let [shop, _] = two(&place, &host);
+    let mut many: Vec<_> = (1..=25).map(|number| pull(number, "One of many", 1)).collect();
+    host.answers("GET", &list("shop"), 200, json!(many));
+    let (mut ui, model) = start(&place, &[&shop], cx);
+    ui.resize(1000., 400.);
+    show(&mut ui, &model, Page::Focus);
+    // The core puts the highest number first.
+    shows(&mut ui, "all", |ui| ui.has("shop #25 One of many"));
+    assert!(ui.find("shop #25 One of many").visible(), "it begins at the top");
+    let at = ui.find("shop #25 One of many").bounds().center();
+    ui.wheel(at, -100.);
+    ui.with(|_, _| ());
+    let (before, name) = (rows(&mut ui), "shop #15 One of many");
+    let place = ui.find(name).bounds();
+    let asked = host.count("GET", &list("shop"));
+    many.extend([pull(30, "New", 2), pull(31, "New", 2), pull(24, "Changed", 3)]);
+    many.retain(|one| one["title"] == "Changed" || one["number"] != 24);
+    host.answers("GET", &list("shop"), 200, json!(many));
+    poll(&mut ui, &model);
+    until(ui.cx, "it is asked", |_| host.count("GET", &list("shop")) > asked);
+    shows(&mut ui, "the new list", |ui| rows(ui) != before || ui.has("shop #24 Changed"));
+    assert_eq!(ui.find(name).bounds(), place);
+}
+
 #[gpui_kit::test]
 fn the_same_can_be_said_twice(cx: &mut TestAppContext) {
     let place = Place::new(cx);
