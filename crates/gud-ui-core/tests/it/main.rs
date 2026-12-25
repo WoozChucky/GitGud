@@ -5,6 +5,7 @@ mod changes;
 mod composer;
 mod drafts;
 mod history;
+mod hosting;
 mod links;
 mod menus;
 mod news;

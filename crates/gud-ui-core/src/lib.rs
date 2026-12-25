@@ -12,6 +12,7 @@ pub mod changes;
 pub mod composer;
 pub mod drafts;
 pub mod history;
+pub mod hosting;
 mod label;
 pub mod links;
 pub mod menus;
