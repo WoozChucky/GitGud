@@ -15,12 +15,13 @@ use gpui::{
 use gud_diff::{Side, BAR_HEIGHT};
 use gud_highlight::{colour, Style as Look};
 
+use super::bars::{self, Glyph};
 use super::colours::{is_comment, Bracket, Token};
 use super::line::{self, Drawn, Pieces};
+use super::motion;
 use super::pane::{Pane, Selection, Shown};
 use super::sheet::{Arranged, Content, Kind, Mark, Place, Sheet, NONE, ROW};
 use super::words::{say, Word};
-use super::{bars, motion};
 use crate::theme::{tokens, Tokens};
 use crate::ui::SCROLLBAR;
 
@@ -64,6 +65,8 @@ const CURRENT_LINE: u32 = 0x282828ff;
 pub const CARET: u32 = 0xaeafad;
 const GUIDE: u32 = 0x404040ff;
 const GUIDE_OF_CARET: u32 = 0x707070ff;
+const FOLD: u32 = 0xc5c5c5;
+const FOLDED: u32 = 0x264f784d;
 const PAIR: u32 = 0x0064001a;
 const PAIR_FRAME: u32 = 0x888888;
 const HIDDEN_CHARACTER: u32 = 0xc80000ff;
@@ -321,6 +324,8 @@ pub struct Hit {
     pub place: Place,
     pub side: Option<Side>,
     pub is_number: bool,
+    /// The block that a click here folds, and whether it is folded.
+    pub fold: Option<(u32, bool)>,
 }
 
 /// `side` keeps to one of the texts, for selecting. In a gap, a bar and beyond
@@ -342,10 +347,10 @@ pub fn place_at(
     let first = f64::from(pane.offset(0));
     let y = f64::from(inside.y) - first;
     if y < 0. {
-        return Some(Hit { place: rows.sheet.first(side), side, is_number: false });
+        return Some(Hit { place: rows.sheet.first(side), side, is_number: false, fold: None });
     }
     if y >= rows.height() {
-        return Some(Hit { place: rows.sheet.last(side), side, is_number: false });
+        return Some(Hit { place: rows.sheet.last(side), side, is_number: false, fold: None });
     }
     let row = rows.at(y);
     let end_above = |flat: u32| {
@@ -359,7 +364,7 @@ pub fn place_at(
                 Some(flat) => flat,
                 None => {
                     let place = end_above(old.or(new)?).unwrap_or(rows.sheet.first(side));
-                    return Some(Hit { place, side, is_number: false });
+                    return Some(Hit { place, side, is_number: false, fold: None });
                 }
             }
         }
@@ -367,7 +372,7 @@ pub fn place_at(
             let region = rows.reveal.regions().get(region as usize)?;
             let first = rows.sheet.flat_of(Side::New, region.hidden_new().start)?;
             let place = end_above(first).unwrap_or(Place { flat: first, byte: 0 });
-            return Some(Hit { place, side, is_number: false });
+            return Some(Hit { place, side, is_number: false, fold: None });
         }
     };
     let (of, number, pieces) = pieces_at(rows, flat, side)?;
@@ -388,7 +393,9 @@ pub fn place_at(
         byte = line::floor(rows.sheet.text(of).line(number), byte.saturating_sub(1)).max(piece.range.start);
     }
     let is_number = f32::from(inside.x) - lane.left < text - if lane.sign.is_some() { SIGN } else { 0. };
-    Some(Hit { place: Place { flat, byte: byte as u32 }, side, is_number })
+    let is_beside = is_number && f32::from(inside.x) - lane.left >= text - FOLDING;
+    let fold = rows.fold_at(flat).filter(|_| is_beside);
+    Some(Hit { place: Place { flat, byte: byte as u32 }, side, is_number, fold })
 }
 
 /// The place so many rows down or up, as far to the right as `goal`.
@@ -475,6 +482,7 @@ pub fn end_of_row(_: &Lanes, rows: &Arranged, from: Selection, is_end: bool) -> 
 /// What is drawn within one frame that clips it.
 struct Layer {
     clip: Bounds<Pixels>,
+    glyphs: Vec<(Bounds<Pixels>, Glyph)>,
     under: Vec<(Bounds<Pixels>, Background)>,
     texts: Vec<(Point<Pixels>, Pixels, ShapedLine)>,
     over: Vec<(Bounds<Pixels>, Hsla)>,
@@ -482,7 +490,7 @@ struct Layer {
 
 impl Layer {
     fn new(clip: Bounds<Pixels>) -> Self {
-        Self { clip, under: Vec::new(), texts: Vec::new(), over: Vec::new() }
+        Self { clip, glyphs: Vec::new(), under: Vec::new(), texts: Vec::new(), over: Vec::new() }
     }
 
     /// One pixel wide, within the bounds.
@@ -507,6 +515,9 @@ impl Layer {
                 // A font that cannot be drawn leaves its place empty.
                 let _ = line.paint(at, height, TextAlign::Left, None, window, cx);
             }
+            for (bounds, glyph) in self.glyphs {
+                glyph.paint(bounds, rgb(FOLD), window, cx);
+            }
             for (bounds, colour) in self.over {
                 window.paint_quad(fill(bounds, colour));
             }
@@ -519,7 +530,14 @@ pub struct Prepared {
     layers: Vec<Layer>,
     children: Vec<(Bounds<Pixels>, AnyElement)>,
     /// What is read aloud, a line each.
-    spoken: Vec<(u32, String)>,
+    spoken: Vec<Spoken>,
+}
+
+struct Spoken {
+    flat: u32,
+    text: String,
+    /// Whether its block is open, if it begins one.
+    is_open: Option<bool>,
 }
 
 pub struct Surface {
@@ -778,6 +796,17 @@ impl Brush<'_> {
         };
 
         let numbers = self.front(lane, &one, front, top, number);
+        let fold = self.shown.rows.fold_at(flat);
+        if let Some((_, is_folded)) = fold.filter(|fold| fold.1 || self.pane.is_beside) {
+            // In the middle of the room for it.
+            let at = point(left + px(lane.text - FOLDING + 8.), top);
+            let glyph = if is_folded { Glyph::Folded } else { Glyph::Open };
+            front.glyphs.push((Bounds::new(at, size(px(16.), px(height))), glyph));
+            if is_folded {
+                let whole = Bounds::new(point(left, top), size(px(lane.width), px(height)));
+                text.under.push((whole, hsla(FOLDED).into()));
+            }
+        }
         let seen = |y: Pixels| (f32::from(y - top) / height).max(0.);
         let first = seen(self.view.top()).floor() as u32;
         let last = seen(self.view.bottom()).ceil() as u32;
@@ -1146,7 +1175,8 @@ impl Element for Surface {
                     let said = brush.line(lane, front, text, flat, row, &mut links);
                     // What did not change is on both sides, and read once.
                     let said = said.filter(|_| lane.side != Some(Side::Old) || new != own);
-                    prepared.spoken.extend(said.map(|said| (flat, said)));
+                    let is_open = rows.fold_at(flat).map(|(_, is_folded)| !is_folded);
+                    prepared.spoken.extend(said.map(|text| Spoken { flat, text, is_open }));
                     if lane.side.is_none() {
                         continue;
                     }
@@ -1219,9 +1249,10 @@ impl Element for Surface {
     }
 
     fn a11y_synthetic_children(&mut self, prepared: &mut Prepared, builder: &mut gpui::A11ySubtreeBuilder) {
-        for (flat, text) in prepared.spoken.drain(..) {
+        for Spoken { flat, text, is_open } in prepared.spoken.drain(..) {
             let mut node = gpui::accesskit::Node::new(gpui::accesskit::Role::ListItem);
             node.set_label(text);
+            is_open.into_iter().for_each(|is_open| node.set_expanded(is_open));
             let id = builder.synthetic_node_id(flat);
             builder.push_child(id, node);
         }
@@ -1230,7 +1261,25 @@ impl Element for Surface {
 
 /// What the mouse does to the text.
 fn listen(pane: &Entity<Pane>, hitbox: &Hitbox, window: &mut Window, cx: &App) {
-    window.set_cursor_style(CursorStyle::IBeam, hitbox);
+    let is_beside = pane.read(cx).is_beside;
+    window.set_cursor_style(if is_beside { CursorStyle::PointingHand } else { CursorStyle::IBeam }, hitbox);
+    if pane.read(cx).can_fold() {
+        let (of, at) = (pane.clone(), hitbox.clone());
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            if phase != DispatchPhase::Bubble {
+                return;
+            }
+            let x = f32::from(event.position.x - at.bounds.left());
+            let text = of.read(cx).lanes().all().first().map_or(0., |lane| lane.text);
+            let is_beside = at.is_hovered(window) && (text - FOLDING..text).contains(&x);
+            if of.read(cx).is_beside != is_beside {
+                of.update(cx, |pane, cx| {
+                    pane.is_beside = is_beside;
+                    cx.notify();
+                });
+            }
+        });
+    }
     // With Ctrl a link looks as if it can be pressed. When the keys go
     // elsewhere, only the mouse tells about it.
     let (of, at, was) = (pane.clone(), hitbox.clone(), window.modifiers().control);

@@ -5,6 +5,7 @@
 //! hidden included. A selection lies in that list, so it does not care about
 //! what is folded or whether the two files stand side by side.
 
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -573,6 +574,10 @@ pub struct Arranged {
     room: [u32; 2],
     scale: f32,
     id: u64,
+    /// The blocks of a whole file that are folded, and the lines that are not
+    /// seen because of it.
+    pub(super) folded: BTreeSet<u32>,
+    pub(super) hidden: Vec<Range<u32>>,
 }
 
 /// No two arrangements have the same number.
@@ -602,14 +607,33 @@ impl Arranged {
         let layout = if sheet.is_diff() { layout } else { Layout::Inline };
         let reveal = Reveal::new(&sheet.diff);
         let rows = Rows::new(&sheet.diff, layout, &reveal);
-        let mut this = Self { sheet, layout, reveal, rows, room, scale: 1., id: 0 };
+        let mut this = Self {
+            sheet,
+            layout,
+            reveal,
+            rows,
+            room,
+            scale: 1.,
+            id: 0,
+            folded: BTreeSet::new(),
+            hidden: Vec::new(),
+        };
         this.measure();
         this
     }
 
-    /// After `reveal` changed.
+    /// After `reveal` or what is folded changed.
     pub fn arrange(&mut self) {
-        self.rows = Rows::new(&self.sheet.diff, self.layout, &self.reveal);
+        self.hide();
+        self.rows = if self.hidden.is_empty() {
+            Rows::new(&self.sheet.diff, self.layout, &self.reveal)
+        } else {
+            let mut hidden = self.hidden.iter().peekable();
+            Rows::of_lines((0..self.sheet.len()).filter(|line| {
+                while hidden.next_if(|range| range.end <= *line).is_some() {}
+                hidden.peek().is_none_or(|range| *line < range.start)
+            }))
+        };
         self.measure();
     }
 
@@ -796,7 +820,10 @@ impl Arranged {
 
     /// The last one, which for a bar is that of its last hidden line.
     pub fn last_in(&self, row: Row, side: Option<Side>) -> Option<u32> {
-        let Row::Hidden { region } = row else { return self.first_in(row, side) };
+        let Row::Hidden { region } = row else {
+            let first = self.first_in(row, side)?;
+            return Some(self.hidden_below(first).map_or(first, |hidden| hidden.end - 1));
+        };
         let last = self.reveal.regions().get(region as usize)?.hidden_new().end.checked_sub(1)?;
         self.sheet.flat_of(Side::New, last)
     }
@@ -827,6 +854,21 @@ impl Arranged {
 
     /// The row that shows a place of the list; for a hidden one that of the bar.
     pub fn row_of(&self, flat: u32) -> usize {
+        if !self.hidden.is_empty() {
+            let row = |mut from: usize| {
+                let mut to = self.len();
+                while from < to {
+                    let middle = from.midpoint(to);
+                    if self.line_of(middle) <= flat {
+                        from = middle + 1;
+                    } else {
+                        to = middle;
+                    }
+                }
+                from
+            };
+            return row(0).saturating_sub(1);
+        }
         if !self.sheet.is_diff() {
             return (flat as usize).min(self.len().saturating_sub(1));
         }
@@ -843,8 +885,17 @@ impl Arranged {
         })
     }
 
+    /// The line of a row, in a text that is compared with nothing.
+    pub fn line_of(&self, row: usize) -> u32 {
+        match self.rows.get(row) {
+            Some(Row::Context { new, .. }) => new,
+            _ => 0,
+        }
+    }
+
     pub fn is_hidden(&self, flat: u32) -> bool {
-        self.sheet.is_diff() && matches!(self.get(self.row_of(flat)), Content::Bar(_))
+        self.hidden_around(flat).is_some()
+            || self.sheet.is_diff() && matches!(self.get(self.row_of(flat)), Content::Bar(_))
     }
 }
 

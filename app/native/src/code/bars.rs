@@ -6,7 +6,7 @@ use gud_diff::Side;
 use super::pane::{Pane, PaneEvent, MIN_RATIO};
 use super::sheet::{Arranged, Content, Kind, BLAME_ROW, ROW};
 use super::surface::{Lane, Link, BAR, GUTTER};
-use super::words::{hidden, say, Word};
+use super::words::{hidden_with, say, Word};
 use crate::dates::when;
 use crate::theme::tokens;
 use crate::ui::{focus_in_view, is_ringed, mono, tooltip, Button, Press, SCROLLBAR};
@@ -25,6 +25,9 @@ const EDGE: f32 = 6.;
 /// A bar stands this much above its place.
 const LIFTED: f32 = 3.;
 const BAR_TEXT: u32 = 0xcccccc;
+const FOLDED_TEXT: u32 = 0x9d9d9d;
+/// Something was found in lines that are hidden.
+const FOUND: u32 = 0xf38518;
 
 /// A small picture that only the code has.
 #[derive(Clone, Copy)]
@@ -32,6 +35,9 @@ pub enum Glyph {
     Unfold,
     Fold,
     Within,
+    /// A block that is folded, and one that is not.
+    Folded,
+    Open,
 }
 
 impl Glyph {
@@ -49,29 +55,30 @@ impl Glyph {
         match self {
             Self::Unfold => ("code/unfold", picture!("M4 6l4-4 4 4M4 10l4 4 4-4")),
             Self::Fold => ("code/fold", picture!("M4 2l4 4 4-4M4 14l4-4 4 4")),
+            Self::Folded => ("code/folded", picture!("M6 4l4 4-4 4")),
+            Self::Open => ("code/open", picture!("M4 6l4 4 4-4")),
             Self::Within => ("code/within", picture!("M3 4h10M5 8h8M3 12h10M2 8h.5")),
         }
     }
 
+    pub fn paint(self, bounds: Bounds<Pixels>, colour: impl Into<Hsla>, window: &mut Window, cx: &App) {
+        let (name, data) = self.parts();
+        // Without a picture the name is still there.
+        let _ = window.paint_svg(
+            bounds,
+            name.into(),
+            Some(data),
+            TransformationMatrix::unit(),
+            colour.into(),
+            cx,
+        );
+    }
+
     pub fn element(self, side: f32, colour: impl Into<Hsla>) -> impl IntoElement {
         let colour = colour.into();
-        canvas(
-            |_, _, _| (),
-            move |bounds, (), window, cx| {
-                let (name, data) = self.parts();
-                // Without a picture the name is still there.
-                let _ = window.paint_svg(
-                    bounds,
-                    name.into(),
-                    Some(data),
-                    TransformationMatrix::unit(),
-                    colour,
-                    cx,
-                );
-            },
-        )
-        .size(px(side))
-        .flex_none()
+        canvas(|_, _, _| (), move |bounds, (), window, cx| self.paint(bounds, colour, window, cx))
+            .size(px(side))
+            .flex_none()
     }
 }
 
@@ -110,7 +117,8 @@ pub fn all(
         Some(Is::Hunks) => builder.hunks(window, cx),
         Some(Is::Blame) => builder.blame(window, cx),
         Some(Is::Diff) => builder.bars(window, cx),
-        Some(Is::File) | None => {}
+        Some(Is::File) => builder.folds(window, cx),
+        None => {}
     }
     let Builder { all, focused, .. } = builder;
     if pane.read(cx).focused_row() != focused {
@@ -246,6 +254,58 @@ impl Builder<'_> {
         }
     }
 
+    // ---- folded blocks ----
+
+    /// After the first line of each: how much is hidden, and a press shows it.
+    fn folds(&mut self, window: &mut Window, cx: &mut App) {
+        let pane = self.pane.read(cx);
+        let Some(shown) = &pane.shown else { return };
+        let (rows, seen) = (&shown.rows, pane.visible());
+        let Some(lane) = pane.lanes().all().first().cloned() else { return };
+        // One more on each side, for Tab.
+        let first =
+            rows.hidden.partition_point(|hidden| hidden.start <= rows.line_of(seen.start)).saturating_sub(1);
+        let last = rows
+            .hidden
+            .partition_point(|hidden| hidden.start <= rows.line_of(seen.end.saturating_sub(1)) + 1);
+        let hidden = rows.hidden.get(first..(last + 1).min(rows.hidden.len())).unwrap_or(&[]);
+        let advance = pane.lanes().advance;
+        let slide = pane.scroll.at().0 as f32;
+        let all: Vec<_> = hidden
+            .iter()
+            .filter_map(|hidden| {
+                let line = hidden.start.checked_sub(1)?;
+                let (block, _) = rows.fold_at(line)?;
+                let row = rows.row_of(line);
+                let end = lane.text + rows.sheet.columns(Side::New, line) as f32 * advance - slide;
+                let found = pane.found_in(hidden.clone(), None);
+                Some((block, row, (end, pane.offset(row)), hidden.len() as u32, found))
+            })
+            .collect();
+        for (block, row, (x, y), lines, found) in all {
+            let text = hidden_with(lines, found, cx);
+            let id = ElementId::from(("folded", block));
+            let focus = self.focus(&id, row, window, cx);
+            let mut press = Press::new(id, SharedString::from(format!("{}: {text}", say(Word::Show, cx))));
+            press.tooltip = Some(say(Word::Show, cx));
+            press.focus = Some(focus);
+            let of = self.pane.downgrade();
+            press.on_click = Some(Box::new(move |_, window, cx| {
+                let _ = of.update(cx, |pane, cx| pane.open_fold(block, window, cx));
+            }));
+            let press = press
+                .element(0., px(2.))
+                .block_mouse_except_scroll()
+                .h_full()
+                .px(px(4.))
+                .text_size(px(11.))
+                .text_color(rgb(if found > 0 { FOUND } else { FOLDED_TEXT }))
+                .child(SharedString::from(format!("⋯ {text}")));
+            let press = crate::ui::text(cx).size_full().flex().child(press);
+            self.all.push((self.at(x + 4., y, 400., ROW), press.into_any_element()));
+        }
+    }
+
     // ---- hidden lines ----
 
     fn bars(&mut self, window: &mut Window, cx: &mut App) {
@@ -264,8 +324,13 @@ impl Builder<'_> {
             .chain(below)
             .filter_map(|row| {
                 let Content::Bar(region) = rows.get(row) else { return None };
-                let lines = rows.reveal.regions().get(region as usize)?.hidden_new().len() as u32;
-                Some((row, region, lines, pane.offset(row)))
+                let hidden = rows.reveal.regions().get(region as usize)?.hidden_new();
+                let flat = rows.sheet.flat_of(Side::New, hidden.start)?;
+                // Its lines did not change, so they are one after the other.
+                let of = |side| pane.found_in(flat..flat + hidden.len() as u32, side);
+                let found =
+                    if rows.is_split() { [of(Some(Side::Old)), of(Some(Side::New))] } else { [of(None); 2] };
+                Some((row, region, (hidden.len() as u32, found), pane.offset(row)))
             })
             .collect();
         let folds = folds(rows, seen);
@@ -276,8 +341,9 @@ impl Builder<'_> {
             self.divider(right.left, window, cx);
         }
         for (n, lane) in lanes.iter().enumerate() {
-            for &(row, region, lines, y) in &bars {
-                let bar = self.bar(region, row, lines, lane, n, dragged, window, cx);
+            for &(row, region, (lines, found), y) in &bars {
+                let text = hidden_with(lines, found.get(n).copied().unwrap_or(0), cx);
+                let bar = self.bar(region, row, text, lane, n, dragged, window, cx);
                 self.all.push((self.at(lane.left, y - LIFTED, lane.width, f32::from(BAR)), bar));
             }
             for &(region, row, y) in &folds {
@@ -348,7 +414,7 @@ impl Builder<'_> {
         &mut self,
         region: u32,
         row: usize,
-        lines: u32,
+        text: SharedString,
         lane: &Lane,
         n: usize,
         dragged: Option<(u32, bool)>,
@@ -357,7 +423,6 @@ impl Builder<'_> {
     ) -> AnyElement {
         let of = self.pane.downgrade();
         let key = region * 2 + n as u32;
-        let text = hidden(lines, cx);
         let id = ElementId::from(("show", key));
         let focus = self.focus(&id, row, window, cx);
         let mut press = Press::new(id, SharedString::from(format!("{}: {text}", say(Word::Show, cx))));

@@ -15,6 +15,7 @@ use gpui_base::{Scrollbar, ScrollbarHandle, TestSupportExt as _};
 use gud_diff::{Edge, Layout, Side};
 
 use super::colours::Colours;
+use super::folds::{self, Fold};
 use super::sheet::{Arranged, Content, Kind, Place, Sheet, HUNK_GAP, NONE, ROW};
 use super::surface::{self, Lanes, Surface};
 use super::{caret, finder, motion, ruler};
@@ -69,6 +70,11 @@ struct Scrolled {
 impl Scroll {
     pub fn at(&self) -> (f64, f64) {
         self.0.at.get()
+    }
+
+    /// Without looking whether there is so much. `fit` does.
+    pub(super) fn put(&self, x: f64, y: f64) {
+        self.0.at.set((x, y));
     }
 
     pub(super) fn set(&self, x: f64, y: f64) {
@@ -188,6 +194,10 @@ pub struct Pane {
     goal: Option<f32>,
     drag: Option<Drag>,
     aim: Option<Aim>,
+    /// Ctrl+K was pressed, and the next key says what it is for.
+    is_chord: bool,
+    /// The mouse is beside the text, where blocks are folded.
+    pub(super) is_beside: bool,
     lanes: Lanes,
     /// How far it was scrolled when it was last drawn.
     before: f64,
@@ -226,6 +236,8 @@ impl Pane {
             goal: None,
             drag: None,
             aim: None,
+            is_chord: false,
+            is_beside: false,
             lanes: Lanes::default(),
             before: 0.,
             last_top: 0.,
@@ -675,7 +687,10 @@ impl Pane {
     fn line_at(&self, place: Place, side: Option<Side>) -> Range<Place> {
         let Some(sheet) = self.sheet() else { return place..place };
         let start = Place { flat: place.flat, byte: 0 };
-        // With its end, which is where the next line begins.
+        // With its end, which is where the next line begins, and with what is
+        // folded below it.
+        let hidden = self.shown.as_ref().and_then(|shown| shown.rows.hidden_below(place.flat));
+        let place = Place { flat: hidden.map_or(place.flat, |hidden| hidden.end - 1), ..place };
         let end = match sheet.beside(place.flat, side, true) {
             Some(flat) => Place { flat, byte: 0 },
             None => Place { flat: place.flat, byte: sheet.at(place.flat, side).len() as u32 },
@@ -720,6 +735,10 @@ impl Pane {
             _ => Unit::Line,
         };
         self.goal = None;
+        if let Some((block, _)) = spot.fold.filter(|_| event.click_count == 1) {
+            self.toggle_fold(block, event.modifiers.shift, cx);
+            return;
+        }
         let first = self.unit_at(unit, spot.place, side);
         let old = self.selection.filter(|old| event.modifiers.shift && old.side == side);
         self.selection = Some(match old {
@@ -823,8 +842,12 @@ impl Pane {
         if !selection.is_empty() {
             return Some(sheet.copied(selection.range(), selection.side, removed));
         }
-        let line = sheet.at(selection.head.flat, selection.side);
-        self.has_caret().then(|| format!("{line}\r\n"))
+        if !self.has_caret() {
+            return None;
+        }
+        let line = self.line_at(selection.head, selection.side);
+        let last = if line.end.byte == 0 && line.end.flat > line.start.flat { "" } else { "\r\n" };
+        Some(sheet.copied(line, selection.side, false) + last)
     }
 
     /// Whether Ctrl+C would copy anything.
@@ -856,6 +879,7 @@ impl Pane {
     pub fn go_to(&mut self, range: Range<Place>, side: Option<Side>, cx: &mut Context<Self>) {
         self.selection = Some(Selection { anchor: range.start, head: range.end, side });
         self.goal = None;
+        self.unhide(range.start, side);
         self.unhide(range.end, side);
         self.aim = Some(Aim::Middle(range.end));
         cx.notify();
@@ -867,7 +891,10 @@ impl Pane {
         if !shown.rows.is_hidden(place.flat) {
             return;
         }
-        if let Some((side, line)) = shown.rows.sheet.line(place.flat, side) {
+        if !shown.rows.sheet.is_diff() {
+            shown.rows.open_to(place.flat);
+            shown.rows.arrange();
+        } else if let Some((side, line)) = shown.rows.sheet.line(place.flat, side) {
             shown.rows.reveal.show_line(side, line, Edge::Nearer);
             shown.rows.arrange();
         }
@@ -921,6 +948,13 @@ impl Pane {
         let Modifiers { control, alt, shift, .. } = event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
         let page = (f64::from(self.scroll.view().size.height) / f64::from(ROW)).floor().max(1.);
+        if !matches!(key, "control" | "shift" | "alt") && std::mem::take(&mut self.is_chord) {
+            if let Some(fold) = folds::after_chord(key).filter(|_| control && !alt) {
+                self.fold(fold, cx);
+            }
+            cx.stop_propagation();
+            return;
+        }
         match (key, control, alt) {
             ("f", true, false) if !shift => self.open_finder(window, cx),
             ("g", true, false) if self.has_caret() => self.open_go_to(window, cx),
@@ -939,6 +973,11 @@ impl Pane {
                     cx.notify();
                 }
             }
+            ("k", true, false) if !shift && self.can_fold() => self.is_chord = true,
+            ("[" | "{", true, false) if (shift || key == "{") && self.can_fold() => {
+                self.fold(Fold::Close, cx)
+            }
+            ("]" | "}", true, false) if (shift || key == "}") && self.can_fold() => self.fold(Fold::Open, cx),
             ("up", true, false) => self.scroll_by(-1., cx),
             ("down", true, false) => self.scroll_by(1., cx),
             // With Shift they move the tab of the repository.
@@ -1002,7 +1041,7 @@ impl Pane {
                 let is_end = step == motion::Step::RowEnd;
                 surface::end_of_row(&self.lanes, &shown.rows, old, is_end)
             }
-            _ => motion::moved(&shown.rows.sheet, old.head, old.side, step),
+            _ => self.over_folds(motion::moved(&shown.rows.sheet, old.head, old.side, step), step),
         };
         if !matches!(step, motion::Step::Rows(_)) {
             self.goal = None;
@@ -1725,5 +1764,146 @@ mod tests {
         let count = after(window, cx, |pane, _, _| pane.around.count);
         after(window, cx, |pane, _, cx| pane.scroll_by(1., cx));
         assert_eq!(after(window, cx, |pane, _, _| pane.around.count), count, "nothing for scrolling");
+    }
+
+    /// The lines that are seen, counted from 0, and how many there are.
+    fn seen(pane: &Pane) -> Vec<u32> {
+        let rows = &pane.shown.as_ref().unwrap().rows;
+        (0..rows.len()).map(|row| rows.line_of(row)).collect()
+    }
+
+    fn press(window: WindowHandle<Holder>, keys: &str, cx: &mut TestAppContext) {
+        for key in keys.split(' ') {
+            cx.update_window(window.into(), |_, window, cx| window.press(key, cx)).unwrap();
+            cx.run_until_parked();
+        }
+        after(window, cx, |_, _, _| ());
+    }
+
+    #[gpui_kit::test]
+    fn a_block_is_folded_and_what_is_found_unfolds_it(cx: &mut TestAppContext) {
+        let window = coloured(Sheet::file("a.ts", Text::new(CODE)), cx);
+        after(window, cx, |pane, _, cx| put(pane, 2, 5, cx));
+        press(window, "ctrl-shift-[", cx);
+        let state = |pane: &Pane| (seen(pane), pane.selection().unwrap().head);
+        let (lines, head) = after(window, cx, |pane, _, _| state(pane));
+        assert_eq!(lines, [0, 1, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(head, Place { flat: 1, byte: 10 }, "the caret is where it can be seen");
+        // Again, and the one around it is folded.
+        press(window, "ctrl-shift-[", cx);
+        assert_eq!(
+            after(window, cx, |pane, _, _| state(pane)),
+            (vec![0, 6, 7, 8], Place { flat: 0, byte: 9 })
+        );
+
+        // The keys go over what is hidden, and the mouse shows it again.
+        press(window, "right", cx);
+        assert_eq!(after(window, cx, |pane, _, _| state(pane).1), Place { flat: 6, byte: 0 });
+        press(window, "left", cx);
+        assert_eq!(after(window, cx, |pane, _, _| state(pane).1), Place { flat: 0, byte: 9 });
+        press(window, "down up ctrl-end ctrl-home", cx);
+        assert_eq!(after(window, cx, |pane, _, _| seen(pane)), [0, 6, 7, 8]);
+
+        // It says that something was found in it, and looking for it opens it.
+        after(window, cx, |pane, window, cx| {
+            pane.selection = None;
+            look_for(pane, "b(", window, cx);
+        });
+        assert_eq!(after(window, cx, |pane, _, _| (pane.found_in(1..6, None), pane.finder.count())), (1, 1));
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.find_by_label("Show these lines: 5 hidden lines · 1 found");
+        })
+        .unwrap();
+        after(window, cx, |pane, window, cx| pane.next_match(true, window, cx));
+        assert_eq!(
+            after(window, cx, |pane, _, _| state(pane)),
+            ((0..9).collect(), Place { flat: 2, byte: 6 })
+        );
+    }
+
+    #[gpui_kit::test]
+    fn what_is_folded_is_copied_too(cx: &mut TestAppContext) {
+        let window = coloured(Sheet::file("a.ts", Text::new(CODE)), cx);
+        after(window, cx, |pane, _, cx| put(pane, 1, 0, cx));
+        press(window, "ctrl-k ctrl-l", cx);
+        let copied = |pane: &Pane| pane.copied(false).unwrap();
+        let block = "  one(a) {\r\n    b(')');\r\n";
+        assert_eq!(after(window, cx, |pane, _, _| copied(pane)), block, "the line at the caret");
+        after(window, cx, |pane, _, cx| pane.select_all(cx));
+        assert_eq!(after(window, cx, |pane, _, _| copied(pane)), CODE.replace('\n', "\r\n"));
+        // Selected up to the next line that is seen.
+        after(window, cx, |pane, _, cx| put(pane, 1, 0, cx));
+        press(window, "shift-down", cx);
+        assert_eq!(after(window, cx, |pane, _, _| copied(pane)), block);
+        assert_eq!(after(window, cx, |pane, _, _| seen(pane)).len(), 8);
+    }
+
+    #[gpui_kit::test]
+    fn blocks_are_folded_with_the_keys_of_monaco(cx: &mut TestAppContext) {
+        let window = coloured(Sheet::file("a.ts", Text::new(CODE.repeat(2))), cx);
+        let mut after_keys = |keys: &str| {
+            press(window, keys, cx);
+            after(window, cx, |pane, _, _| seen(pane))
+        };
+        let all: Vec<u32> = (0..17).collect();
+        assert_eq!(after_keys("ctrl-k ctrl-0"), [0, 6, 7, 8, 14, 15, 16]);
+        // What is within is folded too.
+        assert_eq!(after_keys("ctrl-shift-]"), [0, 1, 3, 4, 5, 6, 7, 8, 14, 15, 16]);
+        assert_eq!(after_keys("ctrl-k ctrl-j"), all);
+        // Not the one with the caret in it, which is in the first line.
+        assert_eq!(after_keys("ctrl-k ctrl-1"), [0, 1, 2, 3, 4, 5, 6, 7, 8, 14, 15, 16]);
+        assert_eq!(after_keys("ctrl-k ctrl-j ctrl-k ctrl-2").len(), 15);
+        assert_eq!(after_keys("ctrl-k ctrl-j ctrl-k ctrl-[ ctrl-shift-]").len(), 16);
+        assert_eq!(after_keys("ctrl-k ctrl-]"), all);
+        // Another key ends it, and does nothing else.
+        assert_eq!(after_keys("ctrl-k ctrl-a l"), all);
+        assert!(after(window, cx, |pane, _, _| pane.selection().is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn the_mouse_folds_beside_the_text(cx: &mut TestAppContext) {
+        let window = coloured(Sheet::file("a.ts", Text::new(CODE)), cx);
+        let x = after(window, cx, |pane, _, _| pane.lanes().all()[0].text - 12.);
+        let click = |cx: &mut TestAppContext| {
+            cx.update_window(window.into(), |_, window, cx| {
+                let at = point(px(x), px(6. + 8.));
+                window.pointer_move(at, None, cx);
+                window.pointer_down(at, MouseButton::Left, cx);
+                window.pointer_up(at, MouseButton::Left, cx);
+            })
+            .unwrap();
+            after(window, cx, |pane, _, _| (seen(pane).len(), pane.is_beside, pane.selection()))
+        };
+        assert_eq!(click(cx), (4, true, None));
+        assert_eq!(click(cx), (9, true, None));
+    }
+
+    #[gpui_kit::test]
+    fn folding_in_a_long_file_is_quick_and_moves_nothing(cx: &mut TestAppContext) {
+        let window = coloured(Sheet::file("a.ts", Text::new(CODE.repeat(6250))), cx);
+        after(window, cx, |pane, _, cx| pane.go_to_line(40_003, cx));
+        let top = |pane: &Pane| {
+            let rows = &pane.shown.as_ref().unwrap().rows;
+            (rows.line_of(pane.visible().start), pane.offset(pane.visible().start))
+        };
+        let before = after(window, cx, |pane, _, _| top(pane));
+        // All above it are folded, and yet the same line is at the top.
+        after(window, cx, |pane, _, cx| pane.fold(Fold::Level(2), cx));
+        let now = after(window, cx, |pane, _, _| top(pane));
+        assert!(now.0.abs_diff(before.0) <= 1, "{before:?} {now:?}");
+        let mut best = std::time::Duration::MAX;
+        for _ in 0..6 {
+            let start = std::time::Instant::now();
+            cx.update_window(window.into(), |view, window, cx| {
+                let pane = view.downcast::<Holder>().unwrap().read(cx).0.clone();
+                pane.update(cx, |pane, cx| pane.fold(Fold::Toggle, cx));
+                window.render_frame(cx);
+            })
+            .unwrap();
+            best = best.min(start.elapsed());
+        }
+        println!("folded and drawn in {best:?}");
+        assert!(best.as_millis() < 100, "{best:?} without optimization");
     }
 }

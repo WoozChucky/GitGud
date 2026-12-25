@@ -25,6 +25,11 @@ words! {
     HiddenLine: "1 hidden line", "1 línea oculta", "1 linha oculta";
     HiddenLines: "{n} hidden lines", "{n} líneas ocultas", "{n} linhas ocultas";
     Show: "Show these lines", "Mostrar estas líneas", "Mostrar estas linhas";
+    Fold: "Fold", "Contraer", "Recolher";
+    Unfold: "Unfold", "Expandir", "Expandir";
+    FoldAll: "Fold everything", "Contraer todo", "Recolher tudo";
+    UnfoldAll: "Unfold everything", "Expandir todo", "Expandir tudo";
+    Found: "{n} found", "{n} encontradas", "{n} encontradas";
     HideAgain: "Hide these lines again", "Volver a ocultar estas líneas", "Voltar a ocultar estas linhas";
     ShowKeys: "Show these lines. The Up and Down keys show 20 more.", "Mostrar estas líneas. Las teclas Arriba y Abajo muestran 20 más.", "Mostrar estas linhas. As teclas Cima e Baixo mostram mais 20.";
     MoreAtTop: "Show 20 more lines at the top", "Mostrar 20 líneas más arriba", "Mostrar mais 20 linhas em cima";
@@ -82,6 +87,16 @@ pub fn hidden(lines: u32, cx: &App) -> SharedString {
     } else {
         fill(Word::HiddenLines, &[("n", lines.to_string())], cx)
     }
+}
+
+/// The same with how many matches are in them, so that nobody thinks there are
+/// none.
+pub fn hidden_with(lines: u32, found: usize, cx: &App) -> SharedString {
+    let text = hidden(lines, cx);
+    if found == 0 {
+        return text;
+    }
+    format!("{text} · {}", fill(Word::Found, &[("n", found.to_string())], cx)).into()
 }
 
 #[cfg(test)]

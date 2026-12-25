@@ -12,6 +12,7 @@ use gpui_base::TestSupportExt as _;
 use gud_diff::{Position, Query, Side, Span};
 
 use super::bars::Glyph;
+use super::folds::Fold;
 use super::motion;
 use super::pane::{Pane, Selection};
 use super::sheet::{Place, Sheet, NONE};
@@ -624,6 +625,12 @@ impl Pane {
         items.push(item(say(Word::Find, cx), |this, window, cx| this.open_finder(window, cx)).separated());
         if self.has_caret() {
             items.push(item(say(Word::GoToLine, cx), |this, window, cx| this.open_go_to(window, cx)));
+        }
+        if self.can_fold() {
+            items.push(item(say(Word::Fold, cx), |this, _, cx| this.fold(Fold::Close, cx)).separated());
+            items.push(item(say(Word::Unfold, cx), |this, _, cx| this.fold(Fold::Open, cx)));
+            items.push(item(say(Word::FoldAll, cx), |this, _, cx| this.fold(Fold::CloseAll, cx)));
+            items.push(item(say(Word::UnfoldAll, cx), |this, _, cx| this.fold(Fold::OpenAll, cx)));
         }
         // It takes the focus, which cannot happen while this is being changed.
         window.defer(cx, move |window, cx| {

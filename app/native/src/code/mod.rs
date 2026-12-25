@@ -10,6 +10,7 @@ mod bars;
 mod caret;
 mod colours;
 mod finder;
+mod folds;
 mod line;
 mod load;
 mod motion;

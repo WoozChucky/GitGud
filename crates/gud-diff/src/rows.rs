@@ -198,6 +198,15 @@ impl Rows {
             (old, new) = (change.old.end, change.new.end);
         }
         unchanged(&mut rows, &mut regions, old..diff.old_len, new..diff.new_len);
+        Rows::with_heights(rows)
+    }
+
+    /// Only these lines of a text that is compared with nothing.
+    pub fn of_lines(lines: impl Iterator<Item = u32>) -> Rows {
+        Rows::with_heights(lines.map(|line| Row::Context { old: line, new: line }).collect())
+    }
+
+    fn with_heights(rows: Vec<Row>) -> Rows {
         let height = |row: &Row| if matches!(row, Row::Hidden { .. }) { BAR_HEIGHT } else { LINE_HEIGHT };
         let heights = Heights::new(rows.iter().map(height).collect());
         Rows { rows, heights }
