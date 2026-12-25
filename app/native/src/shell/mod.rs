@@ -6,15 +6,16 @@
 //! them and gives them their place.
 
 pub(crate) mod about;
+mod account_repos;
 mod bell;
-mod clone;
+pub(crate) mod clone;
 mod guard;
 mod home;
 mod keys;
 mod parts;
 pub(crate) mod profile_menu;
 mod prompts;
-mod repo_dialog;
+pub(crate) mod repo_dialog;
 mod repo_view;
 mod right_pane;
 mod shortcuts;

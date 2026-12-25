@@ -1,4 +1,4 @@
-//! Clones a repository from its address.
+//! Clones a repository, from its address or from an account.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -6,20 +6,35 @@ use gpui::{
     div, prelude::*, px, App, Context, Entity, FocusHandle, Focusable, SharedString, Subscription, Window,
 };
 use gud_app::Event;
+use gud_ui_core::Save;
 
+use super::account_repos::{AccountEvent, AccountRepos};
+use crate::accounts::Service;
 use crate::app::{actions, tell, tell_error, AppModel};
-use crate::texts::{error_text, texts, words, Translate as _, Words};
+use crate::memory;
+use crate::overlay::error_box;
+use crate::texts::{texts, words, Translate as _, Words};
 use crate::theme::tokens;
-use crate::ui::{Button, ButtonKind, FieldEvent, Icon, IconName, Live, Spinner, TextField};
+use crate::ui::{Button, ButtonKind, FieldEvent, Icon, IconName, Press, Spinner, TextField};
 
-/// Picking from the repositories of an account comes with the accounts.
-const HOSTS: [&str; 5] = ["GitHub", "GitLab", "Bitbucket", "Azure DevOps", "Codeberg"];
+/// Where the last clone came from: "url" or the id of a host.
+const SOURCE: &str = "gg.clone.source";
 
 /// The folder Git itself would pick: the last part of the address.
 fn folder_for(url: &str) -> &str {
     let url = url.trim().trim_end_matches(['/', '\\']);
     let last = url.rsplit(['/', '\\', ':']).next().unwrap_or_default();
     last.strip_suffix(".git").filter(|name| !name.is_empty()).unwrap_or(last)
+}
+
+/// The place used last. None for an address.
+fn source(cx: &App) -> Option<Service> {
+    let saved = memory::get(SOURCE, cx)?;
+    Service::HOSTS.into_iter().find(|host| Some(host.id()) == saved.as_str())
+}
+
+pub(crate) fn set_source(host: Option<Service>, cx: &mut App) {
+    memory::set(Save { key: SOURCE.into(), value: host.map_or("url", Service::id).into() }, cx);
 }
 
 struct Job {
@@ -29,6 +44,11 @@ struct Job {
 }
 
 pub struct ClonePanel {
+    source: Option<Service>,
+    repos: Option<Entity<AccountRepos>>,
+    picks: Option<Subscription>,
+    /// Of the button for the source.
+    chosen: FocusHandle,
     url: Entity<TextField>,
     parent: Entity<TextField>,
     folder: Entity<TextField>,
@@ -73,7 +93,52 @@ impl ClonePanel {
                 FieldEvent::Change => cx.notify(),
             }));
         }
-        Self { url, parent, folder, job: None, error: None, _events: events }
+        let mut this = Self {
+            source: source(cx),
+            repos: None,
+            picks: None,
+            chosen: cx.focus_handle(),
+            url,
+            parent,
+            folder,
+            job: None,
+            error: None,
+            _events: events,
+        };
+        this.look(window, cx);
+        this
+    }
+
+    /// Shows what there is at the source.
+    fn look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.chosen.clone();
+        let repos = self.source.map(|host| cx.new(|cx| AccountRepos::new(host, before, window, cx)));
+        self.picks = repos.as_ref().map(|repos| {
+            cx.subscribe_in(repos, window, |this, _, event, window, cx| match event {
+                AccountEvent::Picked(url) => this.pick(url, window, cx),
+                AccountEvent::Submit => this.clone(cx),
+            })
+        });
+        self.repos = repos;
+    }
+
+    fn choose(&mut self, source: Option<Service>, window: &mut Window, cx: &mut Context<Self>) {
+        if source == self.source || self.job.is_some() {
+            return;
+        }
+        set_source(source, cx);
+        (self.source, self.error) = (source, None);
+        self.pick("", window, cx);
+        self.look(window, cx);
+        self.focus_handle(cx).focus(window, cx);
+        cx.notify();
+    }
+
+    fn pick(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.url.update(cx, |field, cx| field.set_text(url.to_owned(), window, cx));
+        let folder = folder_for(url).to_owned();
+        self.folder.update(cx, |field, cx| field.set_text(folder, window, cx));
+        cx.notify();
     }
 
     fn hear(&mut self, event: &Event, cx: &mut Context<Self>) {
@@ -95,6 +160,9 @@ impl ClonePanel {
     fn set_job(&mut self, job: Option<Job>, cx: &mut Context<Self>) {
         for field in [&self.url, &self.parent, &self.folder] {
             field.update(cx, |field, cx| field.set_disabled(job.is_some(), cx));
+        }
+        if let Some(repos) = &self.repos {
+            repos.update(cx, |repos, cx| repos.set_disabled(job.is_some(), cx));
         }
         self.job = job;
         cx.notify();
@@ -127,7 +195,7 @@ impl ClonePanel {
                 }
                 Err(error) => {
                     let shown = this.update(cx, |this, cx| {
-                        this.error = Some(error_text(&error, cx));
+                        this.error = Some(error.clone().into());
                         cx.notify();
                     });
                     if shown.is_err() {
@@ -160,22 +228,40 @@ impl ClonePanel {
         .detach();
     }
 
-    fn sources(&self, cx: &App) -> impl IntoElement {
+    fn sources(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = tokens(cx);
-        let source = |icon: IconName, name: &'static str, is_there: bool| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(9.))
-                .px(px(11.))
-                .py(px(8.))
-                .rounded(tokens.radius_sm)
-                .text_size(tokens.text_md)
-                .map(|this| if is_there { this.bg(tokens.wash_selected) } else { this.opacity(0.45) })
-                .child(Icon::new(icon).size(px(14.)).colour(tokens.fg_dim))
-                .child(name)
-        };
+        let all = std::iter::once(None).chain(Service::HOSTS.map(Some));
+        let sources: Vec<_> = all
+            .map(|source| {
+                let (id, name) = source.map_or(("url", "URL"), |host| (host.id(), host.name()));
+                let is_chosen = source == self.source;
+                let mut press = Press::new(id, name);
+                press.disabled = self.job.is_some();
+                press.focus = is_chosen.then(|| self.chosen.clone());
+                press.on_click =
+                    Some(Box::new(cx.listener(move |this, _, window, cx| this.choose(source, window, cx))));
+                let icon = if source.is_some() { IconName::Cloud } else { IconName::Globe };
+                press
+                    .element(1., tokens.radius_sm)
+                    .aria_selected(is_chosen)
+                    .w_full()
+                    .gap(px(9.))
+                    .px(px(11.))
+                    .py(px(8.))
+                    .rounded(tokens.radius_sm)
+                    .text_size(tokens.text_md)
+                    .map(|this| match is_chosen {
+                        true => this.bg(tokens.wash_selected),
+                        false => this.hover(|style| style.bg(tokens.wash_row)),
+                    })
+                    .child(Icon::new(icon).size(px(14.)).colour(tokens.fg_dim))
+                    .child(name)
+            })
+            .collect();
         div()
+            .id("sources")
+            .role(gpui::Role::Navigation)
+            .aria_label(cx.t("repoDialog.source"))
             .flex_none()
             .w(px(150.))
             .flex()
@@ -184,8 +270,7 @@ impl ClonePanel {
             .pr(px(12.))
             .border_r_1()
             .border_color(tokens.border)
-            .child(source(IconName::Globe, "URL", true))
-            .children(HOSTS.map(|host| source(IconName::Cloud, host, false)))
+            .children(sources)
     }
 
     fn progress(&self, cx: &App) -> Option<impl IntoElement> {
@@ -217,12 +302,16 @@ impl ClonePanel {
 
 impl Focusable for ClonePanel {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.url.focus_handle(cx)
+        if self.source.is_none() {
+            self.url.focus_handle(cx)
+        } else {
+            self.chosen.clone()
+        }
     }
 }
 
 /// A field with its name above it.
-fn labelled(label: SharedString, field: impl IntoElement, cx: &App) -> gpui::Div {
+pub(super) fn labelled(label: SharedString, field: impl IntoElement, cx: &App) -> gpui::Div {
     let tokens = tokens(cx);
     div()
         .min_w_0()
@@ -237,7 +326,6 @@ fn labelled(label: SharedString, field: impl IntoElement, cx: &App) -> gpui::Div
 
 impl Render for ClonePanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = tokens(cx);
         let is_running = self.job.is_some();
         let browse = Button::new("browse", cx.t("common.browse"))
             .disabled(is_running)
@@ -250,25 +338,7 @@ impl Render for ClonePanel {
             .gap(px(12.))
             .child(labelled(cx.t("repoDialog.parent"), parent, cx).flex_basis(gpui::relative(0.65)))
             .child(labelled(cx.t("repoDialog.folder"), self.folder.clone(), cx).flex_1());
-        let error = self.error.clone().map(|error| {
-            let text = div()
-                .id("error")
-                .role(gpui::Role::Alert)
-                .aria_label(error.clone())
-                .flex_none()
-                .max_h(px(140.))
-                .overflow_y_scroll()
-                .px(px(10.))
-                .py(px(8.))
-                .border_1()
-                .border_color(tokens.line_danger)
-                .rounded(tokens.radius_sm)
-                .bg(tokens.wash_diff_del)
-                .text_size(tokens.text_md)
-                .text_color(tokens.red)
-                .child(error);
-            Live::assertive(text)
-        });
+        let error = self.error.clone().map(|error| div().flex_none().child(error_box(error, cx)));
         let button = if is_running {
             Button::new("cancel", cx.t("common.cancel"))
                 .kind(ButtonKind::Danger)
@@ -285,7 +355,10 @@ impl Render for ClonePanel {
             .flex()
             .flex_col()
             .gap(px(12.))
-            .child(div().flex_1().min_h_0().child(labelled(cx.t("repoDialog.url"), self.url.clone(), cx)))
+            .child(div().flex_1().min_h_0().map(|this| match &self.repos {
+                Some(repos) => this.child(repos.clone()),
+                None => this.child(labelled(cx.t("repoDialog.url"), self.url.clone(), cx)),
+            }))
             .child(target)
             .children(error)
             .child(
