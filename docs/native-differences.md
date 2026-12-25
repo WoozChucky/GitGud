@@ -83,6 +83,7 @@ differs is a mistake, or one of the [known limits](#known-limits).
 - **A commit that is asked for before it is read** is shown as soon as it is there, instead of a message. The message for a commit that is not in the graph, such as that of a hidden branch, says so, instead of that it is further back.
 - **The wheel** moves the history smoothly, unless Windows shows no animations, and it moves either the rows or the lanes, never both.
 - **The labels of a commit** stay unfolded on the way from one to the next.
+- **In a narrow column** the labels beside "HEAD" have less room around their text, and one that nobody could read any more is counted in the number instead.
 - **Times in the history** ("5 minutes ago") are kept up to date while nothing else happens.
 - **Tooltips in the history** come only where text is cut.
 - **The menu key and Shift+F10** open the menu of the selected commit.

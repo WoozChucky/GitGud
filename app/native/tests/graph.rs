@@ -1060,6 +1060,41 @@ fn all_labels_unfold_under_the_mouse(cx: &mut TestAppContext) {
     assert_eq!(graph.frame().chips(Row::Commit(0)).len(), 1);
 }
 
+/// However narrow the column is, a label that is cut says so.
+#[gpui_kit::test]
+fn labels_beside_head_are_cut_with_dots(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    git(&path, &["checkout", "-q", "--detach"]);
+    let mut graph = Graph::open(&place, &path, cx);
+    graph.ui.tab_to("Resize branch / tag column (arrow keys also work)");
+    (0..10).for_each(|_| graph.ui.press("shift-right"));
+    let mut seen = Vec::new();
+    loop {
+        let frame = graph.frame();
+        let text = &frame.rows[0].1;
+        let refs = px(frame.columns().refs as f32);
+        for chip in &text.chips {
+            assert_eq!(chip.is_cut, chip.text.text.ends_with('…'), "at {refs:?}");
+            let end = chip.text_left() + chip.text.width();
+            assert!(end <= chip.right() + px(0.01), "{} is cut hard at {refs:?}", chip.name);
+            assert!(chip.right() <= refs - px(7.99), "{} at {refs:?}", chip.name);
+        }
+        let shown: Vec<_> = text.chips.iter().map(|chip| chip.text.text.to_string()).collect();
+        let more = text.more.as_ref().map_or("", |(_, more)| more.text.as_ref()).to_owned();
+        assert_eq!(more, if shown.len() == 2 { "" } else { "+1" });
+        if seen.last() != Some(&shown) {
+            seen.push(shown);
+        }
+        graph.ui.press("left");
+        if px(graph.frame().columns().refs as f32) == refs {
+            break;
+        }
+    }
+    assert_eq!(seen[0], ["HEAD", "main"]);
+    assert!(seen.contains(&vec!["HEAD".into(), "m…".into()]), "{seen:?}");
+}
+
 #[gpui_kit::test]
 fn columns_are_made_wider_and_remembered(cx: &mut TestAppContext) {
     let place = Place::new(cx);

@@ -26,6 +26,8 @@ pub const REFS_PAD: Pixels = px(8.);
 pub const GAP: Pixels = px(4.);
 /// Left and right of the text in a label, with its border.
 const CHIP_PAD: Pixels = px(8.);
+/// The least of it, before a label is left out for want of room.
+const CHIP_PAD_MIN: Pixels = px(2.);
 const CHECK: Pixels = px(11.);
 /// A label is not cut before it is this wide when all of them are shown.
 const CHIP_MAX: Pixels = px(280.);
@@ -51,6 +53,8 @@ pub struct Chip {
     /// From the left end of the row.
     pub left: Pixels,
     pub width: Pixels,
+    /// Left and right of its text.
+    pub pad: Pixels,
     pub text: ShapedLine,
 }
 
@@ -61,7 +65,7 @@ impl Chip {
 
     /// Where its text begins.
     pub fn text_left(&self) -> Pixels {
-        self.left + CHIP_PAD + self.check()
+        self.left + self.pad + self.check()
     }
 
     fn check(&self) -> Pixels {
@@ -73,7 +77,7 @@ impl Chip {
     }
 
     fn frame(&self) -> Pixels {
-        CHIP_PAD * 2. + self.check()
+        self.pad * 2. + self.check()
     }
 }
 
@@ -241,6 +245,7 @@ impl<'a> Shaper<'a> {
             is_cut: false,
             left: px(0.),
             width: px(0.),
+            pad: CHIP_PAD,
             text: ShapedLine::default(),
         };
         let detached = (is_head && model.head_branch.is_none()).then(|| chip(None, "HEAD", false));
@@ -251,14 +256,29 @@ impl<'a> Shaper<'a> {
         detached.into_iter().chain(named).collect()
     }
 
-    /// Cuts the text of a label to `room` and says how wide it became.
-    fn cut(&self, chip: &mut Chip, room: Pixels) {
+    fn chip_ink(&self, chip: &Chip) -> Ink {
         let is_bold = chip.is_current || chip.kind.is_none();
         let weight = if is_bold { self.tokens.semibold } else { FontWeight::NORMAL };
+        Ink { weight, ..self.small_ink() }
+    }
+
+    /// Cuts the text of a label to `room` and says how wide it became.
+    fn cut(&self, chip: &mut Chip, room: Pixels) {
         let inside = (room - chip.frame()).max(px(0.));
-        let (text, is_cut) = self.fit(&chip.name, Ink { weight, ..self.small_ink() }, inside);
+        let (text, is_cut) = self.fit(&chip.name, self.chip_ink(chip), inside);
         chip.width = chip.frame() + if is_cut { inside } else { text.width() };
         (chip.text, chip.is_cut) = (text, is_cut);
+    }
+
+    /// What is left and right of the texts of these labels when the last one is cut
+    /// and still says that it is, with its first letter and the dots. In a narrow
+    /// column that is less than usual, and can be less than nothing.
+    fn pad(&self, chips: &[Chip], room: Pixels) -> Pixels {
+        let Some((last, before)) = chips.split_last() else { return CHIP_PAD };
+        let whole = |chip: &Chip| self.shape(head(&chip.name, LONGEST), self.chip_ink(chip)).width();
+        let least = self.fit(&last.name, self.chip_ink(last), px(0.)).0.width().min(whole(last));
+        let texts = before.iter().fold(least, |sum, chip| sum + whole(chip) + chip.check() + GAP);
+        ((room - texts - last.check()) / (2. * chips.len() as f32)).min(CHIP_PAD)
     }
 
     /// The first label and how many more there are.
@@ -274,15 +294,24 @@ impl<'a> Shaper<'a> {
         }
         // That HEAD is detached is said beside the first label.
         let shown = if chips.first().is_some_and(|chip| chip.kind.is_none()) { 2 } else { 1 };
-        let hidden = chips.len().saturating_sub(shown);
+        let all = chips.len();
         chips.truncate(shown);
         let ink = Ink { size: self.tokens.text_sm, colour: self.tokens.fg_dim, ..self.subject_ink() };
-        let more = (hidden > 0).then(|| self.shape(&format!("+{hidden}"), ink));
-        let more_width = more.as_ref().map_or(px(0.), |more| more.width() + GAP);
-        let end = column - REFS_PAD - more_width;
+        let (more, end, pad) = loop {
+            let hidden = all - chips.len();
+            let more = (hidden > 0).then(|| self.shape(&format!("+{hidden}"), ink));
+            let more_width = more.as_ref().map_or(px(0.), |more| more.width() + GAP);
+            let end = column - REFS_PAD - more_width;
+            let pad = self.pad(&chips, end - REFS_PAD);
+            if pad >= CHIP_PAD_MIN || chips.len() == 1 {
+                break (more, end, pad.max(CHIP_PAD_MIN));
+            }
+            // A label nobody could read is better one of those that are counted.
+            chips.pop();
+        };
         let mut left = REFS_PAD;
         for chip in &mut chips {
-            chip.left = left;
+            (chip.left, chip.pad) = (left, pad);
             self.cut(chip, end - left);
             left = chip.right() + GAP;
         }

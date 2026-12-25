@@ -38,6 +38,7 @@ mod tests {
             is_cut: false,
             left: px(0.),
             width: px(0.),
+            pad: px(0.),
             text: ShapedLine::default(),
         }
     }
