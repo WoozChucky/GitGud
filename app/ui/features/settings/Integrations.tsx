@@ -71,6 +71,8 @@ export function Integrations() {
     return at?.provider === 'azure-devops' && at.repo ? at.repo.owner.split('/')[0] : '';
   }
   async function connect(service: Service) {
+    // The token is typed for the server that shows now.
+    const server = service.id === 'github' || service.id === 'gitlab' ? data!.servers[service.id] : null;
     const token: FormField = { name: 'token', label: t(`settings.integrations.${service.id}Token`), type: 'password', required: true };
     const fields: FormField[] = service.id === 'jira' ? [
       { name: 'site', label: t('settings.integrations.jiraSite'), value: data!.jira.site_url ?? '', placeholder: 'https://acme.atlassian.net', required: true },
@@ -84,7 +86,8 @@ export function Integrations() {
         const secret = String(values.token).trim();
         const login = await invoke<string>(service.id + '_connect', service.id === 'jira' ? { profile, siteUrl: String(values.site).trim(), email: String(values.email).trim(), token: secret }
           : service.id === 'trello' ? { profile, apiKey: String(values.key).trim(), token: secret }
-          : service.id === 'azure' ? { profile, organization: String(values.organization).trim(), token: secret } : { profile, token: secret });
+          : service.id === 'azure' ? { profile, organization: String(values.organization).trim(), token: secret }
+          : service.id === 'github' || service.id === 'gitlab' ? { profile, server, token: secret } : { profile, token: secret });
         app.notify(t('settings.integrations.connectedTo', { name: service.name, login }));
         changed();
         return null;

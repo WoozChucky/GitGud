@@ -129,8 +129,8 @@ async fn a_token_goes_to_the_profile_that_asked() {
     core.hosting_set_server(active(&core), "github".into(), address.clone()).unwrap();
 
     let connect = tokio::spawn({
-        let core = core.clone();
-        async move { core.github_connect(active(&core), " the-token ".into()).await }
+        let (core, address) = (core.clone(), address.clone());
+        async move { core.github_connect(active(&core), Some(address), " the-token ".into()).await }
     });
     let (head, connection) = request(&server).await;
     assert!(head.starts_with("GET /api/v3/user ") && head.contains("Bearer the-token"), "{head}");
@@ -164,10 +164,10 @@ async fn what_is_asked_for_a_profile_never_uses_the_accounts_of_another() {
     let (server, address) = listen().await;
     let asked = active(&core);
     let other = add_profile(&core, "Chosen at once");
-    core.hosting_set_server(asked.clone(), "github".into(), address).unwrap();
+    core.hosting_set_server(asked.clone(), "github".into(), address.clone()).unwrap();
     let connect = |token: &'static str| {
-        let asked = asked.clone();
-        core.run(move |core| async move { core.github_connect(asked, token.into()).await })
+        let (asked, address) = (asked.clone(), address.clone());
+        core.run(move |core| async move { core.github_connect(asked, Some(address), token.into()).await })
     };
 
     let first = connect("the-token");
@@ -195,11 +195,11 @@ async fn a_token_for_a_profile_that_was_deleted_is_not_stored() {
     let home = core.list_profiles().unwrap().active;
     let asked = add_profile(&core, "Deleted");
     core.switch_profile(asked.clone()).unwrap();
-    core.hosting_set_server(active(&core), "gitlab".into(), address).unwrap();
+    core.hosting_set_server(active(&core), "gitlab".into(), address.clone()).unwrap();
 
     let connect = tokio::spawn({
         let core = core.clone();
-        async move { core.gitlab_connect(active(&core), "the-token".into()).await }
+        async move { core.gitlab_connect(active(&core), Some(address), "the-token".into()).await }
     });
     let (_, connection) = request(&server).await;
     core.switch_profile(home.clone()).unwrap();
@@ -308,11 +308,11 @@ async fn a_token_is_stored_although_nobody_waits_any_more() {
     let (server, address) = listen().await;
     let id = add_profile(&core, "Left");
     core.switch_profile(id.clone()).unwrap();
-    core.hosting_set_server(active(&core), "github".into(), address).unwrap();
+    core.hosting_set_server(active(&core), "github".into(), address.clone()).unwrap();
 
     let caller = tokio::spawn({
         let core = core.clone();
-        async move { core.github_connect(active(&core), "the-token".into()).await }
+        async move { core.github_connect(active(&core), Some(address), "the-token".into()).await }
     });
     let (_, connection) = request(&server).await;
     abandon(caller).await;
@@ -526,7 +526,13 @@ async fn writes(core: &Core, profile: &ProfileId, repo: &str, server: &str) -> V
         write!(jira_add_comment, "POST /rest/api/2/issue/GG-7/comment ", jira, text("GG-7"), text("Hello")),
         write!(trello_move, "PUT /cards/c7?", trello, text("c7"), text("done")),
         write!(trello_add_comment, "POST /cards/c7/actions/comments?", trello, text("c7"), text("Hello")),
-        write!(github_connect, "GET /api/v3/user ", profile, text("another-token")),
+        write!(
+            github_connect,
+            "GET /api/v3/user ",
+            profile,
+            |site: &str| Some(site.to_owned()),
+            text("another-token")
+        ),
         write!(
             jira_connect,
             "GET /rest/api/2/myself ",
@@ -1181,8 +1187,8 @@ async fn no_test_reaches_another_address() {
     };
     is_stopped("avatar", soon(core.avatar("somebody@gitgud.invalid".into())).await.map(drop));
     is_stopped("picture", soon(core.picture("https://gitgud.invalid/a.png".into())).await.map(drop));
-    is_stopped("github", soon(core.github_connect(active(&core), "t".into())).await.map(drop));
-    is_stopped("gitlab", soon(core.gitlab_connect(active(&core), "t".into())).await.map(drop));
+    is_stopped("github", soon(core.github_connect(active(&core), None, "t".into())).await.map(drop));
+    is_stopped("gitlab", soon(core.gitlab_connect(active(&core), None, "t".into())).await.map(drop));
     is_stopped("bitbucket", soon(core.bitbucket_connect(active(&core), "t".into())).await.map(drop));
     is_stopped("codeberg", soon(core.codeberg_connect(active(&core), "t".into())).await.map(drop));
     is_stopped(
@@ -1271,10 +1277,10 @@ async fn a_token_is_not_stored_when_its_server_was_changed_meanwhile() {
     let (_turn, core, _) = fresh().await;
     let (server, address) = listen().await;
     let profile = active(&core);
-    core.hosting_set_server(profile.clone(), "github".into(), address).unwrap();
+    core.hosting_set_server(profile.clone(), "github".into(), address.clone()).unwrap();
     let connect = tokio::spawn({
         let (core, profile) = (core.clone(), profile.clone());
-        async move { core.github_connect(profile, "the-token".into()).await }
+        async move { core.github_connect(profile, Some(address), "the-token".into()).await }
     });
     let (_, connection) = request(&server).await;
     core.hosting_set_server(profile.clone(), "github".into(), "https://new.invalid".into()).unwrap();
@@ -1549,9 +1555,11 @@ async fn is_told(events: &Events) {
     .await;
 }
 
-fn connect(core: &Core, token: &str) -> JoinHandle<Result<String, String>> {
-    let (core, profile, token) = (core.clone(), active(core), token.to_string());
-    tokio::spawn(async move { core.github_connect(profile, token).await })
+/// As a form does that was opened while `server` showed.
+fn connect(core: &Core, server: &str, token: &str) -> JoinHandle<Result<String, String>> {
+    let (core, profile) = (core.clone(), active(core));
+    let (server, token) = (Some(server.to_string()), token.to_string());
+    tokio::spawn(async move { core.github_connect(profile, server, token).await })
 }
 
 #[tokio::test]
@@ -1560,7 +1568,7 @@ async fn a_token_of_another_program_goes_to_no_server_it_was_not_made_for() {
     let (two, at_two) = listen().await;
     let (_turn, this, events, other) = two_programs(|other| set_server(other, &at_one).unwrap()).await;
     set_server(&other, &at_two).unwrap();
-    let connected = connect(&other, "of-two");
+    let connected = connect(&other, &at_two, "of-two");
     answer(request(&two).await.1, r#"{ "login": "me" }"#).await;
     done(connected).await.unwrap();
 
@@ -1615,13 +1623,15 @@ async fn a_token_is_only_stored_beside_the_server_it_was_checked_at() {
 
     // The user types it for the server that shows, which is not the one in the file.
     set_server(&other, &at_two).unwrap();
-    assert_eq!(done(connect(&this, "of-one")).await, Err(OTHER_ACCOUNT.into()));
+    assert_eq!(done(connect(&this, &at_one, "of-one")).await, Err(OTHER_ACCOUNT.into()));
     is_told(&events).await;
+    // GitGud knows it by now, and the form is still the one from before.
+    assert_eq!(done(connect(&this, &at_one, "of-one")).await, Err(OTHER_ACCOUNT.into()));
     is_silent(&one).await;
     is_silent(&two).await;
 
     // The other one changes it while this one is asked.
-    let connected = connect(&this, "of-two");
+    let connected = connect(&this, &at_two, "of-two");
     let (_, connection) = request(&two).await;
     set_server(&other, &at_one).unwrap();
     answer(connection, r#"{ "login": "me" }"#).await;

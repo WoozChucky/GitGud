@@ -319,18 +319,20 @@ pub fn accounts(core: &Core, profile: ProfileId) -> Result<Accounts, String> {
     })
 }
 
-/// With what is in the form. The login of the account.
+/// With what is in the form, which was filled in for `server`. The login of the
+/// account.
 pub async fn connect(
     core: Core,
     profile: ProfileId,
     service: Service,
+    server: Option<String>,
     values: FormValues,
 ) -> Result<String, String> {
     let text = |name: &str| values.text(name).trim().to_owned();
     let token = text("token");
     match service {
-        Service::GitHub => core.github_connect(profile, token).await,
-        Service::GitLab => core.gitlab_connect(profile, token).await,
+        Service::GitHub => core.github_connect(profile, server, token).await,
+        Service::GitLab => core.gitlab_connect(profile, server, token).await,
         Service::Bitbucket => core.bitbucket_connect(profile, token).await,
         Service::Azure => core.azure_connect(profile, text("organization"), token).await,
         Service::Codeberg => core.codeberg_connect(profile, token).await,

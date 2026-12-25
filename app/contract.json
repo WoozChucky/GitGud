@@ -438,6 +438,7 @@
     "github_connect": {
       "args": {
         "profile": "ProfileId",
+        "server": "Option<String>",
         "token": "String"
       },
       "kind": "async",
@@ -460,6 +461,7 @@
     "gitlab_connect": {
       "args": {
         "profile": "ProfileId",
+        "server": "Option<String>",
         "token": "String"
       },
       "kind": "async",

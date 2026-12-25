@@ -216,9 +216,21 @@ impl Core {
     /// the UI never keeps a dead token. Returns the account login. With a
     /// self-hosted server configured, validation hits that server, the same
     /// one the repo commands will use.
-    async fn connect(&self, profile: ProfileId, provider: Provider, token: String) -> Result<String, String> {
+    ///
+    /// `server` is the one of one's own that showed when the token was typed. Not
+    /// with another one: GitGud can know it a while before the user does.
+    async fn connect(
+        &self,
+        profile: ProfileId,
+        provider: Provider,
+        server: Option<String>,
+        token: String,
+    ) -> Result<String, String> {
         let token = token.trim().to_string();
         let account = self.account(&profile)?;
+        if account.server(provider) != server.as_deref() {
+            return Err(OTHER_ACCOUNT.into());
+        }
         account.check(Login::Integration(provider_key(provider)))?;
         let checked_at = account.api_base(provider)?;
         let adapter = build_hosting_adapter(provider, checked_at.clone(), token.clone())?;
@@ -266,8 +278,15 @@ impl Core {
         self.settings_of(profile).is_ok_and(|settings| Account::of(&settings).has(Login::Integration(key)))
     }
 
-    pub async fn github_connect(&self, profile: ProfileId, token: String) -> Result<String, String> {
-        self.connect(profile, Provider::GitHub, token).await
+    /// `server` as [`hosting_servers`](Self::hosting_servers) had it when the token was
+    /// typed.
+    pub async fn github_connect(
+        &self,
+        profile: ProfileId,
+        server: Option<String>,
+        token: String,
+    ) -> Result<String, String> {
+        self.connect(profile, Provider::GitHub, server, token).await
     }
 
     pub fn github_disconnect(&self, profile: ProfileId) -> Result<(), String> {
@@ -278,8 +297,15 @@ impl Core {
         self.has_token(&profile, "github")
     }
 
-    pub async fn gitlab_connect(&self, profile: ProfileId, token: String) -> Result<String, String> {
-        self.connect(profile, Provider::GitLab, token).await
+    /// `server` as [`hosting_servers`](Self::hosting_servers) had it when the token was
+    /// typed.
+    pub async fn gitlab_connect(
+        &self,
+        profile: ProfileId,
+        server: Option<String>,
+        token: String,
+    ) -> Result<String, String> {
+        self.connect(profile, Provider::GitLab, server, token).await
     }
 
     pub fn gitlab_disconnect(&self, profile: ProfileId) -> Result<(), String> {
@@ -292,7 +318,7 @@ impl Core {
 
     /// The token is an API token.
     pub async fn bitbucket_connect(&self, profile: ProfileId, token: String) -> Result<String, String> {
-        self.connect(profile, Provider::Bitbucket, token).await
+        self.connect(profile, Provider::Bitbucket, None, token).await
     }
 
     pub fn bitbucket_disconnect(&self, profile: ProfileId) -> Result<(), String> {
@@ -371,7 +397,7 @@ impl Core {
 
     /// The token is an access token from the account's application settings.
     pub async fn codeberg_connect(&self, profile: ProfileId, token: String) -> Result<String, String> {
-        self.connect(profile, Provider::Codeberg, token).await
+        self.connect(profile, Provider::Codeberg, None, token).await
     }
 
     pub fn codeberg_disconnect(&self, profile: ProfileId) -> Result<(), String> {

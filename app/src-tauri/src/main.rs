@@ -1052,8 +1052,13 @@ async fn integrations_status(
 }
 
 #[tauri::command]
-async fn github_connect(state: State<'_, Core>, profile: ProfileId, token: String) -> Result<String, String> {
-    state.github_connect(profile, token).await
+async fn github_connect(
+    state: State<'_, Core>,
+    profile: ProfileId,
+    server: Option<String>,
+    token: String,
+) -> Result<String, String> {
+    state.github_connect(profile, server, token).await
 }
 
 #[tauri::command]
@@ -1067,8 +1072,13 @@ fn github_token_status(state: State<'_, Core>, profile: ProfileId) -> bool {
 }
 
 #[tauri::command]
-async fn gitlab_connect(state: State<'_, Core>, profile: ProfileId, token: String) -> Result<String, String> {
-    state.gitlab_connect(profile, token).await
+async fn gitlab_connect(
+    state: State<'_, Core>,
+    profile: ProfileId,
+    server: Option<String>,
+    token: String,
+) -> Result<String, String> {
+    state.gitlab_connect(profile, server, token).await
 }
 
 #[tauri::command]

@@ -80,9 +80,10 @@ impl IntegrationsTab {
         let Some(accounts) = self.accounts.clone() else { return };
         let latest = self.connecting.next();
         let owner = self.owner.clone();
+        let server = accounts.server(service).map(str::to_owned);
         if service != Service::Azure {
             let fields = accounts.fields(service, None, cx);
-            return window.defer(cx, move |window, cx| ask_token(service, fields, owner, window, cx));
+            return window.defer(cx, move |window, cx| ask_token(service, server, fields, owner, window, cx));
         }
         let path = AppModel::get(cx).read(cx).active().map(|repo| repo.read(cx).path().to_owned());
         let known = owner.run(|core, profile| accounts::organization(core, profile, path), cx);
@@ -93,7 +94,7 @@ impl IntegrationsTab {
             let _ = this.update_in(cx, |_, window, cx| {
                 if latest.holds() && owner.is_shown() && !overlay::is_open(cx) {
                     let fields = accounts.fields(service, known, cx);
-                    window.defer(cx, move |window, cx| ask_token(service, fields, owner, window, cx));
+                    window.defer(cx, move |window, cx| ask_token(service, server, fields, owner, window, cx));
                 }
             });
         })
@@ -247,6 +248,7 @@ fn clone_from(host: Service, window: &mut Window, cx: &mut App) {
 /// typed stays.
 fn ask_token(
     service: Service,
+    server: Option<String>,
     fields: Vec<crate::overlay::FormField>,
     owner: Owner,
     window: &mut Window,
@@ -254,7 +256,9 @@ fn ask_token(
 ) {
     let submit = move |values: FormValues, _: &mut Window, cx: &mut App| {
         let secrets = ["token", "key"].map(|name| values.text(name));
-        let login = owner.run(move |core, profile| accounts::connect(core, profile, service, values), cx);
+        let server = server.clone();
+        let login =
+            owner.run(move |core, profile| accounts::connect(core, profile, service, server, values), cx);
         let owner = owner.clone();
         cx.spawn(async move |cx| {
             let login = login
