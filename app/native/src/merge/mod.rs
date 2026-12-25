@@ -143,8 +143,14 @@ impl MergeView {
 
     // ---- reading ----
 
-    /// With `again`, Git divides the versions anew.
+    /// With `again`, Git divides the versions anew, and what was done goes. That
+    /// was agreed to, so nothing more can be done to it until they are there.
     fn read(&mut self, again: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if again {
+            self.stage = Stage::Reading;
+            self.is_new = true;
+            cx.notify();
+        }
         let (path, file) = (self.repo.read(cx).path().to_owned(), self.file.clone());
         let answer = self.repo.read(cx).bridge().core().run(move |core| async move {
             Ok(match core.repo_to_merge(path, file, again).await? {
@@ -156,13 +162,24 @@ impl MergeView {
                     let merge = merge.with_last(text.ours_last.as_deref(), text.theirs_last.as_deref());
                     let names = Both { ours: text.ours, theirs: text.theirs };
                     let sheet = Sheet::new(&merge);
-                    Ok(Read { merge, sheet, from: text.from, names, is_wanted: again })
+                    Ok(Read {
+                        merge,
+                        sheet,
+                        from: text.from,
+                        names,
+                        stages: text.stages,
+                        is_wanted: again,
+                    })
                 }
             })
         });
         self._reading = cx.spawn_in(window, async move |this, cx| {
             let answer: Result<Result<Read, NotAsText>, String> = answer.await;
             let _ = this.update_in(cx, |this, window, cx| {
+                let is_wanted = again && !matches!(answer, Ok(Err(NotAsText::NoConflict)));
+                if !is_wanted && this.keep_work(window, cx) {
+                    return;
+                }
                 match answer {
                     Ok(Ok(read)) => {
                         let file = this.file.clone();
@@ -178,6 +195,20 @@ impl MergeView {
                 cx.notify();
             });
         });
+    }
+
+    /// Whether something was done meanwhile, or before, that is in no file. Then
+    /// that stays, with what is to be known about the file.
+    fn keep_work(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let session = session::get(&self.key, cx);
+        let is_work =
+            |session: &Entity<Session>| session.read(cx).is_unsaved(cx) || session.read(cx).is_saving;
+        let Some(session) = session.filter(is_work) else { return false };
+        if self.session() != Some(&session) {
+            self.show(session, window, cx);
+        }
+        self.follow_file(window, cx);
+        true
     }
 
     fn show(&mut self, session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) {
@@ -212,8 +243,20 @@ impl MergeView {
         if Arc::ptr_eq(&conflicts, &self.conflicts) {
             return;
         }
+        let of = |all: &[ConflictFile]| {
+            all.iter().find(|file| file.path == self.file).map(|file| file.stages.clone())
+        };
+        let (before, now) = (of(&self.conflicts), of(&conflicts));
         self.conflicts = conflicts;
         cx.notify();
+        match self.stage {
+            // It is in conflict once more.
+            Stage::Solved(_) if now.is_some() && now != before => self.read(false, window, cx),
+            _ => self.follow_file(window, cx),
+        }
+    }
+
+    fn follow_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = self.conflicts.iter().find(|file| file.path == self.file).cloned();
         let Some(session) = self.session().cloned() else {
             match (&self.stage, now) {
@@ -230,6 +273,11 @@ impl MergeView {
         match now {
             None if is_unsaved => session.update(cx, |session, _| session.is_gone = true),
             None => self.leave(cx),
+            // Another conflict of the same file, as in the next commit of a rebase.
+            Some(file) if file.stages != session.read(cx).stages => match is_unsaved {
+                true => session.update(cx, |session, _| session.is_gone = true),
+                false => self.read(false, window, cx),
+            },
             // It cannot be read now. That says nothing about what is in it.
             Some(file) if file.error.is_some() => {}
             Some(file) => {
@@ -304,7 +352,7 @@ impl MergeView {
         session.update(cx, |session, _| session.is_saving = true);
         cx.notify();
         let (this, file, key) = (cx.weak_entity(), self.file.clone(), self.key.clone());
-        let known = session.read(cx).known.clone();
+        let (known, stages) = (session.read(cx).known.clone(), session.read(cx).stages.clone());
         flow::start(&self.repo, window, cx, async move |flow| {
             let is_wanted = match left {
                 Left::Markers { line } if resolve => flow.ask(has_markers(&file, line)).await,
@@ -312,7 +360,10 @@ impl MergeView {
             };
             let strategy = if resolve { "manual" } else { "keep" };
             let saved = match is_wanted {
-                true => changes::replace(flow, &file, &known, strategy, Some(content.clone())).await,
+                true => {
+                    changes::replace(flow, &file, Some(&stages), &known, strategy, Some(content.clone()))
+                        .await
+                }
                 false => None,
             };
             let is_saved = saved == Some(true);
@@ -427,11 +478,13 @@ impl MergeView {
         let (this, file) = (cx.weak_entity(), self.file.clone());
         flow::start(&self.repo, window, cx, async move |flow| {
             let known: Vec<_> = seen.into_iter().collect();
-            let is_solved = changes::replace(flow, &file, &known, strategy, None).await == Some(true);
+            let is_solved = changes::replace(flow, &file, None, &known, strategy, None).await == Some(true);
             flow.with(|cx| {
                 let _ = this.update(cx, |this, cx| {
                     this.conflicts = this.repo.read(cx).data().conflicts.clone();
                     if is_solved {
+                        // Left over when "Start again" found that it is no text.
+                        session::forget(&this.key, cx);
                         this.has_solved(cx);
                     }
                     cx.notify();

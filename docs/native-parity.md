@@ -344,6 +344,7 @@ Tests are in `changes.rs`.
 | `conflicts.tool` | A message says that the merge tool was started | `a_merge_tool_is_started` |
 | `conflicts.edit` | A conflict is solved in GitGud, with the keyboard too; half of it can be saved, and the text stays when that fails | `merge.rs`: `a_conflict_is_solved_block_by_block`, `single_lines_of_both_sides_are_taken`, `half_done_work_is_saved_and_goes_on_later`, `the_text_stays_when_saving_fails`, `the_keyboard_reaches_everything` |
 | `conflicts.replace` | Saving asks before it replaces a file that was changed or solved elsewhere; a no keeps the text and the file | `merge.rs`: `solved_elsewhere_meanwhile_is_asked_and_keeps_the_text` |
+| `conflicts.next` | Work that is in no file yet stays when the file changes meanwhile, and never goes into the next conflict of the same file | `merge.rs`: `a_change_from_outside_does_not_replace_what_is_done_meanwhile`, `work_on_a_conflict_that_is_over_stays_out_of_the_next_one`, `the_next_conflict_of_a_file_is_shown`; `crates/gud-git/tests/to_merge.rs`: `a_conflict_is_known_by_its_versions` |
 | `conflicts.unsaved` | What is in no file yet stays when its tab closes or another profile comes; before GitGud closes, updates or changes its interface it asks | `merge.rs`: `closing_with_unsaved_work_asks`, `another_profile_keeps_unsaved_work`, `changing_the_interface_with_unsaved_work_asks`; `update.rs`: `unsaved_work_on_a_conflict_is_asked_about` |
 | `conflicts.form` | Line ends and the byte order mark of the file stay | `merge.rs`: `line_ends_and_mark_stay` |
 

@@ -79,6 +79,8 @@
     "nextFile": "Next: {path}",
     "gone": "This conflict was solved or ended elsewhere. What you did here is still below.",
     "goneHint": "The conflict in {path} was solved or ended elsewhere, so nothing was written. Your text is still here.",
+    "nextConflict": "This file is in another conflict now. What you did for the one before is still below. \"Start again\" shows the new one.",
+    "nextHint": "{path} is in another conflict now, so nothing was written. Your text is still here. \"Start again\" shows the new conflict.",
     "changed": "The file has changed outside GitGud. Saving asks before it replaces that.",
     "fromVersions": "The file in the folder does not have the conflict as Git wrote it, so Git has divided both versions again.",
     "closeTitle": "Close without saving?",

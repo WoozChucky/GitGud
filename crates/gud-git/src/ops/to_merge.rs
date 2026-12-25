@@ -11,7 +11,7 @@ use gud_merge::{is_marked, last_without_end, marker_size, marker_size_in, Merge,
 use serde::Serialize;
 
 use crate::executor::{GitError, GitExecutor};
-use crate::ops::conflicts::{link_on_the_way, read_if_there};
+use crate::ops::conflicts::{link_on_the_way, read_if_there, Stages};
 use crate::ops::ending::metadata;
 use crate::ops::kept::TempFolder;
 use crate::ops::stopped::{checked_out, sides_of_file, stopped, Named, StoppedKind};
@@ -34,6 +34,7 @@ pub struct ToMerge {
     /// The last lines of ours and of theirs, where they have no end.
     pub ours_last: Option<String>,
     pub theirs_last: Option<String>,
+    pub stages: Stages,
     pub from: ReadFrom,
     /// What stopped with this conflict. `None` for a stash that did not fit, whose
     /// changes are theirs.
@@ -140,12 +141,15 @@ pub async fn to_merge(
             (marked, marker, ReadFrom::Versions { file_was_changed, file })
         }
     };
+    let [base, ours_oid, theirs_oid] = oids;
+    let stages = Stages { base, ours: ours_oid, theirs: theirs_oid };
     let last = |version: &str| last_without_end(version).map(String::from);
     Ok(MergeText::Text(Box::new(ToMerge {
         marked,
         marker,
         ours_last: last(&ours),
         theirs_last: last(&theirs),
+        stages,
         from,
         kind,
         ours: ours_named,

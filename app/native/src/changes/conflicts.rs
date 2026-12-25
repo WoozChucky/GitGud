@@ -8,7 +8,7 @@ use gpui::{
     ListState, Role, SharedString, Subscription, Window,
 };
 use gpui_base::{Scrollbar, TestSupportExt as _};
-use gud_git::ops::conflicts::ConflictFile;
+use gud_git::ops::conflicts::{ConflictFile, Stages};
 use gud_git::StoppedKind;
 use gud_ui_core::repo::Operation;
 use gud_ui_core::t;
@@ -29,7 +29,7 @@ const MANY: usize = 40;
 pub struct ConflictsView {
     repo: Entity<RepoState>,
     files: Arc<Vec<ConflictFile>>,
-    is_rebase: bool,
+    stopped: Option<StoppedKind>,
     /// The one that is being solved in the middle.
     solving: Option<String>,
     /// The files that something is done to.
@@ -46,7 +46,7 @@ impl ConflictsView {
         let mut this = Self {
             repo: repo.clone(),
             files: Arc::default(),
-            is_rebase: false,
+            stopped: None,
             solving: None,
             busy: HashSet::new(),
             list: TabRows::new(ListState::new(0, ListAlignment::Top, px(100.))),
@@ -65,12 +65,12 @@ impl ConflictsView {
             cx.notify();
         }
         let data = self.repo.read(cx).data();
-        let is_rebase = data.stopped().is_some_and(|stopped| stopped.kind == StoppedKind::Rebase);
-        if Arc::ptr_eq(&self.files, &data.conflicts) && self.is_rebase == is_rebase {
+        let stopped = data.stopped().map(|stopped| stopped.kind);
+        if Arc::ptr_eq(&self.files, &data.conflicts) && self.stopped == stopped {
             return;
         }
         self.files = data.conflicts.clone();
-        self.is_rebase = is_rebase;
+        self.stopped = stopped;
         let list = &self.list.list;
         let top = list.logical_scroll_top();
         list.reset(self.files.len());
@@ -101,7 +101,7 @@ impl ConflictsView {
                 let ended = flow.run(Operation::ResolveConflict, work).await;
                 flow.say(ended, None);
             } else {
-                replace(flow, &path, &[seen], strategy, None).await;
+                replace(flow, &path, None, &[seen], strategy, None).await;
             }
             let _ = flow.with(|cx| {
                 this.update(cx, |this, cx| {
@@ -247,9 +247,9 @@ impl Render for ConflictsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = tokens(cx);
         let most = window.viewport_size().height * 0.38;
-        let hint = match self.is_rebase {
-            true => cx.t("tabs.changes.conflictsHintRebase"),
-            false => cx.t("tabs.changes.conflictsHint"),
+        let hint = match self.stopped {
+            Some(StoppedKind::Rebase) => cx.t("tabs.changes.conflictsHintRebase"),
+            _ => cx.t("tabs.changes.conflictsHint"),
         };
         let files = div().id("files").role(Role::List).aria_label(cx.t("tabs.changes.conflicts")).relative();
         let files = if self.files.len() > MANY {
@@ -330,12 +330,14 @@ impl Render for ConflictsView {
 /// Puts a text, one of the sides or nothing in the place of the file, and asks
 /// before when another program has changed or solved it since. A text for `keep`
 /// has conflicts in it, so it never goes into a file that has none any more.
+/// With `of`, the versions of a conflict, nothing is written into another one.
 /// It does not wait for its turn: what was written until then would be lost.
 /// The answer is whether it worked, or None when it was not to be done. The
 /// reason was told.
 pub(crate) async fn replace(
     flow: &mut flow::Flow,
     path: &str,
+    of: Option<&Stages>,
     known: &[Option<String>],
     strategy: &'static str,
     content: Option<String>,
@@ -345,14 +347,20 @@ pub(crate) async fn replace(
     loop {
         let turn = flow.turn_now("toasts.resolveBusy")?;
         let mut other = None;
+        let mut is_next = false;
         let steps = async |flow: &mut flow::Flow| {
             let read = |core: gud_app::Core, repo| async move { core.repo_conflicts(repo).await };
             let mut conflicts = match flow.ask_core(read).await {
                 Ok(conflicts) => conflicts.into_iter(),
                 Err(error) => return Some(Err(error)),
             };
+            let now = conflicts.find(|file| file.path == path);
+            if now.as_ref().is_some_and(|now| of.is_some_and(|of| *of != now.stages)) {
+                is_next = true;
+                return None;
+            }
             // None once it is solved, and in it None when it is no text or gone.
-            let now = conflicts.find(|file| file.path == path).map(|file| file.worktree);
+            let now = now.map(|file| file.worktree);
             let is_known = match &now {
                 // There was a text, and there is none now.
                 Some(None) if has_text => false,
@@ -374,6 +382,11 @@ pub(crate) async fn replace(
             Some(flow.ask_core(solve).await)
         };
         let ended = flow.run_steps(Some(turn), Operation::ResolveConflict, steps).await;
+        if is_next {
+            let text = flow.with(|cx| t("merge.nextHint").with("path", path).text(&texts(cx)));
+            flow.fail(&text);
+            return None;
+        }
         let Some(now) = other else { return Some(flow.say(ended, None)) };
         if now.is_none() && strategy == "keep" {
             let text = flow.with(|cx| t("merge.goneHint").with("path", path).text(&texts(cx)));

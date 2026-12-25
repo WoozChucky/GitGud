@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui::{prelude::*, App, Entity, Global, SharedString, Window};
-use gud_git::ops::{Named, ReadFrom};
+use gud_git::ops::{Named, ReadFrom, Stages};
 use gud_merge::Merge;
 use gud_ui_core::t;
 
@@ -40,6 +40,7 @@ pub(super) struct Read {
     pub sheet: Sheet,
     pub from: ReadFrom,
     pub names: Both<Named>,
+    pub stages: Stages,
     /// The user wanted to begin anew, whatever is in the folder.
     pub is_wanted: bool,
 }
@@ -47,7 +48,10 @@ pub(super) struct Read {
 pub struct Session {
     pub solving: Entity<Solving>,
     pub sides: Entity<Sides>,
-    pub(super) names: Both<Named>,
+    /// The headings of the sides, see [`name`].
+    pub(super) names: Both<(SharedString, SharedString)>,
+    /// The versions, which tell this conflict from the next one of the file.
+    pub(super) stages: Stages,
     /// What the file may be when it is replaced without a question: as it was
     /// read, and as it was written from here.
     pub(super) known: Vec<Option<String>>,
@@ -70,7 +74,7 @@ impl Global for Sessions {}
 
 /// The commit that a side is from, for its heading: a name, and what is said
 /// behind it.
-pub(super) fn name(of: &Named, instead: SharedString) -> (SharedString, SharedString) {
+fn name(of: &Named, instead: SharedString) -> (SharedString, SharedString) {
     let short = of.oid.as_deref().map(|oid| oid.get(..7).unwrap_or(oid));
     let subject = of.subject.as_deref();
     match (of.branch.as_deref(), short) {
@@ -85,7 +89,7 @@ pub(super) fn name(of: &Named, instead: SharedString) -> (SharedString, SharedSt
 
 impl Session {
     pub(super) fn new(path: &str, read: Read, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let Read { merge, sheet, from, names, is_wanted } = read;
+        let Read { merge, sheet, from, names, stages, is_wanted } = read;
         let (seen, known, is_from_versions) = match from {
             ReadFrom::Folder => {
                 let file = Some(merge.file());
@@ -97,10 +101,11 @@ impl Session {
                 (file, known, !is_wanted)
             }
         };
-        let titles = Both {
-            ours: name(&names.ours, cx.t("tabs.changes.ours")).0,
-            theirs: name(&names.theirs, cx.t("tabs.changes.theirs")).0,
+        let names = Both {
+            ours: name(&names.ours, cx.t("tabs.changes.ours")),
+            theirs: name(&names.theirs, cx.t("tabs.changes.theirs")),
         };
+        let titles = Both { ours: names.ours.0.clone(), theirs: names.theirs.0.clone() };
         let label = t("merge.result").with("path", path).text(&texts(cx));
         let language = language(path, merge.result());
         let solving = cx.new(|cx| Solving::new(merge, label, language, window, cx));
@@ -109,6 +114,7 @@ impl Session {
             solving,
             sides,
             names,
+            stages,
             known,
             seen,
             saved: 0,

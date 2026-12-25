@@ -574,6 +574,134 @@ fn solved_elsewhere_meanwhile_is_asked_and_keeps_the_text(cx: &mut TestAppContex
     assert_eq!(read(&path, "a.txt"), all);
 }
 
+/// What is done here while the file is read again stays. It takes Git longer to
+/// read it than the press comes after the list.
+#[gpui_kit::test]
+fn a_change_from_outside_does_not_replace_what_is_done_meanwhile(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = conflicted(&place, "a", "a.txt", "\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    solve(&mut ui);
+    let changed = read(&path, "a.txt").replacen("one\n", "one, by hand\n", 1);
+    for (contents, seen) in [(changed.as_str(), "it is text"), ("no markers\n", "it is divided anew")] {
+        write(&path, "a.txt", contents);
+        let again = repo.update(ui.cx, |repo, cx| repo.refresh(Scope::All, cx));
+        ui.cx.foreground_executor().spawn(again).detach();
+        until(ui.cx, seen, |cx| {
+            repo.read_with(cx, |repo, _| repo.data().conflicts[0].worktree.as_deref() == Some(contents))
+        });
+        ui.click("main, conflict 1: Lines: 2");
+        let half = field(&mut ui, "a.txt");
+        assert!(!half.contains("by hand"), "it was read already");
+        sees(&mut ui, "The file has changed outside GitGud. Saving asks before it replaces that.");
+        assert_eq!(field(&mut ui, "a.txt"), half);
+        assert!(ui.has("Not saved"));
+
+        // This one is wanted, so nothing is to be done to what goes.
+        ui.click("Start again");
+        sees(&mut ui, "Start again?");
+        ui.press("enter");
+        assert!(!ui.has("Lines of both sides"));
+        sees(&mut ui, "Lines of both sides");
+        assert!(ui.has("Conflict 1 of 2, 2 open"));
+    }
+}
+
+/// A rebase that stops at two of the own commits, both times with `a.txt`.
+fn twice(place: &Place) -> String {
+    let path = place.repo("a");
+    git(&path, &["config", "core.autocrlf", "false"]);
+    commit(&path, "a.txt", "base\n", "Base");
+    commit(&path, "b.txt", "base\n", "Base of b");
+    git(&path, &["checkout", "-q", "-b", "mine"]);
+    write(&path, "b.txt", "mine\n");
+    commit(&path, "a.txt", "first\n", "First");
+    commit(&path, "a.txt", "second\n", "Second");
+    git(&path, &["checkout", "-q", "main"]);
+    write(&path, "b.txt", "main\n");
+    commit(&path, "a.txt", "main\n", "Main");
+    git(&path, &["checkout", "-q", "mine"]);
+    stops(&path, &["rebase", "-q", "main"]);
+    path
+}
+
+/// Solves all with this text and goes on to the next stop, in a terminal.
+fn go_on(path: &str, text: &str) {
+    write(path, "a.txt", text);
+    write(path, "b.txt", "solved\n");
+    git(path, &["add", "a.txt", "b.txt"]);
+    stops(path, &["-c", "core.editor=true", "rebase", "--continue"]);
+}
+
+/// What was done to one conflict never goes into the next one of the same file.
+#[gpui_kit::test]
+fn work_on_a_conflict_that_is_over_stays_out_of_the_next_one(cx: &mut TestAppContext) {
+    const NOTICE: &str = "This file is in another conflict now. What you did for the one before is still below. \"Start again\" shows the new one.";
+    let place = Place::new(cx);
+    let path = twice(&place);
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    let name = |path: &str| git(path, &["rev-parse", "--short=7", "REBASE_HEAD"]);
+    let first = name(&path);
+    solve(&mut ui);
+    ui.click("mine, conflict 1: Lines: 1");
+    let old = field(&mut ui, "a.txt");
+
+    go_on(&path, "by hand\n");
+    let conflict = read(&path, "a.txt");
+    // Before the list knows of it, and after.
+    for is_known in [false, true] {
+        if is_known {
+            refresh(&mut ui, &repo);
+            assert!(ui.has(NOTICE));
+        }
+        assert!(ui.has(&format!("Theirs: mine {first} First")));
+        for button in ["Save", "Save and mark resolved"] {
+            ui.with(|_, cx| app::notices(cx).update(cx, |notices, cx| notices.change(cx, |all| all.clear())));
+            ui.click(button);
+            until(ui.cx, "it says so", |cx| cx.update(|cx| !app::notices(cx).read(cx).items().is_empty()));
+            is_quiet(&mut ui, &repo);
+            assert!(!ui.is_open(), "nothing can be agreed to");
+            assert_eq!(read(&path, "a.txt"), conflict);
+            assert!(git(&path, &["status", "--porcelain"]).contains("UU a.txt"));
+            assert_eq!(field(&mut ui, "a.txt"), old);
+        }
+    }
+
+    ui.click("Start again");
+    sees(&mut ui, "Start again?");
+    ui.press("enter");
+    sees(&mut ui, &format!("Theirs: mine {} Second", name(&path)));
+    assert!(!ui.has(NOTICE));
+    ui.click("mine, conflict 1: Lines: 1");
+    ui.click("Save and mark resolved");
+    until(ui.cx, "it is solved", |cx| {
+        repo.read_with(cx, |repo, _| repo.data().conflicts.iter().all(|file| file.path != "a.txt"))
+    });
+    assert_eq!(read(&path, "a.txt"), "second\n");
+}
+
+/// The same without work: the new conflict takes the place of the old one, and
+/// of the message that the old one is solved.
+#[gpui_kit::test]
+fn the_next_conflict_of_a_file_is_shown(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = twice(&place);
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    solve(&mut ui);
+    ui.click("mine, conflict 1: Lines: 1");
+    ui.click("Save and mark resolved");
+    shows(&mut ui, "it is solved", |ui| ui.has("Next: b.txt"));
+    is_quiet(&mut ui, &repo);
+    go_on(&path, "by hand\n");
+    refresh(&mut ui, &repo);
+    let second = git(&path, &["rev-parse", "--short=7", "REBASE_HEAD"]);
+    sees(&mut ui, &format!("Theirs: mine {second} Second"));
+    assert!(!ui.has("Next: b.txt"));
+}
+
 /// A file that somebody else has solved while nothing was done here is not in
 /// the way.
 #[gpui_kit::test]

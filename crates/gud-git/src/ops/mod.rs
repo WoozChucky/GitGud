@@ -38,7 +38,9 @@ pub use cherry::{
     cherry_pick, cherry_pick_abort, cherry_pick_continue, cherry_pick_status, CherryPickStatus,
 };
 pub use clone::{clone, CloneProgress};
-pub use conflicts::{conflict_files, has_conflict_markers, resolve_conflict, ConflictFile, ResolveStrategy};
+pub use conflicts::{
+    conflict_files, has_conflict_markers, resolve_conflict, ConflictFile, ResolveStrategy, Stages,
+};
 pub use diff::{
     commit_details, commit_file_list, commit_file_sides, commit_file_statuses, commit_message, diff_text,
     parse_file_diff, patch_for_hunk, working_file_sides, CommitDetails, CommitFileSides, CommitFileStatus,

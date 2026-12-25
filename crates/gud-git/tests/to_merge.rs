@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use gud_git::ops::NotAsText::{self, *};
+use gud_git::ops::Stages;
 use gud_git::{GitExecutor, MergeText, ReadFrom, ResolveStrategy, StoppedKind, ToMerge};
 use gud_merge::{Merge, Side};
 use tempfile::TempDir;
@@ -551,6 +552,42 @@ async fn the_sides_of_a_revert_are_named_as_git_names_them() {
     assert_eq!(last(&again.marked), last(&repo.text("a.txt")));
     assert!(again.marked.contains(&format!("\n||||||| {short} (Write two)\n")), "{}", again.marked);
     assert_eq!(again.kind, Some(StoppedKind::Revert));
+}
+
+/// Which conflict of the file it is, in the list and in the text alike. The
+/// next one of a rebase can stop at the same file.
+#[tokio::test]
+async fn a_conflict_is_known_by_its_versions() {
+    let repo = Repo::new("");
+    write(&repo.path, "a.txt", "base\n");
+    git(&repo.path, &["add", "-A"]);
+    git(&repo.path, &["commit", "-q", "-m", "Base"]);
+    git(&repo.path, &["checkout", "-q", "-b", "side"]);
+    for text in ["first\n", "second\n"] {
+        write(&repo.path, "a.txt", text);
+        git(&repo.path, &["commit", "-q", "-am", text.trim()]);
+    }
+    git(&repo.path, &["checkout", "-q", "-"]);
+    write(&repo.path, "a.txt", "ours\n");
+    git(&repo.path, &["commit", "-q", "-am", "Ours"]);
+    let onto = git(&repo.path, &["rev-parse", "HEAD"]);
+    git(&repo.path, &["checkout", "-q", "side"]);
+    assert!(!run(&repo.path, &["rebase", &onto]).0);
+    let mut seen = Vec::new();
+    for next in [true, false] {
+        let listed = gud_git::conflict_files(&exec(), &repo.path).await.unwrap()[0].stages.clone();
+        let of = |n: u8| Some(git(&repo.path, &["rev-parse", &format!(":{n}:a.txt")]));
+        let stages = Stages { base: of(1), ours: of(2), theirs: of(3) };
+        assert_eq!(listed, stages);
+        assert_eq!(open(&repo.path, "a.txt").await.stages, stages);
+        seen.push(stages);
+        if next {
+            write(&repo.path, "a.txt", "solved\n");
+            git(&repo.path, &["add", "a.txt"]);
+            assert!(!run(&repo.path, &["-c", "core.editor=true", "rebase", "--continue"]).0);
+        }
+    }
+    assert_ne!(seen[0], seen[1]);
 }
 
 /// The second branch is merged into the first one there, not into the own one.

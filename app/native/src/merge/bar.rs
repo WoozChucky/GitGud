@@ -3,11 +3,10 @@
 
 use gpui::{div, prelude::*, px, AnyElement, App, Context, Entity, Role, SharedString};
 use gpui_base::TestSupportExt as _;
-use gud_git::ops::Named;
 use gud_merge::{Side, State, Step};
 use gud_ui_core::t;
 
-use super::session::{name, Session};
+use super::session::Session;
 use super::{MergeView, Stage};
 use crate::changes::{self, Compact};
 use crate::texts::{texts, Translate as _};
@@ -107,6 +106,7 @@ impl MergeView {
     pub(super) fn notice(&self, session: &Entity<Session>, cx: &App) -> Option<AnyElement> {
         let session = session.read(cx);
         let text = match () {
+            () if session.is_gone && self.is_in_conflict() => cx.t("merge.nextConflict"),
             () if session.is_gone => cx.t("merge.gone"),
             () if session.is_changed => cx.t("merge.changed"),
             () if session.is_from_versions => cx.t("merge.fromVersions"),
@@ -141,18 +141,23 @@ impl MergeView {
             .flex_none()
             .w_full()
             .flex()
-            .child(self.name(&names.ours, Side::Ours, has_open, cx))
+            .child(self.name(names.ours, Side::Ours, has_open, cx))
             .child(div().flex_none().w(px(1.)).bg(border))
-            .child(self.name(&names.theirs, Side::Theirs, has_open, cx))
+            .child(self.name(names.theirs, Side::Theirs, has_open, cx))
     }
 
-    fn name(&self, of: &Named, side: Side, has_open: bool, cx: &mut Context<Self>) -> impl IntoElement {
+    fn name(
+        &self,
+        (name, rest): (SharedString, SharedString),
+        side: Side,
+        has_open: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let tokens = tokens(cx);
         let (id, whose, button) = match side {
             Side::Ours => ("ours-name", cx.t("tabs.changes.ours"), "all-ours"),
             Side::Theirs => ("theirs-name", cx.t("tabs.changes.theirs"), "all-theirs"),
         };
-        let (name, rest) = name(of, whose.clone());
         let label = format!("{whose}: {name} {rest}");
         let hint = t("merge.takeAllOf").with("name", &name).text(&texts(cx));
         div()

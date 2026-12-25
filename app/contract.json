@@ -1774,6 +1774,7 @@
         "has_ours": "bool",
         "has_theirs": "bool",
         "path": "String",
+        "stages": "Stages",
         "worktree": "Option<String>",
         "xy": "String"
       }
@@ -2434,6 +2435,13 @@
         "default": "Option<String>"
       }
     },
+    "Stages": {
+      "fields": {
+        "base": "Option<String>",
+        "ours": "Option<String>",
+        "theirs": "Option<String>"
+      }
+    },
     "StashEntry": {
       "fields": {
         "index": "String",
@@ -2557,6 +2565,7 @@
         "marker": "usize",
         "ours": "Named",
         "ours_last": "Option<String>",
+        "stages": "Stages",
         "theirs": "Named",
         "theirs_last": "Option<String>"
       }

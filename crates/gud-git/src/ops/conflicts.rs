@@ -20,6 +20,15 @@ use crate::executor::{GitError, GitExecutor, GitRun};
 use crate::ops::ending::metadata;
 use crate::ops::status::{status, StatusEntry};
 
+/// The objects of the versions in a conflict. They tell it from the next one of
+/// the same file.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Stages {
+    pub base: Option<String>,
+    pub ours: Option<String>,
+    pub theirs: Option<String>,
+}
+
 /// One conflicted file: which stages exist, plus the current worktree
 /// content (conflict markers intact) for the manual-edit prefill.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -30,6 +39,7 @@ pub struct ConflictFile {
     pub has_base: bool,
     pub has_ours: bool,
     pub has_theirs: bool,
+    pub stages: Stages,
     /// Worktree content is not valid UTF-8 (binary) — the UI disables
     /// manual editing; Ours/Theirs stay byte-exact (git writes the blob).
     pub binary: bool,
@@ -115,22 +125,11 @@ pub async fn conflict_files(exec: &GitExecutor, repo: &Path) -> Result<Vec<Confl
     // NUL-terminated and unquoted (safe for non-ASCII); split at the
     // FIRST tab (the left part is fixed-format, paths may contain tabs).
     let run = exec.run_ok(repo, &["ls-files", "-u", "-z"]).await?;
-    let mut stages: HashMap<String, [bool; 3]> = HashMap::new();
-    for rec in run.stdout.split('\0') {
-        let Some((left, path)) = rec.split_once('\t') else { continue };
-        let mut it = left.split(' ');
-        let _mode = it.next();
-        let _oid = it.next();
-        if let Some(stage) = it.next().and_then(|s| s.parse::<usize>().ok()) {
-            if (1..=3).contains(&stage) {
-                stages.entry(path.to_string()).or_default()[stage - 1] = true;
-            }
-        }
-    }
+    let mut stages = stages_in(&run.stdout);
 
     let mut out = Vec::new();
     for (path, xy) in conflicted {
-        let st = stages.get(&path).copied().unwrap_or([false, false, false]);
+        let stages = stages.remove(&path).unwrap_or_default();
         let mut binary = false;
         let (bytes, error) = match read_if_there(repo, &path) {
             Ok(bytes) => (bytes, None),
@@ -148,9 +147,10 @@ pub async fn conflict_files(exec: &GitExecutor, repo: &Path) -> Result<Vec<Confl
         out.push(ConflictFile {
             path,
             xy,
-            has_base: st[0],
-            has_ours: st[1],
-            has_theirs: st[2],
+            has_base: stages.base.is_some(),
+            has_ours: stages.ours.is_some(),
+            has_theirs: stages.theirs.is_some(),
+            stages,
             binary,
             worktree,
             has_markers,
@@ -158,6 +158,22 @@ pub async fn conflict_files(exec: &GitExecutor, repo: &Path) -> Result<Vec<Confl
         });
     }
     Ok(out)
+}
+
+fn stages_in(list: &str) -> HashMap<String, Stages> {
+    let mut all: HashMap<_, Stages> = HashMap::new();
+    for record in list.split('\0') {
+        let Some((about, path)) = record.split_once('\t') else { continue };
+        let [_, oid, stage] = about.split(' ').collect::<Vec<_>>()[..] else { continue };
+        let of = all.entry(path.to_owned()).or_default();
+        match stage {
+            "1" => of.base = Some(oid.to_owned()),
+            "2" => of.ours = Some(oid.to_owned()),
+            "3" => of.theirs = Some(oid.to_owned()),
+            _ => {}
+        }
+    }
+    all
 }
 
 /// Apply a resolution: Ours/Theirs let git write the stage blob straight
@@ -299,21 +315,11 @@ mod tests {
     /// verified against git 2.56 in tests/conflicts.rs (real fixtures).
     #[test]
     fn stage_record_shape() {
-        // Mirror the parsing loop on a golden record set.
-        let stdout = "100644 aaaa 1\ta.txt\u{0}100644 bbbb 2\ta.txt\u{0}";
-        let mut stages: HashMap<String, [bool; 3]> = HashMap::new();
-        for rec in stdout.split('\0') {
-            let Some((left, path)) = rec.split_once('\t') else { continue };
-            let mut it = left.split(' ');
-            let _mode = it.next();
-            let _oid = it.next();
-            if let Some(stage) = it.next().and_then(|s| s.parse::<usize>().ok()) {
-                if (1..=3).contains(&stage) {
-                    stages.entry(path.to_string()).or_default()[stage - 1] = true;
-                }
-            }
-        }
-        assert_eq!(stages["a.txt"], [true, true, false]);
+        let stages = stages_in("100644 aaaa 1\ta.txt\u{0}100644 bbbb 2\ta.txt\u{0}");
+        assert_eq!(
+            stages["a.txt"],
+            Stages { base: Some("aaaa".into()), ours: Some("bbbb".into()), theirs: None }
+        );
     }
 
     /// Marker detection: the two distinctive shapes count, bare
