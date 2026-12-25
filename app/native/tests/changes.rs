@@ -1661,9 +1661,14 @@ fn a_side_does_not_replace_what_was_written_meanwhile(cx: &mut TestAppContext) {
         is_quiet(&mut ui, &repo);
         assert_eq!(read(&path, "a.txt"), "my own work\n", "{button}");
 
-        // Nobody has noticed yet that it was changed again.
-        write(&path, "a.txt", "even more\n");
-        ui.click(button);
+        // Nobody has noticed yet that it was changed again: the watcher has no
+        // time to between this and the click.
+        let at = ui.find(button).bounds().center();
+        ui.with(|window, cx| window.pointer_down(at, MouseButton::Left, cx));
+        ui.with(|window, cx| {
+            write(&path, "a.txt", "even more\n");
+            window.pointer_up(at, MouseButton::Left, cx);
+        });
         until(ui.cx, "it asks", |cx| cx.update(|cx| gitgud_native::overlay::is_open(cx)));
         ui.with(|_, _| ());
         ui.press("escape");
@@ -2710,7 +2715,13 @@ fn the_history_and_the_right_pane_show_the_same(cx: &mut TestAppContext) {
     git(&path, &["commit", "-q", "--amend", "-m", "Better"]);
     refresh(&mut ui, &repo);
     until(ui.cx, "it is gone", |cx| repo.read_with(cx, |repo, _| !repo.has_commit(&made)));
-    assert_eq!(history(&mut ui)[..2], [row("Better, HEAD: main", false), row("Third", false)]);
+    // What HEAD is comes with the branches, which may be a little later.
+    let better = [row("Better, HEAD: main", false), row("Third", false)];
+    let start = Instant::now();
+    while history(&mut ui)[..2] != better && start.elapsed() < PATIENCE {
+        wait(ui.cx, 10);
+    }
+    assert_eq!(history(&mut ui)[..2], better);
     assert_eq!(sides(&mut ui), (true, false));
     assert_eq!(text(&mut ui, SUMMARY), "Fourth");
 }
