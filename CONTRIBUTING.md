@@ -64,6 +64,7 @@ what you fixed or added.
 | `crates/gud-git`, `gud-graph` | Git operations; commit graph layout |
 | `crates/gud-store`, `gud-repos` | Profiles and settings; finding repositories |
 | `crates/gud-integrations` | GitHub, GitLab, Bitbucket, Azure DevOps, Codeberg, Jira, Trello |
+| `crates/gud-http` | HTTP clients that send no secret on to another server |
 | `crates/gud-ai`, `gud-terminal`, `gud-watch` | AI client; terminal; file watcher |
 | `crates/gud-ipc`, `gud-askpass`, `gud-seqeditor`, `gud-editor` | How Git asks the app for passwords, rebase steps and messages |
 | `crates/gud-cli` | The `gud` command |
