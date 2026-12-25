@@ -9,6 +9,7 @@
 mod bars;
 mod caret;
 mod colours;
+mod columns;
 mod finder;
 mod folds;
 mod line;

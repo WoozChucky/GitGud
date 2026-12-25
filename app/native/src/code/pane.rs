@@ -8,13 +8,14 @@ use std::sync::Arc;
 
 use gpui::{
     div, point, prelude::*, px, size, Bounds, Context, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
-    Modifiers, MouseDownEvent, Pixels, Point, Role, ScrollDelta, ScrollEvent, SharedString, Size,
-    Subscription, Window,
+    Modifiers, MouseButton, MouseDownEvent, Pixels, Point, Role, ScrollDelta, ScrollEvent, SharedString,
+    Size, Subscription, Window,
 };
 use gpui_base::{Scrollbar, ScrollbarHandle, TestSupportExt as _};
 use gud_diff::{Edge, Layout, Side};
 
 use super::colours::Colours;
+use super::columns::Columns;
 use super::folds::{self, Fold};
 use super::sheet::{Arranged, Content, Kind, Place, Sheet, HUNK_GAP, NONE, ROW};
 use super::surface::{self, Lanes, Surface};
@@ -132,13 +133,17 @@ impl Selection {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Unit {
+pub(super) enum Unit {
     Character,
     Word,
     Line,
 }
 
-enum Drag {
+pub(super) enum Drag {
+    /// A column is being selected.
+    Columns {
+        at: Point<Pixels>,
+    },
     /// Text is being selected, starting with this much of it.
     Select {
         unit: Unit,
@@ -166,7 +171,7 @@ pub struct Shown {
 
 /// A place to scroll to, once it is known how high the lines are.
 #[derive(Clone, Copy)]
-enum Aim {
+pub(super) enum Aim {
     /// As little as needed.
     Near(Place),
     /// In the middle, when it is not there yet.
@@ -190,15 +195,17 @@ pub struct Pane {
     /// The part of the width that the old file gets.
     ratio: f32,
     pub(super) selection: Option<Selection>,
+    /// Counts only as long as nothing else was selected.
+    pub(super) columns: Option<Columns>,
     /// Where Up and Down want to be, in pixels from the start of the text.
-    goal: Option<f32>,
-    drag: Option<Drag>,
-    aim: Option<Aim>,
+    pub(super) goal: Option<f32>,
+    pub(super) drag: Option<Drag>,
+    pub(super) aim: Option<Aim>,
     /// Ctrl+K was pressed, and the next key says what it is for.
     is_chord: bool,
     /// The mouse is beside the text, where blocks are folded.
     pub(super) is_beside: bool,
-    lanes: Lanes,
+    pub(super) lanes: Lanes,
     /// How far it was scrolled when it was last drawn.
     before: f64,
     last_top: f64,
@@ -233,6 +240,7 @@ impl Pane {
             wants_split: false,
             ratio: 0.5,
             selection: None,
+            columns: None,
             goal: None,
             drag: None,
             aim: None,
@@ -717,6 +725,9 @@ impl Pane {
     /// Pressing the other button outside of what is selected puts the caret there.
     pub fn put_caret_for_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(shown) = self.shown.as_ref().filter(|_| self.has_caret()) else { return };
+        if self.columns().is_some() {
+            return;
+        }
         let Some(hit) = surface::place_at(self, shown, at, None, window) else { return };
         let old = self.selection.filter(|old| old.side == hit.side);
         if !old.is_some_and(|old| old.range().contains(&hit.place)) {
@@ -740,6 +751,14 @@ impl Pane {
             self.toggle_fold(block, event.modifiers.shift, cx);
             return;
         }
+        // As with the middle button of the mouse, and with Alt from the caret.
+        if self.has_caret() && (event.modifiers.alt || event.button == MouseButton::Middle) {
+            self.start_columns(&spot, event.position, event.modifiers.shift, cx);
+            return;
+        }
+        if event.button != MouseButton::Left {
+            return;
+        }
         let first = self.unit_at(unit, spot.place, side);
         let old = self.selection.filter(|old| event.modifiers.shift && old.side == side);
         self.selection = Some(match old {
@@ -761,6 +780,10 @@ impl Pane {
             Some(Drag::Select { at: to, .. }) => {
                 *to = at;
                 self.select_to(at, window, cx);
+            }
+            Some(Drag::Columns { at: to }) => {
+                *to = at;
+                self.pull_columns(at, window, cx);
             }
             Some(Drag::Edge { region, above, from, shown, moved }) => {
                 let way = if *above { at.y - *from } else { *from - at.y };
@@ -808,7 +831,7 @@ impl Pane {
 
     /// With the mouse held outside, the text comes to it.
     fn keep_dragging(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Drag::Select { at, .. }) = self.drag else { return };
+        let Some(Drag::Select { at, .. } | Drag::Columns { at }) = self.drag else { return };
         let view = self.scroll.view();
         let beyond =
             |at: Pixels, from: Pixels, to: Pixels| f32::from((at - to).max(px(0.)) - (from - at).max(px(0.)));
@@ -822,6 +845,7 @@ impl Pane {
             return;
         }
         self.select_to(at, window, cx);
+        self.pull_columns(at, window, cx);
         window.on_next_frame({
             let this = cx.entity().downgrade();
             move |_, cx| drop(this.update(cx, |_, cx| cx.notify()))
@@ -839,6 +863,9 @@ impl Pane {
 
     /// What Ctrl+C puts on the clipboard: what is selected, or else the line.
     pub fn copied(&self, removed: bool) -> Option<String> {
+        if self.columns().is_some() {
+            return self.copied_columns();
+        }
         let (sheet, selection) = (self.sheet()?, self.selection?);
         if !selection.is_empty() {
             return Some(sheet.copied(selection.range(), selection.side, removed));
@@ -853,6 +880,9 @@ impl Pane {
 
     /// Whether Ctrl+C would copy anything.
     pub fn can_copy(&self) -> bool {
+        if self.columns().is_some() {
+            return self.copied_columns().is_some();
+        }
         let (Some(sheet), Some(selection)) = (self.sheet(), self.selection) else { return false };
         match selection.is_empty() {
             true => self.has_caret(),
@@ -953,6 +983,10 @@ impl Pane {
             if let Some(fold) = folds::after_chord(key).filter(|_| control && !alt) {
                 self.fold(fold, cx);
             }
+            cx.stop_propagation();
+            return;
+        }
+        if control && alt && shift && self.has_caret() && self.step_columns(key, page as i32, window, cx) {
             cx.stop_propagation();
             return;
         }
@@ -1951,5 +1985,64 @@ mod tests {
             after(window, cx, |pane, _, _| pane.selection().unwrap().head),
             Place { flat: 2, byte: 4 }
         );
+    }
+
+    #[gpui_kit::test]
+    fn a_column_is_selected_with_alt_and_copied(cx: &mut TestAppContext) {
+        let text = "one two\n\tthree\nab\nlonger line\nx\n";
+        let window = coloured(Sheet::file("a.ts", Text::new(text)), cx);
+        let (left, advance) =
+            after(window, cx, |pane, _, _| (pane.lanes().all()[0].text, pane.lanes().advance));
+        let drag =
+            |from: (f32, f32), to: (f32, f32), button, modifiers: Modifiers, cx: &mut TestAppContext| {
+                let at = |(column, row): (f32, f32)| {
+                    point(px(left + column * advance + 1.), px(6. + 16. * row + 8.))
+                };
+                cx.update_window(window.into(), |_, window, cx| {
+                    window.change_modifiers(modifiers, cx);
+                    window.pointer_move(at(from), None, cx);
+                    window.pointer_down(at(from), button, cx);
+                    window.render_frame(cx);
+                    window.pointer_move(at(to), Some(button), cx);
+                    window.pointer_up(at(to), button, cx);
+                })
+                .unwrap();
+                after(window, cx, |pane, _, _| pane.copied(false))
+            };
+        let alt = Modifiers { alt: true, ..Default::default() };
+        // Columns 3 to 6 of four lines. The third is too short for them.
+        let dragged = drag((3., 0.), (6., 3.), MouseButton::Left, alt, cx);
+        assert_eq!(dragged.as_deref(), Some(" tw\r\nth\r\nger"));
+        let none = Modifiers::default();
+        assert_eq!(drag((6., 3.), (3., 2.), MouseButton::Middle, none, cx).as_deref(), Some("ger"));
+        // With Shift it goes on from the caret.
+        after(window, cx, |pane, _, cx| put(pane, 0, 4, cx));
+        let both = Modifiers { alt: true, shift: true, ..Default::default() };
+        assert_eq!(drag((7., 1.), (7., 1.), MouseButton::Left, both, cx).as_deref(), Some("two\r\nthr"));
+        // Without Alt it is an ordinary selection again.
+        assert_eq!(drag((0., 3.), (1., 3.), MouseButton::Left, none, cx).as_deref(), Some("l"));
+
+        // The same with the keys, as far as the longest line goes.
+        after(window, cx, |pane, window, cx| {
+            put(pane, 2, 1, cx);
+            window.focus(&pane.focus, cx);
+        });
+        let keys = |keys: &str, cx: &mut TestAppContext| {
+            press(window, keys, cx);
+            after(window, cx, |pane, _, _| pane.copied(false))
+        };
+        assert_eq!(keys("ctrl-alt-shift-right ctrl-alt-shift-right", cx).as_deref(), Some("b"));
+        assert_eq!(keys("ctrl-alt-shift-down ctrl-alt-shift-right", cx).as_deref(), Some("b\r\non"));
+        assert_eq!(keys("ctrl-alt-shift-right ctrl-alt-shift-up", cx).as_deref(), Some("b"));
+        assert_eq!(keys("right", cx).as_deref(), Some("longer line\r\n"), "a caret, and its line");
+    }
+
+    #[gpui_kit::test]
+    fn a_column_has_the_hidden_lines_too(cx: &mut TestAppContext) {
+        let window = coloured(Sheet::file("a.ts", Text::new(CODE)), cx);
+        after(window, cx, |pane, _, cx| put(pane, 1, 2, cx));
+        press(window, "ctrl-k ctrl-l ctrl-alt-shift-down ctrl-alt-shift-right", cx);
+        assert_eq!(after(window, cx, |pane, _, _| seen(pane)).len(), 8);
+        assert_eq!(after(window, cx, |pane, _, _| pane.copied(false)).as_deref(), Some("o\r\n \r\n}"));
     }
 }

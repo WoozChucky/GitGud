@@ -17,6 +17,7 @@ use gud_highlight::{colour, Style as Look};
 
 use super::bars::{self, Glyph};
 use super::colours::{is_comment, Bracket, Token};
+use super::columns::Corner;
 use super::line::{self, Drawn, Pieces};
 use super::motion;
 use super::pane::{Pane, Selection, Shown};
@@ -278,7 +279,7 @@ fn shape(piece: &Piece, window: &Window) -> ShapedLine {
 }
 
 /// The rows of the line at a place of the list.
-fn pieces_at(rows: &Arranged, flat: u32, side: Option<Side>) -> Option<(Side, u32, Pieces)> {
+pub fn pieces_at(rows: &Arranged, flat: u32, side: Option<Side>) -> Option<(Side, u32, Pieces)> {
     let (side, number) = rows.sheet.line(flat, side)?;
     let room = if rows.sheet.wraps() { rows.room(side) } else { u32::MAX };
     let text = rows.sheet.text(side).line(number);
@@ -326,6 +327,16 @@ pub struct Hit {
     pub is_number: bool,
     /// The block that a click here folds, and whether it is folded.
     pub fold: Option<(u32, bool)>,
+    /// The same place for a column, which can be beside the text.
+    pub corner: Corner,
+}
+
+impl Hit {
+    /// Not in a line, but where the next one is.
+    fn near(place: Place, side: Option<Side>, column: u32) -> Self {
+        let corner = Corner { flat: place.flat, row: 0, column };
+        Self { place, side, is_number: false, fold: None, corner }
+    }
 }
 
 /// `side` keeps to one of the texts, for selecting. In a gap, a bar and beyond
@@ -346,11 +357,16 @@ pub fn place_at(
     let side = lane.side;
     let first = f64::from(pane.offset(0));
     let y = f64::from(inside.y) - first;
+    let columns = |text: f32, slide: f32| {
+        ((f32::from(inside.x) - lane.left - text + slide) / lanes.advance).round().max(0.) as u32
+    };
+    let slide = pane.scroll.at().0 as f32;
+    let column = columns(lane.text, slide);
     if y < 0. {
-        return Some(Hit { place: rows.sheet.first(side), side, is_number: false, fold: None });
+        return Some(Hit::near(rows.sheet.first(side), side, column));
     }
     if y >= rows.height() {
-        return Some(Hit { place: rows.sheet.last(side), side, is_number: false, fold: None });
+        return Some(Hit::near(rows.sheet.last(side), side, column));
     }
     let row = rows.at(y);
     let end_above = |flat: u32| {
@@ -364,7 +380,7 @@ pub fn place_at(
                 Some(flat) => flat,
                 None => {
                     let place = end_above(old.or(new)?).unwrap_or(rows.sheet.first(side));
-                    return Some(Hit { place, side, is_number: false, fold: None });
+                    return Some(Hit::near(place, side, column));
                 }
             }
         }
@@ -372,7 +388,7 @@ pub fn place_at(
             let region = rows.reveal.regions().get(region as usize)?;
             let first = rows.sheet.flat_of(Side::New, region.hidden_new().start)?;
             let place = end_above(first).unwrap_or(Place { flat: first, byte: 0 });
-            return Some(Hit { place, side, is_number: false, fold: None });
+            return Some(Hit::near(place, side, column));
         }
     };
     let (of, number, pieces) = pieces_at(rows, flat, side)?;
@@ -381,7 +397,7 @@ pub fn place_at(
     let n = ((down / height).max(0.) as u32).min(pieces.len() - 1);
     let text = text_of(&rows.sheet, lane, flat);
     // The heads of hunks stay where they are.
-    let slide = if is_head(&rows.sheet, flat) { 0. } else { pane.scroll.at().0 as f32 };
+    let slide = if is_head(&rows.sheet, flat) { 0. } else { slide };
     let x = f32::from(inside.x) - lane.left - text + slide;
     let from = (slide / lanes.advance) as u32;
     let piece = piece(&rows.sheet, of, number, &pieces, n, from);
@@ -395,7 +411,8 @@ pub fn place_at(
     let is_number = f32::from(inside.x) - lane.left < text - if lane.sign.is_some() { SIGN } else { 0. };
     let is_beside = is_number && f32::from(inside.x) - lane.left >= text - FOLDING;
     let fold = rows.fold_at(flat).filter(|_| is_beside);
-    Some(Hit { place: Place { flat, byte: byte as u32 }, side, is_number, fold })
+    let corner = Corner { flat, row: n, column: columns(text, slide) };
+    Some(Hit { place: Place { flat, byte: byte as u32 }, side, is_number, fold, corner })
 }
 
 /// The place so many rows down or up, as far to the right as `goal`.
@@ -707,6 +724,8 @@ struct Part {
     shaped: ShapedLine,
     origin: Point<Pixels>,
     height: f32,
+    /// Which one of the line, and whether it is the last.
+    row: u32,
     is_last: bool,
 }
 
@@ -841,7 +860,7 @@ impl Brush<'_> {
             let shaped = self.system.shape_line(piece.drawn.text.clone().into(), TEXT, &runs, None);
             let origin = point(start + px(piece.indent as f32 * advance), top + px(n as f32 * height));
             let is_last = n + 1 == pieces.len();
-            let part = Part { piece, shaped, origin, height, is_last };
+            let part = Part { piece, shaped, origin, height, row: n, is_last };
 
             self.back(&one, &part, mark.as_ref(), text);
             if matches!(sheet.kind, Kind::Blame(_)) && before > 0. {
@@ -1072,6 +1091,16 @@ impl Brush<'_> {
                 (true, false) => hsla(SELECTED_INACTIVE),
             };
             add(&range, colour);
+        }
+        if let Some(columns) = self.pane.columns().filter(|_| one.selection.is_some()) {
+            if let Some(range) = columns.range_in(&self.shown.rows, one.flat, part.row) {
+                if let Some(mut bounds) = part.stretch(range.start, Some(range.end), edge) {
+                    // Where nothing is in it, it can be seen that it goes on.
+                    bounds.size.width = bounds.size.width.max(px(1.));
+                    let colour = if self.is_focused { SELECTED } else { SELECTED_INACTIVE };
+                    text.under.push((bounds, hsla(colour).into()));
+                }
+            }
         }
         text.under.extend(words);
     }
@@ -1356,7 +1385,9 @@ fn listen(pane: &Entity<Pane>, hitbox: &Hitbox, window: &mut Window, cx: &App) {
             return;
         }
         match event.button {
-            MouseButton::Left => of.update(cx, |pane, cx| pane.mouse_down(event, window, cx)),
+            MouseButton::Left | MouseButton::Middle => {
+                of.update(cx, |pane, cx| pane.mouse_down(event, window, cx));
+            }
             MouseButton::Right => of.update(cx, |pane, cx| pane.open_menu(Some(event.position), window, cx)),
             _ => {}
         }
@@ -1375,7 +1406,7 @@ fn listen(pane: &Entity<Pane>, hitbox: &Hitbox, window: &mut Window, cx: &App) {
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
         if phase == DispatchPhase::Capture {
             of.update(cx, |pane, cx| match event.pressed_button {
-                Some(MouseButton::Left) => pane.mouse_move(event.position, window, cx),
+                Some(MouseButton::Left | MouseButton::Middle) => pane.mouse_move(event.position, window, cx),
                 // It was let go outside the window.
                 _ => pane.mouse_up(cx),
             });
@@ -1383,7 +1414,8 @@ fn listen(pane: &Entity<Pane>, hitbox: &Hitbox, window: &mut Window, cx: &App) {
     });
     let of = pane.clone();
     window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
-        if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+        if phase == DispatchPhase::Capture && matches!(event.button, MouseButton::Left | MouseButton::Middle)
+        {
             of.update(cx, |pane, cx| pane.mouse_up(cx));
         }
     });
