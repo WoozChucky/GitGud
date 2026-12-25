@@ -104,8 +104,12 @@ function RepoPulls(props: {
   const rows = items.map(pr => pr === listed && detail ? detail : pr).filter(pr => matches(pr) || pr === detail);
   if (detail && !rows.includes(detail)) rows.unshift(detail);
 
+  // Who is searching goes on while the list comes again.
+  const hadItems = useRef(false);
+  if (view.kind !== 'loading') hadItems.current = items.length > 0;
+
   return <>
-    {items.length > 0 && <input id="pulls-search" type="text" autoComplete="off" spellCheck={false} placeholder={t('tabs.pulls.searchPh')}
+    {hadItems.current && <input id="pulls-search" type="text" autoComplete="off" spellCheck={false} placeholder={t('tabs.pulls.searchPh')}
       value={search} onChange={event => props.onSearch(event.target.value)}/>}
     <RepoItemsNotice id="pulls" icon="pulls" view={view} empty={t('tabs.pulls.noPrs', { state: t(STATE_KEYS[state]) })} shell={shell} onRetry={props.onRetry}/>
     <div id="pulls-list">

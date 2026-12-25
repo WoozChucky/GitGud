@@ -58,6 +58,26 @@ describe('pull request list', () => {
     await type($<HTMLInputElement>('#pulls-search'), 'zzz');
     expect(texts('.empty-state-title')).toEqual(['tabs.pulls.noMatch']);
   });
+  it('keeps the search and its keyboard while the list comes again', async () => {
+    await render();
+    const search = $<HTMLInputElement>('#pulls-search');
+    search.focus();
+    const list = deferred<PullRequest[]>();
+    handlers.repo_pulls = () => list.promise;
+    await click($('#btn-pulls-refresh'));
+    await settle();
+    expect(texts('.pulls-title')).toEqual([]);
+    await type($<HTMLInputElement>('#pulls-search'), 'bob');
+    await act(async () => list.resolve([pull(1), pull(2, { author: { login: 'bob', avatar_url: null } })]));
+    await settle();
+    expect([$('#pulls-search') === search, document.activeElement === search, search.value]).toEqual([true, true, 'bob']);
+    expect(texts('.pulls-num')).toEqual(['#2']);
+    // There is nothing to search in.
+    handlers.repo_pulls = () => [];
+    await click($('#btn-pulls-refresh'));
+    await settle();
+    expect($('#pulls-search')).toBeNull();
+  });
   it('explains a missing remote, a missing token, and errors', async () => {
     handlers.integrations_status = provider(null);
     await render();
