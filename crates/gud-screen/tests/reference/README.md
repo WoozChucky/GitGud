@@ -88,6 +88,10 @@ And what comes from the console itself, with lines of any length:
 - When the size changes in the first moments of fast output, before it has
   filled the screen once, some of those lines can be missing. They are not in
   what the console sends.
+- The same at any time when the screen gets fewer rows: what was printed in the
+  last few milliseconds and does not fit any more is in the console's own
+  history, and it never sends it. `src/tests/console.rs` compares with what was
+  sent.
 - When a program leaves the other screen with the cursor in the first cell, the
   console draws the main one again without saying so. Its lines are then in the
   history as well, even if the size never changed. xterm.js shows the same.

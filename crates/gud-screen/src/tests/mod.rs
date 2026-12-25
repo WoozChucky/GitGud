@@ -1,6 +1,9 @@
-//! Tests that need no shell.
+//! Tests of what cannot be seen from outside. Only those in `console` need a
+//! shell.
 
 mod behaviour;
+#[cfg(windows)]
+mod console;
 mod copy;
 mod limits;
 mod mouse;

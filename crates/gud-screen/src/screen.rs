@@ -117,6 +117,11 @@ impl Screen {
         self.shared.emulator.lock().snapshot(into, Instant::now());
     }
 
+    #[cfg(test)]
+    pub(crate) fn emulator(&self) -> &FairMutex<Emulator> {
+        &self.shared.emulator
+    }
+
     pub fn modes(&self) -> Modes {
         self.shared.emulator.lock().modes()
     }

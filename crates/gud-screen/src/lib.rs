@@ -29,6 +29,8 @@ mod strings;
 mod threads;
 
 #[cfg(test)]
+extern crate self as gud_screen; // as in `tests/shells`, which is used here too
+#[cfg(test)]
 mod tests;
 
 pub use colour::{Rgb, Theme};

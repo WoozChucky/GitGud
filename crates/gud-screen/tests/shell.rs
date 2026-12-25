@@ -1,130 +1,12 @@
 //! Real shells in Windows' console.
 #![cfg(windows)]
 
-use std::sync::{Arc, Condvar, Mutex};
+mod shells;
+
 use std::time::{Duration, Instant};
 
-use gud_screen::{
-    prepare_paste, Code, Ended, Key, Paste, Screen, Scroll, Select, Size, Snapshot, SpawnOptions, Width,
-};
-
-/// How long a shell may take on a busy computer.
-const PATIENCE: Duration = Duration::from_secs(60);
-
-#[derive(Default)]
-struct Bell {
-    rung: Mutex<usize>,
-    changed: Condvar,
-}
-
-impl Bell {
-    fn count(&self) -> usize {
-        *self.rung.lock().unwrap()
-    }
-}
-
-struct Open {
-    screen: Screen,
-    bell: Arc<Bell>,
-}
-
-fn size(columns: u16, rows: u16) -> Size {
-    Size { columns, rows }
-}
-
-fn options(shell: &str, args: &[&str]) -> SpawnOptions {
-    SpawnOptions {
-        shell: Some(shell.into()),
-        args: args.iter().map(|arg| arg.to_string()).collect(),
-        ..SpawnOptions::default()
-    }
-}
-
-fn open(options: SpawnOptions, size: Size) -> Open {
-    let bell = Arc::new(Bell::default());
-    let ring = Arc::clone(&bell);
-    let wake = move || {
-        *ring.rung.lock().unwrap() += 1;
-        ring.changed.notify_all();
-    };
-    Open { screen: Screen::open(options, size, wake).unwrap(), bell }
-}
-
-/// cmd.exe with a prompt that is the same everywhere.
-fn cmd(size: Size) -> Open {
-    open(options("cmd.exe", &["/d", "/k", "prompt $$$s"]), size)
-}
-
-fn text(snapshot: &Snapshot) -> Vec<String> {
-    let row = |row: &gud_screen::Row| {
-        let cells = row.cells.iter().filter(|cell| cell.width != Width::Rest);
-        cells.map(|cell| cell.character).collect::<String>().trim_end().to_owned()
-    };
-    snapshot.rows.iter().map(row).collect()
-}
-
-impl Open {
-    fn rows(&self) -> Vec<String> {
-        let mut snapshot = Snapshot::default();
-        self.screen.snapshot(&mut snapshot);
-        text(&snapshot)
-    }
-
-    /// As an interface does it: takes a snapshot whenever it is woken.
-    #[track_caller]
-    fn until(&self, mut done: impl FnMut(&[String]) -> bool) -> Vec<String> {
-        let start = Instant::now();
-        loop {
-            let before = self.bell.count();
-            let rows = self.rows();
-            if done(&rows) {
-                return rows;
-            }
-            assert!(start.elapsed() < PATIENCE, "never came:\n{}", rows.join("\n"));
-            let rung = self.bell.rung.lock().unwrap();
-            let waited = self.bell.changed.wait_timeout_while(rung, PATIENCE, |now| *now == before).unwrap();
-            assert!(!waited.1.timed_out(), "nobody was woken:\n{}", rows.join("\n"));
-        }
-    }
-
-    #[track_caller]
-    fn until_ended(&self) -> Ended {
-        self.until(|_| self.screen.ended().is_some());
-        self.screen.ended().unwrap()
-    }
-
-    fn run(&self, command: &str) {
-        self.screen.text(command);
-        assert!(self.screen.key(&Key::plain(Code::Enter)));
-    }
-
-    /// Everything there is, history included.
-    fn everything(&self) -> String {
-        self.screen.select(Select::All);
-        let text = self.screen.copy().unwrap_or_default();
-        self.screen.select(Select::Clear);
-        text
-    }
-}
-
-/// Waits until the console has drawn everything again after a new size,
-/// which nothing announces: until nothing has come for a while.
-fn settle(open: &Open) {
-    loop {
-        let before = open.bell.count();
-        open.rows();
-        std::thread::sleep(Duration::from_millis(400));
-        if open.bell.count() == before {
-            return;
-        }
-    }
-}
-
-/// Waits until a program that prints numbered lines has filled the screen more
-/// than once. With a new size before that, the console itself leaves lines out.
-fn until_scrolled(open: &Open) {
-    open.until(|rows| numbered(&rows.join("\n")).iter().any(|&line| line >= 100));
-}
+use gud_screen::{prepare_paste, Code, Ended, Key, Paste, Screen, Scroll, Snapshot, SpawnOptions};
+use shells::{cmd, numbered, open, options, settle, size, text, Open, PATIENCE};
 
 /// The first character typed into PowerShell used to get lost.
 #[test]
@@ -162,11 +44,6 @@ fn text_in_every_language_arrives() {
     let shown: Vec<_> = all.lines().skip_while(|line| *line != lines[0]).take(lines.len()).collect();
     let wrong: Vec<_> = lines.iter().zip(&shown).filter(|(line, shown)| line != shown).collect();
     assert!(shown.len() == lines.len() && wrong.is_empty(), "{} wrong: {wrong:#?}", wrong.len());
-}
-
-/// The numbers of the lines that are just `line` and a number.
-fn numbered(text: &str) -> Vec<usize> {
-    text.lines().filter_map(|line| line.strip_prefix("line ")?.trim().parse().ok()).collect()
 }
 
 /// Windows' console draws its screen again after each change; lines that came
@@ -239,49 +116,6 @@ fn no_line_gets_lost_above_a_half_typed_command() {
             }
         }
     });
-}
-
-/// The console goes on printing for the old size until it draws again.
-#[test]
-fn no_line_gets_lost_when_the_size_changes_while_a_program_prints() {
-    let many: Vec<_> = (0..15).map(|turn| (60 + turn * 37 % 50, 12 + turn * 23 % 40)).collect();
-    let long = "0123456789".repeat(9);
-    // Changes for each picture an interface draws, and all of them at once.
-    for (from, sizes, pause) in [
-        ((80, 24), &[(80, 40)][..], 0),
-        ((80, 12), &[(80, 50)], 0),
-        ((80, 40), &[(80, 24)], 0),
-        ((80, 24), &[(120, 40), (50, 24)], 16),
-        ((80, 24), &many, 16),
-        ((80, 24), &many, 0),
-    ] {
-        for long in ["", &long] {
-            let open = cmd(size(from.0, from.1));
-            open.until(|rows| rows.iter().any(|row| row == "$"));
-            open.run(&format!("for /l %i in (1,1,1000) do @(echo line %i& echo {long}.%i)"));
-            until_scrolled(&open);
-            for &(columns, rows) in sizes {
-                open.screen.resize(size(columns, rows));
-                std::thread::sleep(Duration::from_millis(pause));
-            }
-            open.until(|rows| rows.iter().any(|row| row.ends_with(".1000")));
-            settle(&open);
-            // A long line that was cut in two may stay cut.
-            let all = open.everything().replace([' ', '\r', '\n'], "");
-            let printed = &all[all.find("line1").unwrap()..];
-            let mut at = 0;
-            for number in 1..=1000 {
-                let wanted = format!("line{number}{long}.{number}");
-                let rest = &printed[at..];
-                let shown = &rest[..rest.len().min(300)];
-                assert!(rest.starts_with(&wanted), "{from:?} to {sizes:?}, line {number}: {shown}");
-                at += wanted.len();
-            }
-            assert_eq!(&printed[at..], "$", "{from:?} to {sizes:?}");
-            let last = sizes.last().unwrap();
-            assert_eq!(open.rows().len(), usize::from(last.1));
-        }
-    }
 }
 
 /// An interface knows its size only when it is laid out, and then the shell
@@ -357,36 +191,6 @@ fn no_line_gets_lost_with_the_cursor_hidden_or_in_the_first_cell() {
                     assert!(quick, "{first} {last} {sizes:?}");
                 });
             }
-        }
-    });
-}
-
-/// The same while a program prints that has hidden the cursor.
-#[test]
-fn no_line_gets_lost_when_the_size_changes_while_a_program_prints_without_a_cursor() {
-    let command =
-        "[Console]::Write(\"$([char]27)[?25l\"); 1..3000 | % { \"line $_\" }; 'done'; Start-Sleep 60";
-    std::thread::scope(|scope| {
-        for (from, sizes) in [
-            ((80, 24), &[(80, 40)][..]),
-            ((80, 12), &[(80, 50)]),
-            ((80, 40), &[(80, 24)]),
-            ((80, 24), &[(120, 40), (50, 24)]),
-            ((80, 24), &[(80, 40), (80, 12), (80, 30), (60, 24), (90, 45)]),
-        ] {
-            scope.spawn(move || {
-                let shell = options("powershell.exe", &["-NoLogo", "-NoProfile", "-Command", command]);
-                let open = open(shell, size(from.0, from.1));
-                until_scrolled(&open);
-                for &(columns, rows) in sizes {
-                    open.screen.resize(size(columns, rows));
-                    std::thread::sleep(Duration::from_millis(30));
-                }
-                open.until(|rows| rows.iter().any(|row| row == "done"));
-                settle(&open);
-                let expected: Vec<_> = (1..=3000).collect();
-                assert_eq!(numbered(&open.everything()), expected, "{from:?} {sizes:?}");
-            });
         }
     });
 }

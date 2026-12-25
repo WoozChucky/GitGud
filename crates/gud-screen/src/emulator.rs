@@ -105,6 +105,9 @@ pub(crate) struct Own {
     /// Characters that may still be printed by the bytes at hand.
     allowed: usize,
     extras: Extras,
+    /// All output, for tests that ask for it.
+    #[cfg(test)]
+    pub(crate) heard: Option<Vec<u8>>,
 }
 
 impl Dimensions for Size {
@@ -152,6 +155,8 @@ impl Emulator {
                 main_saved: Cursor::default(),
                 allowed: 0,
                 extras: Extras::default(),
+                #[cfg(test)]
+                heard: None,
             },
             selecting: Selecting::default(),
         }
@@ -160,6 +165,10 @@ impl Emulator {
     /// Takes in output, at most a few hundred bytes so that the caller can
     /// give up the lock in between.
     pub(crate) fn feed(&mut self, bytes: &[u8]) {
+        #[cfg(test)]
+        if let Some(heard) = &mut self.own.heard {
+            heard.extend(bytes);
+        }
         // Ten bytes can ask to repeat a character 65,535 times. Real programs
         // repeat it along a line, which this leaves room for.
         let (columns, rows) = (self.term.columns(), self.term.screen_lines());
