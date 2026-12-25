@@ -372,7 +372,8 @@ function New-World([string]$Root) {
     $text = "[ui]`nlocale = `"en`"`n`n[ui.display]`ngraph_avatars = false`n`n[hosting]`ngithub_base_url = 'http://127.0.0.1:$HostPort'`n`n[session]`nactive = '$shop'`n"
     foreach ($path in $stopped, $empty, $shop, $gone) { $text += "`n[[session.tabs]]`npath = '$path'`n" }
     # Only there, so that the pictures of the other views stay as they are.
-    & cmdkey.exe /delete:$(Get-TokenName (Join-Path $Root 'config') jira) *> $null
+    Remove-Tokens
+    Save-Token github
     if ($View -eq 'issues') {
         Save-Token jira
         $text += "`n[jira]`nsite_url = 'http://127.0.0.1:$HostPort'`n`n[ai]`nactive = 'Example AI'`nuser_instructions = ''`n"
@@ -386,28 +387,34 @@ function New-World([string]$Root) {
 
 $Hosted = "http://127.0.0.1:$HostPort/example/shop.git"
 
-# As the vault of GitGud calls it for a config folder of its own.
-function Get-TokenName([string]$Folder, [string]$Of) {
-    $hash = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($Folder))
-    $start = [Convert]::ToHexString($hash).ToLower().Substring(0, 8)
-    "test-$start/int:$Of.GitGud"
+# What the names of all logins begin with that the vault of GitGud keeps for the
+# config folder of the pictures.
+function Get-TokenStart {
+    $folder = [Text.Encoding]::UTF8.GetBytes((Join-Path $Out 'world\config'))
+    $hash = [Security.Cryptography.SHA256]::HashData($folder)
+    'test-' + [Convert]::ToHexString($hash).ToLower().Substring(0, 8) + '/'
 }
 
 function Save-Token([string]$Of) {
-    $name = Get-TokenName (Join-Path $Out 'world\config') $Of
-    $script:Tokens += @($name)
-    & cmdkey.exe /generic:$name /user:int:$Of /pass:made-up *> $null
+    & cmdkey.exe /generic:"$(Get-TokenStart)int:$Of.GitGud" /user:int:$Of /pass:made-up *> $null
     if ($LASTEXITCODE -ne 0) { throw 'The token for the host could not be saved' }
 }
 
+# Also those that the programs have saved, or a run that was killed.
+function Remove-Tokens {
+    $mine = '=(' + [regex]::Escape((Get-TokenStart)) + '.+?)\s*$'
+    foreach ($line in & cmdkey.exe /list) {
+        if ($line -match $mine) { & cmdkey.exe /delete:"$($Matches[1])" *> $null }
+    }
+}
+
 function Start-Hosting {
-    Save-Token github
     $script:Hosting = Start-Process node -ArgumentList "`"$(Join-Path $PSScriptRoot 'native-shots/host.mjs')`"", $HostPort -PassThru -WindowStyle Hidden
 }
 
 function Stop-Hosting {
     if ($Hosting -and -not $Hosting.HasExited) { Stop-Process -Id $Hosting.Id -Force }
-    foreach ($name in $Tokens) { & cmdkey.exe /delete:$name *> $null }
+    Remove-Tokens
 }
 
 # ---- a run ----
