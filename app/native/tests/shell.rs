@@ -595,6 +595,23 @@ fn the_keyboard_moves_the_step_that_it_is_on(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_keyboard_brings_a_button_of_a_dialog_into_view(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (path, file) = (place.repo("a"), place.path("git-rebase-todo"));
+    let (mut ui, model) = start(&place, &[&path], cx);
+    std::fs::write(&file, "pick aaaaaaa One\npick bbbbbbb Two\n").unwrap();
+    let asked = edit(&mut ui, &model, DOMAIN_SEQ_EDITOR, "1", &file);
+    ui.resize(900., 130.);
+    assert!(!ui.find("Cancel").visible());
+    while ui.focused() != ["Cancel"] {
+        ui.press("tab");
+    }
+    assert_eq!(ui.on().label(), Some("Cancel"));
+    ui.press("enter");
+    assert_ne!(answered(asked).exit_code, Some(0));
+}
+
+#[gpui_kit::test]
 fn a_clone_opens_when_it_is_done(cx: &mut TestAppContext) {
     let place = Place::new(cx);
     let (from, parent) = (place.repo("from"), place.path("clones"));

@@ -1,12 +1,13 @@
 use std::rc::Rc;
 
 use gpui::{
-    deferred, div, prelude::*, px, AnyView, App, FocusHandle, KeyDownEvent, Pixels, Role, SharedString,
-    Window,
+    deferred, div, prelude::*, px, AnyView, App, FocusHandle, KeyDownEvent, Pixels, Role, ScrollHandle,
+    SharedString, Window,
 };
 use gpui_base::{FocusTrapElement as _, TestSupportExt as _};
 
 use crate::theme::tokens;
+use crate::ui::in_sight;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ModalId(pub(super) u64);
@@ -114,12 +115,13 @@ pub(super) struct OpenModal {
     /// Has the focus when none of its controls does, so that keys still reach
     /// the dialog.
     pub focus: FocusHandle,
+    scroll: ScrollHandle,
 }
 
 impl OpenModal {
     /// Whoever opens it has to put the focus there.
     pub fn new(id: ModalId, modal: Modal, before: Option<FocusHandle>, cx: &mut App) -> Self {
-        Self { id, before, modal, focus: cx.focus_handle() }
+        Self { id, before, modal, focus: cx.focus_handle(), scroll: ScrollHandle::new() }
     }
 
     pub fn first(&self) -> &FocusHandle {
@@ -150,6 +152,7 @@ impl OpenModal {
             .px(px(20.))
             .py(px(18.))
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .bg(tokens.bg_alt)
             .border_1()
             .border_color(tokens.border)
@@ -190,6 +193,7 @@ impl OpenModal {
                 }
             })
             .child(card)
+            .child(in_sight(&self.scroll))
             .focus_trap(("modal", id.0), &self.focus);
         deferred(scrim).with_priority(layer)
     }

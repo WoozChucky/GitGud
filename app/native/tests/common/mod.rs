@@ -10,8 +10,9 @@ use std::time::Duration;
 use gitgud_native::{frame::Frame, overlay, texts, ui};
 use gpui_kit::test::{ClickOptions, ElementSnapshot, TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
-    px, size, AnyWindowHandle, App, AppContext, Bounds, Context, ElementId, Entity, Focusable, MouseButton,
-    Pixels, PlatformInput, Point, Render, TestAppContext, VisualTestContext, Window,
+    point, px, size, AnyWindowHandle, App, AppContext, Bounds, Context, ElementId, Entity, Focusable,
+    MouseButton, Pixels, PlatformInput, Point, Render, ScrollDelta, ScrollEvent, TestAppContext,
+    VisualTestContext, Window,
 };
 
 pub struct Ui<'a> {
@@ -110,6 +111,13 @@ impl<'a> Ui<'a> {
         self.with(|window, cx| window.pointer_move(at, None, cx));
     }
 
+    /// Turns the wheel, by so many pixels upwards.
+    pub fn wheel(&mut self, position: Point<Pixels>, by: f32) {
+        let delta = ScrollDelta::Pixels(point(px(0.), px(by)));
+        let event = PlatformInput::Scroll(ScrollEvent { position, delta, ..ScrollEvent::default() });
+        self.with(|window, cx| window.dispatch_event(event, cx));
+    }
+
     pub fn double_click(&mut self, id: &'static str) {
         self.with(|window, cx| window.click_with_options(id, ClickOptions::new().with_count(2), cx));
     }
@@ -161,6 +169,15 @@ impl<'a> Ui<'a> {
         let elements = self.elements().into_iter();
         let focused = elements.filter(|element| element.try_focused() == Ok(Some(true)));
         focused.filter_map(|element| element.label().map(str::to_owned)).collect()
+    }
+
+    /// What has the focus. It has to be in view.
+    pub fn on(&mut self) -> ElementSnapshot {
+        let elements = self.elements().into_iter().filter(|element| element.label().is_some());
+        let mut focused = elements.filter(|element| element.try_focused() == Ok(Some(true)));
+        let on = focused.next().expect("something has the focus");
+        assert!(on.visible(), "{on:?} has the keyboard and is not in view");
+        on
     }
 
     /// Presses Tab until this has the focus.

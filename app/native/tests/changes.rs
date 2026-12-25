@@ -2350,6 +2350,28 @@ fn conflicts_look_the_same_after_the_window_was_small(cx: &mut TestAppContext) {
     assert!(fitted.contains(&false) && fitted.contains(&true), "{fitted:?}");
 }
 
+/// All of them are drawn, but in a small window most of them out of sight.
+#[gpui_kit::test]
+fn the_keyboard_brings_a_conflict_into_view(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    conflicts_in(&path, 5);
+    let (mut ui, _) = start(&place, &[&path], cx);
+    ui.resize(900., 600.);
+    ui.tab_to("Open in tool");
+    for _ in 1..5 * 5 {
+        ui.press("tab");
+        ui.on();
+    }
+    assert_eq!(ui.on().label(), Some("Delete"));
+    // It is not held there.
+    let at = ui.on().bounds().center();
+    ui.wheel(at, 5000.);
+    ui.move_to(point(px(5.), px(300.)));
+    let is_there = |one: &ElementSnapshot| one.label() == Some("Delete") && one.focused() == Some(true);
+    assert!(!ui.elements().iter().find(|one| is_there(one)).unwrap().visible());
+}
+
 /// Git swaps the sides in a rebase, and only the hint says so.
 #[gpui_kit::test]
 fn a_rebase_says_that_theirs_is_the_own_commit(cx: &mut TestAppContext) {

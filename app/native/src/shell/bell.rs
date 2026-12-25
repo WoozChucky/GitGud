@@ -12,7 +12,7 @@ use crate::dates;
 use crate::overlay::layer;
 use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
-use crate::ui::{tooltip, tooltips_only_in, Anchor, Icon, IconButton, IconName, Press, ToggleRow};
+use crate::ui::{in_sight, tooltip, tooltips_only_in, Anchor, Icon, IconButton, IconName, Press, ToggleRow};
 
 pub struct Bell {
     store: Entity<NoticeStore>,
@@ -214,7 +214,15 @@ impl Bell {
                 .track_scroll(&self.scroll)
                 .children(shown);
             let bar = Scrollbar::vertical(&self.scroll);
-            div().relative().flex().flex_col().min_h_0().child(rows).child(bar).into_any_element()
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .min_h_0()
+                .child(rows)
+                .child(in_sight(&self.scroll))
+                .child(bar)
+                .into_any_element()
         };
         let head = div()
             .flex_none()

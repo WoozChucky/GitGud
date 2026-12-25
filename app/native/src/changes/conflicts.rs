@@ -17,7 +17,7 @@ use crate::app::{flow, RepoState};
 use crate::overlay::{self, close_modal, open_modal, Modal, ModalId};
 use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
-use crate::ui::{badge, mono, room_for_bar, tooltip, Button, FieldEvent, TextArea, SCROLLBAR};
+use crate::ui::{badge, in_sight, mono, room_for_bar, tooltip, Button, FieldEvent, TextArea, SCROLLBAR};
 
 /// More than this fill the room there is for them in any window, and only
 /// those in view are drawn.
@@ -272,6 +272,7 @@ impl Render for ConflictsView {
                         .children(rows),
                 )
                 .child(room_for_bar(bar, scrolls, |this, bar| this.has_bar = bar, cx))
+                .child(in_sight(&self.scroll))
                 .child(Scrollbar::vertical(&self.scroll))
         };
         div()

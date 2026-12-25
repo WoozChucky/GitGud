@@ -13,7 +13,7 @@ use gpui::{
 };
 use gpui_base::{A11yDisabledExt as _, ObservedElement, TestSupportExt as _};
 
-use super::Anchor;
+use super::{in_sight, Anchor};
 use crate::overlay;
 use crate::theme::tokens;
 
@@ -37,7 +37,7 @@ pub enum Shown {
 /// The outline of what has the focus, two pixels wide and one pixel away, for
 /// a control with the given border. Its parent has to be `relative`.
 pub fn ring(border: f32, radius: Pixels, cx: &App) -> Div {
-    outline(border, 1., 2., radius, cx)
+    outline(border, 1., 2., radius, cx).child(in_sight::mark())
 }
 
 /// An outline `gap` pixels away. GPUI has none, so this is an element of its
@@ -77,6 +77,7 @@ pub(super) fn init(cx: &mut App) {
         if !(with.control || with.alt || with.platform) {
             moves.by_keyboard = true;
             moves.with_mouse &= event.keystroke.key != "tab";
+            in_sight::key_pressed(cx);
         }
         // It ends dragging, whatever has the focus, and is not for that then.
         if event.keystroke.key == "escape" && cx.stop_active_drag(window) {
@@ -401,7 +402,8 @@ pub(crate) fn watch_mouse() -> impl IntoElement {
             }
         });
     };
-    canvas(|_, _, _| (), listen).absolute().size_0()
+    let listen = canvas(|_, _, _| (), listen).absolute().size_0();
+    div().absolute().size_0().child(in_sight::begin()).child(listen)
 }
 
 /// Belongs into everything with `.on_drag(…)`, which has to be `relative` or

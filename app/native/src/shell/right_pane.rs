@@ -17,7 +17,9 @@ use crate::composer::Composer;
 use crate::overlay;
 use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
-use crate::ui::{room_for_bar, Anchor, Button, ButtonKind, IconButton, IconName, Press, Segment, SCROLLBAR};
+use crate::ui::{
+    in_sight, room_for_bar, Anchor, Button, ButtonKind, IconButton, IconName, Press, Segment, SCROLLBAR,
+};
 
 pub struct RightPane {
     repo: Entity<RepoState>,
@@ -312,6 +314,7 @@ impl Render for RightPane {
                     .min_h_0()
                     .child(column)
                     .child(look)
+                    .child(in_sight(&self.column))
                     .child(Scrollbar::vertical(&self.column)),
             )
             .children(composer)
