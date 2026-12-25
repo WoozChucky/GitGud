@@ -56,6 +56,7 @@ the spelling of a commit message.
 
 - **Lists of files** are one stop for Tab. Home, End, PageUp and PageDown work in them, Left and Right close and open folders, and the menu key opens the menu at the line.
 - **Space on a changed file** goes on to the next one at once, and the keyboard stays in the list.
+- **The file whose menu is open** stays marked and keeps its buttons.
 - **The description of a commit** grows with its text, from 3 to 10 lines.
 - **Commit is disabled while there are conflicts**, its tooltip says why, and it does not count files in conflict as staged.
 - **"Amend last commit"** is disabled when there is no commit.
