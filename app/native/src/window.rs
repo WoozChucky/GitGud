@@ -16,19 +16,22 @@ use std::time::{Duration, Instant};
 use futures::channel::oneshot;
 use futures::future::{select, Either};
 use gpui::{
-    prelude::*, px, size, AsyncApp, Bounds, Context, SharedString, TitlebarOptions, Window, WindowBounds,
-    WindowHandle, WindowOptions,
+    prelude::*, px, size, AsyncApp, Context, SharedString, TitlebarOptions, Window, WindowHandle,
+    WindowOptions,
 };
 use gpui_base::Root;
 use gud_app::placement::Placement;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use windows_sys::Win32::Foundation::{HWND, RECT};
+use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK, DWMWA_USE_IMMERSIVE_DARK_MODE};
-use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
+use windows_sys::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, InvalidateRect, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+};
+use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetCapture;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetWindowPlacement, SetForegroundWindow, SetWindowPlacement, ShowWindow, SW_HIDE, SW_SHOWMAXIMIZED,
-    SW_SHOWNORMAL, WINDOWPLACEMENT,
+    GetClientRect, GetWindowPlacement, GetWindowRect, SetForegroundWindow, SetWindowPlacement, ShowWindow,
+    SW_HIDE, SW_SHOWMAXIMIZED, SW_SHOWNORMAL, WINDOWPLACEMENT,
 };
 
 use crate::problems;
@@ -81,6 +84,33 @@ impl Native {
         unsafe { InvalidateRect(self.0 as HWND, std::ptr::null(), 0) != 0 }
     }
 
+    /// Where it belongs when nothing is remembered: in the middle of the main
+    /// screen, without the taskbar. GPUI would only put it there in its own
+    /// `activate_window`, for which see `come_to_the_front`.
+    fn first_bounds(self) -> Option<[i32; 4]> {
+        let mut screen =
+            MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let (mut across, mut down) = (96, 96);
+        let (mut outside, mut inside) = (RECT::default(), RECT::default());
+        // SAFETY: each writes to one of the values above, whose size is given.
+        let known = unsafe {
+            let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+            GetMonitorInfoW(monitor, &mut screen) != 0
+                && GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut across, &mut down) == 0
+                && GetWindowRect(self.0 as HWND, &mut outside) != 0
+                && GetClientRect(self.0 as HWND, &mut inside) != 0
+        };
+        let frame = (
+            (outside.right - outside.left) - (inside.right - inside.left),
+            (outside.bottom - outside.top) - (inside.bottom - inside.top),
+        );
+        known.then(|| in_the_middle(screen.rcWork, across as f32 / 96., frame))
+    }
+
+    /// Windows only allows it to a program the user has just started or used, and
+    /// lets the button in the taskbar blink otherwise. GPUI's `activate_window`
+    /// gets around that with a made-up press of Alt, which goes to the program that
+    /// is in front and can open its menu. So nothing here uses that.
     fn come_to_the_front(self) {
         // SAFETY: as above.
         unsafe { SetForegroundWindow(self.0 as HWND) };
@@ -106,6 +136,19 @@ impl Native {
         // SAFETY: `length` came with the rest.
         unsafe { SetWindowPlacement(self.0 as HWND, &placement) };
     }
+}
+
+/// The bounds of a window whose content has the size of [`SIZE`], or as much of it
+/// as the screen has room for. `frame` is what Windows puts around that.
+fn in_the_middle(screen: RECT, scale: f32, frame: (i32, i32)) -> [i32; 4] {
+    let side = |from: i32, to: i32, size: f32, frame: i32| {
+        let size = ((size * scale).round() as i32).min(to - from);
+        let start = from + (to - from - size) / 2 - frame / 2;
+        (start, start + size + frame)
+    };
+    let (left, right) = side(screen.left, screen.right, SIZE.0, frame.0);
+    let (top, bottom) = side(screen.top, screen.bottom, SIZE.1, frame.1);
+    [left, top, right, bottom]
 }
 
 /// Whether Windows still tells the window where the mouse is while a button is
@@ -137,9 +180,7 @@ pub async fn open(
     cx: &mut AsyncApp,
 ) -> Result<MainWindow, String> {
     let opening = cx.update(|cx| {
-        let bounds = Bounds::centered(None, size(px(SIZE.0), px(SIZE.1)), cx);
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(size(px(SMALLEST.0), px(SMALLEST.1))),
             titlebar: Some(TitlebarOptions { title: Some(SharedString::from(title)), ..Default::default() }),
             show: false,
@@ -163,13 +204,9 @@ pub async fn open(
     let placement = remember.then(|| Rc::new(Placement::restore(native.0)));
     let saved = native.normal_bounds().filter(|bounds| Some(*bounds) != before);
 
-    // GPUI puts its window where it wants the first time it is activated. That
-    // has to be over before ours counts.
-    let _ = handle.update(cx, |_, window, _| window.activate_window());
-    cx.spawn(async |_| ()).await;
     let maximized = placement.as_ref().is_some_and(|placement| placement.maximized());
     let how = if maximized { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL };
-    match saved {
+    match saved.or_else(|| native.first_bounds()) {
         Some(bounds) => native.place(bounds, how),
         None => native.show(how),
     }
@@ -253,6 +290,16 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn the_first_place_is_the_middle_of_the_screen() {
+        let screen = |left, top, right, bottom| RECT { left, top, right, bottom };
+        // The content is 1280 by 800, the frame beside it 16 by 39.
+        assert_eq!(in_the_middle(screen(0, 0, 1920, 1040), 1., (16, 39)), [312, 101, 1608, 940]);
+        assert_eq!(in_the_middle(screen(0, 0, 3840, 2080), 2., (16, 39)), [632, 221, 3208, 1860]);
+        // Beside a taskbar on the left, and with no more room than that.
+        assert_eq!(in_the_middle(screen(60, 0, 1110, 700), 1., (0, 0)), [60, 0, 1110, 700]);
+    }
 
     #[test]
     fn windows_is_asked_to_have_a_window_painted() {
