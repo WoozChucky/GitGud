@@ -134,7 +134,7 @@ impl Core {
         kind: StoppedKind,
     ) -> Result<RemoteOpOutput, String> {
         let _running = self.runs(RunningKind::Change, &path);
-        let run = ops::stopped::go_on(self.author()?, std::path::Path::new(&path), kind).await;
+        let run = ops::stopped::go_on(&self.author()?, std::path::Path::new(&path), kind).await;
         Ok(remote_out(run.map_err(|e| e.to_string())?))
     }
 
@@ -160,7 +160,7 @@ impl Core {
     ) -> Result<RemoteOpOutput, String> {
         let _running = self.runs(RunningKind::Change, &path);
         let repo = std::path::Path::new(&path);
-        noted(ops::ending::skip(self.author()?, repo, kind, agreed.as_deref()).await)
+        noted(ops::ending::skip(&self.author()?, repo, kind, agreed.as_deref()).await)
     }
 
     /// Goes back to before it began. `agreed` as in

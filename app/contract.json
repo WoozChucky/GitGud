@@ -976,6 +976,7 @@
       "args": {
         "id": "String",
         "path": "String",
+        "profile": "Option<ProfileId>",
         "to": "String"
       },
       "kind": "async",
@@ -1227,7 +1228,8 @@
       "args": {
         "agreed": "Option<String>",
         "kind": "StoppedKind",
-        "path": "String"
+        "path": "String",
+        "profile": "Option<ProfileId>"
       },
       "kind": "async",
       "returns": "Result<RemoteOpOutput, String>"
@@ -1235,7 +1237,8 @@
     "repo_stopped_continue": {
       "args": {
         "kind": "StoppedKind",
-        "path": "String"
+        "path": "String",
+        "profile": "Option<ProfileId>"
       },
       "kind": "async",
       "returns": "Result<RemoteOpOutput, String>"
@@ -1253,7 +1256,8 @@
       "args": {
         "agreed": "Option<String>",
         "kind": "StoppedKind",
-        "path": "String"
+        "path": "String",
+        "profile": "Option<ProfileId>"
       },
       "kind": "async",
       "returns": "Result<RemoteOpOutput, String>"

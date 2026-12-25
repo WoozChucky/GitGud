@@ -14,7 +14,7 @@ export const OF_THE_ACTIVE_PROFILE: ReadonlySet<string> = new Set([
   'repo_cherry_pick', 'repo_cherry_pick_continue', 'repo_stash_push',
   // Files that are written out may have to be downloaded first, such as those of Git LFS.
   'checkout_branch', 'repo_reset', 'repo_worktree_add', 'repo_stash_apply', 'repo_stash_pop', 'repo_rebase_abort', 'repo_cherry_pick_abort', 'discard_files',
-  'apply_patch', 'repo_resolve_conflict',
+  'apply_patch', 'repo_resolve_conflict', 'repo_stopped_continue', 'repo_stopped_skip', 'repo_stopped_abort', 'repo_kept_bring_back',
   'clone_repo', 'open_repo', 'add_favorite', 'remove_favorite', 'reorder_favorites', 'remove_recent',
 ]);
 

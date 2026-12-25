@@ -724,10 +724,11 @@ async fn repo_stopped(state: State<'_, Core>, path: String) -> Result<Option<ops
 #[tauri::command]
 async fn repo_stopped_continue(
     state: State<'_, Core>,
+    profile: Option<ProfileId>,
     path: String,
     kind: ops::StoppedKind,
 ) -> Result<RemoteOpOutput, String> {
-    state.repo_stopped_continue(path, kind).await
+    state.of(profile.as_ref())?.repo_stopped_continue(path, kind).await
 }
 
 #[tauri::command]
@@ -743,21 +744,23 @@ async fn repo_stopped_loses(
 #[tauri::command]
 async fn repo_stopped_skip(
     state: State<'_, Core>,
+    profile: Option<ProfileId>,
     path: String,
     kind: ops::StoppedKind,
     agreed: Option<String>,
 ) -> Result<RemoteOpOutput, String> {
-    state.repo_stopped_skip(path, kind, agreed).await
+    state.of(profile.as_ref())?.repo_stopped_skip(path, kind, agreed).await
 }
 
 #[tauri::command]
 async fn repo_stopped_abort(
     state: State<'_, Core>,
+    profile: Option<ProfileId>,
     path: String,
     kind: ops::StoppedKind,
     agreed: Option<String>,
 ) -> Result<RemoteOpOutput, String> {
-    state.repo_stopped_abort(path, kind, agreed).await
+    state.of(profile.as_ref())?.repo_stopped_abort(path, kind, agreed).await
 }
 
 #[tauri::command]
@@ -773,11 +776,12 @@ async fn repo_kept_delete(state: State<'_, Core>, path: String, id: String) -> R
 #[tauri::command]
 async fn repo_kept_bring_back(
     state: State<'_, Core>,
+    profile: Option<ProfileId>,
     path: String,
     id: String,
     to: String,
 ) -> Result<ops::BroughtBack, String> {
-    state.repo_kept_bring_back(path, id, to).await
+    state.of(profile.as_ref())?.repo_kept_bring_back(path, id, to).await
 }
 
 // ---- Phase 6 part 6c: external merge tool ----
