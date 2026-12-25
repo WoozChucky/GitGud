@@ -206,7 +206,8 @@ pub(crate) fn title(text: SharedString, cx: &App) -> impl IntoElement {
 }
 
 pub(crate) fn message(text: SharedString, cx: &App) -> impl IntoElement {
-    div().text_color(tokens(cx).fg_dim).child(text)
+    let line = div().id("message").test_support().role(Role::Label).aria_label(text.clone());
+    line.text_color(tokens(cx).fg_dim).child(text)
 }
 
 pub(crate) fn actions() -> gpui::Div {
