@@ -14,6 +14,7 @@ use gpui_base::input::{
     Undo,
 };
 
+use super::in_sight;
 use super::press::{is_by_keyboard, outline, Shown};
 use crate::overlay::{self, Menu, MenuItem};
 use crate::soon::{self, After};
@@ -462,6 +463,8 @@ impl Look {
                 }),
             })
             .when(focused && self.outlined, |this| this.child(outline(1., 1., 1., tokens.radius_sm, cx)))
+            // Those without an outline are brought into view as well.
+            .when(focused && !self.outlined, |this| this.child(in_sight::mark()))
     }
 }
 
