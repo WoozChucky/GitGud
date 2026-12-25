@@ -49,6 +49,24 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468
 }
 
+/// The same back to its day, `2026-12-22`. None far outside of what anybody
+/// writes.
+pub(crate) fn day(seconds: i64) -> Option<String> {
+    let days = seconds.div_euclid(86_400);
+    if !(-719_468..=2_932_896).contains(&days) {
+        return None;
+    }
+    let days = days + 719_468;
+    let era = days / 146_097;
+    let of_era = days % 146_097;
+    let year = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
+    let of_year = of_era - (365 * year + year / 4 - year / 100);
+    let month = (5 * of_year + 2) / 153;
+    let day = of_year - (153 * month + 2) / 5 + 1;
+    let (month, next) = if month < 10 { (month + 3, 0) } else { (month - 9, 1) };
+    Some(format!("{:04}-{month:02}-{day:02}", era * 400 + year + next))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -65,6 +83,15 @@ mod tests {
         assert_eq!(epoch("2026-12-22T10:30:00.123+0100"), Some(1_797_931_800));
         assert_eq!(epoch("2026-12-22T10:30:00-01:30"), Some(1_797_940_800));
         assert_eq!(epoch("2026-12-22T10:30:00"), Some(1_797_935_400));
+    }
+
+    #[test]
+    fn a_time_has_its_day() {
+        for text in ["1970-01-01", "2000-02-29", "2026-12-22", "1969-12-31", "9999-12-31"] {
+            let seconds = epoch(&format!("{text}T23:59:59Z")).unwrap();
+            assert_eq!(day(seconds).as_deref(), Some(text));
+        }
+        assert_eq!((day(i64::MAX), day(i64::MIN)), (None, None));
     }
 
     #[test]

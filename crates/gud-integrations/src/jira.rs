@@ -10,6 +10,8 @@
 //! - **Cloud** (`*.atlassian.net`): REST API v3, HTTP Basic with the
 //!   account email + API token, search via `POST /rest/api/3/search/jql`
 //!   (the classic `GET|POST /search` was shut off from 2025-08-01).
+//!   Descriptions and comments are documents there, in both directions:
+//!   see `adf`.
 //! - **Server/DC** (anything else): REST API v2, `Authorization: Bearer
 //!   {PAT}` (Jira 8.14+), search via the classic `GET /rest/api/2/search`
 //!   (still current on Server — the Cloud shutdown does not apply).
@@ -28,6 +30,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::adapter::IssueTrackerAdapter;
+use crate::adf;
 use crate::error::{snippet, IntegrationsError};
 use crate::models::{
     Comment, Discussion, IssueQuery, IssueState, Label, StatusTransition, TrackerIssue, UserRef,
@@ -314,7 +317,7 @@ impl JiraAdapter {
         if text.trim().is_empty() {
             return Ok(Value::Null);
         }
-        serde_json::from_str(&text)
+        adf::read(&text)
             .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}: {}", snippet(&text))))
     }
 
@@ -379,7 +382,7 @@ impl JiraAdapter {
             updated_at: fields.updated.unwrap_or_default(),
             url,
             labels: fields.labels.into_iter().map(|name| Label { name, color: String::new() }).collect(),
-            description: fields.description,
+            description: fields.description.as_ref().and_then(adf::plain),
             transitions,
         })
     }
@@ -392,7 +395,7 @@ impl JiraAdapter {
                 .as_ref()
                 .map(|u| self.user_ref(u))
                 .unwrap_or(UserRef { login: "unknown".to_string(), avatar_url: None }),
-            body: raw.body.unwrap_or_default(),
+            body: raw.body.as_ref().and_then(adf::plain).unwrap_or_default(),
             created_at: raw.created.unwrap_or_default(),
         }
     }
@@ -432,6 +435,8 @@ impl IssueTrackerAdapter for JiraAdapter {
         let jql = build_jql(query);
         let max = (limit as u64).clamp(1, MAX_PER_PAGE);
         let raw = if self.cloud {
+            // An empty query is refused there. This one is every issue.
+            let jql = if jql.is_empty() { "project is not EMPTY".to_string() } else { jql };
             let body = json!({
                 "jql": jql,
                 "maxResults": max,
@@ -531,27 +536,31 @@ impl IssueTrackerAdapter for JiraAdapter {
         Ok(())
     }
 
-    /// `POST /issue/{key}/comment` with a plain-string body (v3
-    /// accepts strings and ADF documents; the string form is the
-    /// simple, widely-supported one — live-verify item). Empty bodies are rejected before the request.
+    /// `POST /issue/{key}/comment`. Empty bodies are rejected before the
+    /// request.
     async fn add_comment(&self, key: &str, body: &str) -> Result<Comment, IntegrationsError> {
         Self::validate_key(key)?;
         let key = key.trim();
         if body.trim().is_empty() {
             return Err(IntegrationsError::Config("comment body is empty".into()));
         }
+        let sent = if self.cloud { adf::document(body) } else { body.into() };
         let raw = self
             .call(
                 reqwest::Method::POST,
                 &format!("/issue/{}/comment", qv(key)),
                 &[],
-                Some(json!({ "body": body })),
+                Some(json!({ "body": sent })),
                 "comment",
             )
             .await?;
-        let comment: JiraComment = serde_json::from_value(raw)
-            .map_err(|e| IntegrationsError::BadResponse(format!("comment: {e}")))?;
-        Ok(self.normalize_comment(comment))
+        // It is there now. An answer that cannot be read is no reason to have it
+        // sent once more.
+        let mut comment = self.normalize_comment(serde_json::from_value(raw).unwrap_or_default());
+        if comment.body.is_empty() {
+            comment.body = body.trim().to_string();
+        }
+        Ok(comment)
     }
 
     /// `GET /issue/{key}/comment?orderBy=created` — one page, created
@@ -595,6 +604,16 @@ fn map_error(status: u16, body: &str, what: &str) -> IntegrationsError {
 
 // ---- Jira wire shapes (subset of REST API v2/v3) ----
 
+/// A field with another form than it should have counts as missing. The rest of
+/// its issue can still be shown.
+fn or_default<'de, D, T>(json: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    Ok(serde_json::from_value(Value::deserialize(json)?).unwrap_or_default())
+}
+
 /// An issue as the search/issue endpoints return it. Optional fields
 /// are the ones a field configuration can hide — Jira omits them
 /// rather than sending empty.
@@ -612,25 +631,25 @@ struct JiraIssue {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct JiraIssueFields {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     summary: Option<String>,
-    #[serde(default)]
-    description: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
+    description: Option<Value>,
+    #[serde(default, deserialize_with = "or_default")]
     status: Option<JiraStatus>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     issuetype: Option<JiraNamed>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     project: Option<JiraProject>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     assignee: Option<JiraUser>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     creator: Option<JiraUser>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     labels: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     created: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     updated: Option<String>,
 }
 
@@ -700,17 +719,17 @@ struct JiraTransitionTo {
     status_category: Option<JiraStatusCategory>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct JiraComment {
     /// Numeric string on the wire ("10000").
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     author: Option<JiraUser>,
-    #[serde(default)]
-    body: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
+    body: Option<Value>,
+    #[serde(default, deserialize_with = "or_default")]
     created: Option<String>,
 }
 

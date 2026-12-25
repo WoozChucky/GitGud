@@ -11,6 +11,7 @@
 //! in.
 
 pub mod adapter;
+mod adf;
 pub mod azure;
 pub mod bitbucket;
 pub mod codeberg;

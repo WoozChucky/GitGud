@@ -388,23 +388,92 @@ async fn list_comments_requests_created_order_and_parses() {
     assert!(r.path.contains("maxResults=100"), "{}", r.path);
 }
 
+/// What Jira Cloud answers for a comment, by its documentation.
+const CLOUD_COMMENT: &str = r#"{"id":"10003","created":"2026-12-21T08:00:00.000+0000",
+  "author":{"accountId":"5b10abc","displayName":"Mia","avatarUrls":{}},
+  "body":{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"lgtm"}]}]}}"#;
+
 #[tokio::test]
-async fn add_comment_posts_body_and_parses_reply() {
-    let (base, mut rx) =
-        mock_server(vec![ok(r#"{"id":"10003","body":"lgtm","created":"2026-12-21T08:00:00.000+0000",
-             "author":{"accountId":"5b10abc","displayName":"Mia","avatarUrls":{}}}"#)])
-        .await;
-    let a = cloud(&base);
-    let c = a.add_comment("GUD-7", "lgtm").await.unwrap();
-    assert_eq!(c.id, "10003");
-    assert_eq!(c.body, "lgtm");
-    assert_eq!(c.author.login, "5b10abc");
+async fn cloud_gets_comments_as_documents_and_a_server_as_text() {
+    let (base, mut rx) = mock_server(vec![ok(CLOUD_COMMENT)]).await;
+    let c = cloud(&base).add_comment("GUD-7", "lgtm").await.unwrap();
+    assert_eq!((c.id.as_str(), c.body.as_str()), ("10003", "lgtm"));
     let r = rx.recv().await.unwrap();
-    assert_eq!(r.method, "POST");
-    assert_eq!(r.path, "/rest/api/3/issue/GUD-7/comment");
+    assert_eq!((r.method.as_str(), r.path.as_str()), ("POST", "/rest/api/3/issue/GUD-7/comment"));
+    let body: serde_json::Value = serde_json::from_str(&r.body).unwrap();
+    let text = serde_json::json!([{ "type": "text", "text": "lgtm" }]);
+    let document = serde_json::json!({
+        "type": "doc", "version": 1, "content": [{ "type": "paragraph", "content": text }],
+    });
+    assert_eq!(body, serde_json::json!({ "body": document }));
+    assert_basic_auth(&r);
+
+    let (base, mut rx) = mock_server(vec![ok(r#"{"id":"10004","body":"lgtm"}"#)]).await;
+    let c = server(&base).add_comment("GUD-7", "lgtm").await.unwrap();
+    assert_eq!(c.body, "lgtm");
+    let r = rx.recv().await.unwrap();
+    assert_eq!(r.path, "/rest/api/2/issue/GUD-7/comment");
     let body: serde_json::Value = serde_json::from_str(&r.body).unwrap();
     assert_eq!(body, serde_json::json!({"body": "lgtm"}));
-    assert_basic_auth(&r);
+}
+
+#[tokio::test]
+async fn a_comment_that_arrived_is_no_error_whatever_comes_back() {
+    // Else it would be sent a second time.
+    let (base, _rx) = mock_server(vec![("201 Created", r#"{"id":7,"author":"?","body":[]}"#, vec![])]).await;
+    let c = cloud(&base).add_comment("GUD-7", "lgtm").await.unwrap();
+    assert_eq!(c.body, "lgtm");
+}
+
+#[tokio::test]
+async fn cloud_comments_are_read_as_text() {
+    let page =
+        format!(r#"{{"comments":[{CLOUD_COMMENT},{{"id":"10004","body":{{"type":"doc","content":7}}}}]}}"#);
+    let (base, _rx) = mock_server(vec![ok(page.leak())]).await;
+    let comments = cloud(&base).list_comments("GUD-7").await.unwrap();
+    let bodies: Vec<_> = comments.comments.iter().map(|comment| comment.body.as_str()).collect();
+    assert_eq!(bodies, ["lgtm", ""]);
+}
+
+#[tokio::test]
+async fn cloud_descriptions_are_read_as_text() {
+    let document = r#"{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"Main order flow broken"}]}]}"#;
+    let issue = format!(r#"{{"key":"ED-1","fields":{{"summary":"Orders","description":{document}}}}}"#);
+    let (base, _rx) = mock_server(vec![ok(issue.leak())]).await;
+    let issue = cloud(&base).get_issue("ED-1").await.unwrap();
+    assert_eq!(issue.description.as_deref(), Some("Main order flow broken"));
+}
+
+#[tokio::test]
+async fn one_strange_issue_does_not_hide_the_list() {
+    let mut page = String::from(
+        r#"{"issues":[{"key":"ED-1","fields":{"summary":"Deep","description":{"type":"doc","content":["#,
+    );
+    page.push_str(&r#"{"type":"blockquote","content":["#.repeat(1000));
+    page.push_str(&"]}".repeat(1000));
+    page.push_str(
+        r#"]}}},
+      {"key":"ED-2","fields":{"summary":"Odd","description":{"type":7},"labels":null,"status":"?"}},
+      {"key":"ED-3","fields":{"summary":"Usual","description":{"type":"doc","version":1,"content":[]}}}]}"#,
+    );
+    let (base, _rx) = mock_server(vec![ok(page.leak())]).await;
+    let issues = cloud(&base).list_issues(&query(true, None), 50).await.unwrap();
+    let keys: Vec<_> =
+        issues.iter().map(|issue| (issue.key.as_str(), issue.description.as_deref())).collect();
+    assert_eq!(keys, [("ED-1", None), ("ED-2", None), ("ED-3", None)]);
+}
+
+#[tokio::test]
+async fn cloud_is_never_asked_for_everything_without_a_limit() {
+    // Its documentation: an empty or unbounded query is a 400.
+    let empty = r#"{"issues":[]}"#;
+    let (base, mut rx) = mock_server(vec![ok(empty)]).await;
+    cloud(&base).list_issues(&query(false, None), 50).await.unwrap();
+    let body: serde_json::Value = serde_json::from_str(&rx.recv().await.unwrap().body).unwrap();
+    assert_eq!(body["jql"], "project is not EMPTY");
+    let (base, mut rx) = mock_server(vec![ok(empty)]).await;
+    server(&base).list_issues(&query(false, None), 50).await.unwrap();
+    assert!(rx.recv().await.unwrap().path.contains("jql=&"));
 }
 
 #[tokio::test]
