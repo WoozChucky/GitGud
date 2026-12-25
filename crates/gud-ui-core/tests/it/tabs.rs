@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use gud_store::{Session, SessionTab};
 use gud_ui_core::tabs::*;
+use serde_json::Value;
 
 fn tab(path: &str, parent: Option<&str>) -> SessionTab {
     SessionTab { path: path.into(), alias: None, parent: parent.map(str::to_owned) }
@@ -114,16 +115,87 @@ fn a_slow_one_does_not_come_to_the_front_after_closing() {
     assert!(tabs.show_if_wanted(wanted, "a"));
 }
 
+/// Where tabs land, for both interfaces: `app/ui/app/tabs.test.ts` reads it too.
+fn cases(kind: &str) -> Vec<Value> {
+    let cases: Value = serde_json::from_str(include_str!("../../../../app/ui/app/tab-cases.json")).unwrap();
+    cases[kind].as_array().unwrap().clone()
+}
+
+/// The tabs of a case. Those with a slash are submodules of what is before it.
+fn opened(names: &Value) -> Tabs {
+    let mut tabs = Tabs::default();
+    for name in names.as_str().unwrap().split(' ') {
+        assert!(tabs.add(tab(name, name.rsplit_once('/').map(|(parent, _)| parent))));
+    }
+    assert_eq!(order(&tabs).join(" "), names.as_str().unwrap());
+    tabs
+}
+
+fn number(value: &Value) -> f32 {
+    value.as_f64().unwrap() as f32
+}
+
+fn pair(value: &Value) -> (f32, f32) {
+    (number(&value[0]), number(&value[1]))
+}
+
 #[test]
 fn moving_keeps_submodules_with_their_repository() {
-    let mut tabs = open();
-    tabs.move_before("b", None);
-    assert_eq!(order(&tabs), ["a", "c", "d", "b", "b/sub", "b/sub/deep"]);
-    tabs.move_before("d", Some("a"));
-    tabs.move_before("b/sub", Some("a"));
-    tabs.move_before("a", Some("a"));
-    tabs.move_before("x", Some("a"));
-    assert_eq!(order(&tabs), ["d", "a", "c", "b", "b/sub", "b/sub/deep"]);
+    for case in cases("drops") {
+        let drag = case["drag"].as_str().unwrap();
+        let (lines, orders) = (case["lines"].as_array().unwrap(), case["orders"].as_array().unwrap());
+        let count = opened(&case["open"]).tabs().len();
+        assert_eq!((lines.len(), orders.len()), (count + 1, count + 1), "{case}");
+        for (gap, (line, after)) in lines.iter().zip(orders).enumerate() {
+            let mut tabs = opened(&case["open"]);
+            tabs.show(order(&tabs)[0].to_owned().as_str());
+            let (before, active) = (order(&tabs).join(" "), tabs.active().map(str::to_owned));
+            let about = format!("{drag} to {gap} in {before}");
+            assert_eq!(tabs.landing(drag, gap), line.as_u64().map(|line| line as usize), "{about}");
+            assert_eq!(tabs.move_to(drag, gap), !after.is_null(), "{about}");
+            assert_eq!(order(&tabs).join(" "), after.as_str().unwrap_or(&before), "{about}");
+            assert_eq!(tabs.active().map(str::to_owned), active, "{about}");
+        }
+        // Tabs were closed since the place was looked up.
+        assert_eq!(opened(&case["open"]).landing(drag, count + 1), None, "{case}");
+    }
+}
+
+#[test]
+fn a_step_passes_one_neighbour_with_its_submodules() {
+    for case in cases("steps") {
+        let path = case["move"].as_str().unwrap();
+        for (back, side) in [(true, "left"), (false, "right")] {
+            let mut tabs = opened(&case["open"]);
+            let step = tabs.step(path, back);
+            assert_eq!(step.is_some(), !case[side].is_null(), "{side}: {case}");
+            if let Some(gap) = step {
+                assert!(tabs.move_to(path, gap));
+                assert_eq!(order(&tabs).join(" "), case[side].as_str().unwrap(), "{side}: {case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_half_of_a_tab_says_on_which_side_of_it() {
+    for case in cases("gaps") {
+        let tabs: Vec<(f32, f32)> = case["tabs"].as_array().unwrap().iter().map(pair).collect();
+        for at in case["at"].as_array().unwrap() {
+            let (x, gap) = (number(&at[0]), at[1].as_u64().unwrap() as usize);
+            assert_eq!(gap_at(x, pair(&case["seen"]), tabs.iter().copied()), gap, "{x}: {}", case["why"]);
+        }
+    }
+}
+
+#[test]
+fn the_edges_pull_the_tabs_along() {
+    for case in cases("pulls") {
+        for at in case["at"].as_array().unwrap() {
+            let (x, wanted) = pair(at);
+            assert_eq!(pull(x, pair(&case["seen"])), wanted, "{x}: {}", case["why"]);
+        }
+    }
 }
 
 #[test]

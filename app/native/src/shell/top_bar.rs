@@ -1,16 +1,19 @@
 //! Whose workspace this is, its open repositories, and what belongs to the
 //! whole program.
 
+mod drag;
+
 use std::collections::HashMap;
 
 use gpui::{
-    div, prelude::*, px, App, BoxShadow, ClickEvent, Context, Entity, FocusHandle, KeyDownEvent, Pixels,
+    div, prelude::*, px, App, ClickEvent, Context, Entity, FocusHandle, KeyDownEvent, MouseButton, Pixels,
     Point, Role, ScrollHandle, SharedString, Subscription, Window,
 };
 use gpui_base::TestSupportExt as _;
 use gud_app::external::ExternalTarget;
 use gud_ui_core::tabs::repo_name;
 
+use self::drag::{Drag, Dragged};
 use super::bell::Bell;
 use super::profile_menu;
 use super::repo_dialog::{self, Tab};
@@ -32,23 +35,10 @@ pub struct TopBar {
     focus: HashMap<String, FocusHandle>,
     /// What the strip was scrolled for.
     shown: (Option<String>, usize),
-    _changes: Subscription,
-}
-
-/// A tab on its way to another place.
-struct Dragged {
-    path: String,
-    label: SharedString,
-}
-
-struct Ghost(SharedString);
-
-impl Render for Ghost {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tokens = tokens(cx);
-        let tab = crate::ui::text(cx).px(px(13.)).py(px(9.)).bg(tokens.bg).opacity(0.8);
-        tab.border_1().border_color(tokens.border).child(self.0.clone())
-    }
+    /// The paths of the tabs, as the strip knows their places.
+    drawn: Vec<String>,
+    drag: Option<Drag>,
+    _changes: [Subscription; 2],
 }
 
 /// What a tab shows.
@@ -61,12 +51,19 @@ struct Shown {
     is_under: bool,
     is_active: bool,
     is_missing: bool,
+    /// It is on its way to another place, or goes along.
+    is_dragged: bool,
     busy: Option<SharedString>,
     changes: usize,
 }
 
 impl TopBar {
-    pub fn new(model: &Entity<AppModel>, bell: Entity<Bell>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        model: &Entity<AppModel>,
+        bell: Entity<Bell>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         Self {
             model: model.clone(),
             bell,
@@ -75,11 +72,23 @@ impl TopBar {
             strip: ScrollHandle::new(),
             focus: HashMap::new(),
             shown: (None, 0),
-            _changes: cx.observe(model, |_, _, cx| cx.notify()),
+            drawn: Vec::new(),
+            drag: None,
+            _changes: [
+                cx.observe_in(model, window, |this, _, window, cx| {
+                    this.check_drag(window, cx);
+                    cx.notify();
+                }),
+                cx.observe_window_activation(window, |this, window, cx| {
+                    if !window.is_window_active() {
+                        this.give_up(window, cx);
+                    }
+                }),
+            ],
         }
     }
 
-    fn tabs(&self, cx: &App) -> Vec<Shown> {
+    fn tabs(&self, dragged: &[String], cx: &App) -> Vec<Shown> {
         let model = self.model.read(cx);
         let (tabs, texts) = (model.tabs(), texts(cx));
         let shown = tabs.tabs().iter().map(|tab| {
@@ -105,6 +114,7 @@ impl TopBar {
                 is_under: parent.is_some(),
                 is_active: tabs.active() == Some(&tab.path),
                 is_missing: tabs.is_missing(&tab.path),
+                is_dragged: dragged.contains(&tab.path),
                 busy: operation.map(|operation| operation.title().text(&texts).into()),
                 changes: model.changes(&tab.path),
                 path: tab.path.clone(),
@@ -117,6 +127,7 @@ impl TopBar {
         let model = self.model.read(cx);
         let is_favorite = model.library().favorites.iter().any(|favorite| favorite == path);
         let is_alone = model.tabs().tabs().len() < 2;
+        let [is_first, is_last] = [true, false].map(|back| model.tabs().step(path, back).is_none());
         let on = |act: fn(&str, &mut Window, &mut App)| {
             let path = path.to_owned();
             move |window: &mut Window, cx: &mut App| act(&path, window, cx)
@@ -139,6 +150,14 @@ impl TopBar {
                 |fetching| move |window: &mut Window, cx: &mut App| actions::all_repos(fetching, window, cx);
             items.push(MenuItem::new(cx.t("mgmt.fetchAll"), all(true)).separated());
             items.push(MenuItem::new(cx.t("mgmt.pullAll"), all(false)));
+            let bar = cx.entity();
+            let step = |back| {
+                let (bar, path) = (bar.clone(), path.to_owned());
+                move |_: &mut Window, cx: &mut App| bar.update(cx, |bar, cx| bar.step_tab(&path, back, cx))
+            };
+            let left = MenuItem::new(cx.t("menu.moveTabLeft"), step(true));
+            items.push(left.disabled(is_first).separated());
+            items.push(MenuItem::new(cx.t("menu.moveTabRight"), step(false)).disabled(is_last));
         }
         let close = on(|path, _, cx| AppModel::get(cx).update(cx, |model, cx| model.close(path, cx)));
         items.push(MenuItem::new(cx.t("menu.closeTab"), close).separated());
@@ -150,6 +169,25 @@ impl TopBar {
         window.defer(cx, move |window, cx| {
             overlay::open_menu(Menu::new(at, items), window, cx);
         });
+    }
+
+    /// Moves a tab past one neighbour, and into sight.
+    fn step_tab(&mut self, path: &str, back: bool, cx: &mut Context<Self>) {
+        let Some(gap) = self.model.read(cx).tabs().step(path, back) else { return };
+        self.model.update(cx, |model, cx| model.move_tab(path, gap, cx));
+        let tabs = self.model.read(cx).tabs().tabs();
+        if let Some(at) = tabs.iter().position(|tab| tab.path == path) {
+            self.strip.scroll_to_item(at);
+        }
+    }
+
+    /// The same for the tab that shows the keyboard, else for the one in front.
+    pub(super) fn step(&mut self, back: bool, window: &Window, cx: &mut Context<Self>) {
+        let focused = self.focus.iter().find(|(_, focus)| is_ringed(focus, window, cx));
+        let active = self.model.read(cx).tabs().active();
+        if let Some(path) = focused.map(|(path, _)| path.as_str()).or(active).map(str::to_owned) {
+            self.step_tab(&path, back, cx);
+        }
     }
 
     fn on_key(&mut self, at: usize, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -167,7 +205,7 @@ impl TopBar {
             "left" => at.checked_sub(1).and_then(|at| path(self, at)),
             key if key == "menu" || (key == "f10" && keystroke.modifiers.shift) => {
                 if let Some(bounds) = self.strip.bounds_for_item(at) {
-                    self.open_menu(&here, bounds.bottom_left(), window, cx);
+                    self.open_menu(&here, bounds.bottom_left() + self.strip.offset(), window, cx);
                 }
                 None
             }
@@ -190,7 +228,8 @@ impl TopBar {
         let tokens = tokens(cx);
         let focus = self.focus.entry(shown.path.clone()).or_insert_with(|| cx.focus_handle()).clone();
         let ringed = is_ringed(&focus, window, cx);
-        let Shown { path, label, twin, title, is_under, is_active, is_missing, busy, changes } = shown;
+        let Shown { path, label, twin, title, is_under, is_active, is_missing, is_dragged, busy, changes } =
+            shown;
         let group = SharedString::from(format!("tab-{path}"));
 
         let model = self.model.clone();
@@ -210,6 +249,8 @@ impl TopBar {
             .text_color(tokens.fg_dim)
             .when(!is_active, |this| this.opacity(0.).group_hover(group.clone(), |style| style.opacity(1.)))
             .hover(|style| style.bg(tokens.btn_bg_hover))
+            // Who presses this does not take the tab away.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(Icon::new(IconName::Cross).size(px(10.)));
 
         let count = match busy {
@@ -236,10 +277,10 @@ impl TopBar {
             None => None,
         };
 
-        let (accent, border) = (tokens.accent, tokens.border);
+        let border = tokens.border;
         let edge = || div().absolute().top_0().bottom_0().w(px(1.)).border_l_1().border_color(border);
         let dragged = Dragged { path: path.clone(), label: label.clone() };
-        let (opened, dropped, over) = (path.clone(), path.clone(), path.clone());
+        let (opened, bar) = (path.clone(), cx.weak_entity());
         div()
             .id(SharedString::from(path.clone()))
             .test_support()
@@ -264,6 +305,7 @@ impl TopBar {
             .when(is_active, |this| this.bg(tokens.bg))
             .hover(lit_when(!is_active, |style| style.bg(tokens.wash_white).text_color(tokens.fg)))
             .when(is_missing, |this| this.opacity(0.55))
+            .when(is_dragged, |this| this.opacity(0.45))
             .tooltip(tooltip(title))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.model.update(cx, |model, cx| model.open(&opened, cx));
@@ -276,25 +318,8 @@ impl TopBar {
                 }
             }))
             .on_key_down(cx.listener(move |this, event, window, cx| this.on_key(at, event, window, cx)))
-            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| Ghost(dragged.label.clone())))
+            .on_drag(dragged, move |dragged, grabbed, window, cx| dragged.pick_up(&bar, grabbed, window, cx))
             .child(steady())
-            .drag_over(move |style, dragged: &Dragged, _, _| {
-                if dragged.path == over {
-                    return style;
-                }
-                style.shadow(vec![BoxShadow {
-                    color: accent,
-                    offset: gpui::point(px(2.), px(0.)),
-                    blur_radius: px(0.),
-                    spread_radius: px(0.),
-                    inset: true,
-                }])
-            })
-            .on_drop(cx.listener(move |this, dragged: &Dragged, _, cx| {
-                if dragged.path != dropped {
-                    this.model.update(cx, |model, cx| model.move_tab(&dragged.path, Some(&dropped), cx));
-                }
-            }))
             .children(is_under.then(|| Icon::new(IconName::Submodule).size(px(13.)).colour(tokens.accent)))
             .child(
                 div().min_w_0().flex().gap(px(4.)).child(div().min_w_0().truncate().child(label)).children(
@@ -368,7 +393,9 @@ impl TopBar {
 impl Render for TopBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = tokens(cx);
-        let tabs = self.tabs(cx);
+        let (dragged, line) = self.drawn_drag(window, cx);
+        let tabs = self.tabs(&dragged, cx);
+        self.drawn = tabs.iter().map(|tab| tab.path.clone()).collect();
         let active = tabs.iter().position(|tab| tab.is_active);
         self.focus.retain(|path, _| tabs.iter().any(|tab| tab.path == *path));
         let shown = (active.and_then(|at| tabs.get(at)).map(|tab| tab.path.clone()), tabs.len());
@@ -383,7 +410,7 @@ impl Render for TopBar {
             .into_iter()
             .zip(under)
             .enumerate()
-            .map(|(at, (tab, under))| self.tab(at, tab, under, window, cx).into_any_element())
+            .map(|(at, (tab, under))| self.tab(at, tab, under, window, cx))
             .collect();
         let home = self.model.clone();
         let is_home = active.is_none();
@@ -396,6 +423,9 @@ impl Render for TopBar {
             .bg(tokens.bg_chrome)
             .border_b_1()
             .border_color(tokens.border)
+            .on_drop(cx.listener(|this, dragged: &Dragged, window, cx| {
+                this.drop_tab(&dragged.path, window, cx);
+            }))
             .children(self.switcher(cx))
             .child(
                 div()
@@ -413,15 +443,25 @@ impl Render for TopBar {
             )
             .child(
                 div()
-                    .id("tabs")
-                    .role(Role::TabList)
-                    .aria_label(cx.t("welcome.heading"))
+                    .id("tab-strip")
+                    .test_support()
+                    .relative()
                     .h_full()
                     .min_w_0()
                     .flex()
-                    .overflow_x_scroll()
-                    .track_scroll(&self.strip)
-                    .children(tabs),
+                    .child(
+                        div()
+                            .id("tabs")
+                            .role(Role::TabList)
+                            .aria_label(cx.t("welcome.heading"))
+                            .h_full()
+                            .min_w_0()
+                            .flex()
+                            .overflow_x_scroll()
+                            .track_scroll(&self.strip)
+                            .children(tabs),
+                    )
+                    .children(line),
             )
             .child(
                 IconButton::new("open", IconName::Plus, cx.t("repoDialog.open"))

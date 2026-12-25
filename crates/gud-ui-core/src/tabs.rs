@@ -160,7 +160,7 @@ impl Tabs {
     // ---- closing ----
 
     /// The repository and the submodules opened from it.
-    fn family(&self, path: &str) -> HashSet<String> {
+    pub fn family(&self, path: &str) -> HashSet<String> {
         let mut family = HashSet::from([path.to_owned()]);
         let mut size = 0;
         while size < family.len() {
@@ -246,15 +246,51 @@ impl Tabs {
         true
     }
 
-    /// Moves a tab in front of another one; None for the end.
-    pub fn move_before(&mut self, path: &str, before: Option<&str>) {
-        let Some(at) = self.tabs.iter().position(|tab| tab.path == path && before != Some(path)) else {
-            return;
-        };
-        let tab = self.tabs.remove(at);
-        let place = before.and_then(|before| self.tabs.iter().position(|tab| tab.path == before));
-        self.tabs.insert(place.unwrap_or(self.tabs.len()), tab);
-        self.regroup();
+    /// The tabs after one was put into a gap between two others: 0 is in front
+    /// of the first, their number behind the last. None when nothing changes.
+    fn moved(&self, path: &str, gap: usize) -> Option<Vec<SessionTab>> {
+        let from = self.tabs.iter().position(|tab| tab.path == path)?;
+        if gap > self.tabs.len() {
+            return None;
+        }
+        let mut tabs = self.tabs.clone();
+        let tab = tabs.remove(from);
+        tabs.insert(if gap > from { gap - 1 } else { gap }, tab);
+        let tabs = group(tabs);
+        (tabs != self.tabs).then_some(tabs)
+    }
+
+    /// The gap in which a tab really lands when it is dropped in this one:
+    /// submodules stay with their repository. None when nothing changes.
+    pub fn landing(&self, path: &str, gap: usize) -> Option<usize> {
+        let family = self.family(path);
+        let moved = self.moved(path, gap)?;
+        let mut rest = moved.iter().skip_while(|tab| tab.path != path);
+        let behind = rest.find(|tab| !family.contains(&tab.path));
+        let line = behind.and_then(|behind| self.tabs.iter().position(|tab| tab.path == behind.path));
+        Some(line.unwrap_or(self.tabs.len()))
+    }
+
+    /// False when nothing changes.
+    pub fn move_to(&mut self, path: &str, gap: usize) -> bool {
+        let moved = self.moved(path, gap);
+        let is_moved = moved.is_some();
+        if let Some(tabs) = moved {
+            self.tabs = tabs;
+        }
+        is_moved
+    }
+
+    /// The gap that takes a tab past one neighbour, to the left with `back`. A
+    /// repository passes another one with all its submodules, and a submodule
+    /// only those of the same repository. None at the end.
+    pub fn step(&self, path: &str, back: bool) -> Option<usize> {
+        let from = self.tabs.iter().position(|tab| tab.path == path)?;
+        let changes = |gap: &usize| self.moved(path, *gap).is_some();
+        match back {
+            true => (0..from).rev().find(changes),
+            false => (from + 2..=self.tabs.len()).find(changes),
+        }
     }
 
     /// A saved repository that cannot be opened keeps its tab, greyed out,
@@ -270,6 +306,27 @@ impl Tabs {
     pub fn is_missing(&self, path: &str) -> bool {
         self.missing.contains(path)
     }
+}
+
+/// So far from the edges of the strip a dragged tab pulls the others along, in
+/// pixels.
+const EDGE: f32 = 40.;
+
+/// The gap that the mouse is at while it drags a tab, from the edges of what is
+/// seen of the strip and those of every tab: the left half of a tab is in front
+/// of it, the right half behind. Beside the strip is like at its edge, because
+/// tabs out of sight have to come into it first.
+pub fn gap_at(x: f32, seen: (f32, f32), tabs: impl Iterator<Item = (f32, f32)>) -> usize {
+    let x = x.min(seen.1).max(seen.0);
+    tabs.filter(|(left, right)| x >= (left + right) / 2.).count()
+}
+
+/// How strongly the mouse pulls the strip along while it drags a tab: from -1
+/// for the left to 1 for the right, and 0 away from the edges.
+pub fn pull(x: f32, seen: (f32, f32)) -> f32 {
+    let edge = EDGE.min((seen.1 - seen.0) / 4.).max(1.);
+    let (left, right) = (seen.0 + edge - x, x - seen.1 + edge);
+    (right.clamp(0., edge) - left.clamp(0., edge)) / edge
 }
 
 /// Until tabs that could not be saved are tried again: at first, and at most.

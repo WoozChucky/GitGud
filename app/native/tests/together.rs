@@ -623,6 +623,42 @@ fn the_keyboard_works_after_every_change_of_tabs(cx: &mut TestAppContext) {
     assert_eq!(wrong, Vec::<String>::new());
 }
 
+/// In a terminal they scroll it.
+#[gpui_kit::test]
+fn the_keys_that_move_a_tab_work_everywhere_but_in_a_terminal(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (one, two) = (place.repo("one"), place.repo("two"));
+    write(&two, "a.txt", "changed\n");
+    let mut whole = Whole::open(&place, &[&one, &two], cx);
+    let main = whole.line("branch:main");
+    let ui = &mut whole.ui;
+    let model = ui.cx.update(|cx| AppModel::get(cx));
+    let is_first = |ui: &mut Ui| model.read_with(ui.cx, |model, _| model.tabs().tabs()[0].path == two);
+    type Go<'a> = &'a dyn Fn(&mut Ui);
+    let places: [(&str, Go); 5] = [
+        ("the search", &|ui| ui.press("ctrl-f")),
+        ("the message", &|ui| ui.click(SUMMARY)),
+        ("the list of files", &|ui| ui.click("M a.txt")),
+        ("a file", &|ui| {
+            shows(ui, "the file", |ui| ui.has("Back to the graph"));
+            let at = ui.with(|window, _| window.viewport_size());
+            ui.click_at(point(at.width * 0.45, at.height * 0.5));
+        }),
+        ("the sidebar", &|ui| ui.click_at(main)),
+    ];
+    for (name, go) in places {
+        go(ui);
+        ui.press("ctrl-shift-pageup");
+        assert!(is_first(ui), "{name}");
+        ui.press("ctrl-shift-pagedown");
+        assert!(!is_first(ui), "{name}");
+    }
+    ui.press("ctrl-`");
+    shows(ui, "the terminal", is_in_terminal);
+    ui.press("ctrl-shift-pageup");
+    assert!(!is_first(ui));
+}
+
 /// The user has pressed Ctrl+F while the file was read, and has gone on since.
 #[gpui_kit::test]
 fn a_search_that_comes_late_takes_no_keyboard(cx: &mut TestAppContext) {

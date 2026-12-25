@@ -929,6 +929,8 @@ impl Pane {
             }
             ("up", true, false) => self.scroll_by(-1., cx),
             ("down", true, false) => self.scroll_by(1., cx),
+            // With Shift they move the tab of the repository.
+            ("pageup" | "pagedown", true, false) if shift => return,
             ("pageup", ..) if control || alt => self.scroll_by(-page, cx),
             ("pagedown", ..) if control || alt => self.scroll_by(page, cx),
             ("escape", false, false) if self.finder.is_open() => self.close_bar(window, cx),

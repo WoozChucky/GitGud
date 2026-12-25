@@ -118,7 +118,7 @@ impl Shell {
         let mut this = Self {
             model: model.clone(),
             focus: cx.focus_handle(),
-            top_bar: cx.new(|cx| TopBar::new(model, bell.clone(), cx)),
+            top_bar: cx.new(|cx| TopBar::new(model, bell.clone(), window, cx)),
             bell,
             status_bar: cx.new(|cx| StatusBar::new(model, cx)),
             output: None,

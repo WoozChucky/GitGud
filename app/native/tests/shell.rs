@@ -8,20 +8,22 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use common::place::{commit, git, runtime, until, wait, write, Place};
-use common::whole::{is_read, shows, start};
+use common::whole::{is_read, shows, start, start_with};
 use common::Ui;
 use gitgud_native::app::{self, AppModel, RepoEvent};
 use gitgud_native::overlay::ConfirmDialog;
 use gitgud_native::terminal::TerminalView;
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
-use gpui_kit::{point, px, ElementId, Entity, MouseButton, Role, TestAppContext};
+use gpui_kit::{
+    point, px, ElementId, Entity, MouseButton, Pixels, Point, Role, TestAppContext, VisualTestContext,
+};
 use gud_app::editor::MessageInfo;
 use gud_app::Event;
 use gud_ipc::protocol::{
     AskPassRequest, PromptKind, Response, SeqEditorRequest, DOMAIN_ASK_PASS, DOMAIN_EDITOR, DOMAIN_SEQ_EDITOR,
 };
 use gud_ipc::server::DomainHandler as _;
-use gud_store::ProfileDraft;
+use gud_store::{ProfileDraft, SessionTab};
 
 fn active(ui: &mut Ui, model: &Entity<AppModel>) -> Option<String> {
     model.read_with(ui.cx, |model, _| model.tabs().active().map(str::to_owned))
@@ -200,6 +202,340 @@ fn tabs_open_and_close(cx: &mut TestAppContext) {
     ui.press("enter");
     assert_eq!(active(&mut ui, &model), None);
     assert!(ui.has("Search repositories"), "without a tab there is the start page");
+}
+
+/// The names of the tabs, as the model has them.
+fn order(ui: &mut Ui, model: &Entity<AppModel>) -> String {
+    model.read_with(ui.cx, |model, _| {
+        let names = model.tabs().tabs().iter().map(|tab| gud_ui_core::tabs::repo_name(&tab.path).to_owned());
+        names.collect::<Vec<_>>().join(" ")
+    })
+}
+
+/// The same in what is saved for the next start.
+fn saved(ui: &mut Ui, model: &Entity<AppModel>) -> String {
+    let core = model.read_with(ui.cx, |model, _| model.bridge().core().clone());
+    let tabs = core.get_settings().unwrap().session.unwrap_or_default().tabs;
+    let names = tabs.iter().map(|tab| gud_ui_core::tabs::repo_name(&tab.path).to_owned());
+    names.collect::<Vec<_>>().join(" ")
+}
+
+/// So far from the left edge of a tab, as a part of its width.
+fn on_tab(ui: &mut Ui, name: &str, part: f32) -> Point<Pixels> {
+    let bounds = ui.find(name).bounds();
+    point(bounds.left() + bounds.size.width * part, bounds.center().y)
+}
+
+fn drag_to(ui: &mut Ui, at: Point<Pixels>) {
+    ui.with(|window, cx| window.pointer_move(at, Some(MouseButton::Left), cx));
+}
+
+/// Presses a tab and takes it somewhere.
+fn take(ui: &mut Ui, name: &str, to: Point<Pixels>) {
+    let from = on_tab(ui, name, 0.4);
+    ui.move_to(from);
+    ui.with(|window, cx| window.pointer_down(from, MouseButton::Left, cx));
+    drag_to(ui, from + point(px(3.), px(4.)));
+    drag_to(ui, to);
+}
+
+fn let_go(ui: &mut Ui, at: Point<Pixels>) {
+    ui.with(|window, cx| window.pointer_up(at, MouseButton::Left, cx));
+}
+
+fn is_dragged(ui: &mut Ui) -> bool {
+    ui.with(|window, _| window.try_find("tab-ghost").is_some())
+}
+
+/// The tab that the line is in front of, or the last one with a line behind.
+fn line(ui: &mut Ui, names: &[&str]) -> Option<String> {
+    let line = ui.with(|window, _| window.try_find("drop-line"))?.bounds();
+    assert_eq!(line.size.width, px(2.));
+    let last = ui.find(names.last().unwrap()).bounds();
+    if (line.right() - last.right()).abs() <= px(1.) {
+        return Some(format!("{}|", names.last().unwrap()));
+    }
+    let is_there = |ui: &mut Ui, name: &str| (ui.find(name).bounds().left() - line.left()).abs() <= px(1.);
+    let name = names.iter().find(|name| is_there(ui, name));
+    Some(format!("|{}", name.expect("a line that is not between two tabs")))
+}
+
+#[gpui_kit::test]
+fn a_dragged_tab_lands_where_the_line_is(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let paths = [place.repo("a"), place.repo("b"), place.repo("c")];
+    let (mut ui, model) = start(&place, &paths.each_ref().map(String::as_str), cx);
+    let ui = &mut ui;
+    let entities = |ui: &mut Ui| {
+        model.read_with(ui.cx, |model, _| paths.each_ref().map(|path| model.repo(path).unwrap().entity_id()))
+    };
+    let before = entities(ui);
+
+    // A little is no drag but a press.
+    let at = on_tab(ui, "b", 0.4);
+    ui.move_to(at);
+    ui.with(|window, cx| window.pointer_down(at, MouseButton::Left, cx));
+    drag_to(ui, at + point(px(2.), px(2.)));
+    assert!(!is_dragged(ui));
+    let_go(ui, at + point(px(2.), px(2.)));
+    assert_eq!(active(ui, &model).as_ref(), Some(&paths[1]));
+    is_read(ui, &model);
+
+    let (front, behind) = (on_tab(ui, "b", 0.4), on_tab(ui, "b", 0.6));
+    take(ui, "a", front);
+    assert!(is_dragged(ui));
+    assert_eq!(line(ui, &["a", "b", "c"]), None, "it is there already");
+    drag_to(ui, behind);
+    assert_eq!(line(ui, &["a", "b", "c"]).as_deref(), Some("|c"));
+    // Beside the tabs is the end, as far as the window goes.
+    let end = point(px(700.), behind.y);
+    drag_to(ui, end);
+    assert_eq!(line(ui, &["a", "b", "c"]).as_deref(), Some("c|"));
+    let_go(ui, end);
+    assert!(!is_dragged(ui));
+    assert_eq!(line(ui, &["b", "c", "a"]), None);
+    assert_eq!(order(ui, &model), "b c a");
+
+    // The right neighbour is passed too, which was not possible once.
+    let behind = on_tab(ui, "c", 0.6);
+    take(ui, "b", behind);
+    let_go(ui, behind);
+    assert_eq!(order(ui, &model), "c b a");
+    let start = point(px(3.), behind.y);
+    take(ui, "a", start);
+    assert_eq!(line(ui, &["c", "b", "a"]).as_deref(), Some("|c"));
+    let_go(ui, start);
+    assert_eq!(order(ui, &model), "a c b");
+
+    assert_eq!(active(ui, &model).as_ref(), Some(&paths[1]), "another one did not come to the front");
+    assert_eq!(entities(ui), before, "and they are the same");
+    shows(ui, "it is remembered", |ui| saved(ui, &model) == "a c b");
+    ui.click("a");
+    assert_eq!(active(ui, &model).as_ref(), Some(&paths[0]));
+}
+
+#[gpui_kit::test]
+fn dragging_a_tab_can_be_given_up(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let paths = ["a", "b", "c", "d"].map(|name| place.path(name));
+    let (mut ui, model) = start(&place, &paths.each_ref().map(String::as_str), cx);
+    let ui = &mut ui;
+    let names = ["a", "b", "c", "d"];
+    let to = on_tab(ui, "b", 0.7);
+    let in_front = active(ui, &model);
+    type End<'a> = Box<dyn Fn(&mut Ui) + 'a>;
+    let ends: [(&str, End); 5] = [
+        ("Escape", Box::new(|ui| ui.press("escape"))),
+        ("letting go below the bar", Box::new(|ui| let_go(ui, to + point(px(0.), px(60.))))),
+        ("letting go outside of the window", Box::new(|ui| let_go(ui, point(px(-9.), to.y)))),
+        ("a button that is up", Box::new(|ui| ui.move_to(to + point(px(1.), px(0.))))),
+        ("another window", {
+            Box::new(|ui| {
+                let window = ui.with(|window, _| window.window_handle());
+                VisualTestContext::from_window(window, ui.cx).deactivate_window();
+                ui.with(|_, _| ());
+                assert!(!is_dragged(ui));
+                ui.with(|window, _| window.activate_window());
+            })
+        }),
+    ];
+    for (what, end) in &ends {
+        take(ui, "a", to);
+        assert_eq!(line(ui, &names).as_deref(), Some("|c"), "{what}");
+        end(ui);
+        assert!(!is_dragged(ui), "{what}");
+        drag_to(ui, to);
+        assert_eq!((is_dragged(ui), line(ui, &names)), (false, None), "{what}");
+        let_go(ui, to);
+        assert_eq!(order(ui, &model), "a b c d", "{what}");
+        assert_eq!(active(ui, &model), in_front, "{what}");
+    }
+
+    // Below the bar it still can come back.
+    take(ui, "a", to + point(px(0.), px(60.)));
+    assert_eq!((is_dragged(ui), line(ui, &names)), (true, None));
+    drag_to(ui, to);
+    assert_eq!(line(ui, &names).as_deref(), Some("|c"));
+
+    // Any of them is closed, such as by its repository, or all with the profile.
+    ui.with(|_, cx| model.update(cx, |model, cx| model.close(&paths[3], cx)));
+    assert!(!is_dragged(ui));
+    let_go(ui, to);
+    assert_eq!(order(ui, &model), "a b c");
+    take(ui, "a", to);
+    assert!(is_dragged(ui));
+    let core = model.read_with(ui.cx, |model, _| model.bridge().core().clone());
+    let other = core.create_profile(ProfileDraft { name: "Other".into(), ..Default::default() }).unwrap();
+    let other = &other.profiles.iter().find(|profile| profile.name == "Other").unwrap().id;
+    ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile(other, cx)));
+    assert!(!is_dragged(ui));
+    until(ui.cx, "the other one is there", |cx| model.read_with(cx, |model, _| !model.is_switching()));
+    let_go(ui, to);
+    assert_eq!(order(ui, &model), "");
+}
+
+#[gpui_kit::test]
+fn a_tab_keeps_its_buttons_while_it_can_be_dragged(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let paths = ["a", "b", "c"].map(|name| place.path(name));
+    let (mut ui, model) = start(&place, &paths.each_ref().map(String::as_str), cx);
+    let ui = &mut ui;
+    let to = on_tab(ui, "c", 0.7);
+    let close = |ui: &mut Ui| {
+        let tab = ElementId::from(gpui_kit::SharedString::from(paths[0].clone()));
+        ui.with(|window, _| window.within(tab).find("close").bounds().center())
+    };
+    let at = close(ui);
+    ui.move_to(at);
+    ui.with(|window, cx| window.pointer_down(at, MouseButton::Left, cx));
+    drag_to(ui, to);
+    assert!(!is_dragged(ui), "the button was pressed, and not the tab");
+    let_go(ui, to);
+    assert_eq!(order(ui, &model), "a b c");
+    ui.click_at(at);
+    assert_eq!(order(ui, &model), "b c");
+
+    for button in [MouseButton::Middle, MouseButton::Right] {
+        let from = on_tab(ui, "b", 0.4);
+        ui.with(|window, cx| window.pointer_down(from, button, cx));
+        ui.with(|window, cx| window.pointer_move(from + point(px(30.), px(0.)), Some(button), cx));
+        assert!(!is_dragged(ui));
+        ui.with(|window, cx| window.pointer_up(point(px(500.), px(300.)), button, cx));
+    }
+    assert_eq!(order(ui, &model), "b c");
+}
+
+#[gpui_kit::test]
+fn a_dragged_submodule_stays_with_its_repository(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let tab = |name: &str, parent: Option<&str>| SessionTab {
+        path: place.path(name),
+        alias: None,
+        parent: parent.map(|parent| place.path(parent)),
+    };
+    let tabs = vec![tab("a", None), tab("b", None), tab("x", Some("b")), tab("y", Some("b")), tab("c", None)];
+    let (mut ui, model) = start_with(&place, tabs, cx);
+    let ui = &mut ui;
+    let names = ["a", "b", "x", "y", "c"];
+    assert_eq!(order(ui, &model), names.join(" "));
+    // Between a repository and its submodule there is no room for another one.
+    let to = on_tab(ui, "b", 0.7);
+    take(ui, "a", to);
+    assert_eq!(line(ui, &names).as_deref(), Some("|c"));
+    let_go(ui, to);
+    assert_eq!(order(ui, &model), "b x y a c");
+    // And a submodule goes no further than its repository.
+    let to = on_tab(ui, "c", 0.7);
+    take(ui, "x", to);
+    assert_eq!(line(ui, &["b", "x", "y", "a", "c"]).as_deref(), Some("|a"));
+    let_go(ui, to);
+    assert_eq!(order(ui, &model), "b y x a c");
+}
+
+#[gpui_kit::test]
+fn the_tabs_scroll_while_one_is_at_an_edge(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let names: Vec<String> = (10..25).map(|at| format!("repository-{at}")).collect();
+    let paths: Vec<String> = names.iter().map(|name| place.path(name)).collect();
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let (mut ui, model) = start(&place, &paths, cx);
+    let ui = &mut ui;
+    let known: Vec<&str> = names.iter().map(String::as_str).collect();
+    let strip = ui.with(|window, _| window.find("tab-strip")).bounds();
+    let last = |ui: &mut Ui| ui.find("repository-24").bounds();
+    assert_eq!(last(ui).right(), strip.right(), "the one in front is in sight");
+
+    let edge = point(strip.left() + px(1.), strip.center().y);
+    take(ui, "repository-24", strip.center());
+    ui.wait(200);
+    assert_eq!(last(ui).right(), strip.right(), "in the middle nothing pulls");
+    drag_to(ui, edge);
+    ui.wait(48);
+    let first = last(ui).right();
+    assert!(first > strip.right() && first < strip.right() + px(200.), "{first:?}");
+    // Also while the border where it lands is out of sight.
+    for _ in 0..300 {
+        ui.wait(16);
+        let line = ui.with(|window, _| window.try_find("drop-line")).expect("a line").bounds();
+        assert!(line.left() >= strip.left() && line.right() <= strip.right(), "{line:?}");
+    }
+    assert_eq!(ui.find("repository-10").bounds().left(), strip.left());
+    assert_eq!(line(ui, &known).as_deref(), Some("|repository-10"));
+    let_go(ui, edge);
+    let mut now = known.clone();
+    now.rotate_right(1);
+    assert_eq!(order(ui, &model), now.join(" "));
+    let left = ui.find("repository-24").bounds().left();
+    ui.wait(100);
+    assert_eq!((ui.find("repository-24").bounds().left(), left), (strip.left(), strip.left()));
+
+    // The wheel moves them below the mouse too.
+    let to = on_tab(ui, "repository-11", 0.6);
+    take(ui, "repository-24", to);
+    assert_eq!(line(ui, &now).as_deref(), Some("|repository-12"));
+}
+
+#[gpui_kit::test]
+fn the_keyboard_and_the_menu_move_a_tab(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let names: Vec<String> = (10..25).map(|at| format!("repository-{at}")).collect();
+    let paths: Vec<String> = names.iter().map(|name| place.path(name)).collect();
+    let paths: Vec<&str> = paths.iter().map(String::as_str).collect();
+    let (mut ui, model) = start(&place, &paths, cx);
+    let ui = &mut ui;
+    let place_of = |ui: &mut Ui, name: &str| order(ui, &model).split(' ').position(|other| other == name);
+    let in_front = active(ui, &model);
+    ui.press("ctrl-shift-pagedown");
+    assert_eq!(place_of(ui, "repository-24"), Some(14), "it is the last one");
+    for _ in 0..12 {
+        ui.press("ctrl-shift-pageup");
+    }
+    assert_eq!(place_of(ui, "repository-24"), Some(2));
+    let strip = ui.with(|window, _| window.find("tab-strip")).bounds();
+    assert!(ui.find("repository-24").bounds().left() >= strip.left(), "it stays in sight");
+    ui.press("ctrl-shift-pagedown");
+    assert_eq!(place_of(ui, "repository-24"), Some(3));
+
+    // The one that shows the keyboard goes first, and keeps it.
+    ui.tab_to("repository-10");
+    ui.press("ctrl-shift-pagedown");
+    assert_eq!(place_of(ui, "repository-10"), Some(1));
+    assert_eq!(ui.focused(), ["repository-10"]);
+    // After the mouse it is the one in front.
+    ui.click("repository-10");
+    ui.press("ctrl-tab");
+    let now = active(ui, &model).unwrap();
+    let now = gud_ui_core::tabs::repo_name(&now).to_owned();
+    let at = place_of(ui, &now);
+    ui.press("ctrl-shift-pagedown");
+    assert_eq!(place_of(ui, &now), at.map(|at| at + 1));
+    assert_eq!(place_of(ui, "repository-10"), Some(1));
+
+    ui.press("?");
+    assert!(ui.is_open());
+    ui.press("ctrl-shift-pagedown");
+    assert_eq!(place_of(ui, &now), at.map(|at| at + 1), "nothing behind a dialog moves");
+    ui.press("escape");
+
+    ui.click(&now); // the ring was on the other one again
+    for _ in 0..names.len() {
+        ui.press("ctrl-shift-pageup");
+    }
+    let front = now;
+    assert_eq!(place_of(ui, &front), Some(0));
+    let open_menu = |ui: &mut Ui| {
+        let at = on_tab(ui, &front, 0.4);
+        ui.with(|window, cx| window.pointer_down(at, MouseButton::Right, cx));
+        ui.with(|window, cx| window.pointer_up(at, MouseButton::Right, cx));
+    };
+    open_menu(ui);
+    assert_eq!(ui.find("Move left").disabled(), Some(true));
+    ui.click("Move right");
+    assert_eq!(place_of(ui, &front), Some(1));
+    open_menu(ui);
+    ui.click("Move left");
+    assert_eq!(place_of(ui, &front), Some(0));
+    assert_ne!(active(ui, &model), in_front, "only Ctrl+Tab changed what is in front");
 }
 
 #[gpui_kit::test]
@@ -967,7 +1303,7 @@ fn the_shortcuts_are_as_far_apart_as_on_the_web_page(cx: &mut TestAppContext) {
             .filter(|element| matches!(element.path().last(), Some(ElementId::NamedInteger(of, _)) if of == "shortcut"))
             .map(|element| f32::from(element.bounds().top()) * scale)
             .collect();
-        assert_eq!(tops.len(), 12);
+        assert_eq!(tops.len(), 13);
         // The letters of a test are so wide that some lines break.
         let apart = tops.windows(2).map(|two| two[1] - two[0]).fold(f32::MAX, f32::min);
         assert!((apart - row).abs() < 0.01, "at {scale}: {tops:?}");

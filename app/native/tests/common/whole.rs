@@ -12,17 +12,26 @@ use super::Ui;
 
 /// The whole window, with these repositories open and the last one in front.
 pub fn start<'a>(place: &Place, open: &[&str], cx: &'a mut TestAppContext) -> (Ui<'a>, Entity<AppModel>) {
+    let tab = |path: &&str| SessionTab { path: (*path).into(), alias: None, parent: None };
+    start_with(place, open.iter().map(tab).collect(), cx)
+}
+
+/// The same, where some can be submodules of others.
+pub fn start_with<'a>(
+    place: &Place,
+    tabs: Vec<SessionTab>,
+    cx: &'a mut TestAppContext,
+) -> (Ui<'a>, Entity<AppModel>) {
     let model = place.model(cx);
     let core = model.read_with(cx, |model, _| model.bridge().core().clone());
-    let tab = |path: &&str| SessionTab { path: (*path).into(), alias: None, parent: None };
-    let session =
-        Session { tabs: open.iter().map(tab).collect(), active: open.last().map(|path| (*path).to_owned()) };
+    let session = Session { active: tabs.last().map(|tab| tab.path.clone()), tabs };
+    let is_empty = session.tabs.is_empty();
     core.set_session(session, core.list_profiles().unwrap().active).unwrap();
     let of = model.clone();
     let (mut ui, _) = Ui::open(cx, |window, cx| Shell::new(&of, window, cx));
     ui.cx.update(shell::init); // after the keys of the fields, as in the program
     ui.with(|_, cx| model.update(cx, |model, cx| model.start(cx)));
-    if !open.is_empty() {
+    if !is_empty {
         is_read(&mut ui, &model);
     }
     (ui, model)

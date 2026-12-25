@@ -80,6 +80,10 @@ impl Shell {
             repo_dialog::open(Tab::Find, window, cx);
         } else if ctrl && !alt && key == "tab" {
             model.update(cx, |model, cx| model.show_neighbour(shift, cx));
+        } else if ctrl && shift && !alt && matches!(key, "pageup" | "pagedown") && !is_in("Terminal", window)
+        {
+            let back = key == "pageup";
+            self.top_bar.update(cx, |bar, cx| bar.step(back, window, cx));
         } else if key == "back" {
             go(Step::Back, cx); // the key that some keyboards have for the browser
         } else if key == "forward" {

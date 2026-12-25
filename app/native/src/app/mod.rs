@@ -464,10 +464,11 @@ impl AppModel {
         self.tabs_changed(cx);
     }
 
-    /// Moves a tab in front of another one; None for the end.
-    pub fn move_tab(&mut self, path: &str, before: Option<&str>, cx: &mut Context<Self>) {
-        self.tabs.move_before(path, before);
-        self.tabs_changed(cx);
+    /// Into a gap between two tabs, as [`Tabs::landing`] counts them.
+    pub fn move_tab(&mut self, path: &str, gap: usize, cx: &mut Context<Self>) {
+        if self.tabs.move_to(path, gap) {
+            self.tabs_changed(cx);
+        }
     }
 
     /// After every change of the tabs. Whatever came to the front is read

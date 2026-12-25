@@ -23,6 +23,7 @@ use gud_app::placement::Placement;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK, DWMWA_USE_IMMERSIVE_DARK_MODE};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetCapture;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetWindowPlacement, SetForegroundWindow, SetWindowPlacement, ShowWindow, SW_HIDE, SW_SHOWMAXIMIZED,
     SW_SHOWNORMAL, WINDOWPLACEMENT,
@@ -95,6 +96,13 @@ impl Native {
         // SAFETY: `length` came with the rest.
         unsafe { SetWindowPlacement(self.0 as HWND, &placement) };
     }
+}
+
+/// Whether Windows still tells the window where the mouse is while a button is
+/// down, also beside it. GPUI asks for that, but does not hear when it ends.
+pub fn has_mouse(window: &Window) -> bool {
+    // SAFETY: only asks, about the windows of this thread.
+    Native::of(window).is_none_or(|native| unsafe { GetCapture() } as isize == native.0)
 }
 
 /// What the program needs of its window later on.

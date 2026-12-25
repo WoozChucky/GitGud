@@ -15,7 +15,7 @@ struct Shortcuts {
 
 pub fn open(window: &mut Window, cx: &mut App) {
     let label = cx.t("shortcuts.title");
-    simple_dialog(label, |close| Shortcuts { close }, |modal| modal, window, cx);
+    simple_dialog(label, |close| Shortcuts { close }, |modal| modal.width(px(492.)), window, cx);
 }
 
 impl Render for Shortcuts {
@@ -24,6 +24,7 @@ impl Render for Shortcuts {
         let shortcuts = [
             ("Ctrl + O", cx.t("shortcuts.open")),
             ("Ctrl + Tab", cx.t("shortcuts.nextTab")),
+            ("Ctrl + Shift + PgUp / PgDn", cx.t("shortcuts.moveTab")),
             ("Alt + ← / →", cx.t("shortcuts.history")),
             ("Alt + 1…9", cx.t("shortcuts.favorites")),
             ("Ctrl + F", cx.t("shortcuts.find")),
@@ -47,7 +48,7 @@ impl Render for Shortcuts {
                 .test_support()
                 .flex()
                 .gap(px(10.))
-                .child(div().flex_none().pt(px(1.)).child(key_cap(keys, cx)))
+                .child(div().flex_none().pt(px(1.)).child(key_cap(keys, cx).min_w(px(172.))))
                 .child(div().flex_1().min_w_0().text_color(tokens(cx).fg_dim).child(what))
         });
         let close = Button::new("close", cx.t("common.close"))
