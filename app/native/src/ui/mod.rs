@@ -100,9 +100,18 @@ pub fn room_for_bar<V: 'static>(
     canvas(look, |_, _, _, _| ()).absolute()
 }
 
+struct Ready;
+
+impl gpui::Global for Ready {}
+
 /// Before the first window: the colours, also of what the kit draws by itself,
 /// and the keys of the fields.
 pub fn init(cx: &mut App) {
+    // A key that is bound twice does everything twice.
+    if cx.has_global::<Ready>() {
+        return;
+    }
+    cx.set_global(Ready);
     gpui_base::init(cx);
     crate::theme::init(cx);
     let tokens = tokens(cx);
