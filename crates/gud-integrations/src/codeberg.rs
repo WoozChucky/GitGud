@@ -5,6 +5,7 @@
 
 use std::time::Duration;
 
+use reqwest::header::HeaderMap;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -15,6 +16,7 @@ use crate::models::{
     AccountRepo, Comment, Discussion, Issue, IssueState, Label, MergeMethod, NewPullRequest, PrState,
     PullRequest, RepoInfo, RepoRef, Review, ReviewState, UserRef,
 };
+use crate::paging::newest_pages;
 
 /// Where the interface of the server is.
 pub const API: &str = "https://codeberg.org/api/v1";
@@ -62,6 +64,17 @@ impl CodebergAdapter {
         body: Option<Value>,
         what: &str,
     ) -> Result<String, IntegrationsError> {
+        Ok(self.answer(method, path, body, what).await?.1)
+    }
+
+    /// The same with the headers of the answer.
+    async fn answer(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Value>,
+        what: &str,
+    ) -> Result<(HeaderMap, String), IntegrationsError> {
         let mut request = self
             .client
             .request(method, format!("{}{path}", self.base_url))
@@ -71,10 +84,10 @@ impl CodebergAdapter {
             request = request.json(&body);
         }
         let response = request.send().await?;
-        let status = response.status();
+        let (status, headers) = (response.status(), response.headers().clone());
         let text = response.text().await?;
         if status.is_success() {
-            return Ok(text);
+            return Ok((headers, text));
         }
         Err(match status.as_u16() {
             status @ (401 | 403) => IntegrationsError::Auth { status },
@@ -91,9 +104,31 @@ impl CodebergAdapter {
         body: Option<Value>,
         what: &str,
     ) -> Result<T, IntegrationsError> {
-        let text = self.send(method, path, body, what).await?;
-        serde_json::from_str(&text)
-            .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}: {}", snippet(&text))))
+        read(&self.send(method, path, body, what).await?, what)
+    }
+
+    /// The newest of a list that comes with the oldest first and in no other
+    /// order, and whether there are older ones. When one page fails all of it
+    /// does: a part must not pass for the whole.
+    async fn newest<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        what: &str,
+    ) -> Result<(Vec<T>, bool), IntegrationsError> {
+        let page = |page: u64| format!("{path}?limit={PAGE}&page={page}");
+        let (headers, text) = self.answer(reqwest::Method::GET, &page(1), None, what).await?;
+        let mut found: Vec<T> = read(&text, what)?;
+        let total = headers.get("x-total-count").and_then(|total| total.to_str().ok()?.parse().ok());
+        // Not every list has pages: some come as a whole, whatever was asked.
+        let last = total.filter(|_| found.len() == PAGE).map_or(1, |total: u64| total.div_ceil(PAGE as u64));
+        let (pages, has_older) = newest_pages(last, PAGE);
+        if has_older {
+            found.clear();
+        }
+        for at in pages {
+            found.extend(self.call::<Vec<T>>(reqwest::Method::GET, &page(at), None, what).await?);
+        }
+        Ok((found, has_older))
     }
 
     /// Reads pages of `path` (which ends in its query) until `limit` items
@@ -126,6 +161,11 @@ impl CodebergAdapter {
         found.truncate(limit);
         Ok(found)
     }
+}
+
+fn read<T: DeserializeOwned>(text: &str, what: &str) -> Result<T, IntegrationsError> {
+    serde_json::from_str(text)
+        .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}: {}", snippet(text))))
 }
 
 fn repo_path(repo: &RepoRef) -> String {
@@ -440,14 +480,14 @@ impl HostingAdapter for CodebergAdapter {
     async fn list_comments(&self, repo: &RepoRef, number: u64) -> Result<Discussion, IntegrationsError> {
         let path = format!("{}/issues/{number}/comments", repo_path(repo));
         let what = format!("comments on #{number} of {}", repo.full_name());
-        let comments: Vec<CbComment> = self.call(reqwest::Method::GET, &path, None, &what).await?;
-        Ok(comments.into_iter().map(comment_from_cb).collect())
+        let (comments, has_older) = self.newest::<CbComment>(&path, &what).await?;
+        Ok(Discussion::newest(comments.into_iter().map(comment_from_cb).collect(), has_older))
     }
 
     async fn list_reviews(&self, repo: &RepoRef, number: u64) -> Result<Vec<Review>, IntegrationsError> {
-        let path = format!("{}/pulls/{number}/reviews?limit={PAGE}", repo_path(repo));
+        let path = format!("{}/pulls/{number}/reviews", repo_path(repo));
         let what = format!("reviews on #{number} of {}", repo.full_name());
-        let reviews: Vec<CbReview> = self.call(reqwest::Method::GET, &path, None, &what).await?;
+        let (reviews, _) = self.newest::<CbReview>(&path, &what).await?;
         Ok(reviews.into_iter().filter_map(review_from_cb).collect())
     }
 

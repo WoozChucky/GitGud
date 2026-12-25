@@ -324,7 +324,7 @@ async fn list_comments_parses_history() {
     assert_eq!(cs[1].author.login, "alice");
     let r = rx.recv().await.unwrap();
     assert_eq!(r.method, "GET");
-    assert_eq!(r.path, "/repos/owner/repo/issues/7/comments");
+    assert_eq!(r.path, "/repos/owner/repo/issues/7/comments?per_page=100&page=1");
 }
 
 #[tokio::test]
@@ -464,7 +464,7 @@ async fn list_reviews_maps_states_and_request_shape() {
     let reviews = a.list_reviews(&repo(), 42).await.unwrap();
     let r = rx.recv().await.unwrap();
     assert_eq!(r.method, "GET");
-    assert_eq!(r.path, "/repos/owner/repo/pulls/42/reviews?per_page=100");
+    assert_eq!(r.path, "/repos/owner/repo/pulls/42/reviews?per_page=100&page=1");
     assert_eq!(header(&r, "authorization"), format!("Bearer {TOKEN}"));
     assert_eq!(reviews.len(), 4);
     assert_eq!(reviews[0].id, 101);
@@ -726,4 +726,51 @@ async fn only_the_commits_that_were_seen_are_merged_and_reviewed() {
     let error = a.merge_pr(&repo(), 42, MergeMethod::Merge, None).await.unwrap_err();
     assert!(!matches!(error, IntegrationsError::NewCommits), "{error:?}");
     assert!(!rx.recv().await.unwrap().body.contains("sha"));
+}
+
+/// So many comments, and the header that tells the last page.
+fn comments(ids: std::ops::RangeInclusive<u32>, last: &str) -> Canned {
+    let one = |id| format!(r#"{{"id":{id},"body":"","created_at":"","user":null}}"#);
+    let page = format!("[{}]", ids.map(one).collect::<Vec<_>>().join(","));
+    // Elsewhere on purpose: only the number counts.
+    let link = format!(
+        r#"<https://evil.invalid/?per_page=100&page=2>; rel="next", <https://evil.invalid/?per_page=100&page={last}>; rel="last""#
+    );
+    ("200 OK", page.leak(), vec![("Link", link.leak())])
+}
+
+#[tokio::test]
+async fn all_pages_of_a_discussion_are_read() {
+    let (base, mut rx) = mock_server(vec![comments(1..=100, "2"), comments(101..=130, "2")]).await;
+    let all = adapter(&base).list_comments(&repo(), 7).await.unwrap();
+    assert_eq!((all.comments.len(), all.has_more), (130, false));
+    assert_eq!(all.comments.last().unwrap().id, "130");
+    rx.recv().await.unwrap();
+    assert_eq!(rx.recv().await.unwrap().path, "/repos/owner/repo/issues/7/comments?per_page=100&page=2");
+}
+
+#[tokio::test]
+async fn of_a_very_long_discussion_the_end_is_read() {
+    let mut pages = vec![comments(1..=100, "9")];
+    pages.extend((3..8).map(|page| comments(page * 100 + 1..=page * 100 + 100, "9")));
+    pages.push(comments(801..=820, "9"));
+    let (base, mut rx) = mock_server(pages).await;
+    let end = adapter(&base).list_comments(&repo(), 7).await.unwrap();
+    assert_eq!((end.comments.len(), end.has_more), (500, true));
+    let ids = [&end.comments[0], &end.comments[499]].map(|comment| comment.id.as_str());
+    assert_eq!(ids, ["321", "820"]);
+    let mut asked = Vec::new();
+    for _ in 0..7 {
+        asked.push(rx.recv().await.unwrap().path.rsplit_once('=').unwrap().1.to_owned());
+    }
+    assert_eq!(asked, ["1", "4", "5", "6", "7", "8", "9"]);
+}
+
+/// Nobody could tell a part from the whole.
+#[tokio::test]
+async fn a_page_that_fails_is_an_error() {
+    let failed = ("500 Internal Server Error", "{}", vec![]);
+    let (base, _rx) = mock_server(vec![comments(1..=100, "2"), failed]).await;
+    let error = adapter(&base).list_comments(&repo(), 7).await.unwrap_err();
+    assert!(matches!(error, IntegrationsError::Http { status: 500, .. }), "{error:?}");
 }

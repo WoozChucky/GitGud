@@ -1024,7 +1024,7 @@ impl HostingAdapter for AzureDevOpsAdapter {
         // Flatten every thread's comments, oldest first (publishedDate).
         let mut comments: Vec<Comment> = page.value.into_iter().flat_map(comments_of).collect();
         comments.sort_by(|a, b| a.created_at.cmp(&b.created_at));
-        Ok(comments.into())
+        Ok(Discussion::newest(comments, false))
     }
 }
 

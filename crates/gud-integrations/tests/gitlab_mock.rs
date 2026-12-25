@@ -426,8 +426,8 @@ async fn a_page_of_comments_that_fails_is_no_shorter_list() {
 async fn list_comments_parses_history_oldest_first() {
     let (base, mut rx) = mock_server(vec![ok(
         r#"[
-          {"id":1,"body":"first","created_at":"2026-12-19T09:00:00Z","author":{"username":"bob","avatar_url":null}},
-          {"id":2,"body":"second","created_at":"2026-12-20T09:00:00Z","author":{"username":"alice","avatar_url":null}}
+          {"id":2,"body":"second","created_at":"2026-12-20T09:00:00Z","author":{"username":"alice","avatar_url":null}},
+          {"id":1,"body":"first","created_at":"2026-12-19T09:00:00Z","author":{"username":"bob","avatar_url":null}}
         ]"#,
     )])
     .await;
@@ -440,7 +440,7 @@ async fn list_comments_parses_history_oldest_first() {
     assert_eq!(r.method, "GET");
     assert!(r.path.starts_with("/projects/owner%2Frepo/merge_requests/7/notes?"), "{}", r.path);
     assert!(r.path.contains("order_by=created_at"), "{}", r.path);
-    assert!(r.path.contains("sort=asc"), "{}", r.path);
+    assert!(r.path.contains("sort=desc"), "{}", r.path);
     assert!(r.path.contains("per_page=100"), "{}", r.path);
 }
 
@@ -661,4 +661,25 @@ async fn only_the_commits_that_were_seen_are_merged() {
     let error = a.merge_pr(&repo(), 42, MergeMethod::Squash, seen.as_deref()).await.unwrap_err();
     assert!(matches!(error, IntegrationsError::NewCommits), "{error:?}");
     assert!(rx.recv().await.unwrap().body.contains(r#""sha":"abc""#));
+}
+
+/// The newest first. One that was written between two pages moves the others.
+#[tokio::test]
+async fn all_pages_of_a_discussion_are_read_and_of_a_very_long_one_the_end() {
+    let notes = |ids: std::ops::RangeInclusive<u32>| {
+        let one = |id| format!(r#"{{"id":{id},"body":"","created_at":"","author":{{"username":"ann"}}}}"#);
+        ok(&*format!("[{}]", ids.rev().map(one).collect::<Vec<_>>().join(",")).leak())
+    };
+    let mut pages = vec![notes(31..=130), notes(1..=31)];
+    pages.extend((1..=6).rev().map(|page| notes(page * 100 + 1..=page * 100 + 100)));
+    pages.extend([notes(31..=130), ("500 Internal Server Error", "{}", vec![])]);
+    let (base, _rx) = mock_server(pages).await;
+    let a = adapter(&base);
+    for (count, first, last, has_more) in [(130, "1", "130", false), (500, "201", "700", true)] {
+        let all = a.list_comments(&repo(), 7).await.unwrap();
+        assert_eq!((all.comments.len(), all.has_more), (count, has_more));
+        let ends = [&all.comments[0], all.comments.last().unwrap()].map(|comment| comment.id.as_str());
+        assert_eq!(ends, [first, last]);
+    }
+    assert!(a.list_comments(&repo(), 7).await.is_err(), "a part is not the whole");
 }

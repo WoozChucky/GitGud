@@ -18,7 +18,7 @@ use crate::adapter::{HostingAdapter, MAX_BRANCHES};
 use crate::error::{snippet, IntegrationsError};
 use crate::models::{
     AccountRepo, Comment, Discussion, Issue, IssueState, MergeMethod, NewPullRequest, PrState, PullRequest,
-    RepoInfo, RepoRef, UserRef,
+    RepoInfo, RepoRef, UserRef, MAX_COMMENTS,
 };
 
 /// Bitbucket Cloud REST API root (the versioned path is part of the
@@ -348,12 +348,6 @@ struct BbComment {
     user: Option<BbUser>,
 }
 
-#[derive(Debug, Deserialize)]
-struct BbCommentPage {
-    #[serde(default)]
-    values: Vec<BbComment>,
-}
-
 #[derive(Debug, Serialize)]
 struct CommentBody<'a> {
     content: ContentBody<'a>,
@@ -612,12 +606,11 @@ impl HostingAdapter for BitbucketAdapter {
 
     async fn list_comments(&self, repo: &RepoRef, number: u64) -> Result<Discussion, IntegrationsError> {
         let what = format!("comments on #{} of {}", number, repo.full_name());
-        let query = vec![("pagelen".into(), MAX_PER_PAGE.to_string())];
-        let v =
-            self.call(reqwest::Method::GET, &Self::comments_path(repo, number), &query, None, &what).await?;
-        let page: BbCommentPage =
-            serde_json::from_value(v).map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))?;
-        // The API returns the thread oldest-first (its default order).
-        Ok(page.values.into_iter().map(comment_from_bb).collect())
+        // The newest first: of a long discussion the end is wanted.
+        let newest = [("sort".into(), "-created_on".into())];
+        let limit = MAX_COMMENTS + MAX_PER_PAGE as usize;
+        let comments: Vec<BbComment> =
+            self.pages(&Self::comments_path(repo, number), &newest, limit, &what).await?;
+        Ok(Discussion::from_newest(comments.into_iter().map(comment_from_bb).collect()))
     }
 }

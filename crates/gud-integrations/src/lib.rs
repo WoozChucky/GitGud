@@ -23,6 +23,7 @@ mod http;
 pub mod jira;
 pub mod models;
 pub mod oauth;
+mod paging;
 pub mod pictures;
 mod reading;
 pub mod remote;

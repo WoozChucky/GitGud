@@ -4,6 +4,8 @@
 //! Timestamps stay raw RFC3339 strings: formatting belongs to the UI and
 //! every provider formats differently; parsing can land with the UI part.
 
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 
 /// A repository on a hosting provider.
@@ -201,6 +203,18 @@ impl Discussion {
         let surplus = comments.len().saturating_sub(MAX_COMMENTS);
         comments.drain(..surplus);
         Self { comments, has_more: has_older || surplus > 0 }
+    }
+}
+
+impl Discussion {
+    /// The same for those that were read page by page with the newest first. One
+    /// that is written meanwhile moves others to the next page, so they can
+    /// come twice.
+    pub(crate) fn from_newest(mut comments: Vec<Comment>) -> Self {
+        let mut known = HashSet::new();
+        comments.retain(|comment| comment.id.is_empty() || known.insert(comment.id.clone()));
+        comments.reverse();
+        Self::newest(comments, false)
     }
 }
 

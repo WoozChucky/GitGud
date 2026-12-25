@@ -333,8 +333,8 @@ async fn add_comment_posts_raw_content_and_parses() {
 async fn list_comments_parses_hal_values() {
     let (base, mut rx) = mock_server(vec![ok(
         r#"{"values":[
-          {"comment_id":1,"content":{"raw":"first"},"created_on":"2026-12-19T09:00:00Z","user":{"display_name":"Bob"}},
-          {"comment_id":2,"content":{"raw":"second"},"created_on":"2026-12-20T09:00:00Z","user":{"display_name":"Alice"}}
+          {"comment_id":2,"content":{"raw":"second"},"created_on":"2026-12-20T09:00:00Z","user":{"display_name":"Alice"}},
+          {"comment_id":1,"content":{"raw":"first"},"created_on":"2026-12-19T09:00:00Z","user":{"display_name":"Bob"}}
         ]}"#,
     )])
     .await;
@@ -347,6 +347,7 @@ async fn list_comments_parses_hal_values() {
     let r = rx.recv().await.unwrap();
     assert_eq!(r.method, "GET");
     assert!(r.path.starts_with("/repositories/workspace/repo/pullrequests/7/comments?"), "{}", r.path);
+    assert!(r.path.contains("sort=-created_on"), "{}", r.path);
     assert!(r.path.contains("pagelen=100"), "{}", r.path);
 }
 
@@ -544,4 +545,27 @@ async fn only_the_commits_that_were_seen_are_merged() {
         ["GET", "GET", "POST"],
         "nothing was sent for the first"
     );
+}
+
+/// The newest first. The address of the next page is not followed.
+#[tokio::test]
+async fn all_pages_of_a_discussion_are_read_and_of_a_very_long_one_the_end() {
+    let page = |ids: std::ops::RangeInclusive<u32>, next: bool| {
+        let one = |id| format!(r#"{{"comment_id":{id},"content":{{"raw":""}},"created_on":"","user":null}}"#);
+        let values = ids.rev().map(one).collect::<Vec<_>>().join(",");
+        let next = if next { r#","next":"https://evil.invalid/x""# } else { "" };
+        ok(&*format!(r#"{{"values":[{values}]{next}}}"#).leak())
+    };
+    let mut pages = vec![page(31..=130, true), page(1..=30, false)];
+    pages.extend((1..=6).rev().map(|at| page(at * 100 + 1..=at * 100 + 100, true)));
+    pages.extend([page(31..=130, true), ("500 Internal Server Error", "{}", vec![])]);
+    let (base, _rx) = mock_server(pages).await;
+    let a = adapter(&base);
+    for (count, first, last, has_more) in [(130, "1", "130", false), (500, "201", "700", true)] {
+        let all = a.list_comments(&repo(), 7).await.unwrap();
+        assert_eq!((all.comments.len(), all.has_more), (count, has_more));
+        let ends = [&all.comments[0], all.comments.last().unwrap()].map(|comment| comment.id.as_str());
+        assert_eq!(ends, [first, last]);
+    }
+    assert!(a.list_comments(&repo(), 7).await.is_err(), "a part is not the whole");
 }

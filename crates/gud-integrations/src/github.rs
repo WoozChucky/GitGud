@@ -8,6 +8,7 @@
 
 use std::time::Duration;
 
+use reqwest::header::HeaderMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -17,6 +18,7 @@ use crate::models::{
     AccountRepo, Comment, Discussion, Issue, IssueState, Label, MergeMethod, NewPullRequest, PrStack,
     PrState, PullRequest, RepoInfo, RepoRef, Review, ReviewState, UserRef,
 };
+use crate::paging::{last_page, newest_pages};
 
 /// GitHub's current REST API version header (stable since 2022-11-28).
 const API_VERSION: &str = "2022-11-28";
@@ -113,6 +115,28 @@ impl GitHubAdapter {
         url
     }
 
+    /// The newest of a list that comes with the oldest first and in no other
+    /// order, and whether there are older ones. When one page fails all of it
+    /// does: a part must not pass for the whole.
+    async fn newest<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        what: &str,
+    ) -> Result<(Vec<T>, bool), IntegrationsError> {
+        let query =
+            |page: u64| [("per_page", MAX_PER_PAGE), ("page", page)].map(|(k, v)| (k.into(), v.to_string()));
+        let read = |page: Value| -> Result<Vec<T>, IntegrationsError> {
+            serde_json::from_value(page).map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))
+        };
+        let (headers, first) = self.answer(reqwest::Method::GET, path, &query(1), None, what).await?;
+        let (pages, has_older) = newest_pages(last_page(&headers).unwrap_or(1), MAX_PER_PAGE as usize);
+        let mut found = if has_older { Vec::new() } else { read(first)? };
+        for page in pages {
+            found.extend(read(self.call(reqwest::Method::GET, path, &query(page), None, what).await?)?);
+        }
+        Ok((found, has_older))
+    }
+
     /// Request + error normalization + JSON parse. `what` names the
     /// resource for NotFound/BadResponse messages.
     async fn call(
@@ -123,6 +147,18 @@ impl GitHubAdapter {
         body: Option<Value>,
         what: &str,
     ) -> Result<Value, IntegrationsError> {
+        Ok(self.answer(method, path, query, body, what).await?.1)
+    }
+
+    /// The same with the headers of the answer.
+    async fn answer(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        query: &[(String, String)],
+        body: Option<Value>,
+        what: &str,
+    ) -> Result<(HeaderMap, Value), IntegrationsError> {
         let url = self.build_url(path, query);
         let resp = self.dispatch(method, url, body).await?;
         let status = resp.status();
@@ -131,8 +167,9 @@ impl GitHubAdapter {
         if !status.is_success() {
             return Err(map_error(status.as_u16(), &headers, &text, what));
         }
-        serde_json::from_str(&text)
-            .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}: {}", snippet(&text))))
+        let answer = serde_json::from_str(&text)
+            .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}: {}", snippet(&text))))?;
+        Ok((headers, answer))
     }
 
     /// The most recently updated entries of a repository's `issues` or
@@ -622,22 +659,15 @@ impl HostingAdapter for GitHubAdapter {
     async fn list_comments(&self, repo: &RepoRef, number: u64) -> Result<Discussion, IntegrationsError> {
         let what = format!("comments on #{} of {}", number, repo.full_name());
         let path = format!("{}/issues/{}/comments", Self::repo_path(repo), number);
-        let v = self.call(reqwest::Method::GET, &path, &[], None, &what).await?;
-        let cs: Vec<GhComment> =
-            serde_json::from_value(v).map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))?;
-        Ok(cs.into_iter().map(comment_from_gh).collect())
+        let (comments, has_older) = self.newest::<GhComment>(&path, &what).await?;
+        Ok(Discussion::newest(comments.into_iter().map(comment_from_gh).collect(), has_older))
     }
 
     async fn list_reviews(&self, repo: &RepoRef, number: u64) -> Result<Vec<Review>, IntegrationsError> {
         let what = format!("reviews on #{} of {}", number, repo.full_name());
         let path = format!("{}/pulls/{}/reviews", Self::repo_path(repo), number);
-        // Single page like list_prs: review volume on one PR is small,
-        // and the crate has no pagination helper to extend.
-        let query = vec![("per_page".into(), MAX_PER_PAGE.to_string())];
-        let v = self.call(reqwest::Method::GET, &path, &query, None, &what).await?;
-        let rs: Vec<GhReview> =
-            serde_json::from_value(v).map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))?;
-        Ok(rs.into_iter().map(review_from_gh).collect())
+        let (reviews, _) = self.newest::<GhReview>(&path, &what).await?;
+        Ok(reviews.into_iter().map(review_from_gh).collect())
     }
 
     async fn submit_review(

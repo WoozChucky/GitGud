@@ -224,7 +224,7 @@ async fn comments_and_errors() {
     .await;
     let a = adapter(&base);
     assert_eq!(a.list_comments(&repo(), 7).await.unwrap().comments[0].body, "hi");
-    assert_eq!(rx.recv().await.unwrap().path, "/repos/owner/repo/issues/7/comments");
+    assert_eq!(rx.recv().await.unwrap().path, "/repos/owner/repo/issues/7/comments?limit=50&page=1");
     assert_eq!(a.add_comment(&repo(), 7, "yo").await.unwrap().id, "6");
     let mut errors = Vec::new();
     for _ in 0..4 {
@@ -318,4 +318,37 @@ async fn only_the_commits_that_were_seen_are_merged_and_reviewed() {
     rx.recv().await.unwrap();
     a.submit_review(&repo(), 9, ReviewState::Approved, "", Some("abc")).await.unwrap();
     assert!(rx.recv().await.unwrap().body.contains(r#""commit_id":"abc""#));
+}
+
+/// So many comments, and how many there are.
+fn some_comments(ids: std::ops::RangeInclusive<u32>, total: &'static str) -> Canned {
+    let one = |id| format!(r#"{{"id":{id},"body":"","created_at":"","user":{{"login":"ann"}}}}"#);
+    let page = format!("[{}]", ids.map(one).collect::<Vec<_>>().join(","));
+    ("200 OK", page.leak(), vec![("X-Total-Count", total)])
+}
+
+#[tokio::test]
+async fn all_pages_of_a_discussion_are_read_and_of_a_very_long_one_the_end() {
+    let mut pages = vec![some_comments(1..=50, "70"), some_comments(51..=70, "70")];
+    // It gives them all at once.
+    pages.push(some_comments(1..=130, "130"));
+    pages.push(some_comments(1..=50, "710"));
+    pages.extend((4..14).map(|page| some_comments(page * 50 + 1..=page * 50 + 50, "710")));
+    pages.push(some_comments(701..=710, "710"));
+    pages.extend([some_comments(1..=50, "70"), ("504 Gateway Timeout", "", vec![])]);
+    let (base, mut rx) = mock_server(pages).await;
+    let a = adapter(&base);
+    for (requests, count, first, last, has_more) in
+        [(2, 70, "1", "70", false), (1, 130, "1", "130", false), (12, 500, "211", "710", true)]
+    {
+        let all = a.list_comments(&repo(), 7).await.unwrap();
+        assert_eq!((all.comments.len(), all.has_more), (count, has_more));
+        let ends = [&all.comments[0], all.comments.last().unwrap()].map(|comment| comment.id.as_str());
+        assert_eq!(ends, [first, last]);
+        for _ in 0..requests {
+            let path = rx.recv().await.unwrap().path;
+            assert!(path.starts_with("/repos/owner/repo/issues/7/comments?limit=50&page="), "{path}");
+        }
+    }
+    assert!(a.list_comments(&repo(), 7).await.is_err(), "a part is not the whole");
 }

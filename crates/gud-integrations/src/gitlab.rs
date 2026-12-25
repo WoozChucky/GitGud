@@ -17,7 +17,7 @@ use crate::adapter::{HostingAdapter, MAX_BRANCHES};
 use crate::error::{snippet, IntegrationsError};
 use crate::models::{
     AccountRepo, Comment, Discussion, Issue, IssueState, Label, MergeMethod, NewPullRequest, PrState,
-    PullRequest, RepoInfo, RepoRef, UserRef,
+    PullRequest, RepoInfo, RepoRef, UserRef, MAX_COMMENTS,
 };
 use crate::reading::Reading;
 
@@ -574,15 +574,26 @@ impl HostingAdapter for GitLabAdapter {
 
     async fn list_comments(&self, repo: &RepoRef, number: u64) -> Result<Discussion, IntegrationsError> {
         let what = format!("comments on #{} of {}", number, repo.full_name());
-        let query = vec![
-            ("order_by".into(), "created_at".into()),
-            ("sort".into(), "asc".into()),
-            ("per_page".into(), MAX_PER_PAGE.to_string()),
-        ];
-        let v = self.note_call(reqwest::Method::GET, repo, number, &query, None, &what).await?;
-        let ns: Vec<GlNote> =
-            serde_json::from_value(v).map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))?;
-        Ok(ns.into_iter().map(note_from_gl).collect())
+        // The newest first: of a long discussion the end is wanted.
+        let mut comments = Vec::new();
+        for page in 1.. {
+            let query = [
+                ("order_by", "created_at".into()),
+                ("sort", "desc".into()),
+                ("per_page", MAX_PER_PAGE.to_string()),
+                ("page", page.to_string()),
+            ];
+            let query = query.map(|(k, v)| (k.to_string(), v));
+            let v = self.note_call(reqwest::Method::GET, repo, number, &query, None, &what).await?;
+            let notes: Vec<GlNote> = serde_json::from_value(v)
+                .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))?;
+            let is_last = notes.len() < MAX_PER_PAGE as usize;
+            comments.extend(notes.into_iter().map(note_from_gl));
+            if is_last || comments.len() > MAX_COMMENTS {
+                break;
+            }
+        }
+        Ok(Discussion::from_newest(comments))
     }
 
     // An issue and a merge request can have the same number, so these never
