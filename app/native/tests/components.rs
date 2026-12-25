@@ -1575,6 +1575,10 @@ fn a_head_stays_while_its_body_is_there(cx: &mut TestAppContext) {
     let top = |ui: &mut Ui| f32::from(ui.find("Head").bounds().top());
     let height = f32::from(ui.find("Head").bounds().size.height);
     assert_eq!(top(&mut ui), 60.);
+    for name in ["Head", "Below"] {
+        ui.press("tab");
+        assert_eq!(ui.focused(), [name]);
+    }
     let mut to = |by: f32| {
         ui.wheel(point(px(500.), px(400.)), -by);
         top(&mut ui)
