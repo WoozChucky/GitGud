@@ -383,3 +383,29 @@ fn without_a_provider_the_settings_are_offered(cx: &mut TestAppContext) {
     model.read_with(ui.cx, |model, _| assert!(model.page() == Page::Settings(SettingsTab::Ai)));
     assert_eq!(saved(&mut ui, &path), Some(json!({ "title": "Mine", "body": "" })));
 }
+
+fn switch(ui: &mut Ui, model: &Entity<AppModel>, to: &str) {
+    ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile(to, cx)));
+    until(ui.cx, "it is switched", |cx| model.read_with(cx, |model, _| !model.is_switching()));
+}
+
+/// That it is there is told, but nobody is led to it.
+#[gpui_kit::test]
+fn what_is_created_is_told_also_in_another_profile(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let path = repo(&place, &host, 2);
+    is_fork(&host);
+    let other = place.other_profile_at(&host, "github", cx);
+    let into = format!("{PARENT}/pulls");
+    host.answers("POST", &into, 201, pull(8, "https://github.invalid/them/shop/pull/8"));
+    let (mut ui, model) = opened(&place, &path, cx);
+    ui.write("For them");
+    let gate = host.holds(&into);
+    ui.press("enter");
+    until(ui.cx, "it is sent", |_| sent(&host, &into).len() == 1);
+    switch(&mut ui, &model, &other);
+    gate.open();
+    shows(&mut ui, "that it is there", |ui| ui.has("Pull request #8 created."));
+    assert!(!ui.is_open());
+    assert_eq!(ui.opened(), [""; 0]);
+}

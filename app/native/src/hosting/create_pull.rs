@@ -398,10 +398,10 @@ impl CreatePull {
                 // It is there, whoever still wants to know.
                 memory::set(PullForm::sent(&path, &branch), cx);
                 let _ = this.update(cx, |this, cx| this.close(window, cx));
+                tell(texts(cx).with("toasts.pullCreated", &[("n", &pull.number)]), cx);
                 if !profile.holds() {
                     return;
                 }
-                tell(texts(cx).with("toasts.pullCreated", &[("n", &pull.number)]), cx);
                 if let Some(host) = listed {
                     let model = AppModel::get(cx);
                     model.update(cx, |model, cx| model.show_new_pull(Jump { path, host, pull }, cx));
