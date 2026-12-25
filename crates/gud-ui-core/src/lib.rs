@@ -10,6 +10,7 @@
 
 pub mod changes;
 pub mod composer;
+pub mod create_pull;
 pub mod drafts;
 pub mod history;
 pub mod hosting;

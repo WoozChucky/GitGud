@@ -96,6 +96,12 @@ impl CommitDraft {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Request(u64);
 
+impl Request {
+    pub(crate) fn new(number: u64) -> Self {
+        Self(number)
+    }
+}
+
 #[derive(Clone, Default)]
 struct State {
     draft: CommitDraft,
