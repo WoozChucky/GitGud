@@ -13,9 +13,12 @@
 //!   which is then to it what one of an administrator is to the user's
 //! - `frozen`: never looks at its messages
 //! - `close`: ends a GitGud that does not answer, and tries again
+//! - `run`: stands for a run of the native program instead, see `native_run`
+//! - `look`: looks after such runs, as every start of GitGud does
 //!
 //! Started with `/UPDATE` it stands for an installer: it only keeps what the
-//! settings folder has at that moment, as `installer-saw.json`.
+//! settings folder has at that moment, as `installer-saw.json`, and what it was
+//! asked, as `installer-heard.json`.
 //!
 //! Otherwise it ends with its standard input, and in any case after a minute.
 
@@ -31,6 +34,8 @@ fn main() {
 
     if std::env::args().any(|arg| arg == "/UPDATE") {
         let folder = gud_store::Settings::dir();
+        let heard: Vec<String> = std::env::args().skip(1).collect();
+        std::fs::write(folder.join("installer-heard.json"), serde_json::to_vec(&heard).unwrap()).unwrap();
         let kept = std::fs::read(folder.join("ui-state.json")).unwrap_or_default();
         std::fs::write(folder.join("installer-saw.part"), kept).unwrap();
         std::fs::rename(folder.join("installer-saw.part"), folder.join("installer-saw.json")).unwrap();
@@ -43,6 +48,12 @@ fn main() {
         sleep(Duration::from_secs(60));
         exit(9);
     });
+    let mode = std::env::var("PROBE").unwrap_or_default();
+    match &*mode {
+        "run" => return native_run(),
+        "look" => return look(),
+        _ => {}
+    }
     spawn(|| {
         for line in std::io::stdin().lines() {
             GO.store(line.is_ok_and(|line| line == "go"), Ordering::SeqCst);
@@ -50,7 +61,6 @@ fn main() {
         exit(0);
     });
 
-    let mode = std::env::var("PROBE").unwrap_or_default();
     if let Some(mode) = mode.strip_prefix("low") {
         // For windows, the rights a process was started with count.
         give_up_rights();
@@ -112,6 +122,36 @@ fn main() {
         return run_until(&go);
     }
     run_until(&go);
+}
+
+/// A run of the native program: says when it goes on, then does what it reads,
+/// and says so. Without an "end" it was a crash.
+#[cfg(windows)]
+fn native_run() {
+    use gud_app::lifecycle::interface::{NativeRun, Stage};
+
+    let run = NativeRun::begin("1.2.3");
+    println!("runs");
+    for line in std::io::stdin().lines().map_while(Result::ok) {
+        match &*line {
+            "ready" => run.reached(Stage::Ready),
+            "end" => return run.end(),
+            _ => run.failed(&line),
+        }
+        println!("{line}");
+    }
+    std::process::exit(9);
+}
+
+/// Often, to meet the native programs that start or end meanwhile.
+#[cfg(windows)]
+fn look() {
+    use gud_app::lifecycle::interface::{decide_now, Interface};
+
+    for _ in 0..100 {
+        decide_now(Some(Interface::Native), std::path::Path::new(""), || false, "1.2.3");
+    }
+    println!("looked");
 }
 
 /// Takes the integrity level "low", as a browser does for its pages.

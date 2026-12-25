@@ -211,6 +211,7 @@ const RUNS: &str = "native-run.json";
 const UI_STATE: &str = "ui-state.json";
 
 /// The files a decision is made from, in GitGud's config folder.
+#[derive(Clone)]
 struct Files(PathBuf);
 
 impl Files {
@@ -238,17 +239,24 @@ impl Files {
     /// What is known about native, with a run that crashed since. `signed_in`
     /// is as `alive::sign_in` gives it.
     fn known_runs(&self, version: &str, signed_in: impl FnOnce() -> String) -> NativeRuns {
-        let mut runs = self.runs().known_to(version, graphics);
+        let mut known = None;
         alive::left_behind(&self.0, version, signed_in, |stage, reason| {
-            // Of some crashes this is the only trace.
-            problems::note_in(
-                &self.0,
-                &format!("the native interface did not end well ({stage:?}): {reason}"),
-            );
-            runs.failed(stage, reason, &graphics(), SystemTime::now());
-            self.save_runs(&runs)
+            let (runs, saved) = self.crashed(stage, reason, version);
+            known = Some(runs); // also when it could not be saved
+            saved
         });
-        runs
+        known.unwrap_or_else(|| self.runs().known_to(version, graphics))
+    }
+
+    /// Counts a run that ended without anybody who saw it.
+    fn crashed(&self, stage: Stage, reason: &str, version: &str) -> (NativeRuns, std::io::Result<()>) {
+        // Of some crashes this is the only trace.
+        let text = format!("the native interface did not end well ({stage:?}): {reason}");
+        problems::note_in(&self.0, &text);
+        let mut runs = self.runs().known_to(version, graphics);
+        runs.failed(stage, reason, &graphics(), SystemTime::now());
+        let saved = self.save_runs(&runs);
+        (runs, saved)
     }
 
     fn native_failed(&self, stage: Stage, reason: &str, version: &str) -> std::io::Result<()> {
@@ -269,9 +277,10 @@ impl Files {
     }
 
     fn begin(&self, version: &str) -> NativeRun {
-        self.known_runs(version, alive::sign_in); // before its mark is replaced
-        let alive = Alive::begin(&self.0, version, alive::sign_in());
-        NativeRun { alive, files: Files(self.0.clone()), version: version.into() }
+        let (files, own) = (self.clone(), version.to_string());
+        let note = move |stage, reason: &str| files.crashed(stage, reason, &own).1;
+        let alive = Alive::begin(&self.0, version, alive::sign_in(), note);
+        NativeRun { alive, files: self.clone(), version: version.into() }
     }
 
     fn choose(&self, interface: Interface) -> std::io::Result<()> {

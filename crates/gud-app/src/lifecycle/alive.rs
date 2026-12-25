@@ -1,19 +1,24 @@
 //! What a run of the native program leaves behind. While it runs it holds a
-//! file; a normal end removes it. So the next start can tell what became of the
+//! file; a normal end empties it. So the next start can tell what became of the
 //! last run:
 //!
 //! - The file is locked: it still runs.
+//! - It is empty: all is well.
 //! - It names a reason: it could not go on, and said why.
 //! - It is from this sign-in to Windows: the program crashed, or was ended from
 //!   outside.
 //! - It is from an earlier one: the user signed out, or the computer was shut
 //!   down or lost its power. Nobody knows of a fault of GitGud then.
+//!
+//! Only who has the lock reads or changes the file, and nobody removes it: a
+//! program that waits for the lock would get that of a file without a name.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{Read, Result, Seek, Write};
-use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::path::Path;
+use std::sync::mpsc::channel;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -22,7 +27,8 @@ use super::interface::Stage;
 const FILE: &str = "native-alive.json";
 /// What there is to say about a run that said nothing itself.
 const CRASHED: &str = "it ended unexpectedly";
-/// How long Windows may take to let go of the file of a run that just ended.
+/// How long a run waits for the one before it, which may have started it and is
+/// about to end.
 const PATIENCE: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -46,91 +52,135 @@ impl Mark {
 
 /// The mark of a run that goes on. Dropping it without [`end`](Self::end) is
 /// what a crash does.
-pub struct Alive {
-    path: PathBuf,
-    /// Without a file nobody will know how this run ended.
-    own: Mutex<(Mark, Option<File>)>,
+pub struct Alive(Arc<Mutex<Own>>);
+
+struct Own {
+    mark: Mark,
+    /// Locked. None while another run has it, and for good when it cannot be
+    /// written: nobody will know then how this run ended.
+    file: Option<File>,
+    has_ended: bool,
 }
 
 impl Alive {
-    pub(super) fn begin(folder: &Path, version: &str, signed_in: String) -> Self {
-        let path = folder.join(FILE);
+    /// `note` is as for [`left_behind`]. It may be called later, from another
+    /// thread, if the last run is not gone yet.
+    pub(super) fn begin(
+        folder: &Path,
+        version: &str,
+        signed_in: String,
+        note: impl FnOnce(Stage, &str) -> Result<()> + Send + 'static,
+    ) -> Self {
         let mark = Mark { version: version.into(), stage: Stage::Starting, signed_in, failed: None };
-        let file = hold(&path);
-        if let Err(e) = &file {
+        let alive = Self(Arc::new(Mutex::new(Own { mark, file: None, has_ended: false })));
+        if let Err(e) = alive.hold(folder, note) {
             eprintln!("GitGud: a crash of this run would go unnoticed: {e}");
         }
-        let alive = Self { path, own: Mutex::new((mark, file.ok())) };
-        alive.write(&mut alive.own());
         alive
     }
 
-    fn own(&self) -> MutexGuard<'_, (Mark, Option<File>)> {
-        self.own.lock().unwrap_or_else(PoisonError::into_inner)
+    fn hold(
+        &self,
+        folder: &Path,
+        note: impl FnOnce(Stage, &str) -> Result<()> + Send + 'static,
+    ) -> Result<()> {
+        std::fs::create_dir_all(folder)?;
+        let mut open = OpenOptions::new();
+        let file = open.read(true).write(true).create(true).truncate(false).open(folder.join(FILE))?;
+        match file.try_lock() {
+            Ok(()) => self.own().take(file, note),
+            Err(TryLockError::Error(e)) => return Err(e),
+            Err(TryLockError::WouldBlock) => {
+                let own = self.0.clone();
+                let (done, is_done) = channel::<()>();
+                std::thread::Builder::new().name("last run".into()).spawn(move || {
+                    // However long that takes: until then the file tells of the
+                    // other one.
+                    match file.lock() {
+                        Ok(()) => lock(&own).take(file, note),
+                        Err(e) => eprintln!("GitGud: a crash of this run would go unnoticed: {e}"),
+                    }
+                    drop((own, done)); // in this order
+                })?;
+                let _ = is_done.recv_timeout(PATIENCE);
+            }
+        }
+        Ok(())
     }
 
-    fn write(&self, own: &mut (Mark, Option<File>)) {
-        let (mark, Some(file)) = own else { return };
-        let mut write = || -> Result<()> {
-            let text = serde_json::to_vec(mark)?;
-            file.rewind()?;
-            file.write_all(&text)?;
-            file.set_len(text.len() as u64)
-        };
-        if let Err(e) = write() {
-            eprintln!("GitGud: {} cannot be written: {e}", self.path.display());
-        }
+    fn own(&self) -> MutexGuard<'_, Own> {
+        lock(&self.0)
     }
 
     pub(super) fn set_stage(&self, stage: Stage) {
         let mut own = self.own();
-        own.0.stage = stage;
-        self.write(&mut own);
+        own.mark.stage = stage;
+        own.write();
     }
 
     /// This run cannot go on, and is about to end. The first reason counts. Also
     /// for a hook that hears of panics: it never waits.
     pub fn failed(&self, reason: &str) {
-        let Ok(mut own) = self.own.try_lock() else { return };
-        if own.0.failed.is_none() {
-            own.0.failed = Some(reason.into());
-            self.write(&mut own);
+        let Ok(mut own) = self.0.try_lock() else { return };
+        if own.mark.failed.is_none() {
+            own.mark.failed = Some(reason.into());
+            own.write();
         }
     }
 
     /// A normal end, unless something [`failed`](Self::failed) before.
     pub fn end(self) {
-        let own = self.own();
-        if let (Mark { failed: None, .. }, Some(file)) = &*own {
-            // An empty one says nothing either, should somebody else have it
-            // open, such as a virus scanner.
-            if let Err(e) = file.set_len(0).and(std::fs::remove_file(&self.path)) {
-                eprintln!("GitGud: {} cannot be removed: {e}", self.path.display());
-            }
+        let mut own = self.own();
+        own.has_ended = true;
+        let file = own.file.take();
+        if let Some(Err(e)) = file.filter(|_| own.mark.failed.is_none()).map(|file| file.set_len(0)) {
+            eprintln!("GitGud: {FILE} cannot be written: {e}");
         }
     }
 }
 
-/// Opens the file, locks it and empties it.
-fn hold(path: &Path) -> Result<File> {
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder)?;
-    }
-    let mut open = OpenOptions::new();
-    let file = open.read(true).write(true).create(true).truncate(false).open(path)?;
-    let start = Instant::now();
-    loop {
-        match file.try_lock() {
-            Ok(()) => break,
-            Err(TryLockError::Error(e)) => return Err(e),
-            Err(TryLockError::WouldBlock) if start.elapsed() < PATIENCE => {
-                std::thread::sleep(Duration::from_millis(20));
+fn lock(own: &Mutex<Own>) -> MutexGuard<'_, Own> {
+    own.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Own {
+    /// `file` is locked now. What it says of the last run is noted, and then
+    /// this one takes its place.
+    fn take(&mut self, file: File, note: impl FnOnce(Stage, &str) -> Result<()>) {
+        if self.has_ended {
+            return; // the next start finds it
+        }
+        if let Some((stage, reason)) =
+            read(&file).and_then(|mark| mark.failure(&self.mark.version, &self.mark.signed_in))
+        {
+            if let Err(e) = note(stage, &reason) {
+                eprintln!("GitGud: it is lost that the last run ended badly ({reason}): {e}");
             }
-            Err(TryLockError::WouldBlock) => return Err(std::io::Error::other("another one runs")),
+        }
+        self.file = Some(file);
+        self.write();
+    }
+
+    fn write(&mut self) {
+        let Some(file) = &mut self.file else { return };
+        let mut write = || -> Result<()> {
+            let text = serde_json::to_vec(&self.mark)?;
+            file.rewind()?;
+            file.write_all(&text)?;
+            file.set_len(text.len() as u64)
+        };
+        if let Err(e) = write() {
+            eprintln!("GitGud: {FILE} cannot be written: {e}");
         }
     }
-    file.set_len(0)?;
-    Ok(file)
+}
+
+/// None when it is empty, or was damaged by the end of the computer: a program
+/// does not stop in the middle of writing so little.
+fn read(mut file: &File) -> Option<Mark> {
+    let mut text = Vec::new();
+    file.read_to_end(&mut text).ok()?;
+    serde_json::from_slice(&text).ok()
 }
 
 /// Looks after a run that left its mark and hands `note` how it ended, if that
@@ -141,19 +191,13 @@ pub(super) fn left_behind(
     signed_in: impl FnOnce() -> String,
     note: impl FnOnce(Stage, &str) -> Result<()>,
 ) {
-    let path = folder.join(FILE);
-    let Ok(mut file) = OpenOptions::new().read(true).write(true).open(&path) else { return };
+    let Ok(file) = OpenOptions::new().read(true).write(true).open(folder.join(FILE)) else { return };
     if file.try_lock().is_err() {
         return; // it still runs
     }
-    let mut text = Vec::new();
-    // Damaged by the end of the computer: a program does not stop in the middle
-    // of writing so little.
-    let mark: Option<Mark> =
-        file.read_to_end(&mut text).ok().and_then(|_| serde_json::from_slice(&text).ok());
-    let failure = mark.and_then(|mark| mark.failure(version, &signed_in()));
+    let failure = read(&file).and_then(|mark| mark.failure(version, &signed_in()));
     if failure.is_none_or(|(stage, reason)| note(stage, &reason).is_ok()) {
-        let _ = std::fs::remove_file(&path);
+        let _ = file.set_len(0);
     }
 }
 
@@ -165,6 +209,10 @@ pub(super) fn forget(folder: &Path) {
 /// Stands for the time from signing in to Windows to signing out. Another one
 /// after every start of the computer, also after a quick one, for which Windows
 /// only sleeps and goes on counting how long it runs. Empty when unknown.
+///
+/// It is the time of signing in. Windows has a number for each as well, but it
+/// begins again with the computer, and programs that run as administrator have
+/// another one.
 #[cfg(windows)]
 pub(super) fn sign_in() -> String {
     use std::ptr::null_mut;
@@ -195,7 +243,7 @@ pub(super) fn sign_in() -> String {
         }
         let time = (*session).LogonTime;
         LsaFreeReturnBuffer(session.cast());
-        format!("{:x}-{:x}-{time:x}", id.HighPart, id.LowPart)
+        format!("{time:x}")
     }
 }
 
@@ -211,7 +259,7 @@ mod tests {
     const NOW: &str = "today";
 
     fn begin(folder: &Path) -> Alive {
-        Alive::begin(folder, "0.2.0", NOW.into())
+        Alive::begin(folder, "0.2.0", NOW.into(), |stage, reason| panic!("{stage:?}: {reason}"))
     }
 
     /// What the next start of `version` finds, in the sign-in `signed_in`.
@@ -230,7 +278,7 @@ mod tests {
     }
 
     fn is_there(folder: &Path) -> bool {
-        folder.join(FILE).exists()
+        folder.join(FILE).metadata().is_ok_and(|file| file.len() > 0)
     }
 
     #[test]
@@ -245,24 +293,6 @@ mod tests {
         alive.end();
         assert!(!is_there(folder));
         assert_eq!(found(folder, "0.2.0", NOW), None);
-    }
-
-    /// Many programs do not let others delete what they read.
-    #[cfg(windows)]
-    #[test]
-    fn a_normal_end_is_one_while_somebody_reads_the_file() {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_SHARE_READ_WRITE: u32 = 3;
-        let folder = tempfile::tempdir().unwrap();
-        let folder = folder.path();
-        let alive = begin(folder);
-        let mut open = OpenOptions::new();
-        let reader = open.read(true).share_mode(FILE_SHARE_READ_WRITE).open(folder.join(FILE)).unwrap();
-        alive.end();
-        assert!(is_there(folder));
-        drop(reader);
-        assert_eq!(found(folder, "0.2.0", NOW), None);
-        assert!(!is_there(folder));
     }
 
     #[test]
@@ -329,14 +359,45 @@ mod tests {
         second.end();
         assert!(is_there(folder));
         drop(first);
-        assert_eq!(found(folder, "0.2.0", NOW).unwrap().0, Stage::Ready);
+        // The second one still waited for it, and lets go again.
+        let start = std::time::Instant::now();
+        let found = std::iter::repeat_with(|| found(folder, "0.2.0", NOW));
+        let mut found = found.take_while(|_| start.elapsed() < Duration::from_secs(10)).flatten();
+        assert_eq!(found.next().unwrap().0, Stage::Ready);
     }
 
+    /// As after a lost graphics card: the old run starts the next one itself.
+    /// Both crash, and the second one while it starts.
+    #[test]
+    fn a_run_waits_a_moment_for_the_last_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path();
+        let old = begin(folder);
+        old.set_stage(Stage::Ready);
+        let end = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(50));
+            drop(old);
+        });
+        let noted = Arc::new(Mutex::new(None));
+        let note = noted.clone();
+        drop(Alive::begin(folder, "0.2.0", NOW.into(), move |stage, reason| {
+            *note.lock().unwrap() = Some((stage, reason.to_string()));
+            Ok(())
+        }));
+        assert_eq!(noted.lock().unwrap().take(), Some((Stage::Ready, CRASHED.into())));
+        assert_eq!(found(folder, "0.2.0", NOW), Some((Stage::Starting, CRASHED.into())));
+        end.join().unwrap();
+    }
+
+    /// In the 100 nanoseconds since 1601 in which Windows counts.
     #[cfg(windows)]
     #[test]
-    fn a_sign_in_has_a_name_that_stays() {
+    fn a_sign_in_is_named_after_its_time() {
         let name = sign_in();
-        assert!(name.split('-').count() == 3 && !name.ends_with("-0"), "{name}");
         assert_eq!(name, sign_in());
+        let since_1601 = Duration::from_nanos_u128(u128::from_str_radix(&name, 16).unwrap() * 100);
+        let since_1970 = since_1601 - Duration::from_secs(11_644_473_600);
+        let age = std::time::UNIX_EPOCH.elapsed().unwrap() - since_1970;
+        assert!(age < Duration::from_secs(10 * 366 * 24 * 60 * 60), "{age:?}");
     }
 }

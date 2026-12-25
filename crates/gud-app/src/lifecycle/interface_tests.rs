@@ -223,6 +223,14 @@ fn a_new_choice_ends_the_pause() {
     assert_eq!(std::fs::read_to_string(folder.path().join(CHOICE)).unwrap(), r#"{"interface":"native"}"#);
     files.choose(Interface::Web).unwrap();
     assert_eq!(files.chosen(), Some(Interface::Web));
+
+    // And what ended before the choice does not count after it.
+    crashes(&files, Stage::Starting);
+    files.choose(Interface::Native).unwrap();
+    assert_eq!(
+        files.known_runs("0.2.0", alive::sign_in),
+        NativeRuns::default().known_to("0.2.0", String::new)
+    );
 }
 
 #[test]
@@ -341,8 +349,8 @@ fn a_run_that_crashed_is_counted_at_the_next_start() {
     let log = std::fs::read_to_string(folder.path().join("logs/problems.log")).unwrap();
     assert!(log.contains("did not end well (Ready): it ended unexpectedly"), "{log}");
 
-    // Also when nothing but native itself is there to notice, as after a crash
-    // that made it start again.
+    // Also when nothing but the next run of native looks. How it is when that
+    // one begins before the old one is gone is tested in `tests/runs.rs`.
     files.choose(Interface::Native).unwrap();
     crashes(&files, Stage::Stable);
     files.begin("0.2.0").end();
@@ -370,7 +378,11 @@ fn a_normal_end_is_no_failure() {
         run.end();
     }
     assert_eq!(files.known_runs("0.2.0", alive::sign_in).failures, []);
-    assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 0, "nothing is written without need");
+    let files: Vec<_> = std::fs::read_dir(folder.path()).unwrap().flatten().collect();
+    assert!(
+        files.len() == 1 && files[0].metadata().unwrap().len() == 0,
+        "nothing is written without need: {files:?}"
+    );
 }
 
 #[test]
