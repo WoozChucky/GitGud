@@ -5,7 +5,7 @@ mod common;
 use common::host::Host;
 use common::place::{commit, git, until, wait, Place};
 use common::whole::{fold, is_read, shows, start};
-use common::Ui;
+use common::{has_dictionary, Ui};
 use gitgud_native::app::{AppModel, Page};
 use gitgud_native::hosting::create_pull;
 use gitgud_native::{memory, settings};
@@ -134,6 +134,25 @@ fn without_targets_the_website_opens(cx: &mut TestAppContext) {
     open(&mut ui, &model);
     shows(&mut ui, "it is closed", |ui| !ui.is_open());
     assert_eq!(ui.opened(), ["https://codeberg.org/example/shop"]);
+}
+
+#[gpui_kit::test]
+fn the_spelling_of_the_text_is_checked(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let path = repo(&place, &host, 2);
+    has_dictionary(cx);
+    let (mut ui, _) = opened(&place, &path, cx);
+    let has_guesses = |ui: &mut Ui, field: &str| {
+        ui.click(field);
+        ui.press("ctrl-a");
+        ui.write("wrogn");
+        ui.press("shift-f10");
+        let has_any = ui.has("Add to dictionary");
+        ui.press("escape");
+        has_any
+    };
+    assert!(has_guesses(&mut ui, TEXT));
+    assert!(!has_guesses(&mut ui, TITLE), "only the text has it");
 }
 
 #[gpui_kit::test]

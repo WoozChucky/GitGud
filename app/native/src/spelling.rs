@@ -23,6 +23,9 @@ use crate::texts;
 const LONGEST: usize = 20 * 1024;
 /// So many are offered in the menu.
 const GUESSES: usize = 5;
+/// From so many words on, a text of which most are wrong is in a language that
+/// nobody has a dictionary for.
+const ENOUGH: usize = 8;
 /// More words than this are forgotten all at once.
 const MOST_WORDS: usize = 50_000;
 
@@ -78,6 +81,10 @@ impl Script {
             _ => Self::Latin,
         }
     }
+}
+
+fn is_foreign(words: usize, wrong: usize) -> bool {
+    words >= ENOUGH && wrong * 2 > words
 }
 
 /// What the thread is asked.
@@ -216,11 +223,26 @@ impl Spelling {
         if text.len() > LONGEST {
             return None;
         }
-        let range = words(text).into_iter().find(|range| range.start <= at && at <= range.end)?;
+        let all = words(text);
+        // Without a line under it the menu has nothing for it either.
+        if self.is_foreign(text, &all) {
+            return None;
+        }
+        let range = all.into_iter().find(|range| range.start <= at && at <= range.end)?;
         match self.known.borrow().get(key(text.get(range.clone())?).as_ref())? {
             Verdict::Wrong(guesses) => Some((range, guesses.clone())),
             Verdict::Asked | Verdict::Right => None,
         }
+    }
+
+    /// Whether more than half of the words are wrong.
+    fn is_foreign(&self, text: &str, all: &[Range<usize>]) -> bool {
+        let known = self.known.borrow();
+        let is_wrong = |range: &&Range<usize>| {
+            let word = key(text.get((*range).clone()).unwrap_or(""));
+            matches!(known.get(word.as_ref()), Some(Verdict::Wrong(_)))
+        };
+        is_foreign(all.len(), all.iter().filter(is_wrong).count())
     }
 
     pub fn learn(self: &Rc<Self>, word: &str, cx: &mut App) {
@@ -240,8 +262,10 @@ impl SpellChecker for Spelling {
         if known.len() > MOST_WORDS {
             known.clear();
         }
+        let all = words(text);
+        let count = all.len();
         let (mut wrong, mut unknown) = (Vec::new(), Vec::new());
-        for range in words(text) {
+        for range in all {
             let word = key(text.get(range.clone()).unwrap_or(""));
             match known.get(word.as_ref()) {
                 Some(Verdict::Wrong(_)) => wrong.push(range),
@@ -255,6 +279,9 @@ impl SpellChecker for Spelling {
         }
         if !unknown.is_empty() {
             let _ = self.asks.unbounded_send(Ask::Words(unknown));
+        }
+        if is_foreign(count, wrong.len()) {
+            wrong.clear();
         }
         wrong
     }
@@ -688,11 +715,16 @@ mod tests {
         let long = "wrogn ".repeat(LONGEST / 6 + 1);
         set.write(&long, cx);
         assert_eq!((set.marked(cx).len(), set.asked.lock().unwrap().len()), (0, 0));
-        // The longest that is.
+        // The longest that is, with every second word wrong.
         let long: String = (0..)
             .map(|n: u32| {
                 let letter = |n: u32| char::from(b'a' + (n % 26) as u8);
-                format!("{}{}{}x ", letter(n), letter(n / 26), letter(n / 676))
+                let odd = format!("{}{}{}x ", letter(n), letter(n / 26), letter(n / 676));
+                if n.is_multiple_of(2) {
+                    odd
+                } else {
+                    "word ".to_owned()
+                }
             })
             .take(LONGEST / 5)
             .collect();
@@ -702,12 +734,33 @@ mod tests {
         cx.update(|cx| {
             for _ in 0..10 {
                 let start = Instant::now();
-                assert_eq!(spelling.misspelled_words(&long, cx).len(), LONGEST / 5);
+                assert_eq!(spelling.misspelled_words(&long, cx).len(), LONGEST / 10);
                 best.set(best.get().min(start.elapsed()));
             }
         });
         println!("20 KB looked through in {:?}", best.get());
         assert!(best.get().as_millis() < 50, "{:?} without optimization", best.get());
+    }
+
+    #[gpui_kit::test]
+    fn a_text_in_a_language_without_a_dictionary_stays_clean(cx: &mut TestAppContext) {
+        let set = set(true, cx);
+        // Seven words are too few to know.
+        set.write("the word is wrogn eins zwei drei", cx);
+        assert_eq!(set.marked(cx), ["wrogn", "eins", "zwei", "drei"]);
+        // Four of eight are half of them, and five of nine are more.
+        set.write("the word is wrong eins zwei drei vier", cx);
+        assert_eq!(set.marked(cx), ["eins", "zwei", "drei", "vier"]);
+        let foreign = "the word is wrong eins zwei drei vier wrogn";
+        set.write(foreign, cx);
+        assert_eq!(set.marked(cx), [""; 0]);
+        set.with(cx, |_, _, cx| {
+            let spelling = Spelling::shared(cx).unwrap();
+            assert!(spelling.wrong_at(foreign, 20).is_none(), "and the menu has nothing for them");
+        });
+        // With more that is right they are back.
+        set.write(&format!("{foreign} the word"), cx);
+        assert_eq!(set.marked(cx).len(), 5);
     }
 
     #[gpui_kit::test]

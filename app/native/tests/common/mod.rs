@@ -9,7 +9,10 @@ pub mod whole;
 use std::cell::RefCell;
 use std::time::Duration;
 
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
+use futures::StreamExt as _;
 use gitgud_native::app::actions::Browser;
+use gitgud_native::spelling::{self, Answers, Ask, Dictionary, Script};
 use gitgud_native::{frame::Frame, overlay, texts, ui};
 use gpui_kit::test::{ClickOptions, ElementSnapshot, TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
@@ -17,6 +20,37 @@ use gpui_kit::{
     MouseButton, Pixels, PlatformInput, Point, Render, ScrollDelta, ScrollEvent, TestAppContext,
     VisualTestContext, Window,
 };
+
+/// Knows three words.
+struct Few;
+
+impl Dictionary for Few {
+    fn script(&self) -> Script {
+        Script::Latin
+    }
+    fn is_right(&self, word: &str) -> bool {
+        ["the", "wrong", "word"].contains(&word.to_lowercase().as_str())
+    }
+    fn guesses(&self, _: &str) -> Vec<String> {
+        vec!["wrong".into(), "word".into()]
+    }
+    fn learn(&self, _: &str) {}
+}
+
+/// From now on the spelling is checked, but nothing asks Windows.
+pub fn has_dictionary(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let work = |mut asks: UnboundedReceiver<Ask>, answers: UnboundedSender<Answers>, cx: &mut App| {
+            let work = async move {
+                while let Some(ask) = asks.next().await {
+                    let _ = answers.unbounded_send(spelling::answer(ask, &[Box::new(Few)]));
+                }
+            };
+            cx.background_executor().spawn(work).detach();
+        };
+        spelling::init(work, cx);
+    });
+}
 
 thread_local! {
     /// The pages that the test on this thread has opened. None gets further.

@@ -119,7 +119,7 @@ impl CreatePull {
         });
         let body = cx.new(|cx| {
             let field = TextArea::new(cx.t("createPull.description"), window, cx).in_dialog().rows(9);
-            field.placeholder(cx.t("createPull.descriptionPlaceholder"), window, cx)
+            field.placeholder(cx.t("createPull.descriptionPlaceholder"), window, cx).spelled(cx)
         });
         let events = vec![
             cx.subscribe_in(&head, window, |this, select, _: &SelectEvent, window, cx| {

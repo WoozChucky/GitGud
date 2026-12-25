@@ -9,13 +9,10 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use common::place::{commit, git, many_commits, runtime, until, wait, write, Place};
-use common::Ui;
-use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
-use futures::StreamExt as _;
+use common::{has_dictionary, Ui};
 use gitgud_native::app::{self, actions, flow, AppModel, RepoState};
 use gitgud_native::composer::Composer;
 use gitgud_native::shell::{self, Shell};
-use gitgud_native::spelling::{self, Answers, Ask, Dictionary, Script};
 use gitgud_native::ui::SCROLLBAR;
 use gitgud_native::{memory, texts};
 use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestInput, TestQueryExt as _, TestWindowExt as _};
@@ -2011,38 +2008,12 @@ fn nothing_is_committed_while_something_is_composed(cx: &mut TestAppContext) {
     committed(&mut ui, &repo, &path, "Notã\n\nê");
 }
 
-/// Knows three words.
-struct Few;
-
-impl Dictionary for Few {
-    fn script(&self) -> Script {
-        Script::Latin
-    }
-    fn is_right(&self, word: &str) -> bool {
-        ["the", "wrong", "word"].contains(&word.to_lowercase().as_str())
-    }
-    fn guesses(&self, _: &str) -> Vec<String> {
-        vec!["wrong".into(), "word".into()]
-    }
-    fn learn(&self, _: &str) {}
-}
-
 #[gpui_kit::test]
 fn a_wrong_word_is_underlined_and_replaced(cx: &mut TestAppContext) {
     let place = Place::new(cx);
     let path = place.repo("a");
     let model = place.model(cx);
-    cx.update(|cx| {
-        let work = |mut asks: UnboundedReceiver<Ask>, answers: UnboundedSender<Answers>, cx: &mut App| {
-            let work = async move {
-                while let Some(ask) = asks.next().await {
-                    let _ = answers.unbounded_send(spelling::answer(ask, &[Box::new(Few)]));
-                }
-            };
-            cx.background_executor().spawn(work).detach();
-        };
-        spelling::init(work, cx);
-    });
+    has_dictionary(cx);
     let mut ui = start_with(&model, &[&path], cx);
     ui.click(DESCRIPTION);
     ui.write("the wrogn word");
