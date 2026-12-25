@@ -805,6 +805,7 @@ fn another_file_in_the_middle_keeps_the_work(cx: &mut TestAppContext) {
     solve(&mut ui);
     ui.click("main, conflict 1: Lines: 2");
     let half = field(&mut ui, "a.txt");
+    ui.resize(1000., 1000.); // or the list has to be scrolled to it
     sees(&mut ui, "+ new.txt");
     ui.click("+ new.txt");
     is_quiet(&mut ui, &repo);
