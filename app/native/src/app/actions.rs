@@ -341,7 +341,7 @@ async fn act(flow: &mut Flow, action: Action) {
             delete_on_remote(flow, remote, name, local).await;
         }
 
-        Action::CreateBranch(start) => create_branch_at(flow, Some(start)),
+        Action::CreateBranch(start) => create_branch_at(flow, Some(start), String::new()),
         Action::CreateTag(start) => create_tag_at(flow, Some(start)),
         Action::AddWorktree(start) => add_worktree_at(flow, Some(start)),
 
@@ -822,7 +822,12 @@ pub fn abort(repo: &Entity<RepoState>, what: Stopped, window: &mut Window, cx: &
 
 /// At the commit that is checked out.
 pub fn create_branch(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
-    flow::start(repo, window, cx, async |flow| create_branch_at(flow, None));
+    flow::start(repo, window, cx, async |flow| create_branch_at(flow, None, String::new()));
+}
+
+/// With a name that can be changed.
+pub fn create_branch_named(repo: &Entity<RepoState>, name: String, window: &mut Window, cx: &mut App) {
+    flow::start(repo, window, cx, async move |flow| create_branch_at(flow, None, name));
 }
 
 fn starting_at(start: Option<&Start>, head: Option<String>) -> Label {
@@ -830,13 +835,14 @@ fn starting_at(start: Option<&Start>, head: Option<String>) -> Label {
     t("modal.startingAt").with("start", start.unwrap_or_else(|| "HEAD".into()))
 }
 
-fn create_branch_at(flow: &mut Flow, start: Option<Start>) {
+fn create_branch_at(flow: &mut Flow, start: Option<Start>, name: String) {
     let head = flow.read(|repo| repo.facts().current.map(str::to_owned));
     let message = starting_at(start.as_ref(), head);
     let fields = |cx: &App| {
         vec![
             FormField::text("name", cx.t("modal.name"))
                 .placeholder(cx.t("modal.branchNamePlaceholder"))
+                .value(name)
                 .required()
                 .transform(branch_name),
             FormField::checkbox("checkout", cx.t("modal.checkoutAfter"), true),
