@@ -1439,3 +1439,40 @@ fn a_head_stays_while_its_body_is_there(cx: &mut TestAppContext) {
     assert!(to(200.) < 0.);
     assert_eq!(height, f32::from(ui.find("Head").bounds().size.height));
 }
+
+#[gpui_kit::test]
+fn a_choice_can_get_other_options_and_have_none_chosen(cx: &mut TestAppContext) {
+    let (mut ui, page) = select(cx, ["One", "Two"].map(str::to_owned), "two");
+    let change = |ui: &mut Ui, names: &[&'static str], value: &str| {
+        let options = names.iter().map(|name| SelectOption::new(*name, *name)).collect();
+        ui.with(|_, cx| {
+            let select = page.read(cx).thing.clone();
+            select.update(cx, |select, cx| select.set_options(options, value, cx));
+        });
+    };
+    let now = |ui: &mut Ui| ui.find("Number").value().unwrap().to_owned();
+    change(&mut ui, &["a", "b"], "c");
+    assert_eq!(now(&mut ui), "a", "without a placeholder one is always chosen");
+    ui.with(|_, cx| {
+        page.update(cx, |page, cx| {
+            let options = vec![SelectOption::new("a", "a"), SelectOption::new("b", "b")];
+            page.thing = cx.new(|cx| Select::new("Number", options, "a", cx).placeholder("Choose").fill());
+            cx.notify();
+        });
+    });
+    assert_eq!(ui.find("Number").bounds().size.width, px(200.));
+    change(&mut ui, &["a", "b"], "c");
+    assert_eq!(now(&mut ui), "Choose");
+    ui.click("Number");
+    ui.press("escape");
+    assert_eq!(now(&mut ui), "Choose", "it was only looked at");
+    ui.press("down");
+    assert_eq!(now(&mut ui), "a");
+    ui.with(|_, cx| {
+        let select = page.read(cx).thing.clone();
+        select.update(cx, |select, cx| select.set_disabled(true, cx));
+    });
+    ui.click("Number");
+    assert!(!ui.is_open());
+    assert!(log(&mut ui, &page).is_empty(), "nobody is told of what the program does");
+}

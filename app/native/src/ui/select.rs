@@ -36,7 +36,10 @@ const BESIDE: f32 = 12. + 13. + 12. + 2. + 2.;
 pub struct Select {
     label: SharedString,
     options: Vec<SelectOption>,
-    chosen: usize,
+    /// None only with a placeholder.
+    chosen: Option<usize>,
+    placeholder: Option<SharedString>,
+    fills: bool,
     in_dialog: bool,
     disabled: bool,
     shown: Shown,
@@ -64,11 +67,13 @@ impl Select {
         cx: &mut Context<Self>,
     ) -> Self {
         // Without a match a browser shows the first one.
-        let chosen = options.iter().position(|option| option.value == value).unwrap_or(0);
+        let chosen = Some(options.iter().position(|option| option.value == value).unwrap_or(0));
         Self {
             label: label.into(),
             options,
             chosen,
+            placeholder: None,
+            fills: false,
             in_dialog: false,
             disabled: false,
             shown: Shown::Real,
@@ -91,18 +96,55 @@ impl Select {
         self
     }
 
+    /// As wide as what it is in, whatever the options are.
+    pub fn fill(mut self) -> Self {
+        self.fills = true;
+        self
+    }
+
+    /// What it says while none of the options is chosen. Its value is empty
+    /// then.
+    pub fn placeholder(mut self, text: impl Into<SharedString>) -> Self {
+        self.placeholder = Some(text.into());
+        self
+    }
+
+    pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
+        if self.disabled != disabled {
+            self.disabled = disabled;
+            cx.notify();
+        }
+    }
+
+    /// Other options, of which this one is chosen. Nobody is told.
+    pub fn set_options(&mut self, options: Vec<SelectOption>, value: &str, cx: &mut Context<Self>) {
+        let found = options.iter().position(|option| option.value == value);
+        let chosen = found.or(self.placeholder.is_none().then_some(0));
+        if self.options != options {
+            (self.options, self.longest) = (options, None);
+        } else if self.chosen == chosen {
+            return;
+        }
+        self.chosen = chosen;
+        cx.notify();
+    }
+
     pub fn shown(mut self, shown: Shown) -> Self {
         self.shown = shown;
         self
     }
 
     pub fn value(&self) -> SharedString {
-        self.options.get(self.chosen).map(|option| option.value.clone()).unwrap_or_default()
+        self.now().map(|option| option.value.clone()).unwrap_or_default()
+    }
+
+    fn now(&self) -> Option<&SelectOption> {
+        self.options.get(self.chosen?)
     }
 
     fn choose(&mut self, chosen: usize, cx: &mut Context<Self>) {
-        if chosen < self.options.len() && chosen != self.chosen {
-            self.chosen = chosen;
+        if chosen < self.options.len() && Some(chosen) != self.chosen {
+            self.chosen = Some(chosen);
             cx.emit(SelectEvent);
             cx.notify();
         }
@@ -121,7 +163,7 @@ impl Select {
             .anchor(bounds)
             .min_width(bounds.size.width)
             .choices()
-            .active(self.chosen)
+            .active(self.chosen.unwrap_or(0))
             .on_close(move |_, cx| {
                 let _ = this.update(cx, |this, cx| {
                     this.open = false;
@@ -141,7 +183,8 @@ impl Select {
         if let Some(letter) = letter(&event.keystroke).filter(|text| *text != " " || self.typed.is_going(now))
         {
             let labels = self.options.iter().map(|option| option.label.as_str());
-            if let Some(found) = self.typed.find(letter, self.chosen, labels, now) {
+            let from = self.chosen.unwrap_or(self.options.len().saturating_sub(1));
+            if let Some(found) = self.typed.find(letter, from, labels, now) {
                 self.choose(found, cx);
             }
             cx.stop_propagation();
@@ -150,8 +193,8 @@ impl Select {
         match event.keystroke.key.as_str() {
             "enter" | "space" | "f4" => self.open(window, cx),
             "down" | "up" if alt => self.open(window, cx),
-            "down" | "right" => self.choose(self.chosen + 1, cx),
-            "up" | "left" => self.choose(self.chosen.saturating_sub(1), cx),
+            "down" | "right" => self.choose(self.chosen.map_or(0, |chosen| chosen + 1), cx),
+            "up" | "left" => self.choose(self.chosen.unwrap_or(0).saturating_sub(1), cx),
             "home" => self.choose(0, cx),
             "end" => self.choose(self.options.len().saturating_sub(1), cx),
             _ => return,
@@ -184,9 +227,10 @@ impl Render for Select {
         let focused =
             self.shown == Shown::Focused || self.open || (!self.disabled && self.focus.is_focused(window));
         let size = if self.in_dialog { tokens.text_lg } else { tokens.text_md };
-        let width = self.longest(size, window, cx) + px(BESIDE);
+        let width = (!self.fills).then(|| self.longest(size, window, cx) + px(BESIDE));
         let bounds = self.bounds.clone();
-        let now = self.options.get(self.chosen).map(|option| option.label.clone()).unwrap_or_default();
+        let placeholder = || self.placeholder.clone().unwrap_or_default();
+        let now = self.now().map_or_else(placeholder, |option| option.label.clone());
         div()
             .id("select")
             .test_support()
@@ -195,7 +239,10 @@ impl Render for Select {
             .aria_value(now.clone())
             .aria_expanded(self.open)
             .relative()
-            .w(width)
+            .map(|this| match width {
+                Some(width) => this.w(width),
+                None => this.w_full(),
+            })
             .max_w_full()
             .min_w_0()
             .h(px(if self.in_dialog { 35. } else { 30. }))
