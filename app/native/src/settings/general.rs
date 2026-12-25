@@ -5,11 +5,14 @@ use std::collections::BTreeSet;
 use gpui::{div, prelude::*, App, Context, SharedString, Subscription, Window};
 use gud_app::problems::open_problem_log;
 use gud_i18n::LANGUAGES;
+use gud_ui_core::updates;
 
 use super::parts::{buttons, change, check, Choice};
+use crate::app::actions::open_web;
 use crate::app::{settings, tell_error, AppModel};
 use crate::texts::{texts, words, Translate as _};
-use crate::ui::{Button, SelectOption, SettingSection};
+use crate::theme::tokens;
+use crate::ui::{paragraph, Button, ButtonKind, SelectOption, SettingSection};
 
 const MINUTES: [u32; 7] = [1, 2, 5, 10, 15, 30, 60];
 
@@ -17,6 +20,8 @@ pub struct GeneralTab {
     language: Choice,
     minutes: Choice,
     date: Choice,
+    /// Until the server for updates has answered whoever pressed the button.
+    is_looking: bool,
     _changes: Subscription,
 }
 
@@ -97,7 +102,62 @@ impl GeneralTab {
             window,
             cx,
         );
-        Self { language, minutes, date, _changes: changes }
+        Self { language, minutes, date, is_looking: false, _changes: changes }
+    }
+
+    fn look_for_updates(&mut self, cx: &mut Context<Self>) {
+        self.is_looking = true;
+        cx.notify();
+        let look = AppModel::get(cx).update(cx, |model, cx| model.check_for_update(true, cx));
+        cx.spawn(async move |this, cx| {
+            look.await; // it says itself how that went
+            let _ = this.update(cx, |this, cx| {
+                this.is_looking = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn updates(&self, cx: &mut Context<Self>) -> SettingSection {
+        let model = AppModel::get(cx);
+        let look = Button::new("look", cx.t("settings.general.checkForUpdates"))
+            .disabled(self.is_looking)
+            .on_click(cx.listener(|this, _, _, cx| this.look_for_updates(cx)));
+        let (info, downloading) = (model.read(cx).update(), model.read(cx).downloading());
+        let version = info.map(|info| info.current.clone());
+        let version = version.or_else(|| model.read(cx).about().map(|about| about.version.to_owned()));
+        let row = buttons().child(look);
+        let latest = info.and_then(|info| Some((info.latest.clone()?, info.installable, info.url.clone())));
+        let row = match latest {
+            Some((latest, is_installable, url)) => {
+                let label = match (downloading, is_installable) {
+                    (Some(_), _) => updates::button(&latest, downloading).text(&texts(cx)),
+                    (None, true) => texts(cx).with("settings.general.install", &[("version", &latest)]),
+                    (None, false) => texts(cx).with("settings.general.download", &[("version", &latest)]),
+                };
+                let install = move |_: &_, window: &mut Window, cx: &mut App| {
+                    model.update(cx, |model, cx| model.install_update(window, cx));
+                };
+                let install = Button::new("install", label)
+                    .kind(ButtonKind::Primary)
+                    .disabled(downloading.is_some())
+                    .on_click(install);
+                // Without an installer the other button opens that page.
+                let notes = is_installable.then(|| {
+                    Button::new("notes", cx.t("settings.general.releaseNotes"))
+                        .on_click(move |_, _, cx| open_web(url.clone(), cx))
+                });
+                row.child(install).children(notes)
+            }
+            None => row.children(version.map(|version| {
+                let text = texts(cx).with("settings.general.updateUpToDate", &[("version", &version)]);
+                paragraph(text).text_color(tokens(cx).fg_dim)
+            })),
+        };
+        SettingSection::new(cx.t("settings.general.updates"))
+            .hint(cx.t("settings.general.updateSourceHint"))
+            .child(row)
     }
 }
 
@@ -128,11 +188,11 @@ impl Render for GeneralTab {
             check("pictures", pictures, ui.display.graph_avatars, |ui, on| ui.display.graph_avatars = on);
         let display =
             SettingSection::new(cx.t("settings.edit.display")).child(self.date.row(cx)).child(pictures);
-        // The section for updates belongs here.
+        let updates = self.updates(cx);
         let open = Button::new("problems", cx.t("settings.general.openProblems"));
         let problems = SettingSection::new(cx.t("settings.general.problems"))
             .hint(cx.t("settings.general.problemsHint"))
             .child(buttons().child(open.on_click(|_, _, cx| open_problems(cx))));
-        div().child(language).child(sync).child(notices).child(display).child(problems)
+        div().child(language).child(sync).child(notices).child(display).child(updates).child(problems)
     }
 }

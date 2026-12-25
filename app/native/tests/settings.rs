@@ -5,6 +5,7 @@ mod common;
 
 use std::fs::{File, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt as _;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use common::host::Host;
 use common::place::{git, runtime, until, wait, Place};
@@ -12,14 +13,16 @@ use common::whole::{shows, start};
 use common::Ui;
 use gitgud_native::app::{self, AppModel, Page};
 use gitgud_native::overlay::ConfirmDialog;
-use gpui_kit::test::{ElementSnapshot, TestEventExt as _};
+use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{ElementId, Entity, MouseButton, Role, SharedString, TestAppContext};
 use gud_app::addresses::set_addresses;
+use gud_app::updating::UpdateInfo;
 use gud_app::{Core, CoreTask, Event, ProfileId};
 use gud_store::ai::ProviderConfig;
 use gud_store::credentials::set_stuck;
 use gud_store::{ProfileDraft, Settings, UiSettings, Vault};
 use gud_ui_core::history::SettingsTab;
+use gud_update::testing::Feed;
 use serde_json::json;
 
 fn core(model: &Entity<AppModel>, ui: &mut Ui) -> Core {
@@ -774,6 +777,65 @@ fn an_empty_editor_is_not_saved(cx: &mut TestAppContext) {
     ui.press("enter");
     becomes(&mut ui, "it is gone", || editors(&core).is_empty());
     assert!(!ui.has("Name 1"));
+}
+
+#[gpui_kit::test]
+fn updates_show_what_they_do(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let feed = Feed::serve().unwrap();
+    let (mut ui, _, core) = at(&place, SettingsTab::General, cx);
+    static INSTALLED: AtomicBool = AtomicBool::new(false);
+    let pretend = |info| UpdateInfo { installable: INSTALLED.load(Ordering::Relaxed), ..info };
+    core.use_updater(feed.updater("1.5.0"), pretend);
+    feed.go_back(true);
+    let version = env!("CARGO_PKG_VERSION");
+    let is_latest = format!("Up to date (v{version}).");
+    shows(&mut ui, "the version, before the first look too", |ui| text(ui).contains(&is_latest));
+
+    const LOOK: &str = "Check for updates";
+    feed.go_offline(true);
+    let at = ui.find(LOOK).bounds().center();
+    let while_it_looks = ui.with(|window, cx| {
+        window.pointer_move(at, None, cx);
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+        // The answer cannot come between.
+        window.render_frame(cx);
+        window.find_by_label(LOOK).disabled()
+    });
+    assert_eq!(while_it_looks, Some(true));
+    shows(&mut ui, "it can be tried again", |ui| ui.find(LOOK).disabled() != Some(true));
+    assert_eq!(errors(&mut ui).len(), 1, "it failed");
+    feed.go_offline(false);
+    ui.click(LOOK);
+    toast(&mut ui, &format!("You're on the latest version (v{version})."));
+    assert!(!ui.has("What is new"));
+
+    // A copy that was not installed gets it from the page.
+    feed.go_back(false);
+    ui.click(LOOK);
+    shows(&mut ui, "the version", |ui| ui.has("Download v2.0.0"));
+    assert!(!ui.has("What is new") && !text(&mut ui).contains("Up to date"));
+    let page = "https://github.com/WoozChucky/GitGud/releases/tag/v2.0.0";
+    ui.click("Download v2.0.0");
+    shows(&mut ui, "the page", |ui| ui.opened() == [page]);
+
+    INSTALLED.store(true, Ordering::Relaxed);
+    ui.click(LOOK);
+    shows(&mut ui, "what is new", |ui| ui.has("What is new"));
+    ui.click("What is new");
+    shows(&mut ui, "the page", |ui| ui.opened() == [page]);
+    feed.hold(true);
+    ui.click("Install v2.0.0");
+    let is_half = |one: &ElementSnapshot| {
+        one.label() == Some("Downloading update… 48%") && one.disabled() == Some(true)
+    };
+    // The status bar has it too.
+    shows(&mut ui, "how far it is", |ui| ui.elements().iter().filter(|one| is_half(one)).count() == 2);
+    feed.hold(false);
+    shows(&mut ui, "the question", |ui| ui.has("GitGud v2.0.0 is ready"));
+    ui.press("escape");
+    assert!(ui.has("Install v2.0.0"));
 }
 
 #[gpui_kit::test]
