@@ -1152,6 +1152,8 @@ fn times_are_those_of_the_settings_and_of_now(cx: &mut TestAppContext) {
     git(&path, &["commit", "-q", "--allow-empty", "--date", "2001-09-10T12:00:00Z", "-m", "Old"]);
     let mut graph = Graph::open(&place, &path, cx);
     let model = graph.ui.cx.read(AppModel::get);
+    // Settings that were not read cannot be changed.
+    start(&mut graph);
     let time = |graph: &mut Graph, row: usize| {
         let text = graph.frame().rows[row].1.meta.as_ref().unwrap().1.text.to_string();
         text.strip_prefix("Test · ").unwrap().to_owned()
@@ -1236,7 +1238,7 @@ fn by(path: &str, author: &str, subject: &str) {
     git(path, &["commit", "-q", "--allow-empty", "--author", author, "-m", subject]);
 }
 
-/// Reads the settings, which say whether pictures are wanted.
+/// Reads the settings, which also say whether pictures are wanted.
 fn start(graph: &mut Graph) {
     let model = graph.ui.cx.read(AppModel::get);
     model.update(graph.ui.cx, |model, cx| model.start(cx));
