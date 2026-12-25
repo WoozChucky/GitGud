@@ -125,6 +125,57 @@ describe('an issue that somebody else changes', () => {
   });
 });
 
+describe('an origin that becomes another repository', () => {
+  const other: Host = { ...at, repo: { owner: 'example', name: 'other' } };
+  const goTo = (host: Host) => { handlers.integrations_status = () => ({ provider: 'github', repo: host.repo, has_token: true, host }); };
+
+  // As news in the background and as a list that somebody waits for.
+  it.each([{ poll: 1 }, { revision: 1 }])('closes the dialog, and opens none for the same number there: %o', async change => {
+    await render();
+    await openFirst();
+    await type($<HTMLTextAreaElement>('#issue-comment-input'), 'for the first one');
+    goTo(other);
+    handlers.repo_issues = () => [issue(12, { title: 'Quite another' })];
+    await render(change);
+    expect(texts('.issue-row .pulls-title')).toEqual(['Quite another']);
+    expect($('#issue-dialog')).toBeNull();
+    await render({ poll: 2 });
+    expect($('#issue-dialog')).toBeNull();
+    // What was written is not for that one.
+    await openFirst();
+    expect($<HTMLTextAreaElement>('#issue-comment-input').value).toBe('');
+    await press($('#issue-body'), 'Escape');
+    goTo(at);
+    await render({ poll: 3 });
+    expect($('#issue-dialog')).toBeNull();
+    await openFirst();
+    expect($<HTMLTextAreaElement>('#issue-comment-input').value).toBe('for the first one');
+  });
+
+  it('asks nothing there about the one that was open', async () => {
+    await render();
+    await openFirst();
+    goTo(other);
+    handlers.repo_issues = () => [issue(3)];
+    await render({ poll: 1 });
+    expect(calls('repo_issues').filter(args => (args as { stateFilter: string }).stateFilter === 'closed')).toEqual([]);
+    expect(calls('repo_issue_comments').every(args => (args as { host: Host }).host === at)).toBe(true);
+  });
+});
+
+describe('comments that are not all read', () => {
+  it('says what is known of them', async () => {
+    const some = { id: '1', author: user('cat'), body: 'x', created_at: '' };
+    handlers.repo_issue_comments = () => ({ comments: [some], has_more: true });
+    await render();
+    await openFirst();
+    expect(texts('#issue-comments > .hint')).toEqual(['common.moreComments {"n":1}']);
+    handlers.repo_issue_comments = () => ({ comments: [], has_more: true });
+    await render({ poll: 1 });
+    expect(texts('#issue-comments > .hint')).toEqual(['common.olderComments']);
+  });
+});
+
 describe('hover card', () => {
   it('shows the description formatted, with readable labels', async () => {
     await render();
