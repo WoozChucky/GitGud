@@ -45,7 +45,17 @@ pub fn is_read(ui: &mut Ui, model: &Entity<AppModel>) {
             let repo = model.active().map(|repo| repo.read(cx));
             repo.is_some_and(|repo| {
                 let data = repo.data();
-                repo.error().is_some() || (data.stashes.is_some() && data.remotes.is_some())
+                // Each list that comes later moves what is below it.
+                let is_all = [
+                    data.branches.is_some(),
+                    data.remotes.is_some(),
+                    data.remote_branches.is_some(),
+                    data.stashes.is_some(),
+                    data.tags.is_some(),
+                    data.worktrees.is_some(),
+                    data.submodules.is_some(),
+                ];
+                repo.error().is_some() || !is_all.contains(&false)
             })
         })
     });
