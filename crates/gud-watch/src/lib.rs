@@ -98,7 +98,8 @@ fn debounce_loop(
     on_change: impl Fn(),
 ) {
     while let Ok(Message::Event(event)) = rx.recv() {
-        // An error, such as an overflow, is ignored like an irrelevant event.
+        // An error is ignored like an irrelevant event. An overflow is none, but
+        // an event that says to look at everything again.
         let is_change = event.is_ok_and(|event| is_relevant(&root, &event));
         if is_change && !drain_until_quiet(&rx, quiet, &root, &on_change) {
             return;
@@ -135,13 +136,11 @@ fn drain_until_quiet(
 
 /// Whether an event should trigger a refresh: core kinds (create/remove/
 /// modify — never access-only), or a rescan flag (possible missed events).
-/// Under the top-level `<root>/.git` only the files that say what is checked
-/// out, staged, configured and where refs point count (see [`is_git_noise`]), so commits
+/// In the `.git` of the repository only the files that say what is checked out, staged,
+/// configured and where refs point count (see [`is_state`]), so commits
 /// made in a terminal show up. Reading must not touch those, or a refresh
 /// would trigger the next one: the git executor sets `GIT_OPTIONAL_LOCKS=0`,
-/// which keeps `git status` from rewriting the index. A submodule's own
-/// `.git` is not under the parent's top-level `.git`, so submodule internals
-/// still count as relevant.
+/// which keeps `git status` from rewriting the index.
 fn is_relevant(root: &Path, event: &Event) -> bool {
     if event.need_rescan() {
         return true;
@@ -152,52 +151,52 @@ fn is_relevant(root: &Path, event: &Event) -> bool {
     if event.paths.is_empty() {
         return true; // unknown scope → refresh conservatively
     }
-    // A folder in `.git` that was "modified" got or lost something, which has an
+    // A folder of Git that was "modified" got or lost something, which has an
     // event of its own. For a lock file that is all there is: `git fetch` makes
     // and removes one beside the remote's HEAD each time, with news or without.
+    let git = root.join(".git");
     let is_content = matches!(event.kind, EventKind::Modify(kind) if !matches!(kind, ModifyKind::Name(_)));
-    let is_only_folder = |p: &Path| is_content && is_in_git(root, p) && p.is_dir();
-    event.paths.iter().any(|p| !is_git_noise(root, p) && !is_only_folder(p))
+    event.paths.iter().any(|path| {
+        // Lexical comparison: event paths share the representation passed to
+        // `watch()` (notify 9).
+        match path.strip_prefix(&git) {
+            Ok(rest) => is_state(rest) && !(is_content && path.is_dir()),
+            Err(_) => true, // a file, or the Git folder of a repository in this one
+        }
+    })
 }
 
-fn is_in_git(root: &Path, p: &Path) -> bool {
-    p.strip_prefix(root).is_ok_and(|rest| rest.starts_with(".git"))
-}
-
-/// Everything in the top-level `.git` except HEAD, the index, refs, the
-/// markers of a merge, rebase or cherry-pick in progress, the configuration
-/// with the remotes, the list of stashes (dropping an older one changes only
-/// that) and which worktrees there are, but not what goes on in them. Lexical
-/// comparison: event paths share the root representation passed to `watch()`
-/// (notify 9).
-fn is_git_noise(root: &Path, p: &Path) -> bool {
-    let Ok(rest) = p.strip_prefix(root) else {
-        return false; // not under the watched root → cannot be our .git
-    };
-    let mut parts = rest.components().map(|c| c.as_os_str().to_string_lossy());
-    if parts.next().as_deref() != Some(".git") {
-        return false;
+/// Whether this file in a folder of Git says something that is shown. The
+/// folder of another worktree is in there too, of which only its place and what
+/// it has checked out are. Of a submodule, which is a repository of its own, this
+/// is what it has checked out.
+fn is_state(rest: &Path) -> bool {
+    if rest.extension().is_some_and(|e| e == "lock") {
+        return false; // the file it replaces reports the change
     }
-    if p.extension().is_some_and(|e| e == "lock") {
-        return true; // the file it replaces reports the change
-    }
-    let rest: Vec<_> = parts.collect();
+    let rest: Vec<_> = rest.components().map(|c| c.as_os_str().to_string_lossy()).collect();
     let rest: Vec<&str> = rest.iter().map(|part| &**part).collect();
-    !matches!(
+    matches!(
         rest[..],
         [
             "HEAD"
                 | "config"
+                | "config.worktree"
                 | "index"
                 | "packed-refs"
                 | "refs"
+                | "shallow"
                 | "MERGE_HEAD"
                 | "CHERRY_PICK_HEAD"
                 | "rebase-merge"
                 | "rebase-apply",
             ..
-        ] | ["logs", "refs", "stash"]
+        ] | ["info", "exclude" | "grafts" | "sparse-checkout"]
+            // Dropping an older stash changes only this.
+            | ["logs", "refs", "stash"]
             | ["worktrees", _]
+            | ["worktrees", _, "HEAD" | "gitdir"]
+            | ["modules", .., "logs", "HEAD"]
     )
 }
 
@@ -205,7 +204,6 @@ fn is_git_noise(root: &Path, p: &Path) -> bool {
 mod tests {
     use super::*;
     use notify::event::{AccessKind, AccessMode, CreateKind, DataChange, RemoveKind, RenameMode};
-    use std::path::Path;
 
     fn ev(kind: notify::EventKind, paths: &[&str]) -> Event {
         let mut e = Event::new(kind);
@@ -263,7 +261,9 @@ mod tests {
             "config.lock",
             "logs/refs/heads/main",
             "worktrees/other/index",
-            "worktrees/other/HEAD",
+            "worktrees/other/logs/HEAD",
+            "info/refs",
+            "modules/sub/config",
         ] {
             assert!(!is_relevant(root, &create(&format!("/repo/.git/{noise}"))), "{noise}");
         }
@@ -277,7 +277,16 @@ mod tests {
             "logs/refs/stash",
             "rebase-merge/done",
             "config",
+            "config.worktree",
+            "shallow",
+            "info/exclude",
+            "info/grafts",
+            "info/sparse-checkout",
             "worktrees/other",
+            "worktrees/other/HEAD",
+            "worktrees/other/gitdir",
+            "modules/sub/logs/HEAD",
+            "modules/sub/modules/inner/logs/HEAD",
         ] {
             assert!(is_relevant(root, &create(&format!("/repo/.git/{state}"))), "{state}");
         }
@@ -289,10 +298,23 @@ mod tests {
                 &["/repo/.git/config", "/repo/src/main.rs"]
             )
         ));
-        // A submodule's own .git is NOT under the parent's top-level .git.
+        // Of a repository in this one, which is no submodule, nothing is known.
         assert!(is_relevant(root, &create("/repo/sub/.git/modules")));
         // The repo root itself (dir mtime etc.) is relevant.
         assert!(is_relevant(root, &create("/repo")));
+    }
+
+    #[test]
+    fn a_folder_in_git_counts_when_its_name_changes_and_not_when_its_content_does() {
+        let repo = std::env::temp_dir().join(format!("gud-watch-folder-{}", std::process::id()));
+        let heads = repo.join(".git").join("refs").join("heads");
+        std::fs::create_dir_all(&heads).unwrap();
+        let root = &repo;
+        let is_relevant =
+            |kind| is_relevant(root, &Event::new(EventKind::Modify(kind)).add_path(heads.clone()));
+        assert!(is_relevant(ModifyKind::Name(RenameMode::To)));
+        assert!(!is_relevant(ModifyKind::Any));
+        std::fs::remove_dir_all(&repo).unwrap();
     }
 
     #[test]

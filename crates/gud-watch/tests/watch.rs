@@ -104,6 +104,30 @@ fn a_lock_that_comes_and_goes_changes_nothing_but_a_ref_does() {
 }
 
 #[test]
+fn a_file_written_in_place_and_a_renamed_folder_in_git_are_noticed() {
+    let dir = temp_dir("place");
+    let git = dir.join(".git");
+    fs::create_dir_all(git.join("refs").join("heads").join("old")).unwrap();
+    fs::write(git.join("refs").join("heads").join("old").join("topic"), "a").unwrap();
+    fs::write(git.join("HEAD"), "a").unwrap();
+    let (tx, rx) = mpsc::channel();
+    let watcher = spawn(dir.clone(), Duration::from_millis(100), move || {
+        let _ = tx.send(());
+    })
+    .unwrap();
+    let is_noticed = || rx.recv_timeout(Duration::from_secs(5)).is_ok();
+
+    fs::write(git.join("HEAD"), "b").unwrap();
+    assert!(is_noticed(), "not everybody writes another file and renames it");
+    fs::rename(git.join("refs").join("heads").join("old"), git.join("refs").join("heads").join("new"))
+        .unwrap();
+    assert!(is_noticed(), "a folder of branches has another name");
+
+    watcher.stop();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn stop_joins_thread_promptly() {
     let dir = temp_dir("stop");
     let watcher = spawn(dir.clone(), DEFAULT_QUIET, || {}).unwrap();

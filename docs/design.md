@@ -147,9 +147,12 @@ of a repository or the id of a profile where it is about one.
   asks again, as `ssh` does after a wrong passphrase: then it was refused.
 - A prompt nobody waits for any more (its time ran out, git ended, or the helper
   hung up) is closed by `gud://prompt-gone` with a notice.
-- The file watcher counts HEAD, index, refs and operation markers in `.git`, so
-  commits made in a terminal appear. That only works because every git command
-  sets `GIT_OPTIONAL_LOCKS=0`; otherwise each refresh would trigger the next.
+- Of the Git folder the file watcher counts what says something that is shown:
+  HEAD, index, refs, config, stashes, `shallow`, the files about ignored and
+  left out paths, marks of a merge, rebase or cherry-pick, and the place and
+  HEAD of other worktrees (`is_state` in `gud-watch`). So commits made in a
+  terminal appear. That only works because every git command sets
+  `GIT_OPTIONAL_LOCKS=0`; otherwise each refresh would trigger the next.
 - Staging, unstaging and discarding reread status and conflicts only
   (`changes: 'files'`); everything else rereads the whole repository.
 - Settings, integrations included, belong to the profile, never to a repository.
