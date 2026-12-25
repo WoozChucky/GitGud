@@ -418,6 +418,34 @@ async fn own_commits_are_named() {
     assert!(loses(&exec(), repo, Rebase, Abort).await.unwrap().is_nothing());
 }
 
+/// It was there before, and the rebase has only put something on top of it.
+#[tokio::test]
+async fn a_commit_without_a_branch_that_was_rebased_onto_is_no_own_one() {
+    let world = World::new();
+    let repo = &world.repo;
+    git(repo, &["checkout", "-q", "--detach", "main"]);
+    let loose = commit(repo, &[("b.txt", "loose\n")], "Without a branch");
+    git(repo, &["checkout", "-q", "feature"]);
+    assert!(!run(repo, &["rebase", &loose]).0);
+    assert!(loses(&exec(), repo, Rebase, Abort).await.unwrap().is_nothing());
+}
+
+/// On Windows a file in the folder does not say that it is a program.
+#[tokio::test]
+async fn a_program_that_nobody_has_touched_is_not_named() {
+    let world = World::new();
+    let repo = &world.repo;
+    git(repo, &["config", "core.fileMode", "false"]);
+    git(repo, &["checkout", "-q", "feature"]);
+    git(repo, &["update-index", "--chmod=+x", "a.txt"]);
+    git(repo, &["commit", "-q", "-m", "It is a program"]);
+    git(repo, &["checkout", "-q", "main"]);
+    world.stop(Merge);
+    assert!(git(repo, &["ls-files", "-u"]).contains("\n100755 "));
+    let losses = loses(&exec(), &world.repo, Merge, Abort).await.unwrap();
+    assert!(losses.is_nothing(), "{losses:?}");
+}
+
 /// Two picks that both have a conflict in `a.txt`.
 fn two_picks(world: &World) {
     let repo = &world.repo;
