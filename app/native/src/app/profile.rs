@@ -54,7 +54,8 @@ impl AppModel {
     fn has_loaded(&mut self, loaded: Loaded, cx: &mut Context<Self>) {
         match loaded {
             Ok((profiles, settings)) => {
-                self.is_unread = false;
+                self.unread = None;
+                self.stored.profiles = profiles.profiles.clone();
                 self.profiles = profiles;
                 self.show_settings(settings, cx);
                 for DamagedFile { file, copy } in self.bridge.core().take_damaged_settings() {
@@ -66,7 +67,7 @@ impl AppModel {
                 }
             }
             Err(error) => {
-                if !std::mem::replace(&mut self.is_unread, true) {
+                if self.unread.replace(error.clone()).is_none() {
                     warn(texts(cx).with("toasts.settingsUnread", &[("error", &error)]), cx);
                 }
                 self.load_later = cx.spawn(async move |this, cx| {
@@ -86,7 +87,7 @@ impl AppModel {
         self.load_news(cx);
         self.schedule = Schedule::new(now());
         self.ai = loaded.ai.active;
-        apply_settings(loaded.ui, cx);
+        self.stored.settings = apply_settings(loaded.ui, cx);
         let session = loaded.session.unwrap_or_default();
         self.saving = Some(Saving::new(session.clone()));
         self.load_library(cx);
@@ -202,30 +203,50 @@ impl AppModel {
 
     // ---- settings ----
 
-    /// Applies at once and saves; when that fails, the old ones are back.
+    /// Applies at once and saves, both for the profile of now. When that fails,
+    /// what is stored is back.
     pub fn change_settings(&mut self, change: impl FnOnce(&mut UiSettings), cx: &mut Context<Self>) {
         // The core would refuse it, but the answer comes when nobody waits for it
         // any more.
         if !self.may_begin(cx) {
             return;
         }
-        let before = settings(cx);
-        let mut changed = UiSettings::clone(&before);
+        if !self.has_settings() {
+            // These are not the user's, and would take the place of those that are.
+            let error = self.unread.clone().unwrap_or_default();
+            return tell_error(texts(cx).with("toasts.settingsUnread", &[("error", &error)]), cx);
+        }
+        let mut changed = UiSettings::clone(&settings(cx));
         change(&mut changed);
         let sent = apply_settings(changed.clone(), cx);
-        let (bridge, ticket) = (self.bridge.clone(), self.ticket());
-        let done = move |_: &mut Self, saved: Result<(), String>, cx: &mut Context<Self>| {
-            if let Err(error) = saved {
-                if Arc::ptr_eq(&settings(cx), &sent) {
-                    apply_settings(UiSettings::clone(&before), cx);
-                    cx.notify();
-                }
-                tell_error(error, cx);
-            }
-        };
-        let profile = self.profile_id();
-        bridge.call_ordered(ticket, move |core| core.set_ui_settings(profile, changed), done, cx);
         cx.notify();
+        let ticket = self.ticket();
+        let done = move |this: &mut Self, saved: Result<(), String>, cx: &mut Context<Self>| {
+            let Err(error) = saved else {
+                if ticket.holds() {
+                    this.stored.settings = sent;
+                }
+                return;
+            };
+            // A change after this one has all of it, and an answer of its own.
+            if ticket.holds() && Arc::ptr_eq(&settings(cx), &sent) {
+                apply_settings(UiSettings::clone(&this.stored.settings), cx);
+                cx.notify();
+            }
+            tell_error(error, cx);
+        };
+        // The next profile can be the active one before this has its turn.
+        let profile = self.profiles.active.clone();
+        let save = move |core: &Core| core.update_settings(&profile, |settings| settings.ui = changed);
+        self.bridge.clone().call_ordered(Ticket::always(), save, done, cx);
+    }
+
+    /// The AI provider in use is another one, or none.
+    pub fn set_ai(&mut self, active: Option<String>, cx: &mut Context<Self>) {
+        if self.ai != active {
+            self.ai = active;
+            cx.notify();
+        }
     }
 
     // ---- profiles ----
@@ -293,6 +314,72 @@ impl AppModel {
         self.has_loaded(loaded, cx);
     }
 
+    /// Shows the change at once and saves it. When that fails, what is stored is
+    /// back.
+    pub fn change_profile(&mut self, id: &str, change: impl FnOnce(&mut Profile), cx: &mut Context<Self>) {
+        let Some(profile) = self.profiles.profiles.iter_mut().find(|profile| profile.id == id) else {
+            return;
+        };
+        change(profile);
+        let Profile { id, name, color, git_name, git_email } = profile.clone();
+        let draft = ProfileDraft { name, color, git_name, git_email };
+        self.stored.changes += 1;
+        cx.notify();
+        let change = self.stored.changes;
+        let done = move |this: &mut Self, saved: Result<Profiles, String>, cx: &mut Context<Self>| {
+            match saved {
+                Ok(profiles) => this.stored.profiles = profiles.profiles,
+                Err(error) => tell_error(error, cx),
+            }
+            // Another change is on its way there, and shown.
+            if change == this.stored.changes {
+                this.profiles.profiles = this.stored.profiles.clone();
+                cx.notify();
+            }
+        };
+        let save = move |core: &Core| core.update_profile(id, draft);
+        self.bridge.clone().call_ordered(Ticket::always(), save, done, cx);
+    }
+
+    /// Removes a profile with its settings and secrets. Not the active one and
+    /// not the default one: the core refuses those.
+    pub fn delete_profile(&mut self, id: &str, cx: &mut Context<Self>) {
+        let of = id.to_owned();
+        // It may be gone although something of it could not be removed.
+        let delete = {
+            let id = of.clone();
+            move |core: &Core| {
+                let error = core.delete_profile(id).err();
+                Ok((core.list_profiles()?, error))
+            }
+        };
+        let done = move |this: &mut Self,
+                         deleted: Result<(Profiles, Option<String>), String>,
+                         cx: &mut Context<Self>| {
+            let error = match deleted {
+                Ok((profiles, error)) => {
+                    if profiles.get(&of).is_none() {
+                        forget_profile(&of, cx);
+                    }
+                    this.has_profiles(profiles, cx);
+                    error
+                }
+                Err(error) => Some(error),
+            };
+            if let Some(error) = error {
+                tell_error(error, cx);
+            }
+        };
+        self.bridge.clone().call_ordered(Ticket::always(), delete, done, cx);
+    }
+
+    /// The list is another one. Which profile is shown stays as it is.
+    fn has_profiles(&mut self, profiles: Profiles, cx: &mut Context<Self>) {
+        self.stored.profiles = profiles.profiles.clone();
+        self.profiles.profiles = profiles.profiles;
+        cx.notify();
+    }
+
     /// Makes a profile and shows it. The error is for the form that asked.
     pub fn create_profile(
         &mut self,
@@ -305,8 +392,7 @@ impl AppModel {
             let _ = this.update(cx, |this, cx| {
                 // It comes last. Its id can be one that was in the list before.
                 let new = profiles.profiles.last().map(|one| one.id.clone());
-                this.profiles.profiles = profiles.profiles;
-                cx.notify();
+                this.has_profiles(profiles, cx);
                 if let Some(id) = new {
                     forget_profile(&id, cx);
                     this.switch_profile(&id, cx);

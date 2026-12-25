@@ -34,7 +34,7 @@ use gud_app::repos::RepoSummary;
 use gud_app::Event;
 use gud_git::StatusReport;
 use gud_integrations::PullRequest;
-use gud_store::{Profiles, SessionTab, UiSettings};
+use gud_store::{Profile, Profiles, SessionTab, UiSettings};
 use gud_ui_core::history::{History, Place, Step};
 use gud_ui_core::hosting::Jumps;
 use gud_ui_core::news::News;
@@ -134,6 +134,15 @@ struct Open {
     _changes: Subscription,
 }
 
+/// What a change goes back to when it cannot be saved.
+#[derive(Default)]
+struct Stored {
+    settings: Arc<UiSettings>,
+    profiles: Vec<Profile>,
+    /// How often the user has changed a profile.
+    changes: u64,
+}
+
 /// The whole program. It sends on what the core says; whoever it is for
 /// subscribes.
 pub struct AppModel {
@@ -147,8 +156,10 @@ pub struct AppModel {
     until_left: Vec<oneshot::Sender<()>>,
     /// The start is over: the tabs are there, if the settings could be read.
     is_ready: bool,
-    /// The settings cannot be read, which was told. They are tried again.
-    is_unread: bool,
+    /// Why the settings cannot be read, which was told. They are tried again.
+    unread: Option<String>,
+    /// As they are stored. What is shown may be on its way there.
+    stored: Stored,
     load_later: Task<()>,
     /// The AI provider in use.
     ai: Option<String>,
@@ -201,7 +212,8 @@ impl AppModel {
             until_switched: Vec::new(),
             until_left: Vec::new(),
             is_ready: false,
-            is_unread: false,
+            unread: None,
+            stored: Stored::default(),
             load_later: Task::ready(()),
             ai: None,
             tabs: Tabs::default(),
