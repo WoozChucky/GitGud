@@ -96,6 +96,7 @@ const answers = {
   'GET /rest/api/2/search': () => ({ issues: tickets }),
   'GET /rest/api/2/issue/SHOP-7': () => tickets[0],
   'GET /rest/api/2/issue/SHOP-7/comment': () => ({
+    total: 1,
     comments: [{ id: '1', body: 'Tried with two carts, *both* came.', author: { displayName: 'Linus' }, created: '2026-01-05T09:30:00.000+0000' }],
   }),
   'POST /ai/chat/completions': () => ({ choices: [{ message: { role: 'assistant', content: written } }] }),

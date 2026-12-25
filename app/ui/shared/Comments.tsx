@@ -12,8 +12,8 @@ export function CommentList({ id, comments: { data, error }, emptyText, shell, o
 }) {
   return <div id={id}>
     {error !== null && <p className="hint">{error}</p>}
-    {data?.has_more && <p className="hint">{shell.t('common.moreComments', { n: data.comments.length })}</p>}
-    {data?.comments.length === 0 && <p className="hint">{emptyText}</p>}
+    {data?.has_more && <p className="hint">{data.comments.length ? shell.t('common.moreComments', { n: data.comments.length }) : shell.t('common.olderComments')}</p>}
+    {data?.comments.length === 0 && !data.has_more && <p className="hint">{emptyText}</p>}
     {data?.comments.map((comment, at) => <div className="pr-comment" key={comment.id || at}>
       <div className="pr-comment-head hint">{comment.author.login + ' · ' + shell.formatTime(comment.created_at)}</div>
       {onLink ? <Markdown text={comment.body} onLink={onLink} breaks/> : <pre className="pr-comment-body">{comment.body}</pre>}

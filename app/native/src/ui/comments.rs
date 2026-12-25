@@ -12,7 +12,7 @@ use gud_markdown::Breaks;
 
 use super::{one_line, time_ago, Button, FieldEvent, Markdown, TextArea};
 use crate::app::{unsent, DraftKey, Moment, Unsent};
-use crate::texts::texts;
+use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
 
 /// A field for a text that stays until it was sent. Its text cannot be changed
@@ -292,7 +292,10 @@ impl Render for Comments {
         });
         let count = self.comments.as_ref().filter(|_| self.has_more).map(Vec::len);
         let more = count.map(|count| {
-            let text = SharedString::from(texts(cx).with("common.moreComments", &[("n", &count)]));
+            let text = match count {
+                0 => cx.t("common.olderComments"),
+                _ => texts(cx).with("common.moreComments", &[("n", &count)]).into(),
+            };
             let line = div().id("more").test_support().role(Role::Label).aria_label(text.clone());
             line.child(hint(text))
         });
@@ -309,7 +312,11 @@ impl Render for Comments {
                 hint(error.clone()).id("error").test_support().role(Role::Status).aria_label(error)
             }))
             .children(more)
-            .when(is_empty, |this| this.child(hint(self.texts.empty.clone())))
+            .when(is_empty && !self.has_more, |this| {
+                let none = self.texts.empty.clone();
+                let line = div().id("empty").test_support().role(Role::Label).aria_label(none.clone());
+                this.child(line.child(hint(none)))
+            })
             .children(comments)
             .child(draft_row(&self.draft).child(send))
     }

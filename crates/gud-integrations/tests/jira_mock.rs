@@ -42,7 +42,7 @@ type Canned = (&'static str, &'static str, Vec<(&'static str, &'static str)>);
 async fn mock_server(responses: Vec<Canned>) -> (String, mpsc::Receiver<Recorded>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let (tx, rx) = mpsc::channel(16);
+    let (tx, rx) = mpsc::channel(128);
     let responses = Arc::new(responses);
     tokio::spawn(async move {
         let mut idx = 0usize;
@@ -363,15 +363,15 @@ async fn transition_issue_rejects_empty_id() {
     assert!(matches!(err, IntegrationsError::Config(_)), "{err:?}");
 }
 
-// ---- 9. comments: GET (orderBy=created) + POST parse ----
+// ---- 9. comments: GET (orderBy=-created) + POST parse ----
 
 #[tokio::test]
 async fn list_comments_requests_created_order_and_parses() {
     let (base, mut rx) = mock_server(vec![ok(r#"{"comments":[
-              {"id":"10001","body":"first","created":"2026-12-19T09:00:00.000+0000",
-               "author":{"accountId":"5b10abc","displayName":"Mia","avatarUrls":{}}},
               {"id":"10002","body":"second","created":"2026-12-20T09:00:00.000+0000",
-               "author":{"name":"admin","displayName":"Admin","avatarUrls":{}}}
+               "author":{"name":"admin","displayName":"Admin","avatarUrls":{}}},
+              {"id":"10001","body":"first","created":"2026-12-19T09:00:00.000+0000",
+               "author":{"accountId":"5b10abc","displayName":"Mia","avatarUrls":{}}}
              ],"maxResults":100,"startAt":0,"total":2}"#)])
     .await;
     let a = server(&base);
@@ -384,17 +384,21 @@ async fn list_comments_requests_created_order_and_parses() {
     let r = rx.recv().await.unwrap();
     assert_eq!(r.method, "GET");
     assert!(r.path.starts_with("/rest/api/2/issue/GUD-7/comment?"), "{}", r.path);
-    assert!(r.path.contains("orderBy=created"), "{}", r.path);
+    assert!(r.path.contains("orderBy=-created"), "{}", r.path);
     assert!(r.path.contains("maxResults=100"), "{}", r.path);
 }
 
-/// The comments with these numbers, of so many.
-fn page(numbers: std::ops::RangeInclusive<usize>, total: usize) -> Canned {
-    let start = numbers.start() - 1;
-    let comments: Vec<_> =
-        numbers.map(|id| serde_json::json!({ "id": id.to_string(), "body": format!("No. {id}") })).collect();
-    let body =
-        serde_json::json!({ "startAt": start, "maxResults": 100, "total": total, "comments": comments });
+/// The comments with these numbers. The server says that there are `total`.
+fn page(numbers: impl Iterator<Item = usize>, total: Option<usize>) -> Canned {
+    let comment = |id: usize| {
+        let created = format!("2026-12-19T{:02}:{:02}:00.000+0000", id / 60 % 24, id % 60);
+        serde_json::json!({ "id": id.to_string(), "body": format!("No. {id}"), "created": created })
+    };
+    let comments: Vec<_> = numbers.map(comment).collect();
+    let mut body = serde_json::json!({ "maxResults": 100, "comments": comments });
+    if let Some(total) = total {
+        body["total"] = total.into();
+    }
     ok(body.to_string().leak())
 }
 
@@ -403,11 +407,18 @@ fn ends(found: &gud_integrations::Discussion) -> (usize, &str, &str, bool) {
     (found.comments.len(), id(found.comments.first()), id(found.comments.last()), found.has_more)
 }
 
+/// What is shown of these pages.
+async fn read(pages: Vec<Canned>) -> gud_integrations::Discussion {
+    let (base, _rx) = mock_server(pages).await;
+    server(&base).list_comments("GUD-7").await.unwrap()
+}
+
 #[tokio::test]
 async fn all_pages_of_comments_are_read() {
     // A server of one's own may give fewer than it was asked for.
-    let (base, mut rx) =
-        mock_server(vec![page(1..=100, 230), page(101..=150, 230), page(151..=230, 230)]).await;
+    let of = Some(230);
+    let pages = vec![page((131..=230).rev(), of), page((81..=130).rev(), of), page((1..=80).rev(), of)];
+    let (base, mut rx) = mock_server(pages).await;
     let found = server(&base).list_comments("GUD-7").await.unwrap();
     assert_eq!(ends(&found), (230, "1", "230", false));
     for start in ["startAt=0&", "startAt=100&", "startAt=150&"] {
@@ -418,23 +429,52 @@ async fn all_pages_of_comments_are_read() {
 
 #[tokio::test]
 async fn of_very_many_comments_the_newest_are_read() {
-    let mut pages = vec![page(1..=100, 1203)];
-    pages.extend((704..=1203).step_by(100).map(|first| page(first..=(first + 99).min(1203), 1203)));
-    let (base, mut rx) = mock_server(pages).await;
+    let pages = (0..6).map(|at| page((1104 - at * 100..=1203 - at * 100).rev(), Some(1203)));
+    assert_eq!(ends(&read(pages.collect()).await), (500, "704", "1203", true));
+}
+
+/// Its number of comments is wrong, or not there.
+#[tokio::test]
+async fn the_pages_count_and_not_what_the_server_says_of_them() {
+    let none = || page(std::iter::empty(), None);
+    for total in [Some(9000), Some(4), Some(100), None] {
+        let pages = vec![page((4..=103).rev(), total), page((1..=3).rev(), total), none()];
+        assert_eq!(ends(&read(pages).await), (103, "1", "103", false), "{total:?}");
+    }
+    assert_eq!(ends(&read(vec![page((1..=3).rev(), Some(9000)), none()]).await), (3, "1", "3", false));
+}
+
+#[tokio::test]
+async fn a_server_whose_comments_have_no_end_is_left() {
+    // Full pages, and one comment for each request.
+    for (each, found) in [(100, 500), (1, 50)] {
+        let first = |at: usize| 100_000 - at * each;
+        let pages = (0..90).map(|at| page((first(at)..first(at) + each).rev(), None)).collect();
+        let discussion = read(pages).await;
+        assert_eq!((discussion.comments.len(), discussion.has_more), (found, true), "{each}");
+    }
+    // The same page again and again.
+    let pages = (0..90).map(|_| page((1..=100).rev(), None)).collect();
+    assert_eq!(ends(&read(pages).await), (100, "1", "100", true));
+}
+
+/// Atlassian documents the order for Jira Cloud only.
+#[tokio::test]
+async fn a_server_that_cannot_give_the_newest_first_is_read_to_the_end() {
+    let pages = || (0..7).map(|at| page(at * 100 + 1..=(at * 100 + 100).min(650), Some(650)));
+    assert_eq!(ends(&read(pages().collect()).await), (500, "151", "650", true));
+    let refusal = ("400 Bad Request", r#"{"errorMessages":["orderBy"]}"#, vec![]);
+    let (base, mut rx) = mock_server(std::iter::once(refusal).chain(pages()).collect()).await;
     let found = server(&base).list_comments("GUD-7").await.unwrap();
-    assert_eq!(ends(&found), (500, "704", "1203", true));
-    rx.recv().await.unwrap();
-    let second = rx.recv().await.unwrap().path;
-    assert!(second.contains("startAt=703"), "{second}");
+    assert_eq!(ends(&found), (500, "151", "650", true));
+    assert!(rx.recv().await.unwrap().path.contains("orderBy=-created"));
+    assert!(rx.recv().await.unwrap().path.contains("orderBy=created"));
 }
 
 #[tokio::test]
 async fn a_page_of_comments_that_fails_is_no_shorter_list() {
-    let (base, _rx) = mock_server(vec![page(1..=100, 150)]).await;
+    let (base, _rx) = mock_server(vec![page((51..=150).rev(), Some(150))]).await;
     assert!(server(&base).list_comments("GUD-7").await.is_err());
-    // Some were deleted meanwhile.
-    let (base, _rx) = mock_server(vec![page(1..=100, 150), ok(r#"{"comments":[],"total":100}"#)]).await;
-    assert_eq!(server(&base).list_comments("GUD-7").await.unwrap().comments.len(), 100);
 }
 
 /// What Jira Cloud answers for a comment, by its documentation.
@@ -476,12 +516,13 @@ async fn a_comment_that_arrived_is_no_error_whatever_comes_back() {
 
 #[tokio::test]
 async fn cloud_comments_are_read_as_text() {
-    let page =
-        format!(r#"{{"comments":[{CLOUD_COMMENT},{{"id":"10004","body":{{"type":"doc","content":7}}}}]}}"#);
+    let page = format!(
+        r#"{{"comments":[{CLOUD_COMMENT},{{"id":"10004","body":{{"type":"doc","content":7}}}}],"total":2}}"#
+    );
     let (base, _rx) = mock_server(vec![ok(page.leak())]).await;
     let comments = cloud(&base).list_comments("GUD-7").await.unwrap();
     let bodies: Vec<_> = comments.comments.iter().map(|comment| comment.body.as_str()).collect();
-    assert_eq!(bodies, ["lgtm", ""]);
+    assert_eq!(bodies, ["", "lgtm"]);
 }
 
 #[tokio::test]

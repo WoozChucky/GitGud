@@ -8,7 +8,6 @@
 //! doubles as the seam for hermetic mock-server tests. The caller owns
 //! the async runtime; this crate never spawns or blocks on one.
 
-use std::collections::HashSet;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -18,8 +17,9 @@ use crate::adapter::{HostingAdapter, MAX_BRANCHES};
 use crate::error::{snippet, IntegrationsError};
 use crate::models::{
     AccountRepo, Comment, Discussion, Issue, IssueState, Label, MergeMethod, NewPullRequest, PrState,
-    PullRequest, RepoInfo, RepoRef, UserRef, MAX_COMMENTS,
+    PullRequest, RepoInfo, RepoRef, UserRef,
 };
+use crate::reading::Reading;
 
 /// gitlab.com API root (self-hosted: `<host>/api/v4`).
 /// Where the interface of gitlab.com is.
@@ -33,10 +33,6 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// GitLab page cap per request.
 const MAX_PER_PAGE: u64 = 100;
-
-/// Pages of notes that are read at most. What GitLab writes itself comes
-/// between the comments and can be much more than those.
-const MAX_NOTE_PAGES: u32 = 20;
 
 pub struct GitLabAdapter {
     base_url: String,
@@ -123,6 +119,19 @@ impl GitLabAdapter {
         body: Option<Value>,
         what: &str,
     ) -> Result<Value, IntegrationsError> {
+        Ok(self.call_for_page(method, path, query, body, what).await?.0)
+    }
+
+    /// Also whether the answer says that it is the last page. None when it does
+    /// not say.
+    async fn call_for_page(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        query: &[(String, String)],
+        body: Option<Value>,
+        what: &str,
+    ) -> Result<(Value, Option<bool>), IntegrationsError> {
         let url = self.build_url(path, query);
         let resp = self.dispatch(method, url, body).await?;
         let status = resp.status();
@@ -131,8 +140,9 @@ impl GitLabAdapter {
         if !status.is_success() {
             return Err(map_error(status.as_u16(), &headers, &text, what));
         }
-        serde_json::from_str(&text)
-            .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}: {}", snippet(&text))))
+        let json = serde_json::from_str(&text)
+            .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}: {}", snippet(&text))))?;
+        Ok((json, headers.get("x-next-page").map(|next| next.is_empty())))
     }
 
     /// Notes live on two endpoints (merge-request vs issue notes) and the
@@ -574,28 +584,30 @@ impl HostingAdapter for GitLabAdapter {
     ) -> Result<Discussion, IntegrationsError> {
         let what = format!("comments on issue #{} of {}", number, repo.full_name());
         let path = format!("{}/issues/{number}/notes", Self::project_path(repo));
-        // Newest first. One that is written meanwhile moves the pages, so that
-        // some come twice.
-        let (mut comments, mut seen, mut is_all) = (Vec::new(), HashSet::new(), false);
-        for page in 1..=MAX_NOTE_PAGES {
+        let mut reading = Reading::new();
+        let mut page = 0;
+        loop {
+            page += 1;
             let query = [
                 ("order_by".into(), "created_at".into()),
                 ("sort".into(), "desc".into()),
                 ("per_page".into(), MAX_PER_PAGE.to_string()),
                 ("page".into(), page.to_string()),
             ];
-            let v = self.call(reqwest::Method::GET, &path, &query, None, &what).await?;
+            let (v, is_last) = self.call_for_page(reqwest::Method::GET, &path, &query, None, &what).await?;
             let notes: Vec<GlNote> = serde_json::from_value(v)
                 .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))?;
-            is_all = notes.len() < MAX_PER_PAGE as usize;
-            let written = notes.into_iter().filter(|note| !note.system && seen.insert(note.id));
-            comments.extend(written.map(note_from_gl));
-            if is_all || comments.len() > MAX_COMMENTS {
-                break;
+            // A page can have fewer than it was asked for.
+            let is_last = notes.is_empty() || is_last == Some(true);
+            // What GitLab writes itself comes between the comments, and can be
+            // much more than those.
+            let notes = notes
+                .into_iter()
+                .map(|note| (note.id.to_string(), (!note.system).then(|| note_from_gl(note))));
+            if !reading.goes_on(notes) || is_last {
+                return Ok(reading.end(is_last));
             }
         }
-        comments.reverse();
-        Ok(Discussion::newest(comments, !is_all))
     }
 
     async fn add_issue_comment(

@@ -39,7 +39,7 @@ type Canned = (&'static str, &'static str, Vec<(&'static str, &'static str)>);
 async fn mock_server(responses: Vec<Canned>) -> (String, mpsc::Receiver<Recorded>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let (tx, rx) = mpsc::channel(16);
+    let (tx, rx) = mpsc::channel(128);
     let responses = Arc::new(responses);
     tokio::spawn(async move {
         let mut idx = 0usize;
@@ -542,37 +542,58 @@ async fn work_item_comments_have_their_own_endpoint() {
 }
 
 /// These comments, newest first, and the mark by which the next ones are found.
-fn work_item_page(numbers: std::ops::RangeInclusive<usize>, next: Option<&str>) -> Canned {
+fn work_item_page(numbers: std::ops::RangeInclusive<usize>, next: impl Into<serde_json::Value>) -> Canned {
+    let next = next.into();
     let comments: Vec<_> = numbers.rev().map(|id| serde_json::json!({ "id": id, "text": "hi" })).collect();
     let body = serde_json::json!({
-        "comments": comments, "continuationToken": next, "nextPage": next.map(|_| "https://elsewhere.invalid/steal"),
+        "comments": comments, "continuationToken": next, "nextPage": "https://elsewhere.invalid/steal",
     });
     ok(body.to_string().leak())
 }
 
+async fn work_item_comments(pages: Vec<Canned>) -> (Vec<usize>, bool) {
+    let (base, _rx) = mock_server(pages).await;
+    let found = adapter(&base).list_issue_comments(&repo(), 5).await.unwrap();
+    (found.comments.iter().map(|comment| comment.id.parse().unwrap()).collect(), found.has_more)
+}
+
 #[tokio::test]
 async fn all_pages_of_work_item_comments_are_read() {
-    let (base, mut rx) =
-        mock_server(vec![work_item_page(201..=400, Some("a b&c")), work_item_page(1..=200, None)]).await;
+    // Its documentation says that the mark is a text. A number would do too.
+    let pages = vec![
+        work_item_page(301..=400, "a b&c"),
+        work_item_page(201..=300, 77),
+        work_item_page(1..=200, serde_json::Value::Null),
+    ];
+    let (base, mut rx) = mock_server(pages).await;
     let found = adapter(&base).list_issue_comments(&repo(), 5).await.unwrap();
     let ids: Vec<_> = found.comments.iter().map(|comment| comment.id.parse::<usize>().unwrap()).collect();
     assert_eq!((ids, found.has_more), (Vec::from_iter(1..=400), false));
-    assert!(!rx.recv().await.unwrap().path.contains("continuationToken"));
-    // Asked at the same place, whatever address comes with it.
-    let path = rx.recv().await.unwrap().path;
-    assert!(path.starts_with("/myorg/myproject/_apis/wit/workItems/5/comments?"), "{path}");
-    assert!(path.contains("continuationToken=a%20b%26c"), "{path}");
+    // Asked at the same place, whatever address comes with it, and with the last
+    // mark alone.
+    let first =
+        "/myorg/myproject/_apis/wit/workItems/5/comments?order=desc&$top=200&api-version=7.1-preview.4";
+    for mark in ["", "&continuationToken=a%20b%26c", "&continuationToken=77"] {
+        assert_eq!(rx.recv().await.unwrap().path, format!("{first}{mark}"));
+    }
 }
 
 #[tokio::test]
 async fn of_very_many_work_item_comments_the_newest_are_read() {
-    let page = |first: usize| work_item_page(first..=first + 199, Some("more"));
-    let (base, _rx) = mock_server(vec![page(801), page(601), page(401)]).await;
-    let found = adapter(&base).list_issue_comments(&repo(), 5).await.unwrap();
-    let (first, last) = (&found.comments[0].id, &found.comments[499].id);
-    assert_eq!((first.as_str(), last.as_str(), found.has_more), ("501", "1000", true));
+    let page = |first: usize| work_item_page(first..=first + 199, format!("before {first}"));
+    let found = work_item_comments(vec![page(801), page(601), page(401)]).await;
+    assert_eq!(found, (Vec::from_iter(501..=1000), true));
     let (base, _rx) = mock_server(vec![page(801)]).await;
     assert!(adapter(&base).list_issue_comments(&repo(), 5).await.is_err(), "no shorter list");
+}
+
+#[tokio::test]
+async fn a_work_item_whose_comments_have_no_end_is_left() {
+    let single = |at: usize| work_item_page(1000 - at..=1000 - at, at + 1);
+    let found = work_item_comments((0..90).map(single).collect()).await;
+    assert_eq!(found, (Vec::from_iter(951..=1000), true));
+    let same = |_| work_item_page(1..=200, "again");
+    assert_eq!(work_item_comments((0..90).map(same).collect()).await, (Vec::from_iter(1..=200), true));
 }
 
 #[tokio::test]

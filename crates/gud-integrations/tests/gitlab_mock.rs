@@ -36,7 +36,7 @@ type Canned = (&'static str, &'static str, Vec<(&'static str, &'static str)>);
 async fn mock_server(responses: Vec<Canned>) -> (String, mpsc::Receiver<Recorded>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let (tx, rx) = mpsc::channel(16);
+    let (tx, rx) = mpsc::channel(128);
     let responses = Arc::new(responses);
     tokio::spawn(async move {
         let mut idx = 0usize;
@@ -331,8 +331,8 @@ async fn add_comment_falls_back_to_issue_notes_on_404() {
 #[tokio::test]
 async fn issue_comments_never_touch_a_merge_request_of_the_same_number() {
     let (base, mut rx) = mock_server(vec![
-        ok(r#"[{"id":1,"body":"changed the description","system":true,"created_at":"2026-01-01T00:00:00Z","author":{"username":"ann"}},
-               {"id":2,"body":"hi","system":false,"created_at":"2026-01-01T00:00:00Z","author":{"username":"bob"}}]"#),
+        then("", ok(r#"[{"id":1,"body":"changed the description","system":true,"created_at":"2026-01-01T00:00:00Z","author":{"username":"ann"}},
+               {"id":2,"body":"hi","system":false,"created_at":"2026-01-01T00:00:00Z","author":{"username":"bob"}}]"#)),
         ok(r#"{"id":3,"body":"yo","created_at":"2026-01-01T00:00:00Z","author":{"username":"ann"}}"#),
     ])
     .await;
@@ -354,17 +354,47 @@ fn notes(numbers: std::ops::RangeInclusive<usize>, each: usize) -> Canned {
     ok(serde_json::json!(notes).to_string().leak())
 }
 
+/// The page that comes after this one, as GitLab says it.
+fn then(next: &'static str, page: Canned) -> Canned {
+    (page.0, page.1, vec![("X-Next-Page", next)])
+}
+
+async fn read(pages: Vec<Canned>) -> gud_integrations::Discussion {
+    let (base, _rx) = mock_server(pages).await;
+    adapter(&base).list_issue_comments(&repo(), 7).await.unwrap()
+}
+
+fn numbers(found: &gud_integrations::Discussion) -> Vec<usize> {
+    found.comments.iter().map(|comment| comment.id.parse().unwrap()).collect()
+}
+
 #[tokio::test]
 async fn what_gitlab_writes_itself_leaves_no_comment_out() {
-    let pages = vec![notes(151..=250, 50), notes(51..=150, 50), notes(1..=50, 50)];
+    let pages =
+        vec![then("2", notes(151..=250, 50)), then("3", notes(51..=150, 50)), then("", notes(1..=50, 50))];
     let (base, mut rx) = mock_server(pages).await;
     let found = adapter(&base).list_issue_comments(&repo(), 7).await.unwrap();
-    let ids: Vec<_> = found.comments.iter().map(|comment| comment.id.as_str()).collect();
-    assert_eq!((ids, found.has_more), (vec!["50", "100", "150", "200", "250"], false));
+    assert_eq!((numbers(&found), found.has_more), (vec![50, 100, 150, 200, 250], false));
     for page in 1..=3 {
         let path = rx.recv().await.unwrap().path;
         assert!(path.contains("sort=desc") && path.ends_with(&format!("&page={page}")), "{path}");
     }
+    // 2500 of its own are newer than all comments.
+    let own = (0..25).map(|at| notes(2411 - at * 100..=2510 - at * 100, 10_000));
+    let found = read(own.chain([then("", notes(1..=10, 1))]).collect()).await;
+    assert_eq!((numbers(&found), found.has_more), (Vec::from_iter(1..=10), false));
+}
+
+/// It may give fewer than it was asked for.
+#[tokio::test]
+async fn a_short_page_is_not_the_last_one() {
+    let all = Vec::from_iter(1..=120);
+    let found =
+        read(vec![then("2", notes(71..=120, 1)), then("3", notes(21..=70, 1)), then("", notes(1..=20, 1))]);
+    assert_eq!(numbers(&found.await), all);
+    // Something in between can take the header away.
+    let found = read(vec![notes(71..=120, 1), notes(21..=70, 1), notes(1..=20, 1), ok("[]")]).await;
+    assert_eq!((numbers(&found), found.has_more), (all, false));
 }
 
 #[tokio::test]
@@ -372,10 +402,18 @@ async fn of_very_many_comments_the_newest_are_read() {
     // One came while they were read, so the last of a page comes again.
     let mut pages = vec![notes(901..=1000, 1)];
     pages.extend((1..=5).map(|page| notes(901 - page * 100 + 1..=1001 - page * 100, 1)));
-    let (base, _rx) = mock_server(pages).await;
-    let found = adapter(&base).list_issue_comments(&repo(), 7).await.unwrap();
-    let ids: Vec<_> = found.comments.iter().map(|comment| comment.id.parse::<usize>().unwrap()).collect();
-    assert_eq!((ids, found.has_more), (Vec::from_iter(501..=1000), true));
+    let found = read(pages).await;
+    assert_eq!((numbers(&found), found.has_more), (Vec::from_iter(501..=1000), true));
+}
+
+/// Then nobody knows whether there are older ones, also when none was found.
+#[tokio::test]
+async fn an_issue_whose_notes_have_no_end_is_left() {
+    for (each, found) in [(1, 50), (100_000, 0)] {
+        let pages = (0..90).map(|at| notes(1000 - at..=1000 - at, each)).collect();
+        let discussion = read(pages).await;
+        assert_eq!((discussion.comments.len(), discussion.has_more), (found, true));
+    }
 }
 
 #[tokio::test]

@@ -1197,7 +1197,7 @@ fn what_was_sent_stays_until_a_later_list_is_there(cx: &mut TestAppContext) {
 /// The server gives the newest ones only.
 #[gpui_kit::test]
 fn a_long_discussion_says_that_there_is_more(cx: &mut TestAppContext) {
-    const MORE: &str = "Only the newest 2 comments are shown.";
+    const MORE: &str = "The newest 2 comments are shown. There may be older ones.";
     let (mut ui, page) = talk(cx);
     assert!(!ui.has(MORE));
     let view = page.read_with(ui.cx, |page, _| page.thing.comments.clone().unwrap());
@@ -1219,6 +1219,12 @@ fn a_long_discussion_says_that_there_is_more(cx: &mut TestAppContext) {
     assert_eq!(labels(&mut ui, Role::Paragraph), ["number 9", "number 10"]);
     list(&mut ui, &page, Moment::now(), vec![comment(1, "first")]);
     assert!(!ui.has(MORE), "these are all");
+    // Nobody knows more when the server has given none for a long time.
+    let discussion = gud_integrations::Discussion { comments: Vec::new(), has_more: true };
+    view.update(ui.cx, |view, cx| view.set(Moment::now(), discussion, cx));
+    ui.wait(10);
+    assert!(ui.has("There may be older comments, which are not shown here."));
+    assert!(!ui.has("None"), "that would say something else");
 }
 
 /// Its answer comes when another view of the same thing is there.

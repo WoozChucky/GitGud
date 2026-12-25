@@ -33,8 +33,9 @@ use crate::adapter::IssueTrackerAdapter;
 use crate::adf;
 use crate::error::{snippet, IntegrationsError};
 use crate::models::{
-    Comment, Discussion, IssueQuery, IssueState, Label, StatusTransition, TrackerIssue, UserRef, MAX_COMMENTS,
+    Comment, Discussion, IssueQuery, IssueState, Label, StatusTransition, TrackerIssue, UserRef,
 };
+use crate::reading::Reading;
 
 /// Fields requested on every issue read. Lean on purpose: no
 /// `comment`/`votes` on lists (payload size), no custom fields
@@ -557,36 +558,42 @@ impl IssueTrackerAdapter for JiraAdapter {
         Ok(comment)
     }
 
-    /// `GET /issue/{key}/comment?orderBy=created`, page after page. The first
-    /// one says how many there are; of very many only the end is read.
+    /// `GET /issue/{key}/comment`, page after page, the newest first.
     async fn list_comments(&self, key: &str) -> Result<Discussion, IntegrationsError> {
         Self::validate_key(key)?;
         let key = key.trim();
         let path = format!("/issue/{}/comment", qv(key));
         let what = format!("comments of {key}");
-        let mut comments = Vec::new();
-        let (mut start, mut has_older) = (0, false);
+        let mut order = "-created";
+        let (mut reading, mut start) = (Reading::new(), 0);
         loop {
             let query = [
-                ("orderBy".to_string(), "created".to_string()),
-                ("startAt".to_string(), start.to_string()),
-                ("maxResults".to_string(), COMMENTS_PER_PAGE.to_string()),
+                ("orderBy", order.to_string()),
+                ("startAt", start.to_string()),
+                ("maxResults", COMMENTS_PER_PAGE.to_string()),
             ];
-            let raw = self.call(reqwest::Method::GET, &path, &query, None, &what).await?;
-            let total = raw.get("total").and_then(Value::as_u64).map(|total| total as usize);
-            if let Some(total) = total.filter(|total| start == 0 && *total > MAX_COMMENTS) {
-                (start, has_older) = (total - MAX_COMMENTS, true);
-                continue;
-            }
-            let page = raw.get("comments").and_then(Value::as_array).cloned().unwrap_or_default();
-            let count = page.len();
-            let page = page.into_iter().filter_map(|v| serde_json::from_value::<JiraComment>(v).ok());
-            comments.extend(page.map(|comment| self.normalize_comment(comment)));
-            start += count;
-            // A server can give fewer than it was asked for.
-            let is_last = total.map_or(count < COMMENTS_PER_PAGE, |total| start >= total);
-            if count == 0 || is_last {
-                return Ok(Discussion::newest(comments, has_older));
+            let query = query.map(|(name, value)| (name.to_string(), value));
+            let raw = match self.call(reqwest::Method::GET, &path, &query, None, &what).await {
+                // Documented for Jira Cloud only.
+                Err(IntegrationsError::Http { status: 400, .. }) if order != "created" => {
+                    order = "created";
+                    continue;
+                }
+                answer => answer?,
+            };
+            let page = raw.get("comments").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+            start += page.len();
+            // `total` can be wrong. It only saves the question for an empty page
+            // when this one is not full either.
+            let total = raw.get("total").and_then(Value::as_u64);
+            let is_end = page.len() < COMMENTS_PER_PAGE && total.is_some_and(|total| start as u64 >= total);
+            let is_last = page.is_empty() || is_end;
+            let comments = page.iter().map(|comment| {
+                let comment = JiraComment::deserialize(comment).ok().map(|raw| self.normalize_comment(raw));
+                (comment.as_ref().map(|comment| comment.id.clone()).unwrap_or_default(), comment)
+            });
+            if !reading.goes_on(comments) || is_last {
+                return Ok(reading.end(is_last));
             }
         }
     }

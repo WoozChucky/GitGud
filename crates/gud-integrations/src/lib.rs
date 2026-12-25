@@ -24,6 +24,7 @@ pub mod jira;
 pub mod models;
 pub mod oauth;
 pub mod pictures;
+mod reading;
 pub mod remote;
 pub mod time;
 pub mod trello;
