@@ -33,7 +33,6 @@ fn main() {
     use std::time::Duration;
 
     use gud_app::lifecycle::instance::{Acquired, Instance};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, PM_REMOVE};
 
     if std::env::args().any(|arg| arg == "/UPDATE") {
         let folder = gud_store::Settings::dir();
@@ -104,11 +103,7 @@ fn main() {
     let go = || GO.load(Ordering::SeqCst);
     let run_until = |done: &dyn Fn() -> bool| {
         while !done() {
-            let mut message = Default::default();
-            // SAFETY: `message` lives as long as the calls.
-            while unsafe { PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
-                unsafe { DispatchMessageW(&message) };
-            }
+            handle_messages();
             sleep(Duration::from_millis(5));
         }
     };
@@ -129,6 +124,18 @@ fn main() {
         return run_until(&go);
     }
     run_until(&go);
+}
+
+/// Of the windows of this thread, as far as there are any now.
+#[cfg(windows)]
+fn handle_messages() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, PM_REMOVE};
+
+    let mut message = Default::default();
+    // SAFETY: `message` lives as long as the calls.
+    while unsafe { PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
+        unsafe { DispatchMessageW(&message) };
+    }
 }
 
 /// A run of the native program: says when it goes on, then does what it reads,
@@ -163,6 +170,9 @@ fn look() {
 
 #[cfg(windows)]
 const VERSION: &str = "1.2.3";
+/// It ends by itself before that is over.
+#[cfg(windows)]
+const FOR_EVER: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// Short, for a new program that never answers.
 #[cfg(windows)]
@@ -184,7 +194,15 @@ fn launch() {
     std::env::set_var("PROBE", "relay 0");
     match open_with(&instance, &std::env::current_exe().unwrap(), VERSION, limits()) {
         Ok(()) => println!("opened it"),
-        Err(e) => println!("failed: {e}, left with {:?}", instance.targets()),
+        Err(e) => {
+            println!("failed: {e}, left with {:?}", instance.targets());
+            // The web interface would open now.
+            instance.on_start(|targets| println!("asked for {targets:?}"));
+            while !gud_store::Settings::dir().join("stop").exists() {
+                handle_messages();
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
     }
 }
 
@@ -233,6 +251,7 @@ impl gud_app::lifecycle::handover::Leaving for Leaving {
 ///
 /// - `early`, `late`: ends before it is able, or after everything is its own
 /// - `silent`, `mute`: does not say that it is able, or that it is ready
+/// - `slow`: writes the file `waits`, and is able once there is a file `go`
 /// - `other`: is of another version
 /// - `stuck`: the old one waits for a disk that never answers, with the settings
 /// - `orphan`: the old one ends as soon as nothing is its own any more
@@ -248,7 +267,6 @@ fn relay(times: u32) {
     use gud_app::lifecycle::interface::Interface;
     use gud_app::{Core, CoreOptions, Event, EventSink};
     use gud_store::{Session, SessionTab};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, PM_REMOVE};
 
     struct Said;
 
@@ -270,12 +288,21 @@ fn relay(times: u32) {
         Some(incoming) => {
             match &*heir {
                 "early" => exit(5),
-                "silent" => sleep(Duration::from_secs(60)),
+                "silent" => sleep(FOR_EVER),
+                "slow" => {
+                    let file = |name| gud_store::Settings::dir().join(name);
+                    std::fs::write(file("waits"), "").unwrap();
+                    while !file("go").exists() {
+                        sleep(Duration::from_millis(5));
+                    }
+                    incoming.able();
+                }
                 _ => incoming.able(),
             }
             incoming.released().unwrap();
             if heir == "late" {
-                exit(6);
+                // Whoever looks for a GitGud must not find the one that goes.
+                exit(if gud_ipc::portfile::read().is_none() { 6 } else { 7 });
             }
             let (instance, ready) = incoming.take_over();
             (instance, Some(ready))
@@ -287,7 +314,7 @@ fn relay(times: u32) {
         }
     };
     if ready.is_some() && heir == "mute" {
-        sleep(Duration::from_secs(60));
+        sleep(FOR_EVER);
     }
 
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -346,15 +373,15 @@ fn relay(times: u32) {
     let stop = gud_store::Settings::dir().join("stop");
     while !stop.exists() && has_ended.try_recv().is_err() {
         to_do.try_iter().for_each(|job| job(&instance));
-        let mut message = Default::default();
-        // SAFETY: `message` lives as long as the calls.
-        while unsafe { PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
-            unsafe { DispatchMessageW(&message) };
-        }
+        handle_messages();
         sleep(Duration::from_millis(1));
     }
     // An old one must not write over what the new one has by now.
     core.ui_state_set("gg.draft.a".into(), "too late".into()).unwrap();
+    let tab = SessionTab { path: "C:/too-late".into(), ..SessionTab::default() };
+    if heir != "stuck" {
+        let _ = core.set_session(Session { tabs: vec![tab], active: None }, "default".into());
+    }
     core.shutdown();
     exit(0);
 }

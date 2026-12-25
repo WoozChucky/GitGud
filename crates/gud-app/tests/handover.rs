@@ -8,10 +8,10 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::sync::Mutex;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::SlowPush;
 use gud_app::lifecycle::handover::{switch, switch_with, Leaving, Limits, Refused, SwitchError};
@@ -60,14 +60,20 @@ impl Relay {
         assert_eq!(expected.map(|_| self.says()), expected);
     }
 
-    /// Everybody ends, and says the rest.
+    /// Everybody ends, and says the rest. One that goes on would be heard of
+    /// too: they all write to the same place, which closes with the last one.
+    /// The limit is shorter than the minute after which each ends by itself.
     fn end(&self) -> Vec<String> {
         std::fs::write(self.folder.path().join("stop"), "").unwrap();
         let mut rest = Vec::new();
-        while let Ok(line) = self.lines.recv_timeout(LIMIT) {
-            rest.push(line);
+        loop {
+            match self.lines.recv_timeout(LIMIT / 3) {
+                Ok(line) => rest.push(line),
+                Err(RecvTimeoutError::Disconnected) => return rest,
+                Err(RecvTimeoutError::Timeout) if thread::panicking() => return rest,
+                Err(RecvTimeoutError::Timeout) => panic!("somebody goes on; said so far: {rest:?}"),
+            }
         }
-        rest
     }
 
     fn file(&self, name: &str) -> serde_json::Value {
@@ -170,6 +176,8 @@ fn drafts_and_tabs_are_there_afterwards() {
     relay.says_all(["ready", r#"found {"title":"half 1"} C:/tab1"#, "ready"]);
     thread::sleep(Duration::from_millis(700)); // longer than the old one takes to write
     assert_eq!(relay.file("ui-state.json")["values"]["gg.draft.a"], json!({ "title": "half 1" }));
+    let settings = std::fs::read_to_string(relay.folder.path().join("settings.toml")).unwrap();
+    assert!(settings.contains("C:/tab1") && !settings.contains("too-late"), "{settings}");
     assert_eq!(relay.file("interface.json")["interface"], "native");
     // The old one leaves the file with the port to the new one.
     assert!(relay.file("ipc.json")["port"].as_u64().is_some(), "gud does not find the new one");
@@ -210,6 +218,22 @@ fn the_new_one_never_answers() {
     stays("mute", "it did not answer in time");
 }
 
+/// The old one would open it, and then end with it.
+#[test]
+fn what_is_asked_for_meanwhile_is_for_the_new_one() {
+    let relay = Relay::start(1, "slow");
+    assert_eq!(relay.says(), "ready");
+    let file = |name| relay.folder.path().join(name);
+    let start = Instant::now();
+    while !file("waits").exists() {
+        assert!(start.elapsed() < LIMIT, "nobody was started");
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(relay.start_again("one"), "forwarded");
+    std::fs::write(file("go"), "").unwrap();
+    relay.says_all([r#"found {"title":"half 1"} C:/tab1"#, "ready", r"opened C:\one"]);
+}
+
 /// Such as another profile on a disk that is gone. Leaving is what helps.
 #[test]
 fn settings_that_never_come_keep_nobody_from_changing() {
@@ -244,6 +268,9 @@ fn a_start_keeps_what_it_was_to_open_when_it_fails() {
         let launch = Relay::start_as("launch", heir, &[&link("one")]);
         let said = launch.says();
         assert!(said.starts_with("failed: it ended") && said.ends_with(r#"left with ["C:\\one"]"#), "{said}");
+        assert_eq!(launch.says(), "asked for []");
+        assert_eq!(launch.start_again("two"), "forwarded");
+        assert_eq!(launch.says(), r#"asked for ["C:\\two"]"#);
     }
 }
 
@@ -311,6 +338,48 @@ async fn a_switch_is_refused_while_git_works() {
     let error = tokio::task::spawn_blocking(move || switch(&gone, Interface::Native, &Told::default()));
     let missing = Refused::NotInstalled("gitgud-native.exe is missing".into());
     assert_eq!(error.await.unwrap(), Err(missing.into()));
+}
+
+/// GitGud fetches by itself, which may begin while the new one starts.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_begins_meanwhile_keeps_the_interface() {
+    struct Pushes(Told, Core, SlowPush);
+    impl Leaving for Pushes {
+        fn hold(&self) {
+            let path = self.2.path.clone();
+            drop(self.1.run(move |core| async move {
+                core.push_repo(path, Some("origin".into()), Some("main".into()), None).await
+            }));
+            tokio::runtime::Handle::current().block_on(self.2.started());
+        }
+        fn leave(&self) {
+            self.0.leave();
+        }
+        fn go_on(&self) {
+            self.0.go_on();
+        }
+    }
+    let (core, _) = common::core();
+    std::env::set_var("PROBE", "relay 0"); // for the program that is started
+    let me = Pushes(Told::default(), core.clone(), SlowPush::new());
+    let (error, me) = tokio::task::spawn_blocking(move || {
+        (
+            switch_with(
+                &me.1,
+                Path::new(PROBE),
+                Interface::Native,
+                &me,
+                Limits { able: LIMIT, ready: LIMIT },
+            ),
+            me,
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(error, Err(SwitchError::Refused(Refused::Git)));
+    assert_eq!(me.0.all(), ["go on"]);
+    me.2.let_go();
+    common::until("the push does not end", || core.busy().is_empty()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
