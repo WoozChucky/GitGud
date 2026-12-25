@@ -18,11 +18,11 @@ use gud_highlight::{colour, Style as Look};
 use super::bars::{self, Glyph};
 use super::colours::{is_comment, Bracket, Token};
 use super::columns::Corner;
-use super::line::{self, Drawn, Pieces};
+use super::line::{self, Drawn, Odd, Pieces};
 use super::motion;
 use super::pane::{Pane, Selection, Shown};
 use super::sheet::{Arranged, Content, Kind, Mark, Place, Sheet, NONE, ROW};
-use super::words::{say, Word};
+use super::words::{about, say, Word};
 use crate::theme::{tokens, Tokens};
 use crate::ui::SCROLLBAR;
 
@@ -321,6 +321,18 @@ pub fn spot(
 }
 
 /// What is under the mouse.
+/// What of the text is something by itself.
+#[derive(Default)]
+pub struct Seen {
+    pub links: Vec<Link>,
+    /// Characters that are not what they look like.
+    pub odd: Vec<(Bounds<Pixels>, Odd)>,
+}
+
+/// So many of them say what they are. A picture with more is in a language that
+/// has them.
+const MOST_ODD: usize = 200;
+
 pub struct Hit {
     pub place: Place,
     pub side: Option<Side>,
@@ -792,8 +804,8 @@ impl Brush<'_> {
         text: &mut Layer,
         flat: u32,
         row: usize,
-        seen_links: &mut Vec<Link>,
-    ) -> Option<String> {
+        seen: &mut Seen,
+    ) -> Option<(String, Option<Odd>)> {
         let (sheet, advance) = (&self.shown.rows.sheet, self.pane.lanes().advance);
         let (side, number, pieces) = pieces_at(&self.shown.rows, flat, lane.side)?;
         let (before, height) = self.shown.rows.lines_of(row);
@@ -830,11 +842,12 @@ impl Brush<'_> {
                 text.under.push((whole, hsla(FOLDED).into()));
             }
         }
-        let seen = |y: Pixels| (f32::from(y - top) / height).max(0.);
-        let first = seen(self.view.top()).floor() as u32;
-        let last = seen(self.view.bottom()).ceil() as u32;
+        let row_at = |y: Pixels| (f32::from(y - top) / height).max(0.);
+        let first = row_at(self.view.top()).floor() as u32;
+        let last = row_at(self.view.bottom()).ceil() as u32;
         let colours = if side == Side::Old { &self.shown.old } else { &self.shown.new };
         let colours = colours.line(number);
+        let mut odd = None;
         for n in first..last.min(pieces.len()) {
             self.sign(lane, &one, front, top + px(n as f32 * height));
             let piece = piece(sheet, side, number, &pieces, n, self.from);
@@ -863,6 +876,14 @@ impl Brush<'_> {
             let part = Part { piece, shaped, origin, height, row: n, is_last };
 
             self.back(&one, &part, mark.as_ref(), text);
+            let written = line.get(part.piece.range.clone()).unwrap_or("");
+            for (place, what) in part.piece.drawn.odd(written) {
+                let bounds = part.between(place.start, place.end).intersect(&text.clip);
+                if seen.odd.len() < MOST_ODD && !bounds.is_empty() {
+                    seen.odd.push((bounds, what));
+                }
+                odd = odd.or(Some(what));
+            }
             if matches!(sheet.kind, Kind::Blame(_)) && before > 0. {
                 let line = Bounds::new(point(left, top - px(before)), size(px(lane.width), px(before)));
                 text.under.push((line, self.tokens.border.into()));
@@ -894,7 +915,7 @@ impl Brush<'_> {
                 if !bounds.is_empty() {
                     // Within a line they differ by where they begin, and by the row.
                     let id = (u64::from(flat) << 32) + ((link.start as u64) << 12) + u64::from(n % 4096);
-                    seen_links.push(Link { id, bounds, url });
+                    seen.links.push(Link { id, bounds, url });
                 }
             }
             self.selected(lane, &one, &part, colours, text);
@@ -907,7 +928,7 @@ impl Brush<'_> {
         let [added, removed] = &self.words;
         let change =
             one.is_changed.then(|| if side == Side::Old { removed.as_ref() } else { added.as_ref() });
-        Some(speak(numbers, change, line))
+        Some((speak(numbers, change, line), odd))
     }
 
     /// A line that stays at the top, without anything that is marked in it.
@@ -1223,7 +1244,7 @@ impl Element for Surface {
                 (Layer::new(numbers), Layer::new(text))
             })
             .collect();
-        let mut links = Vec::new();
+        let mut found = Seen::default();
         for row in pane.visible() {
             let y = view.top() + px(pane.offset(row));
             let bottom = view.top() + px(pane.offset(row + 1));
@@ -1232,11 +1253,16 @@ impl Element for Surface {
                 let own = if lane.side == Some(Side::Old) { old } else { new };
                 let mut from = y;
                 if let Some(flat) = own {
-                    let said = brush.line(lane, front, text, flat, row, &mut links);
+                    let said = brush.line(lane, front, text, flat, row, &mut found);
                     // What did not change is on both sides, and read once.
                     let said = said.filter(|_| lane.side != Some(Side::Old) || new != own);
                     let is_open = rows.fold_at(flat).map(|(_, is_folded)| !is_folded);
-                    prepared.spoken.extend(said.map(|text| Spoken { flat, text, is_open }));
+                    prepared.spoken.extend(said.map(|(mut text, odd)| {
+                        if let Some(odd) = odd {
+                            text = format!("{text}. {}", about(odd, cx));
+                        }
+                        Spoken { flat, text, is_open }
+                    }));
                     if lane.side.is_none() {
                         continue;
                     }
@@ -1292,7 +1318,7 @@ impl Element for Surface {
         }
 
         let entity = self.pane.clone();
-        for (at, mut child) in bars::all(&entity, view, links, window, cx) {
+        for (at, mut child) in bars::all(&entity, view, found, window, cx) {
             let room = at.size.map(AvailableSpace::Definite);
             window.with_content_mask(Some(ContentMask { bounds: view }), |window| {
                 child.layout_as_root(room, window, cx);

@@ -116,7 +116,11 @@ Not there yet, so left out: checking the spelling of a commit message.
 - **The old line numbers** stay right when hidden lines above are shown.
 - **The head of a hunk stays in view** when long lines are scrolled sideways.
 - **Characters without a width** that nobody sees, such as U+200B or U+FEFF within a line, are shown as their code on red instead of in a frame, also in comments, in hunks and in blame. Those that make up a picture (emoji) or are part of a word of another script stay as they are.
-- **Letters that look like ASCII, and blanks that are none**, have Monaco's frame also in hunks and blame, and however many there are. Monaco stops at 1,000. There is no text that says which letter it is.
+- **Letters that look like ASCII, and blanks that are none**, have Monaco's frame also in hunks and blame, and however many there are. Monaco stops at 1,000.
+- **Folded lines and the bars of a diff** say how many matches are in them. After a folded line stands how many lines are hidden, where Monaco has three dots.
+- **Copying the line of the caret** takes the lines that are folded behind it along.
+- **Blocks** go by how far lines are moved in, in every language. `#region` begins none.
+- **The names in a bar** go by the look of the line, in every language. Monaco asks its service for the language, which GitGud only has for a few.
 - **A new file of a commit** begins with its first line, without an empty one above it.
 - **A mark at the start of a file** (U+FEFF) is shown in hunks only when it was added or removed.
 - **Brackets of removed lines** have their colours in a diff with one side too.

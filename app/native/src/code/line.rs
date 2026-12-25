@@ -79,6 +79,14 @@ struct Part {
     drawn_end: u32,
 }
 
+/// A character that is marked, as nobody can see what it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Odd {
+    pub char: char,
+    /// It looks like nothing, and not like another one.
+    pub is_unseen: bool,
+}
+
 /// A piece of a line as it is drawn.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Drawn {
@@ -139,6 +147,19 @@ impl Drawn {
             column += width;
         }
         this
+    }
+
+    /// The marked characters of the piece, with where they are in `text`.
+    pub fn odd<'a>(&'a self, piece: &'a str) -> impl Iterator<Item = (Range<usize>, Odd)> + 'a {
+        let char = |at: u32| piece.get(at as usize..)?.chars().next();
+        let alike = self.misleading.iter().filter_map(move |&(from, to, at)| {
+            Some((from as usize..to as usize, Odd { char: char(at)?, is_unseen: false }))
+        });
+        let unseen = self.parts.iter().filter_map(move |part| {
+            let char = char(part.source).filter(|char| *char != '\t')?;
+            Some((part.drawn as usize..part.drawn_end as usize, Odd { char, is_unseen: true }))
+        });
+        alike.chain(unseen)
     }
 
     /// Where a byte of the piece is in `text`.

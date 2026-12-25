@@ -3,10 +3,12 @@
 
 use gud_diff::Side;
 
+use super::line::Odd;
+use super::names;
 use super::pane::{Pane, PaneEvent, MIN_RATIO};
-use super::sheet::{Arranged, Content, Kind, BLAME_ROW, ROW};
-use super::surface::{Lane, Link, BAR, GUTTER};
-use super::words::{hidden_with, say, Word};
+use super::sheet::{Arranged, Content, Kind, Sheet, BLAME_ROW, ROW};
+use super::surface::{Lane, Link, Seen, BAR, GUTTER};
+use super::words::{about, fill, hidden_with, say, Word};
 use crate::dates::when;
 use crate::theme::tokens;
 use crate::ui::{focus_in_view, is_ringed, mono, tooltip, Button, Press, SCROLLBAR};
@@ -95,12 +97,13 @@ struct Builder<'a> {
 pub fn all(
     pane: &Entity<Pane>,
     view: Bounds<Pixels>,
-    links: Vec<Link>,
+    seen: Seen,
     window: &mut Window,
     cx: &mut App,
 ) -> Vec<Placed> {
     let mut builder = Builder { pane, view, all: Vec::new(), focused: None };
-    builder.links(links, window, cx);
+    builder.odd(seen.odd, cx);
+    builder.links(seen.links, window, cx);
     enum Is {
         Hunks,
         Blame,
@@ -254,6 +257,14 @@ impl Builder<'_> {
         }
     }
 
+    /// Over each marked character: which one it is. A press goes to the text.
+    fn odd(&mut self, all: Vec<(Bounds<Pixels>, Odd)>, cx: &mut App) {
+        for (n, (bounds, odd)) in all.into_iter().enumerate() {
+            let element = div().id(("odd", n)).size_full().tooltip(tooltip(about(odd, cx)));
+            self.all.push((bounds, element.into_any_element()));
+        }
+    }
+
     // ---- folded blocks ----
 
     /// After the first line of each: how much is hidden, and a press shows it.
@@ -330,7 +341,12 @@ impl Builder<'_> {
                 let of = |side| pane.found_in(flat..flat + hidden.len() as u32, side);
                 let found =
                     if rows.is_split() { [of(Some(Side::Old)), of(Some(Side::New))] } else { [of(None); 2] };
-                Some((row, region, (hidden.len() as u32, found), pane.offset(row)))
+                Some((
+                    row,
+                    region,
+                    (hidden.len() as u32, found, names(&rows.sheet, hidden)),
+                    pane.offset(row),
+                ))
             })
             .collect();
         let folds = folds(rows, seen);
@@ -341,9 +357,12 @@ impl Builder<'_> {
             self.divider(right.left, window, cx);
         }
         for (n, lane) in lanes.iter().enumerate() {
-            for &(row, region, (lines, found), y) in &bars {
+            for (row, region, (lines, found, names), y) in &bars {
+                let (row, region, lines, y) = (*row, *region, *lines, *y);
+                // Once, and on the side that is there now.
+                let names: &[_] = if n + 1 == lanes.len() { names } else { &[] };
                 let text = hidden_with(lines, found.get(n).copied().unwrap_or(0), cx);
-                let bar = self.bar(region, row, text, lane, n, dragged, window, cx);
+                let bar = self.bar(region, row, (text, names), lane, n, dragged, window, cx);
                 self.all.push((self.at(lane.left, y - LIFTED, lane.width, f32::from(BAR)), bar));
             }
             for &(region, row, y) in &folds {
@@ -414,7 +433,7 @@ impl Builder<'_> {
         &mut self,
         region: u32,
         row: usize,
-        text: SharedString,
+        (text, names): (SharedString, &[(u32, SharedString)]),
         lane: &Lane,
         n: usize,
         dragged: Option<(u32, bool)>,
@@ -454,6 +473,29 @@ impl Builder<'_> {
                 }
             })
             .child(Glyph::Unfold.element(14., rgb(BAR_TEXT)));
+        let names: Vec<_> = names
+            .iter()
+            .enumerate()
+            .flat_map(|(n, (flat, name))| {
+                let id = ElementId::from(("name", (u64::from(key) << 8) + n as u64));
+                let focus = self.focus(&id, row, window, cx);
+                let mut press = Press::new(id, fill(Word::GoTo, &[("name", name.to_string())], cx));
+                press.tooltip = Some(press.label.clone());
+                press.focus = Some(focus);
+                let (of, flat) = (self.pane.downgrade(), *flat);
+                press.on_click = Some(Box::new(move |_, window, cx| {
+                    let _ = of.update(cx, |pane, cx| pane.go_to_head(flat, window, cx));
+                }));
+                let press = press
+                    .element(0., px(2.))
+                    .max_w(px(300.))
+                    .px(px(2.))
+                    .hover(|style| style.text_color(gpui::white()))
+                    .child(div().truncate().child(name.clone()));
+                let between = div().opacity(0.6).child(if n == 0 { "|" } else { "›" });
+                [between.into_any_element(), press.into_any_element()]
+            })
+            .collect();
         let edge = |above: bool, cx: &App| {
             let of = of.clone();
             let again = of.clone();
@@ -495,20 +537,30 @@ impl Builder<'_> {
             .child(div().absolute().left(px(lane.text - 30.)).top(px(4.)).child(icon))
             .child(
                 div()
-                    .id(("hidden", key))
-                    .test_support()
-                    .role(Role::Label)
-                    .aria_label(text.clone())
                     .absolute()
                     .left(px(lane.text))
+                    .right_0()
                     .top(px(EDGE - 3.))
-                    .cursor_pointer()
-                    .on_click(move |event: &ClickEvent, window, cx| {
-                        if event.click_count() == 2 {
-                            show_too(window, cx);
-                        }
-                    })
-                    .child(text),
+                    .flex()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .id(("hidden", key))
+                            .test_support()
+                            .role(Role::Label)
+                            .aria_label(text.clone())
+                            .flex_none()
+                            .cursor_pointer()
+                            .on_click(move |event: &ClickEvent, window, cx| {
+                                if event.click_count() == 2 {
+                                    show_too(window, cx);
+                                }
+                            })
+                            .child(text),
+                    )
+                    .children(names),
             )
             .into_any_element()
     }
@@ -567,6 +619,20 @@ impl Builder<'_> {
             self.all.push((bounds, gutter.into_any_element()));
         }
     }
+}
+
+/// The blocks that begin in hidden lines and go on after them, the outermost
+/// first, with the line that each begins with.
+fn names(sheet: &Sheet, hidden: std::ops::Range<u32>) -> Vec<(u32, SharedString)> {
+    let blocks = sheet.blocks(Side::New);
+    let around = blocks.path(hidden.end).into_iter().filter_map(|n| blocks.get(n));
+    around
+        .filter(|block| hidden.contains(&block.first))
+        .filter_map(|block| {
+            let name = names::name(sheet.new.line(block.first))?;
+            Some((sheet.flat_of(Side::New, block.first)?, SharedString::from(name.to_owned())))
+        })
+        .collect()
 }
 
 /// The lines that stay at the top: a press goes to them.

@@ -44,6 +44,23 @@ fn looks_like_ascii(char: char) -> bool {
     ALIKE.partition_point(|&end| end <= char as u32) % 2 == 1
 }
 
+/// The character of ASCII that another one looks like. This walks along the
+/// list, so it is for the few that are marked and seen.
+pub fn ascii_for(char: char) -> Option<char> {
+    if !looks_like_ascii(char) {
+        return None;
+    }
+    let mut before = 0;
+    for [from, to] in ALIKE.as_chunks::<2>().0 {
+        if (*from..*to).contains(&(char as u32)) {
+            before += char as u32 - from;
+            break;
+        }
+        before += to - from;
+    }
+    ASCII.as_bytes().get(before as usize).map(|&byte| char::from(byte))
+}
+
 /// A number such as `.5` or `1.5em` is a word of its own, also when letters of
 /// another script follow it at once.
 fn without_number(before: &str) -> &str {
@@ -233,6 +250,28 @@ const ALIKE: [u32; 1180] = [
     0x1f74c, 0x1f74d, 0x1f768, 0x1f769, 0x1fbf0, 0x1fbfa,
 ];
 
+/// What each of them looks like, in the same order.
+#[rustfmt::skip]
+const ASCII: &str = concat!(
+    r##" `,xifbgR235sI!388?agyiiwuy?`````<>^^```:-i~`:`i;J`ABEZHIKMNOPTYXayivopouYF2pcjCMSIJABE3KMHOPCTYXba6"##,
+    r##"reopcyxsijwVvYyheIi3dGqWwUSO``wqqhnnugfo:l:lv`lo`,lo.loV,*oo-o.IoV..::Ol``_:o?O89o98:o8OO9oooooooo9o"##,
+    r##"ooooyoUODRTiYAJE?WMHYGhZ4bRWSVSLCPKd6GB=V><`UPdbJL2xHxRbFADDMBXx <XI`KM:+/::coouvwzrgyfy`i`~```     "##,
+    r##"      ----``,`.   ``<>/-/*~: CgHHHhIILlNPQRRRZZKBCeeEFMoiyDdeijIVXLCDMivxIcd-/\*IvU:~TvUEipaI/X()<>("##,
+    r##"){}+-/\Txx\/\xrHIKMNOoPpCcTYX-/93L6VEI!OQX=\/O()/=//\\/BPdDTGKJCZFMNLSRVHWXYAEIOU.,:=.2iV?2s239&:`Ff"##,
+    r##"u3JXBeforruuyirwzvscoooooooo():___-\lloooo!"#$%&`()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ"##,
+    r##"[\]^_`abcdefghijklmnopqrstuvwxyz{|}~IBEF|XOPST+ABCFOMTYXHZBC|MTX8*lXOCLSocsROU7ouNOKCVFLX.OvwwwVFLYE"##,
+    r##"Z9E4LOU5TvsFiz7o3969ouyOZWCXWCVTLIRS3>AUY``ABCDEFGHlJKLMNOPQRSTUVWXYZOl23456789{.3V\7FRL<>/\ABCDEFGH"##,
+    r##"IJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZabcdefgijklnopqrstuvwxyzABCDEF"##,
+    r##"GHIJKLMNOPQRSTUVWXYZabcdefghijklnopqrstuvwxyzACDGJKNOPQSTUVWXYZabcdfhijklnpqrstuvwxyzABCDEFGHIJKLMNO"##,
+    r##"PQRSTUVWXYZabcdefghijklnopqrstuvwxyzABDEFGJKLMNOPQSTUVWXYabcdefghijkInopqrstuvwxyzABDEFGIJKLMOSTUVWX"##,
+    r##"YabcdefghijkInopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijkInopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVW"##,
+    r##"XYZabcdefghijkInopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijkInopqrstuvwxyzABCDEFGHIJKLMNOPQRSTU"##,
+    r##"VWXYZabcdefghijkInopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijkInopqrstuvwxyzABCDEFGHIJKLMNOPQRS"##,
+    r##"TUVWXYZabcdefghijkInopqrstuvwxyziABEZHIKMNOPTYXayivopoupABEZHIKMNOPTYXayivopoupABEZHIKMNOPTYXayivopo"##,
+    r##"upABEZHIKMNOPTYXayivopoupABEZHIKMNOPTYXayivopoupFOI23456789OI23456789OI23456789OI23456789OI23456789l"##,
+    r##"8looloCTOI23456789"##,
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,5 +341,9 @@ mod tests {
         assert_eq!(misleading("привет\u{a0}мир"), "\u{a0}");
         assert_eq!(misleading("漢字\u{3000}漢字"), "\u{3000}");
         assert!(ALIKE.is_sorted(), "or nothing is found");
+        let count: u32 = ALIKE.as_chunks::<2>().0.iter().map(|[from, to]| to - from).sum();
+        assert_eq!((ASCII.len(), ASCII.is_ascii()), (count as usize, true));
+        let ascii = |text: &str| text.chars().map(|char| ascii_for(char).unwrap_or('?')).collect::<String>();
+        assert_eq!(ascii("аеорсху\u{a0}；Ａaя"), "aeopcxy ;A??");
     }
 }

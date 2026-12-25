@@ -213,6 +213,7 @@ fn levels(indents: &[u32], step: u32, ends_early: bool) -> Vec<u8> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
 

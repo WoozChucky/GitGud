@@ -3,6 +3,8 @@
 
 use gpui::{App, SharedString};
 
+use super::line::Odd;
+use super::unicode;
 use crate::texts::Translate as _;
 
 macro_rules! words {
@@ -30,6 +32,9 @@ words! {
     FoldAll: "Fold everything", "Contraer todo", "Recolher tudo";
     UnfoldAll: "Unfold everything", "Expandir todo", "Expandir tudo";
     Found: "{n} found", "{n} encontradas", "{n} encontradas";
+    GoTo: "Go to {name}", "Ir a {name}", "Ir para {name}";
+    Alike: "The character {a} could be confused with the ASCII character {b}, which is more common in source code.", "El carácter {a} podría confundirse con el carácter ASCII {b}, que es más común en el código fuente.", "O caractere {a} pode confundir-se com o caractere ASCII {b}, que é mais comum em código fonte.";
+    Unseen: "The character {a} is invisible.", "El carácter {a} es invisible.", "O caractere {a} é invisível.";
     HideAgain: "Hide these lines again", "Volver a ocultar estas líneas", "Voltar a ocultar estas linhas";
     ShowKeys: "Show these lines. The Up and Down keys show 20 more.", "Mostrar estas líneas. Las teclas Arriba y Abajo muestran 20 más.", "Mostrar estas linhas. As teclas Cima e Baixo mostram mais 20.";
     MoreAtTop: "Show 20 more lines at the top", "Mostrar 20 líneas más arriba", "Mostrar mais 20 linhas em cima";
@@ -97,6 +102,16 @@ pub fn hidden_with(lines: u32, found: usize, cx: &App) -> SharedString {
         return text;
     }
     format!("{text} · {}", fill(Word::Found, &[("n", found.to_string())], cx)).into()
+}
+
+/// Why a character is marked: which one it is, and what it looks like.
+pub fn about(odd: Odd, cx: &App) -> SharedString {
+    let number = |char: char| format!("U+{:04X}", char as u32);
+    let name = |char: char| format!("{} \"{char}\"", number(char));
+    match unicode::ascii_for(odd.char).filter(|_| !odd.is_unseen) {
+        Some(ascii) => fill(Word::Alike, &[("a", name(odd.char)), ("b", name(ascii))], cx),
+        None => fill(Word::Unseen, &[("a", number(odd.char))], cx),
+    }
 }
 
 #[cfg(test)]

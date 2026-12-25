@@ -348,8 +348,15 @@ Tests are in `changes.rs`.
 | `code.conflict` | A file with conflicts shows what Git says about it, without an editor; it and every error can be selected and copied | `code.rs`: `a_file_with_conflicts_shows_what_git_says`, `messages_and_the_path_can_be_copied`; `src/code/load.rs`: `a_message_without_end_is_cut_between_characters`, `src/code/mod.rs`: `a_message_says_when_there_is_more_of_it` |
 | `code.notes` | A line above the code says when only the line ends differ, and when a comparison is less exact | `code.rs`: `what_is_not_seen_in_the_lines_is_said_above_them` |
 | `code.characters` | Characters that nobody sees or that look like others are marked, by the lists of Monaco | `src/code/unicode.rs`, `src/code/line.rs`: `what_nobody_sees_has_its_number`; look |
+| `code.letters` | With the mouse on a marked character it says which one it is and which of ASCII it looks like; a screen reader hears it after the line | `src/code/pane.rs`: `a_look_alike_letter_says_which_it_is`, `src/code/unicode.rs` |
 | `code.links` | Ctrl+click opens a web address, also one that goes on in the next row | `src/code/pane.rs`: `ctrl_and_a_click_open_a_web_address`, `src/code/surface.rs`: `web_addresses_end_where_they_end`; the browser itself was not opened |
 | `code.diff.colours` | Changed lines and the changed parts in them, signs, guides, brackets | look; `src/code/sheet.rs`: `a_change_is_marked_where_it_is`, `src/code/colours.rs`: `brackets_are_coloured_by_how_deep_they_are` |
+| `code.brackets` | The bracket at the caret and its partner have a frame; Ctrl+Shift+\\ goes there | `src/code/caret.rs`, `src/code/pane.rs`: `the_matching_bracket_has_a_frame`; look |
+| `code.guides` | The guide of the block with the caret is brighter | `src/code/pane.rs`: `the_block_of_the_caret_is_brighter`; look |
+| `code.fold` | In a whole file blocks are folded with the mouse beside the text (with Shift all in them), from the menu and with the keys of Monaco: Ctrl+Shift+[ and ], and after Ctrl+K also Ctrl+L, [, ], 0, J and 1 to 7. The line that stays says how many lines and matches are behind it; searching and going to a line open them | `src/code/pane.rs`: `a_block_is_folded_and_what_is_found_unfolds_it`, `blocks_are_folded_with_the_keys_of_monaco`, `the_mouse_folds_beside_the_text`, `what_is_folded_is_copied_too`, `folding_in_a_long_file_is_quick_and_moves_nothing`; look |
+| `code.sticky` | In a whole file up to five lines of the surrounding blocks stay at the top, never more than a quarter of the height; a press goes there | `src/code/pane.rs`: `up_to_five_lines_of_the_surrounding_blocks_stay`; look |
+| `code.columns` | A column is selected with Alt or the middle button and the mouse, or with Ctrl+Shift+Alt and the arrows or pages | `src/code/pane.rs`: `a_column_is_selected_with_alt_and_copied`, `a_column_has_the_hidden_lines_too` |
+| `code.names` | A bar names the functions and classes that begin in its lines and go on after them; a press goes there | `src/code/pane.rs`: `a_bar_names_the_function_that_starts_in_it`, `src/code/names.rs`; look |
 | `code.diff.wrap` | Long lines go on below, where Monaco breaks them | `src/code/line.rs`: `a_line_continues_where_monaco_continues_it` |
 | `code.diff.bars` | Equal lines are behind bars. The button or a double click shows them, an edge 20 more or as many as it is pulled; they can be hidden again. With the keyboard Up and Down show 20 more | `code.rs`: `a_diff_hides_what_is_equal_and_copies_what_is_selected`, `the_mouse_selects_and_pulls`, `the_keyboard_and_screen_readers_have_the_edges_of_a_bar`; `src/code/pane.rs`: `an_edge_follows_the_mouse_however_slow_it_is` |
 | `code.diff.split` | Two sides next to each other, with stripes where one has nothing; the choice is remembered, less than 600 pixels show one side, and the line between them can be moved | `code.rs`: `two_sides_stand_next_to_each_other`, `the_choice_of_two_sides_is_remembered_and_needs_room`, `the_line_between_the_sides_is_moved`; look |
@@ -363,11 +370,7 @@ Tests are in `changes.rs`.
 | `code.ruler` | The strip over the scrollbar has the changes of a diff, what was found and the caret, also those in hidden lines, at the height of their bar. A press goes to the nearest of them, beside the marks it is one on the scrollbar. Worked out when the rows, the search or the height change, never while scrolling | `src/code/ruler.rs`; `src/code/pane.rs`: `a_click_goes_there`, `scrolling_computes_nothing`, `the_strip_follows_what_is_shown_and_found`; look |
 | `code.speed` | A file of 50,000 lines is there within 0.3 s and scrolls at the speed of the screen; one with nothing in common after about a second | measured in a release build on 24 December 2026: shown 67 to 93 ms after Git answered; at most 5 ms of work for a frame while scrolling, 11 ms when every line changed |
 
-Not there yet: the editor for conflicts; the functions and classes around the
-hidden lines in their bars; the frame around the
-matching bracket; the brighter guide of the block with the caret; folding and
-the line of the surrounding block in a whole file; columns selected with Alt; and
-the text that says which letter a marked character looks like.
+Not there yet: the editor for conflicts.
 
 ## Terminal
 

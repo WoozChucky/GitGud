@@ -15,6 +15,7 @@ mod folds;
 mod line;
 mod load;
 mod motion;
+mod names;
 mod pane;
 mod patch;
 mod ruler;

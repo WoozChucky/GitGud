@@ -2045,4 +2045,75 @@ mod tests {
         assert_eq!(after(window, cx, |pane, _, _| seen(pane)).len(), 8);
         assert_eq!(after(window, cx, |pane, _, _| pane.copied(false)).as_deref(), Some("o\r\n \r\n}"));
     }
+
+    #[gpui_kit::test]
+    fn a_bar_names_the_function_that_starts_in_it(cx: &mut TestAppContext) {
+        let before = "class Tree {\n  one() {\n    a;\n  }\n  two(b) {\n    if (b) {\n";
+        let many: String = (0..30).map(|n| format!("      a{n};\n")).collect();
+        let (old, new) = (format!("{before}{many}      c;\n    }}\n  }}\n}}\n"), many);
+        let new = format!("{before}{new}      d;\n    }}\n  }}\n}}\n");
+        let window = coloured(compare(&old, &new), cx);
+        let bounds = cx
+            .update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.find_by_label("Go to Tree");
+                assert!(window.try_find_by_label("Go to one").is_none(), "it ended before");
+                window.find_by_label("Go to two").bounds()
+            })
+            .unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.pointer_down(bounds.center(), MouseButton::Left, cx);
+            window.pointer_up(bounds.center(), MouseButton::Left, cx);
+        })
+        .unwrap();
+        after(window, cx, |pane, _, _| {
+            let rows = &pane.shown.as_ref().unwrap().rows;
+            let head = pane.selection().unwrap().head;
+            assert_eq!((rows.sheet.flat(head.flat).new, head.byte), (4, 2));
+            assert!(!rows.is_hidden(head.flat));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_look_alike_letter_says_which_it_is(cx: &mut TestAppContext) {
+        let text = "let p\u{430}ge = 1;\nlet a\u{200b}b;\n";
+        let window = coloured(Sheet::file("a.ts", Text::new(text)), cx);
+        let (left, advance) =
+            after(window, cx, |pane, _, _| (pane.lanes().all()[0].text, pane.lanes().advance));
+        let mut hover = |column: f32, row: f32| {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.pointer_move(point(px(left + 1.), px(200.)), None, cx);
+                window.pointer_move(point(px(left + column * advance), px(6. + 16. * row + 8.)), None, cx);
+            })
+            .unwrap();
+            cx.executor().advance_clock(std::time::Duration::from_millis(600));
+            cx.run_until_parked();
+            cx.update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                let all = window.elements();
+                let name = |id: &gpui::ElementId| match id {
+                    gpui::ElementId::NamedChild(of, name) if **of == "tooltip".into() => {
+                        Some(name.to_string())
+                    }
+                    _ => None,
+                };
+                all.iter().find_map(|element| element.path().last().and_then(name)).unwrap_or_default()
+            })
+            .unwrap()
+        };
+        assert_eq!(
+            hover(5.5, 0.),
+            "The character U+0430 \"а\" could be confused with the ASCII character U+0061 \"a\", which is more \
+             common in source code."
+        );
+        assert_eq!(hover(4.5, 0.), "", "this one is what it looks like");
+        assert_eq!(hover(7., 1.), "The character U+200B is invisible.");
+
+        gpui::VisualTestContext::from_window(window.into(), cx).simulate_accessibility_activation();
+        let tree = cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.debug_a11y_tree_json()
+        });
+        assert!(tree.unwrap().unwrap().contains("could be confused with"), "read aloud with the line");
+    }
 }
