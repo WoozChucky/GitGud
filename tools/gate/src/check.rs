@@ -11,6 +11,7 @@ use crate::program::{own_exe, to_front, Kind, Program};
 use crate::screen::{ms, refresh_ms, Watch};
 
 pub fn check(out: &Path) -> Result<(), String> {
+    crate::hands::check()?;
     let refresh = refresh_ms();
     println!("the screen shows a picture every {refresh:.3} ms");
     let (mut wrong, mut tries) = (0, 0);

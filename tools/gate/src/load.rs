@@ -12,8 +12,8 @@ use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemPr
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Threading::{GetActiveProcessorCount, ALL_PROCESSOR_GROUPS};
 use windows::Win32::System::WindowsProgramming::QueryThreadCycleTime;
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 
+use crate::hands::Seen;
 use crate::program::round;
 use crate::screen::{ms, now};
 
@@ -150,14 +150,6 @@ fn everything() -> BTreeMap<u32, One> {
     }
 }
 
-fn last_input() -> u32 {
-    let mut info = LASTINPUTINFO { cbSize: 8, dwTime: 0 };
-    unsafe {
-        let _ = GetLastInputInfo(&mut info);
-    }
-    info.dwTime
-}
-
 pub fn on_mains() -> bool {
     let mut power = SYSTEM_POWER_STATUS::default();
     unsafe { GetSystemPowerStatus(&mut power).is_ok() && power.ACLineStatus != 0 }
@@ -191,8 +183,8 @@ pub fn look(milliseconds: u64) -> Value {
 
 fn note(stop: &AtomicBool) -> Value {
     let cores = f64::from(unsafe { GetActiveProcessorCount(ALL_PROCESSOR_GROUPS) });
-    let (mut before, mut at, mut input) = (everything(), now(), last_input());
-    let first = at;
+    let (mut before, mut at, mut input) = (everything(), now(), Seen::now());
+    let (first, first_input) = (at, input);
     let mut used = BTreeMap::<String, f64>::new();
     let (mut seconds, mut system, mut touched) = (Vec::new(), 0., 0);
     let mut last = false;
@@ -204,7 +196,7 @@ fn note(stop: &AtomicBool) -> Value {
                 break;
             }
         }
-        let (all, time, touch) = (everything(), now(), last_input());
+        let (all, time, touch) = (everything(), now(), Seen::now());
         let passed = ms(at, time);
         if passed < 200. && !seconds.is_empty() {
             break;
@@ -238,7 +230,7 @@ fn note(stop: &AtomicBool) -> Value {
             }
         }
         seconds.push(round(others / passed / cores * 100.));
-        touched += u32::from(touch != input);
+        touched += u32::from(touch.by_hand_since(input));
         (before, at, input) = (all, time, touch);
     }
     let passed = ms(first, at).max(1.);
@@ -267,6 +259,7 @@ fn note(stop: &AtomicBool) -> Value {
         "screen_and_system_percent_of_a_core": round(system / passed * 100.),
         "busiest_percent_of_a_core": top.iter().map(|(name, used)| (name.clone(), json!(used))).collect::<serde_json::Map<_, _>>(),
         "seconds_with_input_of_the_user": touched,
+        "input_events_made_up_by_programs": input.made_up - first_input.made_up,
         "disturbed": why,
     })
 }

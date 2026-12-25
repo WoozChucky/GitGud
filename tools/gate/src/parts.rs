@@ -485,7 +485,7 @@ impl Gate {
         }
         program.click(IN_DESCRIPTION.0, IN_DESCRIPTION.1);
         sleep(300);
-        let (read, took) = self.type_all(&program, &text)?;
+        let (read, took) = type_all(&self.place, &program, &text, 2, true)?;
         sleep(2500);
         let state =
             std::fs::read_to_string(scene.folder().join("config").join("ui-state.json")).unwrap_or_default();
@@ -499,48 +499,12 @@ impl Gate {
         sleep(1000);
         program.click(IN_TERMINAL.0, IN_TERMINAL.1);
         sleep(300);
-        let (read, took) = self.type_all(&program, &text)?;
+        let (read, took) = type_all(&self.place, &program, &text, 2, true)?;
         sleep(1500);
         let got = std::fs::read(scene.shell().join("typed")).unwrap_or_default();
         value["terminal"] = compared(&text, &without_answers(&got), read, took);
         self.end(&self.scene(kind, "typing", &["rust"]), program, &mut value)?;
         Ok(value)
-    }
-
-    /// One letter every 2 ms. Meanwhile a branch comes and goes four times, and
-    /// each time the whole history is read again.
-    fn type_all(&self, program: &Program, text: &str) -> Done<(usize, f64)> {
-        let repo = self.place.repo("rust");
-        let config = self.place.world.join("gitconfig");
-        let stop = std::sync::atomic::AtomicBool::new(false);
-        std::thread::scope(|scope| {
-            let branches = scope.spawn(|| {
-                let mut times = 0;
-                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                    let what: &[&str] = if times % 2 == 0 {
-                        &["branch", "gate-typing", "HEAD~30"]
-                    } else {
-                        &["branch", "-D", "gate-typing"]
-                    };
-                    if git(&repo, &config, what) {
-                        times += 1;
-                    }
-                    sleep(700);
-                }
-                git(&repo, &config, &["branch", "-D", "gate-typing"]);
-                times
-            });
-            let clock = now();
-            let letters: Vec<u8> = text.to_uppercase().into_bytes();
-            steadily(2, letters.len() as u64 * 2 + 200, |index| {
-                if let Some(letter) = letters.get(index as usize) {
-                    program.key(u16::from(*letter));
-                }
-            });
-            let took = ms(clock, now());
-            stop.store(true, std::sync::atomic::Ordering::Relaxed);
-            Ok((branches.join().map_err(|_| "git failed")?, took))
-        })
     }
 
     // ---- three repositories, and ten minutes of use in one ----
@@ -735,6 +699,49 @@ pub fn clicks(program: &Program, count: i32) -> Result<Value, String> {
     }
     let end = now();
     Ok(asked_for(&watch.end()?, &asked, end))
+}
+
+/// One letter `every` so many milliseconds. Meanwhile, if wanted, a branch comes
+/// and goes, and each time the whole history is read again. A zero is no letter,
+/// only its time.
+pub fn type_all(
+    place: &Place,
+    program: &Program,
+    text: &str,
+    every: u64,
+    with_branches: bool,
+) -> Done<(usize, f64)> {
+    let repo = place.repo("rust");
+    let config = place.world.join("gitconfig");
+    let stop = std::sync::atomic::AtomicBool::new(!with_branches);
+    std::thread::scope(|scope| {
+        let branches = scope.spawn(|| {
+            let mut times = 0;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let what: &[&str] = if times % 2 == 0 {
+                    &["branch", "gate-typing", "HEAD~30"]
+                } else {
+                    &["branch", "-D", "gate-typing"]
+                };
+                if git(&repo, &config, what) {
+                    times += 1;
+                }
+                sleep(700);
+            }
+            git(&repo, &config, &["branch", "-D", "gate-typing"]);
+            times
+        });
+        let clock = now();
+        let letters: Vec<u8> = text.to_uppercase().into_bytes();
+        steadily(every as i64, letters.len() as u64 * every + 200, |index| {
+            if let Some(letter @ 1..) = letters.get(index as usize) {
+                program.key(u16::from(*letter));
+            }
+        });
+        let took = ms(clock, now());
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok((branches.join().map_err(|_| "git failed")?, took))
+    })
 }
 
 fn asked_for(shown: &[crate::screen::Shown], asked: &[i64], end: i64) -> Value {

@@ -3,6 +3,7 @@
 mod check;
 mod cover;
 mod guard;
+mod hands;
 mod load;
 mod measure;
 mod parts;
@@ -97,7 +98,9 @@ fn run(args: &[String]) -> Result<(), String> {
 /// `scroll:x,y,speed,ms,left,top,right,bottom` (watches that region),
 /// `keys:left,top,right,bottom` (forty letters, how long until each is seen),
 /// `clicks:12` (on so many commits of the history, how long until the details of
-/// each are there), `minimise`, `threads:seconds` (what each thread of the program does),
+/// each are there), `letters:2000,2,1` (so many, one every so many milliseconds,
+/// 1 while a branch comes and goes; what that costs others), `still:2000,2,1` (the
+/// same without the letters), `minimise`, `threads:seconds` (what each thread of the program does),
 /// `samples:seconds` (where the main thread is when it is not waiting),
 /// `text:abc`, `shot:name`, `memory`, `windows`, `flood:1`.
 fn attempt(args: &[String]) -> Result<(), String> {
@@ -154,6 +157,17 @@ fn attempt(args: &[String]) -> Result<(), String> {
                     way(&std::fs::read_to_string(marks).unwrap_or_default(), &asked, &seen);
                 }
             }
+            "letters" | "still" => {
+                let text = |index: i32| {
+                    if what == "still" {
+                        '\0'
+                    } else {
+                        char::from(b'a' + (index * 7 % 26) as u8)
+                    }
+                };
+                let text: String = (0..numbers[0]).map(text).collect();
+                letters(&place, &program, &text, numbers[1] as u64, numbers[2] == 1)?;
+            }
             "clicks" => println!("clicks {}", parts::clicks(&program, numbers[0])?),
             "minimise" => parts::minimise(&program),
             "samples" => {
@@ -194,6 +208,36 @@ fn way(marks: &str, asked: &[i64], seen: &serde_json::Value) {
     {
         println!("{name}: {}", measure::spread(times));
     }
+}
+
+/// What typing costs the program with all it starts, and Windows Defender, which
+/// looks at every file that is written and every program that starts.
+fn letters(
+    place: &Place,
+    program: &program::Program,
+    text: &str,
+    every: u64,
+    branches: bool,
+) -> Result<(), String> {
+    let (used, started) = program.processor();
+    let load = load::Load::start();
+    let clock = screen::now();
+    let (changes, _) = parts::type_all(place, program, text, every, branches)?;
+    // The last change is read half a second later.
+    std::thread::sleep(Duration::from_millis(2500));
+    let took = screen::ms(clock, screen::now());
+    let load = load.end();
+    let (used_after, started_after) = program.processor();
+    let of = |name: &str| load["busiest_percent_of_a_core"][name].as_f64().unwrap_or(0.) * took / 1e5;
+    println!(
+        "letters {}",
+        serde_json::json!({ "letters": text.trim_matches('\0').len(), "every_ms": every, "seconds": program::round(took / 1e3),
+            "branch_changes": changes, "processes_started": started_after - started,
+            "program_seconds": program::round((used_after - used) / 1e3),
+            "defender_seconds": program::round(of("MsMpEng.exe")),
+            "others_percent": load["others_percent"] })
+    );
+    Ok(())
 }
 
 /// What the threads of the program itself do while nothing happens.

@@ -59,11 +59,12 @@ The wheel has to move both programs equally far, or one has more to draw. The
 summary says so when it does not. (A wheel message for the innermost window of
 WebView2 arrives twice, so it goes to the window around it.)
 
-`run.ps1 -Check` shows the yardstick a window that leaves out pictures on purpose
-and answers keys 0, 50 and 100 ms late, and fails when it finds anything else. Run
-it first: on a busy computer it can fail by one refresh in one gap, or say that the
-tool does not keep up. Runs in which the tool fell behind are marked by the same
-limit.
+`run.ps1 -Check` first makes up a key and a move of the mouse, by one pixel and
+back, and fails when they count as somebody's. Then it shows the yardstick a window
+that leaves out pictures on purpose and answers keys 0, 50 and 100 ms late, and
+fails when it finds anything else. Run it first: on a busy computer it can fail by
+one refresh in one gap, or say that the tool does not keep up. Runs in which the
+tool fell behind are marked by the same limit.
 
 **Memory and processor time** are those of all processes of the job: the program,
 WebView2, console hosts, Git. What runs in the terminal is listed but not counted
@@ -77,8 +78,13 @@ comes and goes once a minute is too short-lived for the cycles and stays in tick
 
 **Disturbances.** Before and during each run the tool notes what other programs
 do. Above 5 % of the computer on average, or 15 % in one second, or when somebody
-uses the mouse, or something lies above the window, the run is marked. Marked runs
-are left out as long as three others are there.
+uses the mouse or the keyboard, or something lies above the window, the run is
+marked. Marked runs are left out as long as three others are there.
+
+Input that a program has made up does not count: Windows marks it, and the tool
+looks at that mark and the time of an event, never at which key it was. GPUI
+presses Alt when a window is activated, for which every native run once counted as
+disturbed. Input that Windows notes and the tool cannot see counts as somebody's.
 
 ## What to keep in mind
 
@@ -97,7 +103,9 @@ are left out as long as three others are there.
 - Authors have no pictures and nothing can be fetched from the network. The small
   repository is fetched from a folder once a minute, as by default.
 - `try` starts one program and takes pictures, to find the places of clicks again
-  when the layout changes: `gate try WORLD target/release OUT web big rust wait:9000 shot:a`.
-  It can also say what each thread of the program does (`threads:30`), where the main
-  thread is when it does not wait (`samples:30`), and with `GATE_MARKS` set to a file,
-  where the time from a key to its picture goes in native (`keys:...`).
+  when the layout changes: `gate try WORLD target/release OUT web big rust
+  wait:9000 shot:a`. It can also say what each thread of the program does
+  (`threads:30`), where the main thread is when it does not wait (`samples:30`),
+  what typing costs Windows Defender with and without a branch that comes and goes
+  (`letters:2000,2,1`), and with `GATE_MARKS` set to a file, where the time from a
+  key to its picture goes in native (`keys:...`).
