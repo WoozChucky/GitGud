@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use gud_watch::{spawn, DEFAULT_QUIET, LONGEST_WAIT};
+use gud_watch::{spawn, Places, DEFAULT_QUIET, LONGEST_WAIT};
 
 fn temp_dir(tag: &str) -> PathBuf {
     let mut p = std::env::temp_dir();
@@ -20,7 +20,7 @@ fn temp_dir(tag: &str) -> PathBuf {
 fn create_file_triggers_callback_and_watcher_stays_alive() {
     let dir = temp_dir("create");
     let (tx, rx) = mpsc::channel();
-    let watcher = spawn(dir.clone(), Duration::from_millis(100), move || {
+    let watcher = spawn(Places::new(dir.clone()), Duration::from_millis(100), move || {
         let _ = tx.send(());
     })
     .expect("watch should start on an existing dir");
@@ -41,7 +41,7 @@ fn git_bookkeeping_is_ignored_but_a_new_head_is_noticed() {
     let dir = temp_dir("gitignore");
     fs::create_dir_all(dir.join(".git").join("objects")).unwrap();
     let (tx, rx) = mpsc::channel();
-    let watcher = spawn(dir.clone(), Duration::from_millis(100), move || {
+    let watcher = spawn(Places::new(dir.clone()), Duration::from_millis(100), move || {
         let _ = tx.send(());
     })
     .unwrap();
@@ -71,7 +71,7 @@ fn a_lock_that_comes_and_goes_changes_nothing_but_a_ref_does() {
     let origin = dir.join(".git").join("refs").join("remotes").join("origin");
     fs::create_dir_all(&origin).unwrap();
     let (tx, rx) = mpsc::channel();
-    let watcher = spawn(dir.clone(), Duration::from_millis(100), move || {
+    let watcher = spawn(Places::new(dir.clone()), Duration::from_millis(100), move || {
         let _ = tx.send(());
     })
     .unwrap();
@@ -111,7 +111,7 @@ fn a_file_written_in_place_and_a_renamed_folder_in_git_are_noticed() {
     fs::write(git.join("refs").join("heads").join("old").join("topic"), "a").unwrap();
     fs::write(git.join("HEAD"), "a").unwrap();
     let (tx, rx) = mpsc::channel();
-    let watcher = spawn(dir.clone(), Duration::from_millis(100), move || {
+    let watcher = spawn(Places::new(dir.clone()), Duration::from_millis(100), move || {
         let _ = tx.send(());
     })
     .unwrap();
@@ -143,7 +143,7 @@ fn what_goes_on_is_told_once_after_it_or_after_a_while() {
     let dir = temp_dir("busy");
     let (tx, rx) = mpsc::channel();
     let quiet = Duration::from_millis(300);
-    let watcher = spawn(dir.clone(), quiet, move || {
+    let watcher = spawn(Places::new(dir.clone()), quiet, move || {
         let _ = tx.send(Instant::now());
     })
     .unwrap();
@@ -175,7 +175,7 @@ fn what_goes_on_is_told_once_after_it_or_after_a_while() {
 fn who_stops_watching_hears_nothing_more() {
     let dir = temp_dir("drop");
     let (tx, rx) = mpsc::channel();
-    let watcher = spawn(dir.clone(), Duration::from_secs(1), move || {
+    let watcher = spawn(Places::new(dir.clone()), Duration::from_secs(1), move || {
         let _ = tx.send(());
     })
     .unwrap();
@@ -190,7 +190,7 @@ fn who_stops_watching_hears_nothing_more() {
 #[test]
 fn stop_joins_thread_promptly() {
     let dir = temp_dir("stop");
-    let watcher = spawn(dir.clone(), DEFAULT_QUIET, || {}).unwrap();
+    let watcher = spawn(Places::new(dir.clone()), DEFAULT_QUIET, || {}).unwrap();
     let start = Instant::now();
     watcher.stop();
     assert!(start.elapsed() < Duration::from_secs(2), "stop() should join the debounce thread quickly");
@@ -201,5 +201,8 @@ fn stop_joins_thread_promptly() {
 fn missing_path_is_an_error() {
     let missing = std::env::temp_dir().join("gud-watch-it-missing-xyz");
     let _ = fs::remove_dir_all(&missing);
-    assert!(spawn(missing, DEFAULT_QUIET, || {}).is_err(), "watching a non-existent path must fail");
+    assert!(
+        spawn(Places::new(missing), DEFAULT_QUIET, || {}).is_err(),
+        "watching a non-existent path must fail"
+    );
 }

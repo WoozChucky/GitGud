@@ -8,7 +8,7 @@ use gud_git::ops;
 use gud_git::ops::graph::{HistoryState, Streamed};
 use gud_graph::GraphModel;
 use gud_repos::RepoInfo;
-use gud_watch::FsWatcher;
+use gud_watch::{FsWatcher, Places};
 use serde::Serialize;
 use tokio::sync::watch;
 
@@ -67,6 +67,23 @@ async fn repo_root(core: &Core, path: &Path) -> Result<PathBuf, String> {
     Err(run.stderr.trim().to_string())
 }
 
+/// What to watch of a repository. Git is only asked where its folder is when it
+/// is not the usual one. Git looks through links.
+async fn places(core: &Core, root: &Path) -> Places {
+    let usual = root.join(".git");
+    if usual.symlink_metadata().is_ok_and(|about| about.is_dir()) {
+        return Places::new(root.to_path_buf());
+    }
+    let ask = ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"];
+    match core.executor().run_ok(root, &ask).await {
+        Ok(run) => Places::with_git(root.to_path_buf(), run.stdout.lines().map(normalize).collect()),
+        Err(e) => {
+            eprintln!("GitGud: the Git folder of {} is not watched: {e}", root.display());
+            Places::new(root.to_path_buf())
+        }
+    }
+}
+
 /// The watchers of open repositories. Dropping one stops it.
 #[derive(Default)]
 pub(crate) struct Watchers {
@@ -98,7 +115,7 @@ impl<'a> Opening<'a> {
     /// quiet, emit gud://fs-changed so the frontend refreshes. Best-effort:
     /// a watch failure only disables live refresh, never fails opening.
     /// Part 3: one watcher per open repo, keyed by path.
-    fn watch(&self, root: &Path) {
+    fn watch(&self, root: &Path, places: Places) {
         let mut watchers = self.core.watchers();
         let gone = |closed: &Option<PathBuf>| match closed {
             Some(path) => path == root || *path == self.asked,
@@ -108,7 +125,7 @@ impl<'a> Opening<'a> {
             return;
         }
         let (events, path) = (self.core.events().clone(), root.display().to_string());
-        let watcher = gud_watch::spawn(root.to_path_buf(), gud_watch::DEFAULT_QUIET, move || {
+        let watcher = gud_watch::spawn(places, gud_watch::DEFAULT_QUIET, move || {
             events.send(Event::FsChanged { path: path.clone() });
         });
         match watcher {
@@ -206,7 +223,7 @@ impl Core {
             let (about, root) = (format!("recent {}", root.display()), root.clone());
             let _ = self.note_in_settings(&profile, about, move |s| s.add_recent(root.clone()));
         }
-        opening.watch(&root);
+        opening.watch(&root, places(self, &root).await);
         Ok(RepoSummary { path: root.display().to_string(), report })
     }
 

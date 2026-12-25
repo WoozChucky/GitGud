@@ -110,3 +110,87 @@ async fn what_the_folder_of_git_says_about_files_and_worktrees_is_noticed() {
     std::fs::write(tmp.path().join("moved/src/b.txt"), "b").unwrap();
     watched.ignores(&tmp.path().join("moved"), &["add", "-A"]).await;
 }
+
+/// Everything there is to notice when the Git folder is not in the folder.
+async fn notices_all(folder: &Path) {
+    let watched = Watched::open(folder).await;
+    std::fs::write(folder.join("src/a.txt"), "changed").unwrap();
+    watched.notices(folder, &["add", "-A"]).await;
+    let author = ["-c", "user.name=A", "-c", "user.email=a@test.invalid"];
+    watched.notices(folder, &[&author[..], &["commit", "-q", "-m", "outside"]].concat()).await;
+    watched.notices(folder, &["branch", "outside"]).await;
+    watched.notices(folder, &["checkout", "-q", "--detach"]).await;
+    watched.notices(folder, &["branch", "-D", "outside"]).await;
+}
+
+#[tokio::test]
+async fn a_linked_worktree_is_watched_where_git_keeps_it() {
+    let tmp = TempDir::new().unwrap();
+    let repo = init_repo(&tmp);
+    git(&repo, &["worktree", "add", "-q", "-b", "topic", "../linked"]);
+    notices_all(&repo.with_file_name("linked")).await;
+}
+
+/// The usual ways to have worktrees without a first one that is special.
+#[tokio::test]
+async fn a_worktree_beside_or_in_its_git_folder_is_watched() {
+    let tmp = TempDir::new().unwrap();
+    let origin = init_repo(&tmp);
+    let url = text(&origin).replace('\\', "/");
+    git(tmp.path(), &["clone", "-q", "--bare", &url, "p.git"]);
+    git(tmp.path(), &["clone", "-q", "--bare", &url, "project/.bare"]);
+    for (bare, to, folder) in [
+        ("p.git", "wt", "p.git/wt"),
+        ("project/.bare", "../wt", "project/wt"),
+        ("repo/.git", "wt", "repo/.git/wt"),
+    ] {
+        git(&tmp.path().join(bare), &["worktree", "add", "-q", "-b", "topic", to]);
+        let folder = tmp.path().join(folder);
+        let watched = Watched::open(&folder).await;
+        watched.notices_write(&folder.join("src/a.txt"), "outside").await;
+        watched.notices_write(&folder.join("new.txt"), "new").await;
+        drop(watched);
+        notices_all(&folder).await;
+    }
+    // Which are only noise for the repository they are in.
+    let watched = Watched::open(&origin).await;
+    watched.rest().await;
+    std::fs::write(origin.join(".git/wt/new.txt"), "newer").unwrap();
+    watched.ignores(&origin, &["rev-parse", "HEAD"]).await;
+}
+
+/// As who keeps Git folders on another disk has it.
+#[tokio::test]
+async fn a_git_folder_behind_a_link_is_watched() {
+    let tmp = TempDir::new().unwrap();
+    let repo = init_repo(&tmp);
+    let away = repo.with_file_name("away");
+    std::fs::rename(repo.join(".git"), &away).unwrap();
+    let mut link = std::process::Command::new("cmd");
+    let made = link.args(["/c", "mklink", "/J"]).arg(repo.join(".git")).arg(&away).output().unwrap();
+    assert!(made.status.success(), "{made:?}");
+    notices_all(&repo).await;
+}
+
+#[tokio::test]
+async fn a_submodule_is_watched_where_git_keeps_it() {
+    let tmp = TempDir::new().unwrap();
+    let part = init_repo(&tmp);
+    git(tmp.path(), &["init", "-q", "-b", "main", "whole"]);
+    let (whole, url) = (part.with_file_name("whole"), text(&part).replace('\\', "/"));
+    git(&whole, &["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", &url, "part"]);
+    notices_all(&whole.join("part")).await;
+    let watched = Watched::open(&whole).await;
+    let author = ["-c", "user.name=A", "-c", "user.email=a@test.invalid"];
+    let commit = [&author[..], &["commit", "-q", "--allow-empty", "-m", "in the part"]].concat();
+    watched.notices(&whole.join("part"), &commit).await;
+}
+
+#[tokio::test]
+async fn a_separate_git_folder_is_watched() {
+    let tmp = TempDir::new().unwrap();
+    let repo = init_repo(&tmp);
+    git(&repo, &["init", "-q", "--separate-git-dir", "../elsewhere.git"]);
+    assert!(repo.join(".git").is_file());
+    notices_all(&repo).await;
+}

@@ -1,4 +1,5 @@
-//! Debounced filesystem watching for a single repository's working tree.
+//! Debounced filesystem watching for a single repository: its working tree,
+//! and the folders of Git that belong to it, wherever they are.
 //!
 //! `spawn()` invokes `on_change` once `quiet` has elapsed with no further
 //! relevant events, or after [`LONGEST_WAIT`] when they do not end. Irrelevant
@@ -69,12 +70,55 @@ impl Drop for FsWatcher {
     }
 }
 
-/// Start watching `path` recursively; invoke `on_change` once per quiet
-/// period (see module docs). Returns `Err` if the watch or the debounce
+/// What belongs to one repository.
+#[derive(Clone, Debug)]
+pub struct Places {
+    root: PathBuf,
+    /// Its own Git folder, and the one it shares with other worktrees.
+    git: Vec<PathBuf>,
+}
+
+impl Places {
+    /// An ordinary repository, with its Git folder in it.
+    pub fn new(root: PathBuf) -> Self {
+        let git = vec![root.join(".git")];
+        Self { root, git }
+    }
+
+    /// A linked worktree, a submodule, or whatever else has a file in place of
+    /// the Git folder. `git` is where Git says that it is.
+    pub fn with_git(root: PathBuf, git: Vec<PathBuf>) -> Self {
+        Self { root, git }
+    }
+
+    /// The Git folder says nothing about the files of a worktree that lies in it.
+    fn is_worktree_in(&self, git: &Path) -> bool {
+        self.root != git && self.root.starts_with(git)
+    }
+
+    /// The folders to watch with all they contain, so none that is in another.
+    fn folders(&self) -> Vec<PathBuf> {
+        let mut folders = Vec::new();
+        if !self.git.iter().any(|git| self.is_worktree_in(git)) {
+            folders.push(self.root.clone());
+        }
+        for (at, git) in self.git.iter().enumerate() {
+            let is_twice = self.git[..at].contains(git);
+            let is_inner = self.git.iter().any(|other| other != git && git.starts_with(other));
+            if !is_twice && !is_inner && !git.starts_with(&self.root) {
+                folders.push(git.clone());
+            }
+        }
+        folders
+    }
+}
+
+/// Start watching a repository; invoke `on_change` once per quiet period (see
+/// module docs). Returns `Err` if the watch of its folder or the debounce
 /// thread cannot be set up — the caller decides whether that is fatal
 /// (the app treats it as "no live refresh").
 pub fn spawn(
-    path: PathBuf,
+    places: Places,
     quiet: Duration,
     on_change: impl Fn() + Send + 'static,
 ) -> Result<FsWatcher, notify::Error> {
@@ -83,8 +127,14 @@ pub fn spawn(
     let mut watcher = notify::recommended_watcher(move |event| {
         let _ = events.send(Message::Event(event)); // nobody listens any more
     })?;
-    watcher.watch(&path, RecursiveMode::Recursive)?;
-    let debounce = Debounce { rx, _watcher: watcher, root: path, quiet, on_change };
+    let folders = places.folders();
+    watcher.watch(&folders[0], RecursiveMode::Recursive)?;
+    for folder in &folders[1..] {
+        // Without a Git folder, changes of files still show.
+        let _ = watcher.watch(folder, RecursiveMode::Recursive);
+    }
+
+    let debounce = Debounce { rx, _watcher: watcher, places, quiet, on_change };
     let handle = std::thread::Builder::new()
         .name("gud-watch".to_string())
         .spawn(move || debounce.run())
@@ -96,7 +146,7 @@ pub fn spawn(
 struct Debounce<F> {
     rx: mpsc::Receiver<Message>,
     _watcher: notify::RecommendedWatcher, // kept alive: dropping it ends the watch
-    root: PathBuf,
+    places: Places,
     quiet: Duration,
     on_change: F,
 }
@@ -148,7 +198,7 @@ impl<F: Fn()> Debounce<F> {
     fn hear(&self, message: Message) -> Result<bool, Stopped> {
         match message {
             Message::Stop => Err(Stopped),
-            Message::Event(event) => Ok(event.is_ok_and(|event| is_relevant(&self.root, &event))),
+            Message::Event(event) => Ok(event.is_ok_and(|event| is_relevant(&self.places, &event))),
         }
     }
 }
@@ -164,12 +214,12 @@ fn patience(last: Duration, is_quiet: bool) -> Duration {
 
 /// Whether an event should trigger a refresh: core kinds (create/remove/
 /// modify — never access-only), or a rescan flag (possible missed events).
-/// In the `.git` of the repository only the files that say what is checked out, staged,
+/// In a folder of Git only the files that say what is checked out, staged,
 /// configured and where refs point count (see [`is_state`]), so commits
 /// made in a terminal show up. Reading must not touch those, or a refresh
 /// would trigger the next one: the git executor sets `GIT_OPTIONAL_LOCKS=0`,
 /// which keeps `git status` from rewriting the index.
-fn is_relevant(root: &Path, event: &Event) -> bool {
+fn is_relevant(places: &Places, event: &Event) -> bool {
     if event.need_rescan() {
         return true;
     }
@@ -182,15 +232,17 @@ fn is_relevant(root: &Path, event: &Event) -> bool {
     // A folder of Git that was "modified" got or lost something, which has an
     // event of its own. For a lock file that is all there is: `git fetch` makes
     // and removes one beside the remote's HEAD each time, with news or without.
-    let git = root.join(".git");
     let is_content = matches!(event.kind, EventKind::Modify(kind) if !matches!(kind, ModifyKind::Name(_)));
     event.paths.iter().any(|path| {
         // Lexical comparison: event paths share the representation passed to
         // `watch()` (notify 9).
-        match path.strip_prefix(&git) {
-            Ok(rest) => is_state(rest) && !(is_content && path.is_dir()),
-            Err(_) => true, // a file, or the Git folder of a repository in this one
+        let is_file = |git: &Path| path.starts_with(&places.root) && places.is_worktree_in(git);
+        let git = places.git.iter().filter(|git| !is_file(git));
+        let mut inside = git.filter_map(|git| path.strip_prefix(git).ok()).peekable();
+        if inside.peek().is_none() {
+            return true; // a file, or the Git folder of a repository in this one
         }
+        inside.any(is_state) && !(is_content && path.is_dir())
     })
 }
 
@@ -247,7 +299,7 @@ mod tests {
 
     #[test]
     fn core_kinds_outside_git_are_relevant() {
-        let root = Path::new("/repo");
+        let root = &Places::new("/repo".into());
         assert!(is_relevant(root, &create("/repo/src/main.rs")));
         assert!(is_relevant(
             root,
@@ -265,7 +317,7 @@ mod tests {
 
     #[test]
     fn access_events_are_not_relevant() {
-        let root = Path::new("/repo");
+        let root = &Places::new("/repo".into());
         assert!(!is_relevant(
             root,
             &ev(notify::EventKind::Access(AccessKind::Open(AccessMode::Read)), &["/repo/src/main.rs"])
@@ -278,7 +330,7 @@ mod tests {
 
     #[test]
     fn only_state_files_of_the_top_level_git_count() {
-        let root = Path::new("/repo");
+        let root = &Places::new("/repo".into());
         for noise in [
             "objects/ab/cdef",
             "logs/HEAD",
@@ -337,7 +389,7 @@ mod tests {
         let repo = std::env::temp_dir().join(format!("gud-watch-folder-{}", std::process::id()));
         let heads = repo.join(".git").join("refs").join("heads");
         std::fs::create_dir_all(&heads).unwrap();
-        let root = &repo;
+        let root = &Places::new(repo.clone());
         let is_relevant =
             |kind| is_relevant(root, &Event::new(EventKind::Modify(kind)).add_path(heads.clone()));
         assert!(is_relevant(ModifyKind::Name(RenameMode::To)));
@@ -347,12 +399,36 @@ mod tests {
 
     #[test]
     fn rescan_flag_always_relevant_and_empty_paths_are_conservative() {
-        let root = Path::new("/repo");
+        let root = &Places::new("/repo".into());
         let mut rescan = ev(notify::EventKind::Any, &[]);
         rescan.attrs.set_flag(notify::event::Flag::Rescan);
         assert!(is_relevant(root, &rescan));
         // CORE kind with no paths → refresh conservatively.
         assert!(is_relevant(root, &create_no_path()));
+    }
+
+    #[test]
+    fn a_linked_worktree_has_two_git_folders() {
+        let git = vec!["/repo/.git/worktrees/linked".into(), "/repo/.git".into()];
+        let places = &Places::with_git("/linked".into(), git);
+        assert_eq!(places.folders(), [Path::new("/linked"), Path::new("/repo/.git")]);
+        for state in ["worktrees/linked/index", "worktrees/linked/HEAD", "refs/heads/main", "config"] {
+            assert!(is_relevant(places, &create(&format!("/repo/.git/{state}"))), "{state}");
+        }
+        for noise in ["worktrees/other/index", "worktrees/linked/index.lock", "objects/ab"] {
+            assert!(!is_relevant(places, &create(&format!("/repo/.git/{noise}"))), "{noise}");
+        }
+        // Of an ordinary repository, both are the folder that is in it.
+        let same = Places::with_git("/repo".into(), vec!["/repo/.git".into(), "/repo/.git".into()]);
+        assert_eq!(same.folders(), [Path::new("/repo")]);
+        let inside =
+            Places::with_git("/p.git/wt".into(), vec!["/p.git/worktrees/wt".into(), "/p.git".into()]);
+        assert_eq!(inside.folders(), [Path::new("/p.git")]);
+        assert!(is_relevant(&inside, &create("/p.git/wt/src/a.txt")));
+        assert!(is_relevant(&inside, &create("/p.git/worktrees/wt/index")));
+        assert!(!is_relevant(&inside, &create("/p.git/other/src/a.txt")));
+        let apart = Places::with_git("/repo".into(), vec!["/a.git".into(), "/a.git".into()]);
+        assert_eq!(apart.folders(), [Path::new("/repo"), Path::new("/a.git")]);
     }
 
     #[test]
@@ -372,7 +448,7 @@ mod tests {
         let debounce = Debounce {
             rx,
             _watcher: notify::recommended_watcher(|_| {}).unwrap(),
-            root: "/repo".into(),
+            places: Places::new("/repo".into()),
             quiet: Duration::from_millis(50),
             on_change: move || told.send(()).unwrap(),
         };
