@@ -24,8 +24,9 @@ use gud_ipc::protocol::{
     AskPassRequest, PromptKind, Response, SeqEditorRequest, DOMAIN_ASK_PASS, DOMAIN_EDITOR, DOMAIN_SEQ_EDITOR,
 };
 use gud_ipc::server::DomainHandler as _;
-use gud_store::{ProfileDraft, SessionTab};
+use gud_store::{ProfileDraft, Session, SessionTab};
 use gud_ui_core::history::SettingsTab;
+use gud_ui_core::hosting::Jump;
 
 fn active(ui: &mut Ui, model: &Entity<AppModel>) -> Option<String> {
     model.read_with(ui.cx, |model, _| model.tabs().active().map(str::to_owned))
@@ -1353,6 +1354,40 @@ fn settings_and_focus_come_back_with_back_and_forward(cx: &mut TestAppContext) {
     let home = ui.with(|window, _| window.find("home")).bounds().center();
     ui.click_at(home);
     assert_eq!((page(&mut ui, &model), active(&mut ui, &model)), (Page::Repositories, None));
+}
+
+/// Its lists and its pull requests are those of the other accounts.
+#[gpui_kit::test]
+fn the_next_profile_begins_with_its_repositories(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    show(&mut ui, &model, Page::Focus);
+    let pull = serde_json::from_value(serde_json::json!({
+        "number": 7, "title": "Seven", "state": "open", "draft": false, "body": "",
+        "author": { "login": "ann", "avatar_url": null }, "source_branch": "x", "target_branch": "main",
+        "url": "", "created_at": "", "updated_at": "", "labels": [],
+    }));
+    // It waits for a repository that is not in front, or the list would take it.
+    let elsewhere = place.repo("b");
+    let jump = Jump { path: elsewhere.clone(), pull: pull.unwrap() };
+    // It has the same repository open.
+    let core = ui.with(|_, cx| model.read(cx).bridge().core().clone());
+    let draft = ProfileDraft { name: "Work".into(), ..ProfileDraft::default() };
+    let work = core.create_profile(draft).unwrap().profiles.pop().unwrap().id;
+    let tabs = vec![SessionTab { path: path.clone(), alias: None, parent: None }];
+    core.set_session(Session { tabs, active: Some(path.clone()) }, work.clone()).unwrap();
+    ui.with(|_, cx| {
+        model.update(cx, |model, cx| {
+            model.show_new_pull(jump, cx);
+            model.switch_profile(&work, cx);
+        })
+    });
+    until(ui.cx, "the other profile", |cx| {
+        model.read_with(cx, |model, _| !model.is_switching() && model.profile_id().as_str() == work)
+    });
+    assert_eq!(page(&mut ui, &model), Page::Repositories);
+    assert!(ui.with(|_, cx| model.update(cx, |model, _| model.take_jump(&elsewhere))).is_none());
 }
 
 #[gpui_kit::test]

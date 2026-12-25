@@ -3,9 +3,10 @@
 use std::rc::Rc;
 
 use gpui::{
-    div, prelude::*, px, App, ElementId, Entity, EventEmitter, FocusHandle, Focusable, SharedString,
+    div, prelude::*, px, App, ElementId, Entity, EventEmitter, FocusHandle, Focusable, Role, SharedString,
     Subscription, Task, Window,
 };
+use gpui_base::TestSupportExt as _;
 use gud_integrations::Comment;
 use gud_markdown::Breaks;
 
@@ -292,7 +293,9 @@ impl Render for Comments {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .children(self.error.clone().map(&hint))
+            .children(self.error.clone().map(|error| {
+                hint(error.clone()).id("error").test_support().role(Role::Status).aria_label(error)
+            }))
             .when(is_empty, |this| this.child(hint(self.texts.empty.clone())))
             .children(comments)
             .child(draft_row(&self.draft).child(send))

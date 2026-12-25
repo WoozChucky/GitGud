@@ -1225,6 +1225,18 @@ fn what_was_sent_shows_in_the_next_view(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn comments_stay_when_they_cannot_be_read_again(cx: &mut TestAppContext) {
+    let (mut ui, page) = talk(cx);
+    let view = page.read_with(ui.cx, |page, _| page.thing.comments.clone().unwrap());
+    view.update(ui.cx, |view, cx| view.fail("The server is asleep.", cx));
+    ui.wait(10);
+    assert!(ui.has("The server is asleep."));
+    assert_eq!(labels(&mut ui, Role::Paragraph), ["first"]);
+    list(&mut ui, &page, Moment::now(), vec![comment(1, "first")]);
+    assert!(!ui.has("The server is asleep."));
+}
+
+#[gpui_kit::test]
 fn a_comment_survives_another_tab(cx: &mut TestAppContext) {
     let (mut ui, page) = talk(cx);
     let show = |ui: &mut Ui, about: Option<&'static str>| {
