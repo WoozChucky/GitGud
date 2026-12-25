@@ -861,6 +861,8 @@
     "bulkPullAllOk": "Se hizo pull de {ok} repo(s).",
     "bulkPullPartial": "Se hizo pull de {ok}/{total} repo(s) — {fail}",
     "close": "Cerrar",
+    "otherProfile": "No se envió ni se cambió nada, porque ahora está activo otro perfil.",
+    "otherAccount": "No se envió ni se cambió nada, porque la cuenta ya no es la misma con la que se cargó esto. Actualiza e inténtalo de nuevo.",
     "commitEmpty": "El mensaje del commit está vacío.",
     "amendOutdated": "Mientras tanto ha llegado un commit más nuevo, así que no se ha enmendado nada.",
     "notCommitted": "No se ha creado ningún commit, porque falló el paso anterior: {reason}",

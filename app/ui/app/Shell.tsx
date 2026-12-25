@@ -20,9 +20,9 @@ const isField = (target: EventTarget | null) =>
 export function Shell() {
   const { app, terminals, t } = useApp();
   const { workspace } = app;
-  const { ready, settingsTab, repoDialog, focusMode, revision, poll } = useAppState(state => state);
+  const { ready, settingsTab, repoDialog, focusMode, revision, poll, profile } = useAppState(state => state);
   const { tabs, active } = useStore(workspace.store, state => state);
-  const shell = useMemo(() => app.shell(), [app, t]);
+  const shell = useMemo(() => app.shell(), [app, t, profile]);
   const bridge = useMemo<GitPromptBridge>(() => ({
     invoke: app.backend.invoke, onError: message => app.notify(message, true),
     listen: <T,>(event: string, handler: (event: { payload: T }) => void) => app.backend.listen<T>(event, payload => handler({ payload })),

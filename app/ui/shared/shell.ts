@@ -4,6 +4,8 @@ export type ConfirmOptions = { title: string; message?: string; confirmLabel?: s
 
 /** Capabilities the legacy shell lends to self-contained features. */
 export type Shell = {
+  /** The profile being shown. Commands that use its accounts are told. */
+  profile: string;
   t: Translate;
   invoke: <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
   toast: (message: string, isError?: boolean) => void;

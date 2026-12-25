@@ -2,7 +2,7 @@
 
 use gud_store::{DamagedFile, Settings, UiSettings};
 
-use crate::Core;
+use crate::{Core, ProfileId};
 
 impl Core {
     /// The damaged settings files GitGud uses defaults for. Each is told once;
@@ -26,8 +26,8 @@ impl Core {
     /// Replace the `ui` subset wholesale. The settings view is the only mutator
     /// of `ui` (ai_* / add_recent touch their own fields), so a
     /// whole-struct replace has no lost-update window.
-    pub fn set_ui_settings(&self, ui: UiSettings) -> Result<(), String> {
-        let mut s = self.settings().lock().map_err(|e| e.to_string())?;
+    pub fn set_ui_settings(&self, profile: ProfileId, ui: UiSettings) -> Result<(), String> {
+        let mut s = self.settings_of(&profile)?;
         self.change_settings(&mut s, |s| s.ui = ui)
     }
 }

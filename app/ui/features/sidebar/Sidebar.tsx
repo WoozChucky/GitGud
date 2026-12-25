@@ -50,9 +50,10 @@ export function Sidebar({ path, repo }: { path: string; repo: RepoState }) {
   const revision = useAppState(state => state.revision);
   const poll = useAppState(state => state.poll);
   const jump = useAppState(state => state.pullJump);
-  const shell = useMemo(() => app.shell(), [app, t]);
+  const profile = useAppState(state => state.profile);
+  const shell = useMemo(() => app.shell(), [app, t, profile]);
   // Reads settings and the origin address; asks no server.
-  const host = useAsync(() => shell.invoke<HostStatus>('integrations_status', { path }), [path, revision, repo.remotes?.map(remote => remote.url).join('\0')]).data?.provider;
+  const host = useAsync(() => shell.invoke<HostStatus>('integrations_status', { profile, path }), [profile, path, revision, repo.remotes?.map(remote => remote.url).join('\0')]).data?.provider;
 
   useEffect(() => {
     // Once per jump: coming back to this repository must not unfold it again.

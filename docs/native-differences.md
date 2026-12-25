@@ -47,7 +47,6 @@ the spelling of a commit message.
 - **The links of a text** are one stop for Tab at a time, and what is reached scrolls into view.
 - **What is selected in a text** is copied with line breaks between paragraphs and tabs between the cells of a table.
 - **Code in a sentence** has a little less room around it.
-- **A comment that was not sent** stays when another tab, issue or pull request is opened, everywhere and not only for issues, until GitGud is closed. It arrives also when its place was closed while it was on its way.
 - **Ctrl+Enter** sends a comment.
 - **A text in the settings** is saved also when the settings are closed while it is typed.
 - **Pictures of users** are asked for once, at most six at once, and kept in the size they are shown in.

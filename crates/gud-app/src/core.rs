@@ -274,15 +274,6 @@ impl Core {
         }))
     }
 
-    /// The active profile's secrets. Commands that wait for the network take
-    /// it first and keep it, so a result lands in the profile that asked. An
-    /// error while GitGud has no settings, which say what the secrets are for.
-    pub fn vault(&self) -> Result<Vault, String> {
-        let settings = self.settings().lock().map_err(|e| e.to_string())?;
-        self.loaded()?;
-        Ok(settings.vault())
-    }
-
     fn not_loaded(&self) -> MutexGuard<'_, Option<String>> {
         self.0.not_loaded.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -294,13 +285,14 @@ impl Core {
 
     /// Git for what writes commits or tags. An error while it is not known which
     /// profile is the active one, and with it whose name they would carry.
-    pub(crate) fn author(&self) -> Result<&GitExecutor, String> {
+    /// It stays that name, also when another profile is chosen before Git is done.
+    pub(crate) fn author(&self) -> Result<GitExecutor, String> {
         let profiles = self.profiles().lock().map_err(|e| e.to_string())?;
         if profiles.active.is_empty() {
             self.loaded()
                 .map_err(|e| format!("GitGud does not know yet which profile's name to use: {e}"))?;
         }
-        Ok(self.executor())
+        Ok(self.executor().as_now())
     }
 
     /// Tries again what failed at the start. Only for commands that tell the

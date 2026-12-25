@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useApp } from '../../app/context';
+import { useApp, useAppState } from '../../app/context';
 import { Icon } from '../../shared/Icon';
 import { useAsync } from '../../shared/useAsync';
 import { Section } from './parts';
@@ -9,10 +9,11 @@ type Entry = { kind: 'u' | 'pw' | 'p'; target: string };
 /** What the active profile answers git with by itself. Never the secrets. */
 export function Remembered() {
   const { app, t } = useApp();
+  const profile = useAppState(state => state.profile);
   const [revision, setRevision] = useState(0);
   const { data } = useAsync(async () => (await app.backend.invoke<{ remembered?: Entry[] }>('get_settings')).remembered ?? [], [revision]);
   if (!data) return null;
-  const forget = ({ kind, target }: Entry) => app.backend.invoke('forget_credential', { kind, target })
+  const forget = ({ kind, target }: Entry) => app.backend.invoke('forget_credential', { profile, kind, target })
     .then(() => setRevision(current => current + 1), app.fail);
   return <Section id="remembered" title={t('settings.remembered.title')} hint={t('settings.remembered.hint')}>
     {data.map(entry => <div className="set-card" key={entry.kind + ' ' + entry.target}>

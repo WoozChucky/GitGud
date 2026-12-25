@@ -10,7 +10,7 @@ use crate::addresses::{addresses, Addresses};
 use crate::external::open_in_browser;
 use crate::hosting::{provider_key, provider_name};
 use crate::run::RunningKind;
-use crate::{Core, Event};
+use crate::{Core, Event, ProfileId};
 
 // ---- OAuth browser sign-in ----
 //
@@ -65,16 +65,22 @@ impl Default for GitLabAddresses {
 }
 
 impl Core {
-    pub fn oauth_client_ids(&self) -> OAuthClientIds {
-        let s = self.settings().lock().expect("settings mutex poisoned");
-        OAuthClientIds { github: s.oauth.github_client_id.clone(), gitlab: s.oauth.gitlab_client_id.clone() }
+    pub fn oauth_client_ids(&self, profile: ProfileId) -> Result<OAuthClientIds, String> {
+        let s = self.settings_of(&profile)?;
+        let (github, gitlab) = (s.oauth.github_client_id.clone(), s.oauth.gitlab_client_id.clone());
+        Ok(OAuthClientIds { github, gitlab })
     }
 
     /// Store (or clear, with an empty string) a provider's OAuth client ID.
-    pub fn oauth_set_client_id(&self, provider: String, id: String) -> Result<(), String> {
+    pub fn oauth_set_client_id(
+        &self,
+        profile: ProfileId,
+        provider: String,
+        id: String,
+    ) -> Result<(), String> {
         let id = id.trim().to_string();
         let cleaned = if id.is_empty() { None } else { Some(id) };
-        let mut s = self.settings().lock().map_err(|e| e.to_string())?;
+        let mut s = self.settings_of(&profile)?;
         match provider.as_str() {
             "github" => self.change_settings(&mut s, |s| s.oauth.github_client_id = cleaned),
             "gitlab" => self.change_settings(&mut s, |s| s.oauth.gitlab_client_id = cleaned),
@@ -85,24 +91,22 @@ impl Core {
     /// Full browser sign-in: returns the account login, or nothing when it was
     /// cancelled. What the user has to do meanwhile arrives as a `gud://sign-in`
     /// event: the page to open and, for GitHub, the code to type there.
-    pub async fn oauth_login(&self, provider: String) -> Result<Option<String>, String> {
+    pub async fn oauth_login(&self, profile: ProfileId, provider: String) -> Result<Option<String>, String> {
+        // The browser round trip takes minutes; the token belongs to the profile
+        // that asked for it.
+        let account = self.account(&profile)?;
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         *self.sign_in_stop().lock().map_err(|e| e.to_string())? = Some(stop);
-        let (p, client_id) = {
-            let s = self.settings().lock().map_err(|e| e.to_string())?;
-            match provider.as_str() {
-                "github" => (Provider::GitHub, s.oauth.github_client_id.clone()),
-                "gitlab" => (Provider::GitLab, s.oauth.gitlab_client_id.clone()),
-                other => return Err(format!("unknown provider: {other} (expected github or gitlab)")),
-            }
+        let oauth = &account.settings().oauth;
+        let (p, client_id) = match provider.as_str() {
+            "github" => (Provider::GitHub, oauth.github_client_id.clone()),
+            "gitlab" => (Provider::GitLab, oauth.gitlab_client_id.clone()),
+            other => return Err(format!("unknown provider: {other} (expected github or gitlab)")),
         };
         let client_id = client_id
             .filter(|id| !id.trim().is_empty())
             .ok_or_else(|| format!("no OAuth client ID configured for {}", provider_name(p)))?;
-        // The browser round trip takes minutes; the token belongs to the profile
-        // that asked for it.
-        let vault = self.vault()?;
-        let core = self.clone();
+        let (core, vault) = (self.clone(), account.vault());
         self.to_the_end(async move {
             let _running = core.running().add(RunningKind::SignIn, None);
             tokio::select! {
@@ -183,21 +187,26 @@ pub struct HostingServers {
 }
 
 impl Core {
-    pub fn hosting_servers(&self) -> HostingServers {
-        let s = self.settings().lock().expect("settings mutex poisoned");
-        HostingServers {
+    pub fn hosting_servers(&self, profile: ProfileId) -> Result<HostingServers, String> {
+        let s = self.settings_of(&profile)?;
+        Ok(HostingServers {
             github: s.hosting.github_base_url.clone(),
             gitlab: s.hosting.gitlab_base_url.clone(),
-        }
+        })
     }
 
     /// Store (or clear, with an empty string) a provider's self-hosted
     /// server root URL. Normalized via `gud_integrations::normalize_server_root`
     /// (scheme required, trailing `/` stripped); the URL is config, not a
     /// credential, so tokens are untouched.
-    pub fn hosting_set_server(&self, provider: String, url: String) -> Result<(), String> {
+    pub fn hosting_set_server(
+        &self,
+        profile: ProfileId,
+        provider: String,
+        url: String,
+    ) -> Result<(), String> {
         let normalized = gud_integrations::normalize_server_root(&url).map_err(|e| e.to_string())?;
-        let mut s = self.settings().lock().map_err(|e| e.to_string())?;
+        let mut s = self.settings_of(&profile)?;
         match provider.as_str() {
             "github" => self.change_settings(&mut s, |s| s.hosting.github_base_url = normalized),
             "gitlab" => self.change_settings(&mut s, |s| s.hosting.gitlab_base_url = normalized),

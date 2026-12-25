@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use gpui::{App, Global, SharedString};
+use gud_app::account::{OTHER_ACCOUNT, OTHER_PROFILE};
 use gud_i18n::{resolve_locale, Texts};
 
 struct Current(&'static str, Arc<Texts>);
@@ -34,6 +35,16 @@ pub trait Translate {
 impl Translate for App {
     fn t(&self, key: &'static str) -> SharedString {
         self.global::<Current>().1.get(key).to_owned().into()
+    }
+}
+
+/// An error of the core for the user: in words of their language when the core
+/// did nothing because the profile or the account is another one now.
+pub fn error_text(error: &str, cx: &App) -> SharedString {
+    match error {
+        OTHER_PROFILE => cx.t("toasts.otherProfile"),
+        OTHER_ACCOUNT => cx.t("toasts.otherAccount"),
+        _ => error.to_owned().into(),
     }
 }
 

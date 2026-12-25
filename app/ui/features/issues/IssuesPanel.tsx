@@ -1,10 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { DetailCard } from '../../shared/DetailCard';
 import { EmptyState } from '../../shared/EmptyState';
 import { HoverRow } from '../../shared/HoverCard';
 import { STATE_KEYS, type Issue } from '../../shared/hosting';
 import { Icon } from '../../shared/Icon';
-import { matchesQuery, RepoItemsNotice, useRepoItems } from '../../shared/repoItems';
+import { matchesQuery, repoKey, RepoItemsNotice, useRepoItems } from '../../shared/repoItems';
 import type { Shell } from '../../shared/shell';
 import { Toggle } from '../../shared/Toggle';
 import { IssueDialog } from './IssueDialog';
@@ -47,8 +47,10 @@ function RepoIssues({ shell, repoPath, active, state, search, revision, poll, on
   state: Issue['state']; search: string; onSearch: (search: string) => void; onReload: () => void;
 }) {
   const { t } = shell;
-  const { view, provider, loaded } = useRepoItems<Issue>({ shell, command: 'repo_issues', repoPath, state, limit: LIMIT, active, revision, poll, onCount });
+  const { view, host, loaded } = useRepoItems<Issue>({ shell, command: 'repo_issues', repoPath, state, limit: LIMIT, active, revision, poll, onCount });
   const [selected, setSelected] = useState<Issue | null>(null);
+  const there = host && repoKey(host);
+  useEffect(() => setSelected(null), [there]); // the same number is another issue there
   const items = view.kind === 'items' ? view.items : [];
   const found = items.filter(issue => matchesQuery(search, '#' + issue.number, issue.title, issue.author.login,
     issue.kind ?? '', issue.status ?? '', ...issue.assignees.map(user => user.login), ...issue.labels.map(label => label.name)));
@@ -63,8 +65,8 @@ function RepoIssues({ shell, repoPath, active, state, search, revision, poll, on
       {items.length > 0 && !found.length && <EmptyState icon="search" title={t('tabs.pulls.noMatch')} hint={t('tabs.pulls.noMatchHint')} compact/>}
       {items.length >= LIMIT && <p className="hint issues-limit">{t('tabs.issues.limited', { n: LIMIT })}</p>}
     </div>
-    {selected && provider && <IssueDialog key={selected.number} issue={items.find(issue => issue.number === selected.number) ?? selected}
-      {...{ shell, repoPath, provider, revision: loaded }} onClose={() => setSelected(null)}
+    {selected && host && <IssueDialog key={selected.number} issue={items.find(issue => issue.number === selected.number) ?? selected}
+      {...{ shell, host, revision: loaded }} onClose={() => setSelected(null)}
       onCreateBranch={() => { setSelected(null); onCreateBranch(issueBranch(selected)); }}/>}
   </>;
 }

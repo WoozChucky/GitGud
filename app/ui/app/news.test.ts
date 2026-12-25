@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fakeBackend } from './fake-backend';
+import { fakeBackend, hostOf } from './fake-backend';
 import { News, type NewsKind } from './news';
 
 const item = (number: number) => ({ number, title: 'T' + number, author: { login: 'ann', avatar_url: null }, url: 'https://x/' + number });
@@ -17,6 +17,7 @@ beforeEach(() => {
   localStorage.clear();
   found.mockClear();
   fake = fakeBackend();
+  fake.handlers.integrations_status = ({ profile }) => ({ provider: 'github', repo: null, has_token: true, host: hostOf(profile) });
   wanted = { pulls: true, issues: true };
   profile = 'default';
   fake.handlers.repo_pulls = () => [item(7), item(3)];

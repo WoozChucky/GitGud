@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useApp } from '../../app/context';
+import { useApp, useAppState } from '../../app/context';
 import { azureTokens } from '../../app/links';
 import { Icon, type IconName } from '../../shared/Icon';
 import { useAsync } from '../../shared/useAsync';
@@ -34,13 +34,15 @@ type Pair = { github: string | null; gitlab: string | null };
 export function Integrations() {
   const { app, t } = useApp();
   const { invoke } = app.backend;
+  // Kept by the dialogs opened from here, also when another one is chosen.
+  const profile = useAppState(state => state.profile);
   const [revision, setRevision] = useState(0);
   const [signingIn, setSigningIn] = useState<Service | null>(null);
   const { data } = useAsync(async () => {
     const [connected, servers, clients, jira, trello] = await Promise.all([
-      Promise.all([...HOSTS, ...TRACKERS].map(async ({ id }) => [id, await invoke<boolean>(id + '_token_status')] as const)),
-      invoke<Pair>('hosting_servers'), invoke<Pair>('oauth_client_ids'),
-      invoke<{ site_url: string | null; email: string | null }>('jira_status'), invoke<{ api_key: string | null }>('trello_status'),
+      Promise.all([...HOSTS, ...TRACKERS].map(async ({ id }) => [id, await invoke<boolean>(id + '_token_status', { profile })] as const)),
+      invoke<Pair>('hosting_servers', { profile }), invoke<Pair>('oauth_client_ids', { profile }),
+      invoke<{ site_url: string | null; email: string | null }>('jira_status', { profile }), invoke<{ api_key: string | null }>('trello_status', { profile }),
     ]);
     return { connected: Object.fromEntries(connected) as Record<Service['id'], boolean>, servers, clients, jira, trello };
   }, [revision]);
@@ -49,11 +51,11 @@ export function Integrations() {
 
   /** The Azure DevOps organization used last, or that of the open repository. */
   async function organization(): Promise<string> {
-    const known = await invoke<string | null>('azure_organization').catch(() => null);
+    const known = await invoke<string | null>('azure_organization', { profile }).catch(() => null);
     if (known) return known;
     const { active } = app.workspace.store.get();
     if (!active) return '';
-    const at = await invoke<{ provider: string | null; repo: { owner: string } | null }>('integrations_status', { path: active }).catch(() => null);
+    const at = await invoke<{ provider: string | null; repo: { owner: string } | null }>('integrations_status', { profile, path: active }).catch(() => null);
     return at?.provider === 'azure-devops' && at.repo ? at.repo.owner.split('/')[0] : '';
   }
   async function connect(service: Service) {
@@ -68,9 +70,9 @@ export function Integrations() {
       link: { label: t(`settings.integrations.${service.id}CreateToken`), open: values => app.commands.openWeb(typeof service.tokenUrl === 'string' ? service.tokenUrl : service.tokenUrl(values)) },
       submit: async values => {
         const secret = String(values.token).trim();
-        const login = await invoke<string>(service.id + '_connect', service.id === 'jira' ? { siteUrl: String(values.site).trim(), email: String(values.email).trim(), token: secret }
-          : service.id === 'trello' ? { apiKey: String(values.key).trim(), token: secret }
-          : service.id === 'azure' ? { organization: String(values.organization).trim(), token: secret } : { token: secret });
+        const login = await invoke<string>(service.id + '_connect', service.id === 'jira' ? { profile, siteUrl: String(values.site).trim(), email: String(values.email).trim(), token: secret }
+          : service.id === 'trello' ? { profile, apiKey: String(values.key).trim(), token: secret }
+          : service.id === 'azure' ? { profile, organization: String(values.organization).trim(), token: secret } : { profile, token: secret });
         app.notify(t('settings.integrations.connectedTo', { name: service.name, login }));
         changed();
         return null;
@@ -79,7 +81,7 @@ export function Integrations() {
   }
   async function disconnect(service: Service) {
     if (!await confirmDialog({ title: t('settings.integrations.disconnectTitle', { name: service.name }), message: t('settings.integrations.disconnectHint'), confirmLabel: t('settings.integrations.disconnect'), danger: true }, t)) return;
-    await invoke(service.id + '_disconnect').then(changed, app.fail);
+    await invoke(service.id + '_disconnect', { profile }).then(changed, app.fail);
   }
   async function signIn(service: Service, id: string | null, change = false) {
     if (!id || change) {
@@ -87,7 +89,7 @@ export function Integrations() {
         title: t('settings.integrations.signIn', { name: service.name }), message: t(`settings.integrations.${service.id}OAuthHint`),
         fields: [{ name: 'id', label: t('settings.integrations.clientId'), value: id ?? '', required: true }], confirmLabel: t('common.continue'),
         link: { label: t('settings.integrations.createOAuthApp'), open: () => app.commands.openWeb(service.appUrl!) },
-        submit: async values => { await invoke('oauth_set_client_id', { provider: service.id, id: String(values.id).trim() }); return null; },
+        submit: async values => { await invoke('oauth_set_client_id', { profile, provider: service.id, id: String(values.id).trim() }); return null; },
       }, t);
       if (!ready) return;
       setRevision(current => current + 1);
@@ -97,7 +99,7 @@ export function Integrations() {
   async function setServer(service: Service, current: string | null) {
     const url = await promptDialog({ title: t('settings.integrations.serverLabel'), message: t('settings.integrations.serverHint'), value: current ?? '', placeholder: 'https://git.corp.example' }, t);
     if (url === null || url.trim() === (current ?? '')) return;
-    await invoke('hosting_set_server', { provider: service.id, url: url.trim() }).then(() => {
+    await invoke('hosting_set_server', { profile, provider: service.id, url: url.trim() }).then(() => {
       app.notify(t(url.trim() ? 'settings.integrations.serverSaved' : 'settings.integrations.serverCleared'));
       changed();
     }, app.fail);
@@ -122,7 +124,7 @@ export function Integrations() {
   return <>
     <Section title={t('settings.integrations.hosting')}>{HOSTS.map(card)}</Section>
     <Section title={t('settings.integrations.trackers')}>{TRACKERS.map(card)}</Section>
-    {signingIn && <SignIn key={signingIn.id} service={signingIn} onClose={() => { setSigningIn(null); changed(); }}
+    {signingIn && <SignIn key={signingIn.id} profile={profile} service={signingIn} onClose={() => { setSigningIn(null); changed(); }}
       onDone={login => {
         app.notify(t('settings.integrations.connectedTo', { name: signingIn.name, login }));
         setSigningIn(null);

@@ -288,7 +288,10 @@ impl Core {
         name: String,
     ) -> Result<String, String> {
         let parent = normalize(&parent);
-        let profile = self.settings().lock().map_err(|e| e.to_string())?.profile.clone();
+        let (profile, git) = {
+            let profiles = self.profiles().lock().map_err(|e| e.to_string())?;
+            (profiles.active.clone(), self.executor().as_now())
+        };
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         self.clones().lock().map_err(|e| e.to_string())?.insert(id.clone(), stop);
         let core = self.clone();
@@ -303,7 +306,7 @@ impl Core {
                     std::future::pending::<()>().await; // nobody can cancel any more
                 }
             };
-            let result = ops::clone::clone(core.executor(), &url, &parent, &name, progress, cancel).await;
+            let result = ops::clone::clone(&git, &url, &parent, &name, progress, cancel).await;
             if let Ok(mut clones) = core.clones().lock() {
                 clones.remove(&id);
             }

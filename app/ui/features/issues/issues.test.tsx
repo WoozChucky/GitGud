@@ -1,10 +1,12 @@
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mount } from '../../mount';
-import type { Issue } from '../../shared/hosting';
+import type { Host, Issue } from '../../shared/hosting';
 import { $, click, createHost, deferred, fakeShell, press, settle, texts, type, type Handler } from '../../test-utils';
+import { forgetUnsent } from '../../shared/unsent';
 import { issueBranch, IssuesPanel, type IssuesPanelProps } from './IssuesPanel';
 
+const at: Host = { profile: 'default', provider: 'github', server: null, repo: { owner: 'o', name: 'r' }, login: 'x' };
 const user = (login: string) => ({ login, avatar_url: null });
 const issue = (number: number, patch: Partial<Issue> = {}): Issue => ({
   number, title: 'Issue ' + number, state: 'open', status: null, kind: null, author: user('ann'), assignees: [], body: '',
@@ -24,8 +26,9 @@ const openFirst = async () => { await click($('.issue-row')); await settle(); };
 
 beforeEach(() => {
   host = createHost();
+  forgetUnsent('default');
   handlers = {
-    integrations_status: () => ({ provider: 'github', repo: { owner: 'o', name: 'r' }, has_token: true }),
+    integrations_status: () => ({ provider: 'github', repo: { owner: 'o', name: 'r' }, has_token: true, host: at }),
     repo_issues: () => [
       issue(12, { title: 'Crash', labels: [{ name: 'bug', color: 'ff0000' }], assignees: [user('bob')], body: 'It **breaks**\nhere <!-- hint -->' }),
       issue(7, { status: 'Active', kind: 'Epic' }),
@@ -43,7 +46,7 @@ describe('issue list', () => {
     await render({ active: false });
     expect(shell.invoke).not.toHaveBeenCalled();
     await render({ active: true });
-    expect(calls('repo_issues')).toEqual([{ path: '/a', stateFilter: 'open', limit: 100 }]);
+    expect(calls('repo_issues')).toEqual([{ host: at, stateFilter: 'open', limit: 100 }]);
     expect(props.onCount).toHaveBeenLastCalledWith(2);
     for (const [query, found] of [['BUG', ['#12']], ['bob', ['#12']], ['#7', ['#7']], ['epic', ['#7']], ['zzz', []]] as const) {
       await type($<HTMLInputElement>('#issues-search'), query);
@@ -51,7 +54,7 @@ describe('issue list', () => {
     }
     await click(document.querySelectorAll('.issues-state')[1]);
     await settle();
-    expect(calls('repo_issues')[1]).toEqual({ path: '/a', stateFilter: 'closed', limit: 100 });
+    expect(calls('repo_issues')[1]).toEqual({ host: at, stateFilter: 'closed', limit: 100 });
   });
 
   it('takes in news quietly: no flash, and a failure changes nothing', async () => {
@@ -107,7 +110,7 @@ describe('issue dialog', () => {
     handlers.repo_issue_comment = () => null;
     await click($('#btn-issue-comment'));
     await settle();
-    expect(calls('repo_issue_comment')).toEqual([{ path: '/a', number: 12, body: 'draft' }]);
+    expect(calls('repo_issue_comment')).toEqual([{ host: at, number: 12, body: 'draft' }]);
     expect($<HTMLTextAreaElement>('#issue-comment-input').value).toBe('');
     await click($('#btn-issue-open'));
     expect(calls('open_in_browser')).toEqual([{ url: 'https://x/12' }]);

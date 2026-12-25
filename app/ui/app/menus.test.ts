@@ -39,7 +39,8 @@ vi.mock('../features/overlays/overlays', () => ({
 const named = (args: object) => Object.entries(args).filter(([, value]) => value !== undefined).sort(([a], [b]) => a < b ? -1 : 1).map(([name, value]) => ` ${name}=${JSON.stringify(value)}`).join('');
 const WORKED = { code: 0, stdout: '', stderr: '' };
 const answers: Record<string, unknown> = { commits_only_on: 2, checkout_branch: null, repo_merge: WORKED };
-const invoke = (async (command: string, { path, ...args }: Record<string, unknown> = {}) => {
+const invoke = (async (command: string, { path, profile, ...args }: Record<string, unknown> = {}) => {
+  expect(profile).toBe(command.startsWith('ai_') ? 'work' : undefined);
   expect(path).toBe(command === 'pick_file' ? undefined : PATH);
   if (command === 'repo_status') return { entries: [] }; // looking changes nothing
   did.push(command + named(args));
@@ -68,7 +69,7 @@ function open(given: Case) {
   };
   const drafts = new Drafts();
   drafts.change(PATH, { summary: 'M' });
-  const context: Partial<CommandContext> = { backend: { invoke, listen: () => never }, workspace, drafts, notify: message => says('say', message), t: () => translator('en'), ui: () => null, ai: () => null, shell: () => ({}) as never };
+  const context: Partial<CommandContext> = { backend: { invoke, listen: () => never }, workspace, drafts, notify: message => says('say', message), t: () => translator('en'), ui: () => null, profile: () => 'work', ai: () => null, shell: () => ({}) as never };
   return { workspace, commands: new Commands(context as CommandContext) };
 }
 

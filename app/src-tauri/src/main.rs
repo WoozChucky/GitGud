@@ -28,7 +28,7 @@ use gud_app::ui_state::UiState;
 use gud_app::updating::{self, UpdateInfo};
 use gud_app::{
     ai, commits, editor, external, hosting, links, problems, prompts, pulls, rebase, sign_in, trackers, Core,
-    CoreOptions,
+    CoreOptions, ProfileId,
 };
 use gud_git::ops;
 use gud_repos::RepoInfo;
@@ -153,8 +153,8 @@ fn get_settings(state: State<'_, Core>) -> Result<Settings, String> {
 }
 
 #[tauri::command]
-fn set_ui_settings(state: State<'_, Core>, ui: UiSettings) -> Result<(), String> {
-    state.set_ui_settings(ui)
+fn set_ui_settings(state: State<'_, Core>, profile: ProfileId, ui: UiSettings) -> Result<(), String> {
+    state.set_ui_settings(profile, ui)
 }
 
 #[tauri::command]
@@ -591,8 +591,13 @@ async fn prompt_cancel(state: State<'_, Core>, session_id: String) -> Result<(),
 }
 
 #[tauri::command]
-fn forget_credential(state: State<'_, Core>, kind: String, target: String) -> Result<(), String> {
-    state.forget_credential(kind, target)
+fn forget_credential(
+    state: State<'_, Core>,
+    profile: ProfileId,
+    kind: String,
+    target: String,
+) -> Result<(), String> {
+    state.forget_credential(profile, kind, target)
 }
 
 // ---- Phase 3: interactive rebase ----
@@ -831,68 +836,89 @@ async fn repo_stash_drop(
 // ---- AI subsystem (Phase 3 part 5) ----
 
 #[tauri::command]
-fn ai_get_config(state: State<'_, Core>) -> Result<ai::AiConfigView, String> {
-    state.ai_get_config()
+fn ai_get_config(state: State<'_, Core>, profile: ProfileId) -> Result<ai::AiConfigView, String> {
+    state.ai_get_config(profile)
 }
 
 #[tauri::command]
 fn ai_save_provider(
     state: State<'_, Core>,
+    profile: ProfileId,
     name: String,
     base_url: String,
     models: Vec<String>,
     default_model: Option<String>,
     api_key: Option<String>,
 ) -> Result<ai::AiConfigView, String> {
-    state.ai_save_provider(name, base_url, models, default_model, api_key)
+    state.ai_save_provider(profile, name, base_url, models, default_model, api_key)
 }
 
 #[tauri::command]
-fn ai_delete_provider(state: State<'_, Core>, name: String) -> Result<ai::AiConfigView, String> {
-    state.ai_delete_provider(name)
+fn ai_delete_provider(
+    state: State<'_, Core>,
+    profile: ProfileId,
+    name: String,
+) -> Result<ai::AiConfigView, String> {
+    state.ai_delete_provider(profile, name)
 }
 
 #[tauri::command]
-fn ai_set_active(state: State<'_, Core>, name: Option<String>) -> Result<ai::AiConfigView, String> {
-    state.ai_set_active(name)
+fn ai_set_active(
+    state: State<'_, Core>,
+    profile: ProfileId,
+    name: Option<String>,
+) -> Result<ai::AiConfigView, String> {
+    state.ai_set_active(profile, name)
 }
 
 #[tauri::command]
-fn ai_set_instructions(state: State<'_, Core>, instructions: String) -> Result<ai::AiConfigView, String> {
-    state.ai_set_instructions(instructions)
+fn ai_set_instructions(
+    state: State<'_, Core>,
+    profile: ProfileId,
+    instructions: String,
+) -> Result<ai::AiConfigView, String> {
+    state.ai_set_instructions(profile, instructions)
 }
 
 #[tauri::command]
 fn ai_set_task_model(
     state: State<'_, Core>,
+    profile: ProfileId,
     task: String,
     model: Option<String>,
 ) -> Result<ai::AiConfigView, String> {
-    state.ai_set_task_model(task, model)
+    state.ai_set_task_model(profile, task, model)
 }
 
 #[tauri::command]
 async fn ai_generate_commit_message(
     state: State<'_, Core>,
+    profile: ProfileId,
     path: String,
     scope: String,
     draft: String,
 ) -> Result<String, String> {
-    state.ai_generate_commit_message(path, scope, draft).await
+    state.ai_generate_commit_message(profile, path, scope, draft).await
 }
 
 #[tauri::command]
-async fn ai_explain_changes(state: State<'_, Core>, path: String, target: String) -> Result<String, String> {
-    state.ai_explain_changes(path, target).await
+async fn ai_explain_changes(
+    state: State<'_, Core>,
+    profile: ProfileId,
+    path: String,
+    target: String,
+) -> Result<String, String> {
+    state.ai_explain_changes(profile, path, target).await
 }
 
 #[tauri::command]
 async fn ai_recompose_commit_message(
     state: State<'_, Core>,
+    profile: ProfileId,
     path: String,
     oid: String,
 ) -> Result<String, String> {
-    state.ai_recompose_commit_message(path, oid).await
+    state.ai_recompose_commit_message(profile, path, oid).await
 }
 
 // ---- hosting integrations (Phase 5 parts 5c + 5l + 5n) ----
@@ -900,262 +926,320 @@ async fn ai_recompose_commit_message(
 #[tauri::command]
 async fn integrations_status(
     state: State<'_, Core>,
+    profile: ProfileId,
     path: String,
 ) -> Result<hosting::IntegrationsStatus, String> {
-    state.integrations_status(path).await
+    state.integrations_status(profile, path).await
 }
 
 #[tauri::command]
-async fn github_connect(state: State<'_, Core>, token: String) -> Result<String, String> {
-    state.github_connect(token).await
+async fn github_connect(state: State<'_, Core>, profile: ProfileId, token: String) -> Result<String, String> {
+    state.github_connect(profile, token).await
 }
 
 #[tauri::command]
-fn github_disconnect(state: State<'_, Core>) -> Result<(), String> {
-    state.github_disconnect()
+fn github_disconnect(state: State<'_, Core>, profile: ProfileId) -> Result<(), String> {
+    state.github_disconnect(profile)
 }
 
 #[tauri::command]
-fn github_token_status(state: State<'_, Core>) -> bool {
-    state.github_token_status()
+fn github_token_status(state: State<'_, Core>, profile: ProfileId) -> bool {
+    state.github_token_status(profile)
 }
 
 #[tauri::command]
-async fn gitlab_connect(state: State<'_, Core>, token: String) -> Result<String, String> {
-    state.gitlab_connect(token).await
+async fn gitlab_connect(state: State<'_, Core>, profile: ProfileId, token: String) -> Result<String, String> {
+    state.gitlab_connect(profile, token).await
 }
 
 #[tauri::command]
-fn gitlab_disconnect(state: State<'_, Core>) -> Result<(), String> {
-    state.gitlab_disconnect()
+fn gitlab_disconnect(state: State<'_, Core>, profile: ProfileId) -> Result<(), String> {
+    state.gitlab_disconnect(profile)
 }
 
 #[tauri::command]
-fn gitlab_token_status(state: State<'_, Core>) -> bool {
-    state.gitlab_token_status()
+fn gitlab_token_status(state: State<'_, Core>, profile: ProfileId) -> bool {
+    state.gitlab_token_status(profile)
 }
 
 #[tauri::command]
-async fn bitbucket_connect(state: State<'_, Core>, token: String) -> Result<String, String> {
-    state.bitbucket_connect(token).await
+async fn bitbucket_connect(
+    state: State<'_, Core>,
+    profile: ProfileId,
+    token: String,
+) -> Result<String, String> {
+    state.bitbucket_connect(profile, token).await
 }
 
 #[tauri::command]
-fn bitbucket_disconnect(state: State<'_, Core>) -> Result<(), String> {
-    state.bitbucket_disconnect()
+fn bitbucket_disconnect(state: State<'_, Core>, profile: ProfileId) -> Result<(), String> {
+    state.bitbucket_disconnect(profile)
 }
 
 #[tauri::command]
-fn bitbucket_token_status(state: State<'_, Core>) -> bool {
-    state.bitbucket_token_status()
+fn bitbucket_token_status(state: State<'_, Core>, profile: ProfileId) -> bool {
+    state.bitbucket_token_status(profile)
 }
 
 #[tauri::command]
 async fn azure_connect(
     state: State<'_, Core>,
+    profile: ProfileId,
     organization: String,
     token: String,
 ) -> Result<String, String> {
-    state.azure_connect(organization, token).await
+    state.azure_connect(profile, organization, token).await
 }
 
 #[tauri::command]
-fn azure_organization(state: State<'_, Core>) -> Result<Option<String>, String> {
-    state.azure_organization()
+fn azure_organization(state: State<'_, Core>, profile: ProfileId) -> Result<Option<String>, String> {
+    state.azure_organization(profile)
 }
 
 #[tauri::command]
-async fn azure_set_organization(state: State<'_, Core>, organization: String) -> Result<(), String> {
-    state.azure_set_organization(organization).await
+async fn azure_set_organization(
+    state: State<'_, Core>,
+    profile: ProfileId,
+    organization: String,
+) -> Result<(), String> {
+    state.azure_set_organization(profile, organization).await
 }
 
 #[tauri::command]
-fn azure_disconnect(state: State<'_, Core>) -> Result<(), String> {
-    state.azure_disconnect()
+fn azure_disconnect(state: State<'_, Core>, profile: ProfileId) -> Result<(), String> {
+    state.azure_disconnect(profile)
 }
 
 #[tauri::command]
-fn azure_token_status(state: State<'_, Core>) -> bool {
-    state.azure_token_status()
+fn azure_token_status(state: State<'_, Core>, profile: ProfileId) -> bool {
+    state.azure_token_status(profile)
 }
 
 #[tauri::command]
-async fn codeberg_connect(state: State<'_, Core>, token: String) -> Result<String, String> {
-    state.codeberg_connect(token).await
+async fn codeberg_connect(
+    state: State<'_, Core>,
+    profile: ProfileId,
+    token: String,
+) -> Result<String, String> {
+    state.codeberg_connect(profile, token).await
 }
 
 #[tauri::command]
-fn codeberg_disconnect(state: State<'_, Core>) -> Result<(), String> {
-    state.codeberg_disconnect()
+fn codeberg_disconnect(state: State<'_, Core>, profile: ProfileId) -> Result<(), String> {
+    state.codeberg_disconnect(profile)
 }
 
 #[tauri::command]
-fn codeberg_token_status(state: State<'_, Core>) -> bool {
-    state.codeberg_token_status()
+fn codeberg_token_status(state: State<'_, Core>, profile: ProfileId) -> bool {
+    state.codeberg_token_status(profile)
 }
 
 // ---- Jira issue tracking (Phase 6 part 6j) ----
 
 #[tauri::command]
-fn jira_status(state: State<'_, Core>) -> trackers::JiraStatus {
-    state.jira_status()
+fn jira_status(state: State<'_, Core>, profile: ProfileId) -> Result<trackers::JiraStatus, String> {
+    state.jira_status(profile)
 }
 
 #[tauri::command]
 async fn jira_connect(
     state: State<'_, Core>,
+    profile: ProfileId,
     site_url: String,
     email: String,
     token: String,
 ) -> Result<String, String> {
-    state.jira_connect(site_url, email, token).await
+    state.jira_connect(profile, site_url, email, token).await
 }
 
 #[tauri::command]
-fn jira_disconnect(state: State<'_, Core>) -> Result<(), String> {
-    state.jira_disconnect()
+fn jira_disconnect(state: State<'_, Core>, profile: ProfileId) -> Result<(), String> {
+    state.jira_disconnect(profile)
 }
 
 #[tauri::command]
-fn jira_token_status(state: State<'_, Core>) -> bool {
-    state.jira_token_status()
+fn jira_token_status(state: State<'_, Core>, profile: ProfileId) -> bool {
+    state.jira_token_status(profile)
 }
 
 #[tauri::command]
 async fn jira_list(
     state: State<'_, Core>,
+    account: trackers::TrackerAccount,
     mine: bool,
     state_filter: Option<String>,
     project: Option<String>,
     text: Option<String>,
     limit: Option<u64>,
 ) -> Result<Vec<gud_integrations::TrackerIssue>, String> {
-    state.jira_list(mine, state_filter, project, text, limit).await
+    state.jira_list(account, mine, state_filter, project, text, limit).await
 }
 
 #[tauri::command]
-async fn jira_issue(state: State<'_, Core>, key: String) -> Result<gud_integrations::TrackerIssue, String> {
-    state.jira_issue(key).await
+async fn jira_issue(
+    state: State<'_, Core>,
+    account: trackers::TrackerAccount,
+    key: String,
+) -> Result<gud_integrations::TrackerIssue, String> {
+    state.jira_issue(account, key).await
 }
 
 #[tauri::command]
 async fn jira_transitions(
     state: State<'_, Core>,
+    account: trackers::TrackerAccount,
     key: String,
 ) -> Result<Vec<gud_integrations::StatusTransition>, String> {
-    state.jira_transitions(key).await
+    state.jira_transitions(account, key).await
 }
 
 #[tauri::command]
-async fn jira_transition(state: State<'_, Core>, key: String, transition_id: String) -> Result<(), String> {
-    state.jira_transition(key, transition_id).await
+async fn jira_transition(
+    state: State<'_, Core>,
+    account: trackers::TrackerAccount,
+    key: String,
+    transition_id: String,
+) -> Result<(), String> {
+    state.jira_transition(account, key, transition_id).await
 }
 
 #[tauri::command]
 async fn jira_list_comments(
     state: State<'_, Core>,
+    account: trackers::TrackerAccount,
     key: String,
 ) -> Result<Vec<gud_integrations::Comment>, String> {
-    state.jira_list_comments(key).await
+    state.jira_list_comments(account, key).await
 }
 
 #[tauri::command]
 async fn jira_add_comment(
     state: State<'_, Core>,
+    account: trackers::TrackerAccount,
     key: String,
     body: String,
 ) -> Result<gud_integrations::Comment, String> {
-    state.jira_add_comment(key, body).await
+    state.jira_add_comment(account, key, body).await
 }
 
 // ---- Trello issue tracking (Phase 6 part 6k) ----
 
 #[tauri::command]
-fn trello_status(state: State<'_, Core>) -> trackers::TrelloStatus {
-    state.trello_status()
+fn trello_status(state: State<'_, Core>, profile: ProfileId) -> Result<trackers::TrelloStatus, String> {
+    state.trello_status(profile)
 }
 
 #[tauri::command]
-async fn trello_connect(state: State<'_, Core>, api_key: String, token: String) -> Result<String, String> {
-    state.trello_connect(api_key, token).await
+async fn trello_connect(
+    state: State<'_, Core>,
+    profile: ProfileId,
+    api_key: String,
+    token: String,
+) -> Result<String, String> {
+    state.trello_connect(profile, api_key, token).await
 }
 
 #[tauri::command]
-fn trello_disconnect(state: State<'_, Core>) -> Result<(), String> {
-    state.trello_disconnect()
+fn trello_disconnect(state: State<'_, Core>, profile: ProfileId) -> Result<(), String> {
+    state.trello_disconnect(profile)
 }
 
 #[tauri::command]
-fn trello_token_status(state: State<'_, Core>) -> bool {
-    state.trello_token_status()
+fn trello_token_status(state: State<'_, Core>, profile: ProfileId) -> bool {
+    state.trello_token_status(profile)
 }
 
 #[tauri::command]
-async fn trello_boards(state: State<'_, Core>) -> Result<Vec<gud_integrations::TrelloBoard>, String> {
-    state.trello_boards().await
+async fn trello_boards(
+    state: State<'_, Core>,
+    account: trackers::TrackerAccount,
+) -> Result<Vec<gud_integrations::TrelloBoard>, String> {
+    state.trello_boards(account).await
 }
 
 #[tauri::command]
 async fn trello_list(
     state: State<'_, Core>,
+    account: trackers::TrackerAccount,
     board: Option<String>,
     state_filter: Option<String>,
     text: Option<String>,
     limit: Option<u64>,
 ) -> Result<Vec<gud_integrations::TrackerIssue>, String> {
-    state.trello_list(board, state_filter, text, limit).await
+    state.trello_list(account, board, state_filter, text, limit).await
 }
 
 #[tauri::command]
-async fn trello_issue(state: State<'_, Core>, key: String) -> Result<gud_integrations::TrackerIssue, String> {
-    state.trello_issue(key).await
+async fn trello_issue(
+    state: State<'_, Core>,
+    account: trackers::TrackerAccount,
+    key: String,
+) -> Result<gud_integrations::TrackerIssue, String> {
+    state.trello_issue(account, key).await
 }
 
 #[tauri::command]
 async fn trello_lists(
     state: State<'_, Core>,
+    account: trackers::TrackerAccount,
     key: String,
 ) -> Result<Vec<gud_integrations::StatusTransition>, String> {
-    state.trello_lists(key).await
+    state.trello_lists(account, key).await
 }
 
 #[tauri::command]
-async fn trello_move(state: State<'_, Core>, key: String, list_id: String) -> Result<(), String> {
-    state.trello_move(key, list_id).await
+async fn trello_move(
+    state: State<'_, Core>,
+    account: trackers::TrackerAccount,
+    key: String,
+    list_id: String,
+) -> Result<(), String> {
+    state.trello_move(account, key, list_id).await
 }
 
 #[tauri::command]
 async fn trello_list_comments(
     state: State<'_, Core>,
+    account: trackers::TrackerAccount,
     key: String,
 ) -> Result<Vec<gud_integrations::Comment>, String> {
-    state.trello_list_comments(key).await
+    state.trello_list_comments(account, key).await
 }
 
 #[tauri::command]
 async fn trello_add_comment(
     state: State<'_, Core>,
+    account: trackers::TrackerAccount,
     key: String,
     body: String,
 ) -> Result<gud_integrations::Comment, String> {
-    state.trello_add_comment(key, body).await
+    state.trello_add_comment(account, key, body).await
 }
 
 // ---- OAuth browser sign-in ----
 
 #[tauri::command]
-fn oauth_client_ids(state: State<'_, Core>) -> sign_in::OAuthClientIds {
-    state.oauth_client_ids()
+fn oauth_client_ids(state: State<'_, Core>, profile: ProfileId) -> Result<sign_in::OAuthClientIds, String> {
+    state.oauth_client_ids(profile)
 }
 
 #[tauri::command]
-fn oauth_set_client_id(state: State<'_, Core>, provider: String, id: String) -> Result<(), String> {
-    state.oauth_set_client_id(provider, id)
+fn oauth_set_client_id(
+    state: State<'_, Core>,
+    profile: ProfileId,
+    provider: String,
+    id: String,
+) -> Result<(), String> {
+    state.oauth_set_client_id(profile, provider, id)
 }
 
 #[tauri::command]
-async fn oauth_login(state: State<'_, Core>, provider: String) -> Result<Option<String>, String> {
-    state.oauth_login(provider).await
+async fn oauth_login(
+    state: State<'_, Core>,
+    profile: ProfileId,
+    provider: String,
+) -> Result<Option<String>, String> {
+    state.oauth_login(profile, provider).await
 }
 
 #[tauri::command]
@@ -1166,50 +1250,57 @@ fn oauth_cancel(state: State<'_, Core>) -> Result<(), String> {
 // ---- Self-hosted servers (Phase 5 part 5n) ----
 
 #[tauri::command]
-fn hosting_servers(state: State<'_, Core>) -> sign_in::HostingServers {
-    state.hosting_servers()
+fn hosting_servers(state: State<'_, Core>, profile: ProfileId) -> Result<sign_in::HostingServers, String> {
+    state.hosting_servers(profile)
 }
 
 #[tauri::command]
-fn hosting_set_server(state: State<'_, Core>, provider: String, url: String) -> Result<(), String> {
-    state.hosting_set_server(provider, url)
+fn hosting_set_server(
+    state: State<'_, Core>,
+    profile: ProfileId,
+    provider: String,
+    url: String,
+) -> Result<(), String> {
+    state.hosting_set_server(profile, provider, url)
 }
 
 #[tauri::command]
 async fn list_account_repos(
     state: State<'_, Core>,
+    profile: ProfileId,
     provider: String,
 ) -> Result<Vec<gud_integrations::AccountRepo>, String> {
-    state.list_account_repos(provider).await
+    state.list_account_repos(profile, provider).await
 }
 
 #[tauri::command]
 async fn repo_pulls(
     state: State<'_, Core>,
-    path: String,
+    host: hosting::Host,
     state_filter: String,
     limit: Option<u32>,
 ) -> Result<Vec<gud_integrations::PullRequest>, String> {
-    state.repo_pulls(path, state_filter, limit).await
+    state.repo_pulls(host, state_filter, limit).await
 }
 
 #[tauri::command]
 async fn repo_pr_merge(
     state: State<'_, Core>,
-    path: String,
+    host: hosting::Host,
     number: u64,
     method: String,
 ) -> Result<(), String> {
-    state.repo_pr_merge(path, number, method).await
+    state.repo_pr_merge(host, number, method).await
 }
 
 #[tauri::command]
 async fn pull_targets(
     state: State<'_, Core>,
+    profile: ProfileId,
     path: String,
     remote: String,
 ) -> Result<Option<pulls::PullTargets>, String> {
-    state.pull_targets(path, remote).await
+    state.pull_targets(profile, path, remote).await
 }
 
 #[tauri::command]
@@ -1226,8 +1317,7 @@ async fn pull_commits(
 #[allow(clippy::too_many_arguments)] // the fields of the dialog
 async fn create_pull(
     state: State<'_, Core>,
-    path: String,
-    remote: String,
+    host: hosting::Host,
     repo: gud_integrations::RepoRef,
     head: String,
     base: String,
@@ -1235,12 +1325,14 @@ async fn create_pull(
     body: String,
     draft: bool,
 ) -> Result<gud_integrations::PullRequest, String> {
-    state.create_pull(path, remote, repo, head, base, title, body, draft).await
+    state.create_pull(host, repo, head, base, title, body, draft).await
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn ai_generate_pull_request(
     state: State<'_, Core>,
+    profile: ProfileId,
     path: String,
     base: String,
     head: String,
@@ -1248,55 +1340,55 @@ async fn ai_generate_pull_request(
     into: String,
     draft: String,
 ) -> Result<String, String> {
-    state.ai_generate_pull_request(path, base, head, branch, into, draft).await
+    state.ai_generate_pull_request(profile, path, base, head, branch, into, draft).await
 }
 
 #[tauri::command]
 async fn repo_pr_comments(
     state: State<'_, Core>,
-    path: String,
+    host: hosting::Host,
     number: u64,
 ) -> Result<Vec<gud_integrations::Comment>, String> {
-    state.repo_pr_comments(path, number).await
+    state.repo_pr_comments(host, number).await
 }
 
 #[tauri::command]
 async fn repo_pr_comment(
     state: State<'_, Core>,
-    path: String,
+    host: hosting::Host,
     number: u64,
     body: String,
 ) -> Result<gud_integrations::Comment, String> {
-    state.repo_pr_comment(path, number, body).await
+    state.repo_pr_comment(host, number, body).await
 }
 
 #[tauri::command]
 async fn repo_pr_reviews(
     state: State<'_, Core>,
-    path: String,
+    host: hosting::Host,
     number: u64,
 ) -> Result<Vec<gud_integrations::Review>, String> {
-    state.repo_pr_reviews(path, number).await
+    state.repo_pr_reviews(host, number).await
 }
 
 #[tauri::command]
 async fn repo_pr_review(
     state: State<'_, Core>,
-    path: String,
+    host: hosting::Host,
     number: u64,
     review_state: String,
     body: String,
 ) -> Result<gud_integrations::Review, String> {
-    state.repo_pr_review(path, number, review_state, body).await
+    state.repo_pr_review(host, number, review_state, body).await
 }
 
 #[tauri::command]
 async fn repo_pr_stack(
     state: State<'_, Core>,
-    path: String,
+    host: hosting::Host,
     number: u64,
 ) -> Result<gud_integrations::PrStack, String> {
-    state.repo_pr_stack(path, number).await
+    state.repo_pr_stack(host, number).await
 }
 
 // ---- Focus View (part 6g) ----
@@ -1304,40 +1396,41 @@ async fn repo_pr_stack(
 #[tauri::command]
 async fn focus_prs(
     state: State<'_, Core>,
+    profile: ProfileId,
     paths: Vec<String>,
     state_filter: String,
     limit: Option<u32>,
 ) -> Result<pulls::FocusFeed, String> {
-    state.focus_prs(paths, state_filter, limit).await
+    state.focus_prs(profile, paths, state_filter, limit).await
 }
 
 #[tauri::command]
 async fn repo_issues(
     state: State<'_, Core>,
-    path: String,
+    host: hosting::Host,
     state_filter: String,
     limit: Option<u32>,
 ) -> Result<Vec<gud_integrations::Issue>, String> {
-    state.repo_issues(path, state_filter, limit).await
+    state.repo_issues(host, state_filter, limit).await
 }
 
 #[tauri::command]
 async fn repo_issue_comments(
     state: State<'_, Core>,
-    path: String,
+    host: hosting::Host,
     number: u64,
 ) -> Result<Vec<gud_integrations::Comment>, String> {
-    state.repo_issue_comments(path, number).await
+    state.repo_issue_comments(host, number).await
 }
 
 #[tauri::command]
 async fn repo_issue_comment(
     state: State<'_, Core>,
-    path: String,
+    host: hosting::Host,
     number: u64,
     body: String,
 ) -> Result<gud_integrations::Comment, String> {
-    state.repo_issue_comment(path, number, body).await
+    state.repo_issue_comment(host, number, body).await
 }
 
 // ---- worktrees (Phase 3 part 6) ----

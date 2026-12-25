@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use futures::channel::oneshot;
 use gpui::{prelude::*, SharedString};
-use gud_app::Core;
+use gud_app::{Core, ProfileId};
 use gud_git::ops::cherry::CherryPickStatus;
 use gud_git::ops::conflicts::ConflictFile;
 use gud_git::ops::rebase::RebaseStatus;
@@ -116,6 +116,8 @@ impl gpui::EventEmitter<RepoEvent> for RepoState {}
 
 pub struct RepoState {
     path: String,
+    /// In whose tab it is.
+    profile: ProfileId,
     bridge: Bridge,
     opening: Epoch,
     /// The core has it open, so that it can be read.
@@ -141,9 +143,10 @@ pub struct RepoState {
 }
 
 impl RepoState {
-    pub(super) fn new(path: &str, bridge: Bridge, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(path: &str, profile: ProfileId, bridge: Bridge, cx: &mut Context<Self>) -> Self {
         Self {
             path: path.to_owned(),
+            profile,
             bridge,
             opening: Epoch::default(),
             is_open: false,
@@ -172,6 +175,11 @@ impl RepoState {
     /// see [`super::AppModel::label`].
     pub fn name(&self) -> &str {
         repo_name(&self.path)
+    }
+
+    /// The profile that shows it, for every command that uses an account.
+    pub fn profile(&self) -> &ProfileId {
+        &self.profile
     }
 
     pub fn bridge(&self) -> &Bridge {
@@ -301,8 +309,8 @@ impl RepoState {
 
     /// It is open in a tab again while something still runs in it. That goes on
     /// and others wait for it as before; the rest begins anew.
-    pub(super) fn reopen(&mut self, cx: &mut Context<Self>) {
-        let new = Self::new(&self.path, self.bridge.clone(), cx);
+    pub(super) fn reopen(&mut self, profile: ProfileId, cx: &mut Context<Self>) {
+        let new = Self::new(&self.path, profile, self.bridge.clone(), cx);
         let old = std::mem::replace(self, new);
         self.operations = old.operations;
         self.is_committing = old.is_committing;

@@ -1,21 +1,26 @@
 //! Accounts while something else happens: the profile is switched or deleted
 //! before the provider answers, a second sign-in starts, or nobody waits any
 //! more. The provider is a server in this file; nothing leaves the computer.
+#![allow(clippy::disallowed_methods)] // looks into the vault of each profile
 
 mod common;
 
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
-use common::Events;
+use common::{git, text, until, Events};
+use gud_app::account::{OTHER_ACCOUNT, OTHER_PROFILE};
 use gud_app::addresses::{set_addresses, Addresses};
 use gud_app::sign_in::{GitHubAddresses, GitLabAddresses};
-use gud_app::{Core, Event};
+use gud_app::{Core, Event, ProfileId};
 use gud_integrations::oauth::{OAUTH_CALLBACK_PATH, OAUTH_CALLBACK_PORT};
+use gud_integrations::RepoRef;
 use gud_store::credentials::PROVIDERS;
-use gud_store::{ProfileDraft, Vault};
+use gud_store::{ProfileDraft, Settings, UiSettings, Vault};
+use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex, MutexGuard};
@@ -31,9 +36,14 @@ async fn fresh() -> (MutexGuard<'static, ()>, Core, Arc<Events>) {
     std::fs::create_dir_all(&folder).unwrap();
     let (core, events) = common::core();
     for provider in PROVIDERS {
-        let _ = core.vault().unwrap().delete_token(provider); // there may be none
+        // There may be none.
+        let _ = Vault::new(active(&core).as_str()).delete_token(provider);
     }
     (turn, core, events)
+}
+
+fn active(core: &Core) -> ProfileId {
+    core.list_profiles().unwrap().active.into()
 }
 
 /// The id of a new profile. It does not become the active one.
@@ -78,6 +88,14 @@ async fn answer(mut connection: TcpStream, body: &str) {
     connection.write_all(text.as_bytes()).await.unwrap();
 }
 
+/// A repository whose `origin` is o/r at `address`.
+fn repo_at(address: &str) -> TempDir {
+    let repo = tempfile::tempdir().unwrap();
+    git(repo.path(), &["init", "-q"]);
+    git(repo.path(), &["remote", "add", "origin", &format!("{address}/o/r.git")]);
+    repo
+}
+
 /// Stands in for github.com. Only for a test that has its turn.
 async fn github() -> TcpListener {
     let (server, address) = listen().await;
@@ -102,11 +120,11 @@ async fn a_token_goes_to_the_profile_that_asked() {
     let (server, address) = listen().await;
     let asked = core.list_profiles().unwrap().active;
     let other = add_profile(&core, "Asked elsewhere");
-    core.hosting_set_server("github".into(), address.clone()).unwrap();
+    core.hosting_set_server(active(&core), "github".into(), address.clone()).unwrap();
 
     let connect = tokio::spawn({
         let core = core.clone();
-        async move { core.github_connect(" the-token ".into()).await }
+        async move { core.github_connect(active(&core), " the-token ".into()).await }
     });
     let (head, connection) = request(&server).await;
     assert!(head.starts_with("GET /api/v3/user ") && head.contains("Bearer the-token"), "{head}");
@@ -115,21 +133,21 @@ async fn a_token_goes_to_the_profile_that_asked() {
     assert_eq!(done(connect).await, Ok("octocat".into()));
     assert_eq!(Vault::new(&asked).token("github").as_deref(), Some("the-token"));
     assert_eq!(Vault::new(&other).token("github"), None);
-    assert!(!core.github_token_status());
+    assert!(!core.github_token_status(active(&core)));
 
     // Jira also keeps the address, which has to go the same way.
     let connect = tokio::spawn({
         let (core, address) = (core.clone(), address.clone());
-        async move { core.jira_connect(address, "".into(), "jira-token".into()).await }
+        async move { core.jira_connect(active(&core), address, "".into(), "jira-token".into()).await }
     });
     let (_, connection) = request(&server).await;
     core.switch_profile(asked.clone()).unwrap();
     answer(connection, r#"{ "name": "me", "accountId": "me" }"#).await;
     assert_eq!(done(connect).await, Ok("me".into()));
-    let status = core.jira_status();
+    let status = core.jira_status(active(&core)).unwrap();
     assert_eq!((status.connected, status.site_url), (false, None));
     core.switch_profile(other).unwrap();
-    let status = core.jira_status();
+    let status = core.jira_status(active(&core)).unwrap();
     assert_eq!((status.connected, status.site_url), (true, Some(address)));
 }
 
@@ -140,11 +158,11 @@ async fn a_token_for_a_profile_that_was_deleted_is_not_stored() {
     let home = core.list_profiles().unwrap().active;
     let asked = add_profile(&core, "Deleted");
     core.switch_profile(asked.clone()).unwrap();
-    core.hosting_set_server("gitlab".into(), address).unwrap();
+    core.hosting_set_server(active(&core), "gitlab".into(), address).unwrap();
 
     let connect = tokio::spawn({
         let core = core.clone();
-        async move { core.gitlab_connect("the-token".into()).await }
+        async move { core.gitlab_connect(active(&core), "the-token".into()).await }
     });
     let (_, connection) = request(&server).await;
     core.switch_profile(home.clone()).unwrap();
@@ -160,11 +178,11 @@ async fn a_sign_in_belongs_to_the_profile_that_asked() {
     let (_turn, core, _) = fresh().await;
     let server = github().await;
     let other = add_profile(&core, "Without a client ID");
-    core.oauth_set_client_id("github".into(), "client".into()).unwrap();
+    core.oauth_set_client_id(active(&core), "github".into(), "client".into()).unwrap();
 
     let mut sign_in = Box::pin({
         let core = core.clone();
-        async move { core.oauth_login("github".into()).await }
+        async move { core.oauth_login(active(&core), "github".into()).await }
     });
     // It has only just begun when the profile is switched.
     std::future::poll_fn(|cx| {
@@ -189,11 +207,11 @@ async fn the_token_of_a_sign_in_goes_to_the_profile_that_asked() {
     let server = github().await;
     let asked = core.list_profiles().unwrap().active;
     let other = add_profile(&core, "Active by then");
-    core.oauth_set_client_id("github".into(), "client".into()).unwrap();
+    core.oauth_set_client_id(active(&core), "github".into(), "client".into()).unwrap();
 
     let sign_in = tokio::spawn({
         let core = core.clone();
-        async move { core.oauth_login("github".into()).await }
+        async move { core.oauth_login(active(&core), "github".into()).await }
     });
     let (asks, connection) = request(&server).await;
     assert!(asks.starts_with("POST /code ") && asks.contains("client_id=client"), "{asks}");
@@ -225,10 +243,10 @@ async fn the_token_of_a_sign_in_goes_to_the_profile_that_asked() {
 async fn a_second_sign_in_ends_the_first() {
     let (_turn, core, events) = fresh().await;
     let server = github().await;
-    core.oauth_set_client_id("github".into(), "client".into()).unwrap();
+    core.oauth_set_client_id(active(&core), "github".into(), "client".into()).unwrap();
     let sign_in = || {
         let core = core.clone();
-        tokio::spawn(async move { core.oauth_login("github".into()).await })
+        tokio::spawn(async move { core.oauth_login(active(&core), "github".into()).await })
     };
 
     let first = sign_in();
@@ -243,7 +261,7 @@ async fn a_second_sign_in_ends_the_first() {
 
     core.oauth_cancel().unwrap();
     assert_eq!(done(second).await, Ok(None));
-    assert!(!core.github_token_status());
+    assert!(!core.github_token_status(active(&core)));
     assert!(events.0.lock().unwrap().is_empty(), "there was no code to show");
 }
 
@@ -253,11 +271,11 @@ async fn a_token_is_stored_although_nobody_waits_any_more() {
     let (server, address) = listen().await;
     let id = add_profile(&core, "Left");
     core.switch_profile(id.clone()).unwrap();
-    core.hosting_set_server("github".into(), address).unwrap();
+    core.hosting_set_server(active(&core), "github".into(), address).unwrap();
 
     let caller = tokio::spawn({
         let core = core.clone();
-        async move { core.github_connect("the-token".into()).await }
+        async move { core.github_connect(active(&core), "the-token".into()).await }
     });
     let (_, connection) = request(&server).await;
     abandon(caller).await;
@@ -276,21 +294,18 @@ async fn a_merge_is_sent_although_nobody_waits_any_more() {
     let (server, address) = listen().await;
     let id = add_profile(&core, "Merging");
     core.switch_profile(id.clone()).unwrap();
-    core.hosting_set_server("github".into(), address.clone()).unwrap();
+    core.hosting_set_server(active(&core), "github".into(), address.clone()).unwrap();
     core.store_token(&Vault::new(&id), "github", "the-token").unwrap();
-    let repo = tempfile::tempdir().unwrap();
-    for args in [&["init", "-q"][..], &["remote", "add", "origin", &format!("{address}/o/r.git")]] {
-        let git = std::process::Command::new("git").current_dir(&repo).args(args).status().unwrap();
-        assert!(git.success());
-    }
+    let repo = repo_at(&address);
+    let status = core.integrations_status(active(&core), text(repo.path())).await.unwrap();
+    let host = status.host.unwrap();
 
     let caller = tokio::spawn({
-        let (core, path) = (core.clone(), repo.path().display().to_string());
-        async move { core.repo_pr_merge(path, 7, "squash".into()).await }
+        let core = core.clone();
+        async move { core.repo_pr_merge(host, 7, "squash".into()).await }
     });
-    tokio::task::yield_now().await; // it has begun, and asks Git for the remote
-    abandon(caller).await;
     let (head, _connection) = request(&server).await;
+    abandon(caller).await;
     assert!(head.starts_with("PUT /api/v3/repos/o/r/pulls/7/merge "), "{head}");
 }
 
@@ -298,10 +313,10 @@ async fn a_merge_is_sent_although_nobody_waits_any_more() {
 async fn only_cancel_ends_a_sign_in() {
     let (_turn, core, _) = fresh().await;
     let server = github().await;
-    core.oauth_set_client_id("github".into(), "client".into()).unwrap();
+    core.oauth_set_client_id(active(&core), "github".into(), "client".into()).unwrap();
     let caller = tokio::spawn({
         let core = core.clone();
-        async move { core.oauth_login("github".into()).await }
+        async move { core.oauth_login(active(&core), "github".into()).await }
     });
     let (_, mut connection) = request(&server).await;
     abandon(caller).await;
@@ -321,10 +336,10 @@ async fn gitlab_is_signed_in_at_with_the_browser() {
         api: address.clone(),
     };
     set_addresses(Addresses { gitlab, ..Addresses::default() });
-    core.oauth_set_client_id("gitlab".into(), "client".into()).unwrap();
+    core.oauth_set_client_id(active(&core), "gitlab".into(), "client".into()).unwrap();
     let sign_in = tokio::spawn({
         let core = core.clone();
-        async move { core.oauth_login("gitlab".into()).await }
+        async move { core.oauth_login(active(&core), "gitlab".into()).await }
     });
     // What the browser does, which a test does not open.
     let page = soon(async {
@@ -361,7 +376,361 @@ async fn gitlab_is_signed_in_at_with_the_browser() {
     assert!(asks.starts_with("GET /user "), "{asks}");
     answer(connection, r#"{ "username": "me" }"#).await;
     assert_eq!(done(sign_in).await, Ok(Some("me".into())));
-    assert!(core.gitlab_token_status());
+    assert!(core.gitlab_token_status(active(&core)));
+}
+
+type Task = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
+
+/// A command, and what its request has to begin with.
+type Write = (&'static str, &'static str, Box<dyn Fn(Core) -> Task>);
+
+fn write<F, T>(
+    name: &'static str,
+    request: &'static str,
+    run: impl Fn(Core) -> F + Clone + Send + 'static,
+) -> Write
+where
+    F: Future<Output = Result<T, String>> + Send + 'static,
+{
+    let task = move |core: Core| -> Task {
+        let run = run.clone();
+        Box::pin(async move { run(core).await.map(drop) })
+    };
+    (name, request, Box::new(task))
+}
+
+/// Everything that changes something at a server or signs in to one, asked for
+/// by `profile` while it is connected to `server` with everything.
+async fn writes(core: &Core, profile: &ProfileId, repo: &str, server: &str) -> Vec<Write> {
+    let status = core.integrations_status(profile.clone(), repo.into()).await.unwrap();
+    let host = status.host.unwrap();
+    let jira = core.jira_status(profile.clone()).unwrap().account.unwrap();
+    let trello = core.trello_status(profile.clone()).unwrap().account.unwrap();
+    macro_rules! write {
+        ($name:ident, $request:literal, $of:ident $(, $arg:expr)*) => {{
+            let of = $of.clone();
+            let site = server.to_owned();
+            write(stringify!($name), $request, move |core| {
+                let (of, _site) = (of.clone(), site.clone());
+                async move { core.$name(of $(, $arg(&_site))*).await }
+            })
+        }};
+    }
+    let text = |text: &'static str| move |_: &str| text.to_owned();
+    let seven = |_: &str| 7;
+    let target = |_: &str| RepoRef::new("o", "r");
+    vec![
+        write!(repo_pr_comment, "POST /api/v3/repos/o/r/issues/7/comments ", host, seven, text("Hello")),
+        write!(
+            repo_pr_review,
+            "POST /api/v3/repos/o/r/pulls/7/reviews ",
+            host,
+            seven,
+            text("approve"),
+            text("Fine")
+        ),
+        write!(repo_pr_merge, "PUT /api/v3/repos/o/r/pulls/7/merge ", host, seven, text("squash")),
+        write!(repo_issue_comment, "POST /api/v3/repos/o/r/issues/7/comments ", host, seven, text("Hello")),
+        write!(
+            create_pull,
+            "POST /api/v3/repos/o/r/pulls ",
+            host,
+            target,
+            text("topic"),
+            text("main"),
+            text("Title"),
+            text("Body"),
+            |_: &str| false
+        ),
+        write!(jira_transition, "POST /rest/api/2/issue/GG-7/transitions ", jira, text("GG-7"), text("31")),
+        write!(jira_add_comment, "POST /rest/api/2/issue/GG-7/comment ", jira, text("GG-7"), text("Hello")),
+        write!(trello_move, "PUT /cards/c7?", trello, text("c7"), text("done")),
+        write!(trello_add_comment, "POST /cards/c7/actions/comments?", trello, text("c7"), text("Hello")),
+        write!(github_connect, "GET /api/v3/user ", profile, text("another-token")),
+        write!(
+            jira_connect,
+            "GET /rest/api/2/myself ",
+            profile,
+            str::to_owned,
+            text(""),
+            text("another-token")
+        ),
+        write!(trello_connect, "GET /members/me?", profile, text("key"), text("another-token")),
+        write!(oauth_login, "POST /code ", profile, text("github")),
+    ]
+}
+
+/// Connected to everything at `address`, each token with the name of `profile`.
+fn connected_to_all(core: &Core, profile: &ProfileId, address: &str) {
+    let vault = Vault::new(profile.as_str());
+    for provider in ["github", "jira", "trello"] {
+        core.store_token(&vault, provider, &format!("token-of-{}", profile.as_str())).unwrap();
+    }
+    core.update_settings(profile.as_str(), |settings| {
+        settings.hosting.github_base_url = Some(address.into());
+        settings.jira.site_url = Some(address.into());
+        settings.trello.api_key = Some("key".into());
+        settings.oauth.github_client_id = Some(format!("client-of-{}", profile.as_str()));
+    })
+    .unwrap();
+}
+
+/// Two profiles with accounts of their own at the same server, the first one
+/// active, and a repository there.
+async fn two_accounts() -> (MutexGuard<'static, ()>, Core, TcpListener, [ProfileId; 2], TempDir, String) {
+    let (turn, core, _) = fresh().await;
+    let (server, address) = listen().await;
+    let github = GitHubAddresses {
+        device_code: format!("{address}/code"),
+        token: format!("{address}/token"),
+        api: address.clone(),
+    };
+    set_addresses(Addresses { github, trello: address.clone(), ..Addresses::default() });
+    let profiles = [active(&core), add_profile(&core, "Another").into()];
+    profiles.iter().for_each(|profile| connected_to_all(&core, profile, &address));
+    let repo = repo_at(&address);
+    (turn, core, server, profiles, repo, address)
+}
+
+/// Goes on until it waits for something.
+async fn begun<T>(task: &mut (impl Future<Output = T> + Unpin)) {
+    std::future::poll_fn(|cx| {
+        assert!(Pin::new(&mut *task).poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await
+}
+
+/// Nobody has asked, and nobody is about to.
+async fn is_silent(server: &TcpListener) {
+    let asked = tokio::time::timeout(Duration::from_millis(100), server.accept()).await;
+    assert!(asked.is_err(), "something was sent");
+}
+
+#[tokio::test]
+async fn what_is_sent_goes_out_with_the_account_the_user_saw() {
+    let (_turn, core, server, [seen, other], repo, address) = two_accounts().await;
+    for (name, begins, run) in writes(&core, &seen, &text(repo.path()), &address).await {
+        // Another profile is chosen as soon as the button was pressed.
+        core.switch_profile(seen.as_str().into()).unwrap();
+        let mut sent = run(core.clone());
+        begun(&mut sent).await;
+        core.switch_profile(other.as_str().into()).unwrap();
+        let sent = tokio::spawn(sent);
+        let (asked, connection) = request(&server).await;
+        assert!(asked.starts_with(begins), "{name}: {asked}");
+        assert!(!asked.contains(&format!("-of-{}", other.as_str())), "{name}: {asked}");
+        let is_new = name.ends_with("_connect");
+        let of = if is_new { "another-token".into() } else { format!("-of-{}", seen.as_str()) };
+        assert!(asked.contains(&of), "{name}: {asked}");
+        drop(connection);
+        assert!(done(sent).await.is_err(), "{name}: the server gave no answer");
+    }
+}
+
+#[tokio::test]
+async fn nothing_is_sent_once_another_profile_is_active() {
+    let (_turn, core, server, [seen, other], repo, address) = two_accounts().await;
+    let writes = writes(&core, &seen, &text(repo.path()), &address).await;
+    // The window still shows the first one, and all buttons are there.
+    core.switch_profile(other.as_str().into()).unwrap();
+    for (name, _, run) in &writes {
+        assert_eq!(soon(run(core.clone())).await, Err(OTHER_PROFILE.into()), "{name}");
+    }
+    let of = || seen.clone();
+    for (name, done) in [
+        ("github_disconnect", core.github_disconnect(of())),
+        ("jira_disconnect", core.jira_disconnect(of())),
+        ("trello_disconnect", core.trello_disconnect(of())),
+        ("hosting_set_server", core.hosting_set_server(of(), "github".into(), "".into())),
+        ("oauth_set_client_id", core.oauth_set_client_id(of(), "github".into(), "".into())),
+        ("ai_set_active", core.ai_set_active(of(), Some("one".into())).map(drop)),
+        ("ai_delete_provider", core.ai_delete_provider(of(), "one".into()).map(drop)),
+        (
+            "ai_save_provider",
+            core.ai_save_provider(of(), "one".into(), address.clone(), vec![], None, Some("key".into()))
+                .map(drop),
+        ),
+        ("forget_credential", core.forget_credential(of(), "pw".into(), address.clone())),
+        ("set_ui_settings", core.set_ui_settings(of(), UiSettings::default())),
+    ] {
+        assert_eq!(done, Err(OTHER_PROFILE.into()), "{name}");
+    }
+    is_silent(&server).await;
+    for profile in [&seen, &other] {
+        let vault = Vault::new(profile.as_str());
+        let token = format!("token-of-{}", profile.as_str());
+        for provider in ["github", "jira", "trello"] {
+            assert_eq!(vault.token(provider).as_ref(), Some(&token));
+        }
+        assert_eq!(vault.ai_key("one"), None);
+        let saved = Settings::load_profile(profile.as_str()).unwrap();
+        assert_eq!(saved.hosting.github_base_url.as_ref(), Some(&address));
+        assert_eq!(saved.jira.site_url.as_ref(), Some(&address));
+        assert_eq!((saved.trello.api_key.as_deref(), saved.ai.providers.len()), (Some("key"), 0));
+    }
+
+    // Back in the first one it is the same account again.
+    core.switch_profile(seen.as_str().into()).unwrap();
+    let (_, begins, run) = &writes[0];
+    let sent = tokio::spawn(run(core.clone()));
+    let (asked, _connection) = request(&server).await;
+    assert!(asked.starts_with(begins) && asked.contains(&format!("token-of-{}", seen.as_str())), "{asked}");
+    sent.abort();
+}
+
+#[tokio::test]
+async fn nothing_is_sent_with_an_account_that_is_no_longer_the_one_shown() {
+    let (_turn, core, server, [seen, _], repo, address) = two_accounts().await;
+    let writes = writes(&core, &seen, &text(repo.path()), &address).await;
+    // The rest are for signing in anew.
+    let with_account = || writes.iter().take(9);
+    let vault = Vault::new(seen.as_str());
+    let server_of = |url: String| {
+        core.update_settings(seen.as_str(), |settings| {
+            settings.hosting.github_base_url = Some(url.clone());
+            settings.jira.site_url = Some(url);
+            settings.trello.api_key = Some("other key".into());
+        })
+        .unwrap();
+    };
+    let connected = || connected_to_all(&core, &seen, &address);
+    let tokens = |change: &dyn Fn(&str)| ["github", "jira", "trello"].into_iter().for_each(change);
+    type Change<'a> = (&'a str, Box<dyn Fn() + 'a>);
+    let changes: [Change; 3] = [
+        ("replaced", Box::new(|| tokens(&|one| vault.set_token(one, "somebody else").unwrap()))),
+        ("disconnected", Box::new(|| tokens(&|one| vault.delete_token(one).unwrap()))),
+        ("elsewhere", Box::new(|| server_of(format!("{address}/elsewhere")))),
+    ];
+    for (what, change) in changes {
+        connected();
+        change();
+        for (name, _, run) in with_account() {
+            assert_eq!(soon(run(core.clone())).await, Err(OTHER_ACCOUNT.into()), "{name}, {what}");
+        }
+    }
+    is_silent(&server).await;
+}
+
+#[tokio::test]
+async fn nothing_is_sent_for_a_profile_that_was_deleted() {
+    let (_turn, core, server, [home, gone], repo, address) = two_accounts().await;
+    core.switch_profile(gone.as_str().into()).unwrap();
+    let writes = writes(&core, &gone, &text(repo.path()), &address).await;
+    core.switch_profile(home.as_str().into()).unwrap();
+    core.delete_profile(gone.as_str().into()).unwrap();
+    for (name, _, run) in &writes {
+        assert!(soon(run(core.clone())).await.is_err(), "{name}");
+    }
+    is_silent(&server).await;
+}
+
+/// What is shown and what is done with it have to be of the same account, and
+/// `origin` can be another repository by then.
+#[tokio::test]
+async fn an_answer_is_all_of_one_profile() {
+    let (_turn, core, server, [seen, other], repo, address) = two_accounts().await;
+    core.update_settings(other.as_str(), |settings| settings.hosting.github_base_url = None).unwrap();
+    let path = text(repo.path());
+
+    let mut status = Box::pin(core.integrations_status(seen.clone(), path.clone()));
+    begun(&mut status).await; // Git is asked for the address
+    core.switch_profile(other.as_str().into()).unwrap();
+    let status = soon(status).await.unwrap();
+    assert_eq!(status.server.as_ref(), Some(&address));
+    let host = status.host.unwrap();
+    assert_eq!((host.profile(), host.repo()), (&seen, &RepoRef::new("o", "r")));
+    assert!(!serde_json::to_string(&host).unwrap().contains("token"), "it is given to the web page");
+
+    // What only reads does not mix either, and says no as well.
+    let refused = Err::<(), String>(OTHER_PROFILE.into());
+    assert_eq!(core.repo_pulls(host.clone(), "open".into(), None).await.map(drop), refused);
+    assert_eq!(core.integrations_status(seen.clone(), path.clone()).await.map(drop), refused);
+    assert_eq!(
+        core.focus_prs(seen.clone(), vec![path.clone()], "open".into(), None).await.map(drop),
+        refused
+    );
+    assert_eq!(core.list_account_repos(seen.clone(), "github".into()).await.map(drop), refused);
+    assert_eq!(core.jira_status(seen.clone()).map(drop), refused);
+    assert_eq!(core.ai_get_config(seen.clone()).map(drop), refused);
+    let explain = core.ai_explain_changes(seen.clone(), path.clone(), "unstaged".into());
+    assert_eq!(explain.await.map(drop), refused);
+    let mut targets = Box::pin(core.pull_targets(other.clone(), path.clone(), "origin".into()));
+    begun(&mut targets).await;
+    core.switch_profile(seen.as_str().into()).unwrap();
+    assert!(soon(targets).await.unwrap().is_none(), "the other one does not know this server");
+    is_silent(&server).await;
+
+    git(repo.path(), &["remote", "set-url", "origin", &format!("{address}/somebody/else.git")]);
+    let sent = tokio::spawn({
+        let core = core.clone();
+        async move { core.repo_pr_comment(host, 7, "Hello".into()).await }
+    });
+    let (asked, _connection) = request(&server).await;
+    assert!(asked.starts_with("POST /api/v3/repos/o/r/issues/7/comments "), "{asked}");
+    sent.abort();
+}
+
+type OnRepository = (&'static str, Box<dyn FnOnce(Core, String) -> Task>);
+
+fn of<T, F>(name: &'static str, run: impl FnOnce(Core, String) -> F + Send + 'static) -> OnRepository
+where
+    F: Future<Output = Result<T, String>> + Send + 'static,
+{
+    (name, Box::new(|core, path| Box::pin(async { run(core, path).await.map(drop) })))
+}
+
+/// Git asks for a password by the id of its command, which begins with the
+/// profile, and writes commits under its name.
+#[tokio::test]
+async fn git_keeps_the_logins_of_the_profile_that_asked() {
+    let (_turn, core, _) = fresh().await;
+    let tmp = TempDir::new().unwrap();
+    let repo = common::init_repo(&tmp);
+    git(tmp.path(), &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+    git(&repo, &["remote", "add", "origin", "../origin.git"]);
+    git(&repo, &["push", "-q", "-u", "origin", "main"]);
+    git(&repo, &["push", "-q", "origin", "main:refs/heads/old"]);
+    git(&repo, &["tag", "v1"]);
+    std::fs::write(repo.join("src/a.txt"), "later").unwrap();
+    git(&repo, &["commit", "-q", "-am", "c2"]);
+    // Whoever talks to the remote says whose command it is.
+    let hooks = tmp.path().join("hooks");
+    std::fs::create_dir(&hooks).unwrap();
+    let note = "echo ${GUD_COMMAND_ID%/*} >> ../log";
+    std::fs::write(hooks.join("pre-push"), format!("#!/bin/sh\n{note}\n")).unwrap();
+    git(&repo, &["config", "core.hooksPath", &hooks.to_string_lossy()]);
+    git(&repo, &["config", "remote.origin.uploadpack", &format!("{note}; git-upload-pack")]);
+    let path = text(&repo);
+    let (asked, other) = (active(&core), add_profile(&core, "Chosen while it waits"));
+
+    let commands = [
+        of("fetch", |core, path| async move { core.fetch_remote(path, None).await }),
+        of("pull", |core, path| async move { core.pull_repo(path).await }),
+        of("push", |core, path| async move { core.push_repo(path, None, None, None).await }),
+        of("push to", |core, path| async move {
+            core.repo_push_head_to(path, "origin".into(), "new".into()).await
+        }),
+        of("push tags", |core, path| async move { core.repo_push_tags(path, None).await }),
+        of("delete", |core, path| async move {
+            core.delete_remote_branch(path, "origin".into(), "old".into()).await
+        }),
+    ];
+    for (name, run) in commands {
+        core.switch_profile(asked.as_str().into()).unwrap();
+        // A fetch in the background, say.
+        let turn = core.remote_turn(&path).await;
+        let mut command = run(core.clone(), path.clone());
+        begun(&mut command).await;
+        core.switch_profile(other.clone()).unwrap();
+        drop(turn);
+        soon(command).await.unwrap_or_else(|e| panic!("{name}: {e}"));
+        let log = tmp.path().join("log");
+        until(name, || log.exists()).await;
+        let whose = std::fs::read_to_string(&log).unwrap();
+        assert!(whose.lines().all(|one| one == asked.as_str()), "{name}: {whose}");
+        std::fs::remove_file(&log).unwrap();
+    }
 }
 
 /// Whatever a test forgets: no name is looked up and nothing leaves.
@@ -375,14 +744,17 @@ async fn no_test_reaches_another_address() {
     };
     is_stopped("avatar", soon(core.avatar("somebody@gitgud.invalid".into())).await.map(drop));
     is_stopped("picture", soon(core.picture("https://gitgud.invalid/a.png".into())).await.map(drop));
-    is_stopped("github", soon(core.github_connect("t".into())).await.map(drop));
-    is_stopped("gitlab", soon(core.gitlab_connect("t".into())).await.map(drop));
-    is_stopped("bitbucket", soon(core.bitbucket_connect("t".into())).await.map(drop));
-    is_stopped("codeberg", soon(core.codeberg_connect("t".into())).await.map(drop));
-    is_stopped("azure", soon(core.azure_connect("example".into(), "t".into())).await.map(drop));
-    is_stopped("trello", soon(core.trello_connect("k".into(), "t".into())).await.map(drop));
-    let jira = core.jira_connect("https://gitgud.invalid".into(), "a@b".into(), "t".into());
+    is_stopped("github", soon(core.github_connect(active(&core), "t".into())).await.map(drop));
+    is_stopped("gitlab", soon(core.gitlab_connect(active(&core), "t".into())).await.map(drop));
+    is_stopped("bitbucket", soon(core.bitbucket_connect(active(&core), "t".into())).await.map(drop));
+    is_stopped("codeberg", soon(core.codeberg_connect(active(&core), "t".into())).await.map(drop));
+    is_stopped(
+        "azure",
+        soon(core.azure_connect(active(&core), "example".into(), "t".into())).await.map(drop),
+    );
+    is_stopped("trello", soon(core.trello_connect(active(&core), "k".into(), "t".into())).await.map(drop));
+    let jira = core.jira_connect(active(&core), "https://gitgud.invalid".into(), "a@b".into(), "t".into());
     is_stopped("jira", soon(jira).await.map(drop));
-    core.oauth_set_client_id("github".into(), "client".into()).unwrap();
-    is_stopped("sign-in", soon(core.oauth_login("github".into())).await.map(drop));
+    core.oauth_set_client_id(active(&core), "github".into(), "client".into()).unwrap();
+    is_stopped("sign-in", soon(core.oauth_login(active(&core), "github".into())).await.map(drop));
 }

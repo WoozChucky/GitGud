@@ -1,10 +1,10 @@
-import { Fragment, useEffect, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { DetailCard } from '../../shared/DetailCard';
 import { EmptyState } from '../../shared/EmptyState';
 import { HoverRow } from '../../shared/HoverCard';
 import { STATE_KEYS, type PullRequest, type PullState } from '../../shared/hosting';
 import { Icon } from '../../shared/Icon';
-import { matchesQuery, RepoItemsNotice, useRepoItems } from '../../shared/repoItems';
+import { matchesQuery, repoKey, RepoItemsNotice, useRepoItems } from '../../shared/repoItems';
 import type { Shell } from '../../shared/shell';
 import { Toggle } from '../../shared/Toggle';
 import { PullDetail } from './PullDetail';
@@ -54,9 +54,15 @@ function RepoPulls(props: {
   search: string; onSearch: (search: string) => void; onRetry: () => void;
   selected: PullRequest | null; onSelect: (pr: PullRequest | null) => void; onCount: (count: number | null) => void;
 }) {
-  const { shell, repoPath, state, selected, search } = props;
+  const { shell, state, selected, search } = props;
   const { t } = shell;
-  const { view, provider, loaded } = useRepoItems<PullRequest>({ ...props, command: 'repo_pulls', limit: 50 });
+  const { view, host, loaded } = useRepoItems<PullRequest>({ ...props, command: 'repo_pulls', limit: 50 });
+  const there = host && repoKey(host), before = useRef(there);
+  useEffect(() => {
+    // `origin` is another repository now: the same number is another pull request there.
+    if (there && before.current && there !== before.current) props.onSelect(null);
+    before.current = there ?? before.current;
+  }, [there]);
   const items = view.kind === 'items' ? view.items : [];
   const matches = (pr: PullRequest) => matchesQuery(search, '#' + pr.number, pr.title, pr.author.login);
   // Prefer the refreshed copy; its state or title may have changed.
@@ -73,7 +79,7 @@ function RepoPulls(props: {
       {view.kind === 'loading' && <p className="hint">{t('common.loading')}</p>}
       {view.kind !== 'error' && rows.map(pr => <Fragment key={pr.number}>
         <PullRow pr={pr} selected={pr === detail} shell={shell} onClick={() => props.onSelect(pr === detail ? null : pr)}/>
-        {pr === detail && provider && <PullDetail pr={pr} provider={provider} repoPath={repoPath} shell={shell}
+        {pr === detail && host && <PullDetail pr={pr} host={host} shell={shell}
           revision={loaded} onSelect={props.onSelect} onMerged={() => { props.onSelect(null); props.onRetry(); }}/>}
       </Fragment>)}
       {items.length > 0 && !items.some(matches) && <EmptyState icon="search" title={t('tabs.pulls.noMatch')} hint={t('tabs.pulls.noMatchHint')} compact/>}

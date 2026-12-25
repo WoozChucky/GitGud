@@ -22,8 +22,8 @@ pub struct PullsPanel {
 impl PullsPanel {
     pub fn new(repo: &Entity<RepoState>, _: &mut Window, cx: &mut Context<Self>) -> Self {
         let pulls = cx.new(|_| {
-            HostList::new(repo, |core, path| async move {
-                core.repo_pulls(path, "open".to_owned(), Some(LIMIT)).await
+            HostList::new(repo, |core, host| async move {
+                core.repo_pulls(host, "open".to_owned(), Some(LIMIT)).await
             })
         });
         let changes = cx.observe(&pulls, |_, _, cx| cx.notify());

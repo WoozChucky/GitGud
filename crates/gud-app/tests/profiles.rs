@@ -1,5 +1,6 @@
 //! What is still on its way when the profile is switched, and what a profile
 //! brings with it.
+#![allow(clippy::disallowed_methods)] // looks into the vault of each profile
 
 mod common;
 
@@ -347,7 +348,7 @@ async fn settings_that_cannot_be_opened_stay_as_they_are() {
         core.update_profile(home.clone(), draft()).unwrap_err();
         core.delete_profile(play.clone()).unwrap_err();
         core.switch_profile(home.clone()).unwrap_err();
-        core.vault().unwrap_err();
+        core.jira_status(home.as_str().into()).map(drop).unwrap_err();
         core.store_token(&Vault::new(&home), "github", "token").unwrap_err();
         core.shutdown();
         assert_eq!(std::fs::read_to_string(common::config().join("profiles.toml")).unwrap(), list);
@@ -357,7 +358,7 @@ async fn settings_that_cannot_be_opened_stay_as_they_are() {
         // Asking for them loads them, and everything works as always.
         assert_eq!(core.list_profiles().unwrap().active, work);
         assert_eq!(core.get_settings().unwrap().favorite_repos, [PathBuf::from("C:/work")]);
-        assert_eq!(core.vault().unwrap().profile(), work);
+        core.jira_status(work.as_str().into()).unwrap();
         core.set_session(session("C:/two"), work.clone()).unwrap();
         assert_eq!((favorites(&work), tabs(&work)), (vec!["C:/work".into()], two()));
         core.set_session(session("C:/one"), work.clone()).unwrap();

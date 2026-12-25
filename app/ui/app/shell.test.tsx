@@ -7,7 +7,8 @@ import { $, click, createHost, deferred, press, settle, texts, type } from '../t
 import { App } from './app';
 import { splitChanges } from './changes';
 import { AppProvider } from './context';
-import { fakeBackend, oid } from './fake-backend';
+import { OTHER_ACCOUNT } from '../shared/refusals';
+import { fakeBackend, hostOf, oid } from './fake-backend';
 import { Shell } from './Shell';
 import { uiState } from './ui-state';
 
@@ -32,6 +33,8 @@ async function boot(start: () => Promise<void> = () => act(() => app.start()), t
   await start();
   await then();
 }
+/** As if a token for the host of `origin` was saved in every profile. */
+const connected = () => { fake.handlers.integrations_status = ({ profile }) => ({ provider: 'github', repo: null, has_token: true, host: hostOf(profile) }); };
 const open = async (path: string) => { await act(() => app.openRepo(path)); await settle(); };
 const labelled = (label: string, root: ParentNode = document) => root.querySelector<HTMLElement>(`[aria-label="${label}"]`)!;
 const row = (label: string) => [...document.querySelectorAll<HTMLElement>('.side-row')].find(node => node.querySelector('.side-label')?.textContent === label)!;
@@ -556,7 +559,7 @@ describe('browser sign-in', () => {
     await type($<HTMLInputElement>('[role="dialog"] input'), 'new-id');
     await click(button('Continue'));
     await settle();
-    expect(fake.calls('oauth_set_client_id')).toEqual([{ provider: 'github', id: 'new-id' }]);
+    expect(fake.calls('oauth_set_client_id')).toEqual([{ profile: 'default', provider: 'github', id: 'new-id' }]);
     expect($('#sign-in [role="status"]')).not.toBeNull();
     await click(button('Cancel'));
     await settle();
@@ -1671,7 +1674,7 @@ describe('committing while the index changes', () => {
     await space('b.txt');
     await write();
     await running[0].end();
-    expect(fake.calls('ai_generate_commit_message')).toEqual([{ path: '/src/alpha', scope: 'staged', draft: '' }]);
+    expect(fake.calls('ai_generate_commit_message')).toEqual([{ profile: 'default', path: '/src/alpha', scope: 'staged', draft: '' }]);
     expect(summary().value).toBe('Add b');
     // Stopped before it was asked.
     await space('c.txt');
@@ -1699,7 +1702,7 @@ describe('commit messages by AI', () => {
     fake.handlers.ai_generate_commit_message = () => answer.promise;
     await type(summary(), 'new file, #12');
     await click(write());
-    expect(fake.calls('ai_generate_commit_message')).toEqual([{ path: '/src/alpha', scope: 'all', draft: 'new file, #12' }]);
+    expect(fake.calls('ai_generate_commit_message')).toEqual([{ profile: 'default', path: '/src/alpha', scope: 'all', draft: 'new file, #12' }]);
     await open('/src/beta');
     await act(async () => answer.resolve('Add new.ts (#12)\n\nIt was missing.'));
     await settle();
@@ -2262,7 +2265,7 @@ describe('starting a pull request', () => {
     await click($('#create-pull input[type="checkbox"]'));
     await click($('#btn-create-pull'));
     await settle();
-    expect(fake.calls('create_pull')).toEqual([{ path: '/src/alpha', remote: 'origin', repo: { owner: 'o', name: 'r' }, head: 'feat/search', base: 'main', title: 'Search files', body: 'Across files', draft: true }]);
+    expect(fake.calls('create_pull')).toEqual([{ host: hostOf('default'), repo: { owner: 'o', name: 'r' }, head: 'feat/search', base: 'main', title: 'Search files', body: 'Across files', draft: true }]);
     expect($('#create-pull')).toBeNull();
     expect(app.store.get().pullJump).toMatchObject({ repoPath: '/src/alpha', pr: { number: 12 } });
   });
@@ -2308,8 +2311,8 @@ describe('starting a pull request', () => {
   });
 
   it('goes to the parent of a fork, and to its website afterwards', async () => {
-    const targets = (fake.handlers.pull_targets({}) as { targets: object[] }).targets;
-    fake.handlers.pull_targets = () => ({ provider: 'github', targets: [...targets, { repo: { owner: 'up', name: 'r' }, default_branch: 'dev', branches: ['dev', 'feat/search'], remote: null }] });
+    const targets = (fake.handlers.pull_targets({ profile: 'default' }) as { targets: object[] }).targets;
+    fake.handlers.pull_targets = ({ profile }) => ({ host: hostOf(profile), provider: 'github', targets: [...targets, { repo: { owner: 'up', name: 'r' }, default_branch: 'dev', branches: ['dev', 'feat/search'], remote: null }] });
     fake.handlers.create_pull = () => ({ number: 5, url: 'https://github.com/up/r/pull/5' });
     fake.handlers.open_in_browser = () => null;
     await boot();
@@ -2571,7 +2574,7 @@ describe('connecting Azure DevOps', () => {
     await type(input('token'), ' secret ');
     await click($('[role="dialog"] [type="submit"]'));
     await settle();
-    expect(fake.calls('azure_connect')).toEqual([{ organization: 'contoso', token: 'secret' }]);
+    expect(fake.calls('azure_connect')).toEqual([{ profile: 'default', organization: 'contoso', token: 'secret' }]);
     expect($('[role="dialog"]')).toBeNull();
   });
 
@@ -2613,7 +2616,7 @@ describe('remembered passwords', () => {
     fake.handlers.forget_credential = ({ kind }) => { remembered = remembered.filter(entry => entry.kind !== kind); };
     await click(labelled('Forget https://ann@git.test'));
     await settle();
-    expect(fake.calls('forget_credential').at(-1)).toEqual({ kind: 'pw', target: 'https://ann@git.test' });
+    expect(fake.calls('forget_credential').at(-1)).toEqual({ profile: 'default', kind: 'pw', target: 'https://ann@git.test' });
     expect(rows()).toEqual(['https://git.testUsername']);
     await click(labelled('Forget https://git.test'));
     await settle();
@@ -2656,7 +2659,10 @@ describe('notifications', () => {
   it('lead to the pull request, or to its page once it is no longer open', async () => {
     fake.handlers.open_url = () => null;
     await boot();
+    connected();
     fake.handlers.repo_pulls = () => [pull(12)];
+    fake.handlers.repo_pr_comments = fake.handlers.repo_pr_reviews = () => [];
+    fake.handlers.repo_pr_stack = () => ({ parent: null, children: [] });
     act(() => { for (const number of [11, 12]) app.notices.add({ kind: 'pull', ...about, number, title: 'Fix it', author: 'ann', url: 'https://x/' + number }); });
     await show();
     await click($('.notice-body'));
@@ -2683,6 +2689,7 @@ describe('notifications', () => {
   it('come from the open repositories, as one line when there are many', async () => {
     fake.state.sessions.default = { tabs: [{ path: '/src/alpha', alias: null }], active: '/src/alpha' };
     localStorage.setItem('gg.news.default', '{"/src/alpha":{"pulls":1,"issues":0}}');
+    connected();
     fake.handlers.repo_pulls = () => [2, 3, 4, 5, 6, 7].map(pull);
     fake.handlers.repo_issues = () => [pull(8)];
     await boot();
@@ -2802,5 +2809,172 @@ describe('going back and forward', () => {
     act(() => app.store.set({ repoDialog: 'find' }));
     await back();
     expect([commit(), $('#repo-dialog')]).toEqual([oid(2), expect.anything()]);
+  });
+});
+
+describe('what is sent with an account', () => {
+  const pull = { number: 7, title: 'Seven', state: 'open', draft: false, author: { login: 'ann', avatar_url: null }, body: '', source_branch: 'x', target_branch: 'main', created_at: '', updated_at: '', url: 'https://x/7', labels: [] };
+  const ticket = { key: 'GUD-1', title: 'One', state: 'open', status: 'To Do', status_category: 'new', issue_type: 'Bug', project_key: 'GUD', project_name: 'GitGud', author: pull.author, assignee: null, created_at: '', updated_at: '', url: 'https://x/1', labels: [], description: null, transitions: [{ id: '1', name: 'Start', to_status: 'Doing' }] };
+  const OTHER = 'Nothing was sent or changed, because another profile is active by now.';
+  /** Both profiles have the repository open and accounts of their own. */
+  const start = async () => {
+    connected();
+    const tabs = { tabs: [{ path: '/src/alpha', alias: null }], active: '/src/alpha' };
+    fake.state.sessions.default = tabs; fake.state.sessions.work = structuredClone(tabs);
+    const account = ({ profile }: { profile?: string }) => ({ account: { profile, tracker: 'jira', login: 'login of ' + profile } });
+    Object.assign(fake.handlers, {
+      repo_pulls: () => [pull], repo_pr_comments: () => [], repo_pr_reviews: () => [], repo_pr_stack: () => ({ parent: null, children: [] }), repo_pr_merge: () => null, repo_pr_comment: () => null, repo_pr_review: () => null,
+      repo_issues: () => [{ ...pull, assignees: [] }], repo_issue_comments: () => [], repo_issue_comment: () => null,
+      jira_token_status: () => true, jira_status: account, jira_list: () => [ticket], jira_issue: () => ticket, jira_list_comments: () => [], jira_add_comment: () => null, jira_transition: () => null,
+      ai_get_config: () => ({ providers: [], active: null }), create_pull: () => pull,
+    });
+    await boot();
+  };
+  const section = async (id: string) => { if (!$(`#section-${id}.open`)) await click($(`#section-${id} .side-toggle`)); await settle(); };
+  const openPull = async () => { await section('pulls'); await click($('.pulls-row')); await settle(); };
+  const openIssue = async () => { await section('issues'); await click($('#issues-list .pulls-row')); await settle(); };
+  const openTicket = async () => { await section('jira'); await click($('#jira-list .pulls-row')); await settle(); };
+  const write = (id: string) => type($<HTMLTextAreaElement>(id), 'for the first profile');
+  const kinds: Array<[string, string, () => Promise<void>, string, (() => Promise<void>)?, string?]> = [
+    ['a comment on a pull request', 'repo_pr_comment', openPull, '#btn-pr-comment', () => write('#pr-comment-input'), '#pr-comment-input'],
+    ['a review', 'repo_pr_review', openPull, '#btn-review-comment', () => write('#pr-review-input'), '#pr-review-input'],
+    ['a merge', 'repo_pr_merge', openPull, '#btn-pr-merge'],
+    ['a comment on an issue', 'repo_issue_comment', openIssue, '#btn-issue-comment', () => write('#issue-comment-input'), '#issue-comment-input'],
+    ['a comment in Jira', 'jira_add_comment', openTicket, '#btn-jira-comment', () => write('#jira-comment-input'), '#jira-comment-input'],
+    ['a step in Jira', 'jira_transition', openTicket, '#btn-jira-transition'],
+  ];
+  /** Another profile is active in the backend, and the first still shows. */
+  const switching = async () => {
+    const slow = deferred<void>(), answer = fake.handlers.switch_profile;
+    fake.handlers.switch_profile = async args => { answer(args); await slow.promise; };
+    let done!: Promise<void>;
+    await act(async () => { done = app.switchProfile('work'); });
+    await settle();
+    expect([app.store.get().profile, fake.state.profiles.active]).toEqual(['default', 'work']);
+    return () => act(async () => { slow.resolve(); await done; });
+  };
+  const by = (command: string) => { const [args] = fake.calls(command) as Array<{ host?: { profile: string }; account?: { profile: string } }>; return (args.host ?? args.account)!.profile; };
+
+  it.each(kinds)('%s is refused, told and kept while another profile is being opened', async (_, command, show, button, fill, input) => {
+    await start();
+    const answer = vi.fn();
+    fake.handlers[command] = answer;
+    await show();
+    await fill?.();
+    const arrive = await switching();
+    await click($(button));
+    const confirm = $('.gg-modal-card .btn-primary, .gg-modal-card .btn-danger');
+    if (confirm) await click(confirm);
+    await settle();
+    expect(by(command)).toBe('default');
+    expect(answer).not.toHaveBeenCalled();
+    expect($('#toast.error').textContent).toBe(OTHER);
+    if (input) expect($<HTMLTextAreaElement>(input).value).toBe('for the first profile');
+    await arrive();
+    await settle();
+    // Not visible in the other profile, and still there in its own.
+    if (!input) return;
+    await show();
+    expect($<HTMLTextAreaElement>(input).value).toBe('');
+    await act(() => app.switchProfile('default'));
+    await settle();
+    if (!$(input)) await show();
+    expect($<HTMLTextAreaElement>(input).value).toBe('for the first profile');
+  });
+
+  it.each(kinds)('%s keeps the account it was sent with when another profile is opened after it', async (_, command, show, button, fill, input) => {
+    await start();
+    const slow = deferred<null>();
+    fake.handlers[command] = () => slow.promise;
+    await show();
+    await fill?.();
+    await click($(button));
+    const confirm = $('.gg-modal-card .btn-primary, .gg-modal-card .btn-danger');
+    if (confirm) await click(confirm);
+    await settle();
+    await act(() => app.switchProfile('work'));
+    await settle();
+    expect(by(command)).toBe('default');
+    await act(async () => slow.reject('offline'));
+    await settle();
+    if (!input) return;
+    await act(() => app.switchProfile('default'));
+    await settle();
+    if (!$(input)) await show();
+    expect($<HTMLTextAreaElement>(input).value).toBe('for the first profile');
+    expect(fake.calls(command)).toHaveLength(1);
+  });
+
+  it('a new pull request is refused, told and keeps its text while another profile is being opened', async () => {
+    await start();
+    const create = vi.fn();
+    fake.handlers.create_pull = create;
+    await menu(row('search'));
+    await pick('Push feat/search and start a pull request');
+    await type($<HTMLInputElement>('#create-pull-title'), 'for the first profile');
+    const arrive = await switching();
+    await click($('#btn-create-pull'));
+    await settle();
+    expect([by('create_pull'), $('#create-pull .gg-form-error').textContent, $<HTMLInputElement>('#create-pull-title').value]).toEqual(['default', OTHER, 'for the first profile']);
+    expect(create).not.toHaveBeenCalled();
+    await arrive();
+    if ($('#create-pull')) await press($('#create-pull'), 'Escape');
+  });
+
+  it('connects, disconnects and signs in for the profile that was shown, or not at all', async () => {
+    await start();
+    const wrote = vi.fn(() => 'Ann');
+    const names = ['github', 'gitlab', 'codeberg', 'bitbucket', 'azure', 'trello'];
+    for (const name of names) fake.handlers[name + '_token_status'] = () => name === 'gitlab';
+    Object.assign(fake.handlers, {
+      hosting_servers: () => ({ github: null, gitlab: null }), oauth_client_ids: () => ({ github: 'id', gitlab: null }), trello_status: () => ({ account: null, api_key: null }), azure_organization: () => null,
+      github_connect: wrote, gitlab_disconnect: wrote, oauth_login: wrote, oauth_cancel: () => null, hosting_set_server: wrote,
+    });
+    act(() => app.store.set({ settingsTab: 'integrations' }));
+    await settle();
+    const button = (service: string, label: string) => {
+      const card = [...document.querySelectorAll('.set-card')].find(node => node.querySelector('strong')?.textContent === service)!;
+      return [...card.querySelectorAll('button')].find(item => item.textContent === label)!;
+    };
+    await click(button('GitHub', 'Connect'));
+    await settle();
+    await type($<HTMLInputElement>('[role="dialog"] input[name="token"]'), 'secret');
+    const arrive = await switching();
+    await click($('.gg-modal-card .btn-primary'));
+    await settle();
+    expect([$('.gg-modal-card .gg-form-error').textContent, $<HTMLInputElement>('[role="dialog"] input[name="token"]').value]).toEqual([OTHER, 'secret']);
+    await press($('.gg-modal-card'), 'Escape');
+    await click(button('GitLab', 'Disconnect'));
+    await click($('.gg-modal-card .btn-danger'));
+    await settle();
+    expect($('#toast.error').textContent).toBe(OTHER);
+    await click(button('GitHub', 'Sign in with browser'));
+    await settle();
+    expect(document.body.textContent).toContain(OTHER);
+    for (const command of ['github_connect', 'gitlab_disconnect', 'oauth_login']) expect(fake.calls(command), command).toMatchObject([{ profile: 'default' }]);
+    expect(wrote).not.toHaveBeenCalled();
+    await arrive();
+  });
+
+  it('is told in words when the account was replaced', async () => {
+    await start();
+    fake.handlers.repo_pr_comment = () => { throw OTHER_ACCOUNT; };
+    await openPull();
+    await write('#pr-comment-input');
+    await click($('#btn-pr-comment'));
+    await settle();
+    expect($('#toast.error').textContent).toBe('Nothing was sent or changed, because the account is not the one this was loaded with. Refresh and try again.');
+    expect($<HTMLTextAreaElement>('#pr-comment-input').value).toBe('for the first profile');
+  });
+
+  it('does not save preferences of one profile in another', async () => {
+    await start();
+    const save = vi.fn();
+    fake.handlers.set_ui_settings = save;
+    const arrive = await switching();
+    await act(() => app.updateUi(ui => { ui.locale = 'es'; }));
+    expect(save).not.toHaveBeenCalled();
+    expect(app.store.get().ui?.locale).toBe('en');
+    await arrive();
   });
 });

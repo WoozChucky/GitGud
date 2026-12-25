@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use futures::StreamExt as _;
 use gpui::{prelude::*, App, Task};
-use gud_app::Core;
+use gud_app::account::OTHER_PROFILE;
+use gud_app::{Core, ProfileId};
 use gud_store::{DamagedFile, Profile, ProfileDraft, Profiles, Session, Settings, UiSettings};
 use gud_ui_core::sync::Schedule;
 use gud_ui_core::tabs::Saving;
@@ -204,6 +205,11 @@ impl AppModel {
 
     /// Applies at once and saves; when that fails, the old ones are back.
     pub fn change_settings(&mut self, change: impl FnOnce(&mut UiSettings), cx: &mut Context<Self>) {
+        if self.is_switching {
+            // The core would refuse it, but the answer comes when nobody waits
+            // for it any more.
+            return tell_error(OTHER_PROFILE, cx);
+        }
         let before = settings(cx);
         let mut changed = UiSettings::clone(&before);
         change(&mut changed);
@@ -218,7 +224,8 @@ impl AppModel {
                 tell_error(error, cx);
             }
         };
-        bridge.call_ordered(ticket, move |core| core.set_ui_settings(changed), done, cx);
+        let profile = self.profile_id();
+        bridge.call_ordered(ticket, move |core| core.set_ui_settings(profile, changed), done, cx);
         cx.notify();
     }
 
@@ -232,6 +239,12 @@ impl AppModel {
         self.profiles.profiles.iter().find(|profile| profile.id == self.profiles.active)
     }
 
+    /// The one that is shown, for every command that uses an account.
+    pub fn profile_id(&self) -> ProfileId {
+        self.profiles.active.as_str().into()
+    }
+
+    /// The core may have the next profile already while this one still shows.
     pub fn is_switching(&self) -> bool {
         self.is_switching
     }

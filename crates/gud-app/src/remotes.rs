@@ -54,17 +54,14 @@ impl Core {
     }
 
     pub async fn fetch_remote(&self, path: String, remote: Option<String>) -> Result<RemoteOpOutput, String> {
-        let core = self.clone();
+        // Whose logins it uses is clear now, not when its turn comes.
+        let (core, git) = (self.clone(), self.executor().as_now());
         self.to_the_end(async move {
             let _running = core.runs(RunningKind::Remote, &path);
             let _turn = core.remote_turn(&path).await;
-            let run = ops::branch::fetch(
-                core.executor(),
-                std::path::Path::new(&path),
-                remote.as_deref().unwrap_or(""),
-            )
-            .await
-            .map_err(|e| e.to_string())?;
+            let run = ops::branch::fetch(&git, std::path::Path::new(&path), remote.as_deref().unwrap_or(""))
+                .await
+                .map_err(|e| e.to_string())?;
             Ok(remote_out(run))
         })
         .await
@@ -73,13 +70,14 @@ impl Core {
     /// Fetches all remotes without ever asking for a password. Returns false when
     /// another command is talking to them already.
     pub async fn fetch_in_background(&self, path: String) -> Result<bool, String> {
-        let core = self.clone();
+        // Whose logins it uses is clear now, not when its turn comes.
+        let (core, git) = (self.clone(), self.executor().as_now());
         self.to_the_end(async move {
             let Ok(_turn) = core.remote_turns(&path).try_lock_owned() else {
                 return Ok(false);
             };
             let _running = core.runs(RunningKind::BackgroundFetch, &path);
-            ops::branch::fetch_quietly(core.executor(), std::path::Path::new(&path), BACKGROUND_FETCH_LIMIT)
+            ops::branch::fetch_quietly(&git, std::path::Path::new(&path), BACKGROUND_FETCH_LIMIT)
                 .await
                 .map_err(|e| e.to_string())?;
             Ok(true)
@@ -88,13 +86,13 @@ impl Core {
     }
 
     pub async fn pull_repo(&self, path: String) -> Result<RemoteOpOutput, String> {
-        let core = self.clone();
+        // Whose logins it uses is clear now, not when its turn comes.
+        let (core, git) = (self.clone(), self.executor().as_now());
         self.to_the_end(async move {
             let _running = core.runs(RunningKind::Remote, &path);
             let _turn = core.remote_turn(&path).await;
-            let run = ops::branch::pull(core.executor(), std::path::Path::new(&path))
-                .await
-                .map_err(|e| e.to_string())?;
+            let run =
+                ops::branch::pull(&git, std::path::Path::new(&path)).await.map_err(|e| e.to_string())?;
             Ok(remote_out(run))
         })
         .await
@@ -107,12 +105,13 @@ impl Core {
         branch: Option<String>,
         set_upstream: Option<bool>,
     ) -> Result<RemoteOpOutput, String> {
-        let core = self.clone();
+        // Whose logins it uses is clear now, not when its turn comes.
+        let (core, git) = (self.clone(), self.executor().as_now());
         self.to_the_end(async move {
             let _running = core.runs(RunningKind::Remote, &path);
             let _turn = core.remote_turn(&path).await;
             let run = ops::branch::push(
-                core.executor(),
+                &git,
                 std::path::Path::new(&path),
                 remote.as_deref().unwrap_or(""),
                 branch.as_deref().unwrap_or(""),
@@ -134,14 +133,14 @@ impl Core {
         remote: String,
         branch: String,
     ) -> Result<RemoteOpOutput, String> {
-        let core = self.clone();
+        // Whose logins it uses is clear now, not when its turn comes.
+        let (core, git) = (self.clone(), self.executor().as_now());
         self.to_the_end(async move {
             let _running = core.runs(RunningKind::Remote, &path);
             let _turn = core.remote_turn(&path).await;
-            let run =
-                ops::branch::push_head_to(core.executor(), std::path::Path::new(&path), &remote, &branch)
-                    .await
-                    .map_err(|e| e.to_string())?;
+            let run = ops::branch::push_head_to(&git, std::path::Path::new(&path), &remote, &branch)
+                .await
+                .map_err(|e| e.to_string())?;
             Ok(remote_out(run))
         })
         .await

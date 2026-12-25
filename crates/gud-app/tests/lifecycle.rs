@@ -59,7 +59,8 @@ impl Program {
     fn shell(&self, folder: &Path) -> (String, Receiver<(String, TerminalEvent)>) {
         let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
         let ui = UiSettings { terminal_shell: Some(shell.into()), ..UiSettings::default() };
-        self.core.set_ui_settings(ui).unwrap();
+        let profile = self.core.list_profiles().unwrap().active;
+        self.core.set_ui_settings(profile.into(), ui).unwrap();
         let (sender, said) = channel();
         let options = TerminalOptions { path: Some(text(folder)), repo: None, cols: 80, rows: 24 };
         let id = self.core.terminal_open(options, move |id, event| {

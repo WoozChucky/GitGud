@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import { CommentBox, CommentList } from '../../shared/Comments';
-import type { Comment, PullRequest, UserRef } from '../../shared/hosting';
+import type { Comment, Host, PullRequest, UserRef } from '../../shared/hosting';
 import { Markdown } from '../../shared/Markdown';
 import { openUrl, type Shell } from '../../shared/shell';
+import { aboutPull, useUnsent } from '../../shared/unsent';
 import { useAsync } from '../../shared/useAsync';
-import { PROVIDERS, type Provider } from '../../shared/providers';
+import { PROVIDERS } from '../../shared/providers';
 
 type MergeMethod = 'merge' | 'squash' | 'rebase';
 type ReviewEvent = 'approve' | 'request_changes' | 'comment';
@@ -30,8 +31,7 @@ const SUBMITTED_STATE: Record<ReviewEvent, string> = {
 
 export type PullDetailProps = {
   shell: Shell;
-  repoPath: string;
-  provider: Provider;
+  host: Host;
   pr: PullRequest;
   revision: number;
   onSelect: (pr: PullRequest) => void;
@@ -39,13 +39,13 @@ export type PullDetailProps = {
 };
 
 /** Mounted per PR: drafts, choices and pending requests never carry over. */
-export function PullDetail({ shell, repoPath, provider, pr, revision, onSelect, onMerged }: PullDetailProps) {
+export function PullDetail({ shell, host, pr, revision, onSelect, onMerged }: PullDetailProps) {
   const { t } = shell;
-  const keys = PROVIDERS[provider];
+  const keys = PROVIDERS[host.provider];
   const [method, setMethod] = useState<MergeMethod>('merge');
   const [merging, setMerging] = useState(false);
   const [commentRevision, setCommentRevision] = useState(0);
-  const comments = useAsync(() => shell.invoke<Comment[]>('repo_pr_comments', { path: repoPath, number: pr.number }), [revision, commentRevision]);
+  const comments = useAsync(() => shell.invoke<Comment[]>('repo_pr_comments', { host, number: pr.number }), [revision, commentRevision]);
   const open = pr.state === 'open';
   const methods = (['merge', 'squash', 'rebase'] as const).filter(name => name !== 'rebase' || keys.canRebase);
 
@@ -58,7 +58,7 @@ export function PullDetail({ shell, repoPath, provider, pr, revision, onSelect, 
         confirmLabel: t('tabs.pulls.merge'),
       });
       if (!accepted) return;
-      await shell.invoke('repo_pr_merge', { path: repoPath, number: pr.number, method });
+      await shell.invoke('repo_pr_merge', { host, number: pr.number, method });
       shell.toast(t('toasts.prMerged', { number: pr.number }));
       onMerged();
     } catch (error) {
@@ -69,7 +69,7 @@ export function PullDetail({ shell, repoPath, provider, pr, revision, onSelect, 
   }
   async function comment(body: string) {
     try {
-      await shell.invoke('repo_pr_comment', { path: repoPath, number: pr.number, body });
+      await shell.invoke('repo_pr_comment', { host, number: pr.number, body });
     } catch (error) {
       shell.toast(String(error), true);
       return false;
@@ -94,19 +94,19 @@ export function PullDetail({ shell, repoPath, provider, pr, revision, onSelect, 
       <button id="btn-pr-open" title={t('tabs.pulls.openTitle')} onClick={() => openUrl(shell, pr.url)}>{t(keys.openOn)}</button>
     </div>
     {pr.body.trim() && <div id="pr-description"><Markdown text={pr.body} onLink={url => openUrl(shell, url)} breaks/></div>}
-    {open && keys.hasStacks && <StackSection {...{ shell, repoPath, pr, revision, onSelect }}/>}
-    {open && keys.hasReviews && <ReviewSection {...{ shell, repoPath, pr, revision }}/>}
+    {open && keys.hasStacks && <StackSection {...{ shell, host, pr, revision, onSelect }}/>}
+    {open && keys.hasReviews && <ReviewSection {...{ shell, host, pr, revision }}/>}
     <CommentList id="pr-comments" comments={comments} emptyText={t('tabs.pulls.noComments')} shell={shell} onLink={url => openUrl(shell, url)}/>
-    <CommentBox rowId="pr-comment-row" inputId="pr-comment-input" buttonId="btn-pr-comment"
+    <CommentBox rowId="pr-comment-row" inputId="pr-comment-input" buttonId="btn-pr-comment" about={aboutPull(host, pr.number)}
       placeholder={t('tabs.pulls.commentPlaceholder')} label={t('tabs.pulls.comment')} onSubmit={comment}/>
   </div>;
 }
 
-type SectionProps = { shell: Shell; repoPath: string; pr: PullRequest; revision: number };
+type SectionProps = { shell: Shell; host: Host; pr: PullRequest; revision: number };
 
-function StackSection({ shell, repoPath, pr, revision, onSelect }: SectionProps & { onSelect: (pr: PullRequest) => void }) {
+function StackSection({ shell, host, pr, revision, onSelect }: SectionProps & { onSelect: (pr: PullRequest) => void }) {
   const { t } = shell;
-  const { data: stack, error } = useAsync(() => shell.invoke<Stack>('repo_pr_stack', { path: repoPath, number: pr.number }), [revision]);
+  const { data: stack, error } = useAsync(() => shell.invoke<Stack>('repo_pr_stack', { host, number: pr.number }), [revision]);
   const group = (label: string, prs: PullRequest[]) => prs.length > 0 && <>
     <p className="hint pr-stack-label">{t(label)}</p>
     {prs.map(item => <div className="pr-stack-row" key={item.number} onClick={() => onSelect(item)}>
@@ -127,26 +127,23 @@ function StackSection({ shell, repoPath, pr, revision, onSelect }: SectionProps 
   </div>;
 }
 
-function ReviewSection({ shell, repoPath, pr, revision }: SectionProps) {
+function ReviewSection({ shell, host, pr, revision }: SectionProps) {
   const { t } = shell;
   const [submitted, setSubmitted] = useState(0);
-  const [draft, setDraft] = useState('');
-  const [sending, setSending] = useState(false);
-  const { data: reviews, error } = useAsync(() => shell.invoke<Review[]>('repo_pr_reviews', { path: repoPath, number: pr.number }), [revision, submitted]);
+  const { text: draft, sending, write, send } = useUnsent(aboutPull(host, pr.number) + '\0review');
+  const { data: reviews, error } = useAsync(() => shell.invoke<Review[]>('repo_pr_reviews', { host, number: pr.number }), [revision, submitted]);
 
-  async function submit(event: ReviewEvent) {
-    setSending(true);
+  const submit = (event: ReviewEvent) => send(async body => {
     try {
-      await shell.invoke('repo_pr_review', { path: repoPath, number: pr.number, reviewState: event, body: draft.trim() });
-      setDraft('');
+      await shell.invoke('repo_pr_review', { host, number: pr.number, reviewState: event, body });
       setSubmitted(current => current + 1);
       shell.toast(t('toasts.reviewSubmitted', { state: t(REVIEW_STATES[SUBMITTED_STATE[event]].label) }));
     } catch (failure) {
       shell.toast(String(failure), true);
-    } finally {
-      setSending(false);
+      return false;
     }
-  }
+    return true;
+  });
 
   return <div id="pr-review-section">
     <h4>{t('tabs.pulls.reviews')}</h4>
@@ -168,7 +165,7 @@ function ReviewSection({ shell, repoPath, pr, revision }: SectionProps) {
     {/* Reviews that cannot be read (e.g. token scope) cannot be written either. */}
     {error === null && <div id="pr-review-row">
       <textarea id="pr-review-input" rows={2} placeholder={t('tabs.pulls.reviewPlaceholder')} aria-label={t('tabs.pulls.reviewPlaceholder')}
-        spellCheck={false} value={draft} readOnly={sending} onChange={event => setDraft(event.target.value)}/>
+        spellCheck={false} value={draft} readOnly={sending} onChange={event => write(event.target.value)}/>
       <button id="btn-review-approve" title={t('tabs.pulls.reviewApproveTitle')} disabled={sending} onClick={() => void submit('approve')}>{t('tabs.pulls.reviewApprove')}</button>
       <button id="btn-review-changes" title={t('tabs.pulls.reviewChangesNeedBody')} disabled={sending || !draft.trim()} onClick={() => void submit('request_changes')}>{t('tabs.pulls.reviewRequestChanges')}</button>
       <button id="btn-review-comment" title={t('tabs.pulls.reviewCommentTitle')} disabled={sending} onClick={() => void submit('comment')}>{t('tabs.pulls.reviewComment')}</button>

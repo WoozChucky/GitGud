@@ -12,7 +12,7 @@ use gitgud_native::bridge::Bridge;
 use gitgud_native::{texts, ui};
 use gpui_kit::{Entity, TestAppContext};
 use gud_app::addresses::{set_addresses, Addresses};
-use gud_store::Settings;
+use gud_store::{ProfileDraft, Settings};
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
 
@@ -79,6 +79,20 @@ impl Place {
             "codeberg" => "https://codeberg.org/example/shop.git".into(),
             _ => format!("{address}/example/shop.git"),
         }
+    }
+
+    /// Another profile with an account of its own there, whose token is
+    /// `other-token`. The first one stays active. Call it before the window opens.
+    pub fn other_profile_at(&self, host: &Host, provider: &str, cx: &mut TestAppContext) -> String {
+        let core = self.model(cx).read_with(cx, |model, _| model.bridge().core().clone());
+        let first = core.list_profiles().unwrap().active;
+        let draft = ProfileDraft { name: "Work".into(), ..Default::default() };
+        let id = core.create_profile(draft).unwrap().profiles.last().unwrap().id.clone();
+        core.switch_profile(id.clone()).unwrap();
+        self.connected_to(host, provider);
+        Settings::load().unwrap().vault().set_token(provider, "other-token").unwrap();
+        core.switch_profile(first).unwrap();
+        id
     }
 
     /// A repository with one commit whose `origin` is with that host.

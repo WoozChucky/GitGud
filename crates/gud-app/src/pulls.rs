@@ -1,16 +1,16 @@
 //! Pull requests, their reviews and comments, and issues of the host.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use gud_git::ops;
 use gud_integrations::{
-    HostingAdapter, IssueState, MergeMethod, NewPullRequest, PrState, PullRequest, RepoRef, ResolvedHosting,
+    IssueState, MergeMethod, NewPullRequest, PrState, PullRequest, RepoRef, ResolvedHosting,
 };
 use serde::Serialize;
 
-use crate::ai::resolve_ai;
-use crate::hosting::{build_hosting_adapter, provider_key, provider_name};
-use crate::Core;
+use crate::hosting::{provider_key, provider_name, Host};
+use crate::{Core, ProfileId};
 
 /// `open` | `merged` | `closed` → [`PrState`]; shared by `repo_pulls`
 /// and the Focus fan-out. Unknown values fall back to open
@@ -23,79 +23,75 @@ fn pr_state_filter(s: &str) -> PrState {
     }
 }
 
+/// What is asked and done at a [`Host`]: always there, whatever `origin`, the
+/// profile or the account is by then, or not at all.
 impl Core {
     pub async fn repo_pulls(
         &self,
-        path: String,
+        host: Host,
         // `open` | `merged` | `closed`
         state_filter: String,
         limit: Option<u32>,
     ) -> Result<Vec<gud_integrations::PullRequest>, String> {
-        let (adapter, repo) = self.hosting_adapter_for(&path).await?;
-        adapter
-            .list_prs(&repo, pr_state_filter(&state_filter), limit.unwrap_or(50) as usize)
-            .await
-            .map_err(|e| e.to_string())
+        let state = pr_state_filter(&state_filter);
+        let adapter = self.at(&host)?;
+        adapter.list_prs(host.repo(), state, limit.unwrap_or(50) as usize).await.map_err(|e| e.to_string())
     }
 
     pub async fn repo_pr_merge(
         &self,
-        path: String,
+        host: Host,
         number: u64,
         // `merge` | `squash` | `rebase`
         method: String,
     ) -> Result<(), String> {
-        let core = self.clone();
+        let method = match method.as_str() {
+            "squash" => MergeMethod::Squash,
+            "rebase" => MergeMethod::Rebase,
+            _ => MergeMethod::Merge,
+        };
+        let adapter = self.at(&host)?;
         self.to_the_end(async move {
-            let (adapter, repo) = core.hosting_adapter_for(&path).await?;
-            let m = match method.as_str() {
-                "squash" => MergeMethod::Squash,
-                "rebase" => MergeMethod::Rebase,
-                _ => MergeMethod::Merge,
-            };
-            adapter.merge_pr(&repo, number, m).await.map_err(|e| e.to_string())
+            adapter.merge_pr(host.repo(), number, method).await.map_err(|e| e.to_string())
         })
         .await
     }
 
     pub async fn repo_pr_comments(
         &self,
-        path: String,
+        host: Host,
         number: u64,
     ) -> Result<Vec<gud_integrations::Comment>, String> {
-        let (adapter, repo) = self.hosting_adapter_for(&path).await?;
-        adapter.list_comments(&repo, number).await.map_err(|e| e.to_string())
+        self.at(&host)?.list_comments(host.repo(), number).await.map_err(|e| e.to_string())
     }
 
     pub async fn repo_pr_comment(
         &self,
-        path: String,
+        host: Host,
         number: u64,
         body: String,
     ) -> Result<gud_integrations::Comment, String> {
         if body.trim().is_empty() {
             return Err("comment is empty".into());
         }
-        let core = self.clone();
+        let adapter = self.at(&host)?;
         self.to_the_end(async move {
-            let (adapter, repo) = core.hosting_adapter_for(&path).await?;
-            adapter.add_comment(&repo, number, &body).await.map_err(|e| e.to_string())
+            adapter.add_comment(host.repo(), number, &body).await.map_err(|e| e.to_string())
         })
         .await
     }
 
     pub async fn repo_pr_reviews(
         &self,
-        path: String,
+        host: Host,
         number: u64,
     ) -> Result<Vec<gud_integrations::Review>, String> {
-        let (adapter, repo) = self.hosting_adapter_for(&path).await?;
-        adapter.list_reviews(&repo, number).await.map_err(|e| e.to_string())
+        self.at(&host)?.list_reviews(host.repo(), number).await.map_err(|e| e.to_string())
     }
 
     pub async fn repo_pr_review(
         &self,
-        path: String,
+        host: Host,
         number: u64,
         // `approve` | `request_changes` | `comment`
         review_state: String,
@@ -111,56 +107,48 @@ impl Core {
         if st == gud_integrations::ReviewState::ChangesRequested && body.trim().is_empty() {
             return Err("a request for changes needs a body".into());
         }
-        let core = self.clone();
+        let adapter = self.at(&host)?;
         self.to_the_end(async move {
-            let (adapter, repo) = core.hosting_adapter_for(&path).await?;
-            adapter.submit_review(&repo, number, st, &body).await.map_err(|e| e.to_string())
+            adapter.submit_review(host.repo(), number, st, &body).await.map_err(|e| e.to_string())
         })
         .await
     }
 
     /// Stack membership for a PR: parent + children derived from
     /// branch topology. Read-only, no guards.
-    pub async fn repo_pr_stack(
-        &self,
-        path: String,
-        number: u64,
-    ) -> Result<gud_integrations::PrStack, String> {
-        let (adapter, repo) = self.hosting_adapter_for(&path).await?;
-        adapter.pr_stack(&repo, number).await.map_err(|e| e.to_string())
+    pub async fn repo_pr_stack(&self, host: Host, number: u64) -> Result<gud_integrations::PrStack, String> {
+        self.at(&host)?.pr_stack(host.repo(), number).await.map_err(|e| e.to_string())
     }
 
     pub async fn repo_issues(
         &self,
-        path: String,
+        host: Host,
         // `open` | `closed`
         state_filter: String,
         limit: Option<u32>,
     ) -> Result<Vec<gud_integrations::Issue>, String> {
-        let (adapter, repo) = self.hosting_adapter_for(&path).await?;
         let st = if state_filter == "closed" { IssueState::Closed } else { IssueState::Open };
-        adapter.list_issues(&repo, st, limit.unwrap_or(50) as usize).await.map_err(|e| e.to_string())
+        let adapter = self.at(&host)?;
+        adapter.list_issues(host.repo(), st, limit.unwrap_or(50) as usize).await.map_err(|e| e.to_string())
     }
 
     pub async fn repo_issue_comments(
         &self,
-        path: String,
+        host: Host,
         number: u64,
     ) -> Result<Vec<gud_integrations::Comment>, String> {
-        let (adapter, repo) = self.hosting_adapter_for(&path).await?;
-        adapter.list_issue_comments(&repo, number).await.map_err(|e| e.to_string())
+        self.at(&host)?.list_issue_comments(host.repo(), number).await.map_err(|e| e.to_string())
     }
 
     pub async fn repo_issue_comment(
         &self,
-        path: String,
+        host: Host,
         number: u64,
         body: String,
     ) -> Result<gud_integrations::Comment, String> {
-        let core = self.clone();
+        let adapter = self.at(&host)?;
         self.to_the_end(async move {
-            let (adapter, repo) = core.hosting_adapter_for(&path).await?;
-            adapter.add_issue_comment(&repo, number, &body).await.map_err(|e| e.to_string())
+            adapter.add_issue_comment(host.repo(), number, &body).await.map_err(|e| e.to_string())
         })
         .await
     }
@@ -183,6 +171,8 @@ pub struct PullTarget {
 
 #[derive(Serialize)]
 pub struct PullTargets {
+    /// The repository the branch is in, for [`Core::create_pull`].
+    pub host: Host,
     pub provider: &'static str,
     /// The repository the branch is in, then the one it is a fork of.
     pub targets: Vec<PullTarget>,
@@ -191,8 +181,6 @@ pub struct PullTargets {
 fn same_repo(a: &RepoRef, b: &RepoRef) -> bool {
     a.full_name().eq_ignore_ascii_case(&b.full_name())
 }
-
-type Host = (Box<dyn HostingAdapter>, ResolvedHosting);
 
 #[derive(Serialize)]
 pub struct PullCommits {
@@ -203,36 +191,26 @@ pub struct PullCommits {
 }
 
 impl Core {
-    /// Every remote whose host is known. `origin` comes first, as the panels show
-    /// what its host has.
-    async fn hosted_remotes(&self, path: &str) -> Result<Vec<(String, ResolvedHosting)>, String> {
-        let mut remotes =
-            gud_git::remotes(self.executor(), Path::new(path)).await.map_err(|e| e.to_string())?;
-        remotes.sort_by_key(|remote| remote.name != "origin");
-        let settings = self.settings().lock().map_err(|e| e.to_string())?;
-        let (github, gitlab) =
-            (settings.hosting.github_base_url.as_deref(), settings.hosting.gitlab_base_url.as_deref());
-        Ok(remotes
-            .into_iter()
-            .filter_map(|remote| {
-                Some((remote.name, gud_integrations::resolve_hosting(&remote.url, github, gitlab)?))
-            })
-            .collect())
-    }
-
-    /// The host of `remote`; None when it is not known or not connected.
-    fn host_of(&self, remotes: &[(String, ResolvedHosting)], remote: &str) -> Result<Option<Host>, String> {
-        let Some((_, hosting)) = remotes.iter().find(|(name, _)| name == remote) else { return Ok(None) };
-        let Some(token) = self.vault()?.token(provider_key(hosting.provider)) else { return Ok(None) };
-        let adapter = build_hosting_adapter(hosting.provider, hosting.api_base.clone(), token)?;
-        Ok(Some((adapter, hosting.clone())))
-    }
-
     /// Where a branch of `remote` can go. None when the host is not known or not
     /// connected, so its website has to do.
-    pub async fn pull_targets(&self, path: String, remote: String) -> Result<Option<PullTargets>, String> {
-        let remotes = self.hosted_remotes(&path).await?;
-        let Some((adapter, source)) = self.host_of(&remotes, &remote)? else { return Ok(None) };
+    pub async fn pull_targets(
+        &self,
+        profile: ProfileId,
+        path: String,
+        remote: String,
+    ) -> Result<Option<PullTargets>, String> {
+        let account = self.account(&profile)?;
+        let mut remotes =
+            gud_git::remotes(self.executor(), Path::new(&path)).await.map_err(|e| e.to_string())?;
+        // As the panels show what its host has.
+        remotes.sort_by_key(|remote| remote.name != "origin");
+        let remotes: Vec<(String, ResolvedHosting)> = remotes
+            .into_iter()
+            .filter_map(|remote| Some((remote.name, account.resolve(&remote.url)?)))
+            .collect();
+        let Some((_, source)) = remotes.iter().find(|(name, _)| *name == remote) else { return Ok(None) };
+        let Some(host) = Host::of(&account, source) else { return Ok(None) };
+        let adapter = self.at(&host)?;
         let (info, branches) =
             tokio::join!(adapter.repo_info(&source.repo), adapter.list_branches(&source.repo));
         let info = info.map_err(|e| e.to_string())?;
@@ -260,7 +238,8 @@ impl Core {
                 PullTarget { repo, default_branch, branches, remote }
             })
             .collect();
-        Ok(Some(PullTargets { provider: provider_key(source.provider), targets }))
+        let provider = provider_key(source.provider);
+        Ok(Some(PullTargets { host, provider, targets }))
     }
 
     /// Commits a pull request from `head` into `base` would have.
@@ -282,12 +261,12 @@ impl Core {
         })
     }
 
-    /// Creates a pull request into `repo` from a branch of `remote`.
+    /// Creates a pull request into `repo` from a branch of `host`, which is that
+    /// of [`PullTargets`].
     #[allow(clippy::too_many_arguments)] // the fields of the dialog
     pub async fn create_pull(
         &self,
-        path: String,
-        remote: String,
+        host: Host,
         repo: RepoRef,
         head: String,
         base: String,
@@ -295,15 +274,13 @@ impl Core {
         body: String,
         draft: bool,
     ) -> Result<PullRequest, String> {
-        let core = self.clone();
+        let adapter = self.at(&host)?;
         self.to_the_end(async move {
-            let remotes = core.hosted_remotes(&path).await?;
-            let (adapter, source) =
-                core.host_of(&remotes, &remote)?.ok_or("The host of this repository is not connected.")?;
             // Exactly as in the remote's address, so that a plain pull request is not
             // taken for one between forks.
-            let repo = if same_repo(&repo, &source.repo) { source.repo.clone() } else { repo };
-            let pull = NewPullRequest { head_repo: source.repo, head, base, title, body, draft };
+            let head_repo = host.repo().clone();
+            let repo = if same_repo(&repo, &head_repo) { head_repo.clone() } else { repo };
+            let pull = NewPullRequest { head_repo, head, base, title, body, draft };
             adapter.create_pr(&repo, &pull).await.map_err(|e| e.to_string())
         })
         .await
@@ -311,8 +288,10 @@ impl Core {
 
     /// Writes title and description from the commits and changes between two
     /// revisions. `into` is the target branch as the user knows it.
+    #[allow(clippy::too_many_arguments)] // what the dialog knows
     pub async fn ai_generate_pull_request(
         &self,
+        profile: ProfileId,
         path: String,
         base: String,
         head: String,
@@ -321,10 +300,7 @@ impl Core {
         draft: String,
     ) -> Result<String, String> {
         let repo = Path::new(&path);
-        let ai = {
-            let settings = self.settings().lock().map_err(|e| e.to_string())?;
-            resolve_ai(&settings, settings.ai.commit_message_model.clone())?
-        };
+        let ai = self.account(&profile)?.commit_ai()?;
         let (commits, diff) = tokio::join!(
             gud_git::ops::log::commits_between(self.executor(), repo, &base, &head, MAX_COMMITS),
             gud_git::diff_text(self.executor(), repo, gud_git::DiffTarget::Range(&base, &head), None),
@@ -437,6 +413,7 @@ impl Core {
     /// spawned). Per-repo failures become notes. Read-only.
     pub async fn focus_prs(
         &self,
+        profile: ProfileId,
         paths: Vec<String>,
         // `open` | `merged` | `closed`
         state_filter: String,
@@ -444,44 +421,29 @@ impl Core {
     ) -> Result<FocusFeed, String> {
         let st = pr_state_filter(&state_filter);
         let per_repo = limit.unwrap_or(FOCUS_PER_REPO);
-        // Snapshot what the tasks need — State borrows, tasks must own.
-        let (gh_base, gl_base, vault, executor) = {
-            let s = self.settings().lock().map_err(|e| e.to_string())?;
-            (
-                s.hosting.github_base_url.clone(),
-                s.hosting.gitlab_base_url.clone(),
-                s.vault(),
-                self.executor().clone(),
-            )
-        };
+        let account = Arc::new(self.account(&profile)?);
         let mut set = tokio::task::JoinSet::new();
         for path in paths {
-            let (executor, vault) = (executor.clone(), vault.clone());
-            let (gh_base, gl_base) = (gh_base.clone(), gl_base.clone());
+            let (core, account) = (self.clone(), account.clone());
             set.spawn(async move {
                 let name = focus_repo_name(&path);
-                let remotes = ops::branch::remotes(&executor, std::path::Path::new(&path))
+                let remotes = ops::branch::remotes(core.executor(), std::path::Path::new(&path))
                     .await
                     .map_err(|e| format!("{name}: {e}"))?;
                 let origin =
                     remotes.iter().find(|r| r.name == "origin").map(|r| r.url.as_str()).unwrap_or("");
-                let resolved = gud_integrations::resolve_hosting(
-                    origin,
-                    gh_base.as_deref(),
-                    gl_base.as_deref(),
-                )
-                .ok_or_else(|| {
+                let resolved = account.resolve(origin).ok_or_else(|| {
                     format!("{name}: origin is not on a supported host or a configured self-hosted server")
                 })?;
-                let token = vault.token(provider_key(resolved.provider)).ok_or_else(|| {
+                let host = Host::of(&account, &resolved).ok_or_else(|| {
                     format!(
                         "{name}: {} is not connected — Settings → Integrations",
                         provider_name(resolved.provider)
                     )
                 })?;
-                let adapter = build_hosting_adapter(resolved.provider, resolved.api_base, token)?;
+                let adapter = core.at(&host).map_err(|e| format!("{name}: {e}"))?;
                 let prs = adapter
-                    .list_prs(&resolved.repo, st, per_repo as usize)
+                    .list_prs(host.repo(), st, per_repo as usize)
                     .await
                     .map_err(|e| format!("{name}: {e}"))?;
                 Ok(FocusPart { repo_path: path, repo_name: name, prs })

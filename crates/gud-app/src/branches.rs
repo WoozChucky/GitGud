@@ -72,11 +72,12 @@ impl Core {
         remote: String,
         name: String,
     ) -> Result<RemoteOpOutput, String> {
-        let core = self.clone();
+        // Whose logins it uses is clear now, not when its turn comes.
+        let (core, git) = (self.clone(), self.executor().as_now());
         self.to_the_end(async move {
             let _running = core.runs(RunningKind::Remote, &path);
             let _turn = core.remote_turn(&path).await;
-            ops::branch::delete_remote_branch(core.executor(), std::path::Path::new(&path), &remote, &name)
+            ops::branch::delete_remote_branch(&git, std::path::Path::new(&path), &remote, &name)
                 .await
                 .map(remote_out)
                 .map_err(|e| e.to_string())

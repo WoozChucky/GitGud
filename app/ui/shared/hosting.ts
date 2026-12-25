@@ -1,4 +1,14 @@
+import type { Provider } from './providers';
+
 export type UserRef = { login: string; avatar_url: string | null };
+/** A repository at its host and the account it is seen with. It comes from the
+ * backend, stays with what was loaded with it, and goes back with every command
+ * about that. The backend refuses when this is no longer the account in use. */
+export type Host = {
+  profile: string; provider: Provider; server: string | null; repo: { owner: string; name: string };
+  /** Tells one login from another; not a secret. */
+  login: string;
+};
 export type Label = { name: string; color: string };
 export type Comment = { id: number | string; author: UserRef; body: string; created_at: string };
 export type PullRequest = {

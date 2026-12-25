@@ -28,6 +28,7 @@ export type CommandContext = {
   notify: Notify;
   t: () => Translate;
   ui: () => UiSettings | null;
+  profile: () => string;
   /** Name of the AI provider in use. */
   ai: () => string | null;
   shell: () => Shell;
@@ -44,6 +45,7 @@ export class Commands {
 
   private t: Translate = (key, vars) => this.context.t()(key, vars);
   private get invoke() { return this.context.backend.invoke; }
+  private get profile() { return this.context.profile(); }
   private get workspace() { return this.context.workspace; }
   private get notify() { return this.context.notify; }
   confirm = (options: ConfirmOptions) => confirmDialog(options, this.context.t());
@@ -490,7 +492,7 @@ export class Commands {
   private async recompose(path: string, oid: string): Promise<void> {
     const panel = this.askAi(this.t('modal.recomposeCommit'));
     try {
-      const suggestion = await this.invoke<string>('ai_recompose_commit_message', { path, oid });
+      const suggestion = await this.invoke<string>('ai_recompose_commit_message', { profile: this.profile, path, oid });
       if (!panel.open) return; // dismissed while the model was working
       panel.close();
       await this.amendMessage(path, this.t('modal.recomposeCommit'), oid, suggestion);
@@ -503,7 +505,7 @@ export class Commands {
 
   explain = async (path: string, target: string, subject: string): Promise<void> => {
     const panel = this.askAi(this.t('settings.ai.explainTitle'), subject);
-    await this.invoke<string>('ai_explain_changes', { path, target }).then(panel.answer, error => panel.fail(String(error)));
+    await this.invoke<string>('ai_explain_changes', { profile: this.profile, path, target }).then(panel.answer, error => panel.fail(String(error)));
   };
 
   /** Menu after dropping a branch chip on another branch or commit. */
@@ -824,7 +826,7 @@ export class Commands {
   /** Has the AI write the message. What is typed so far goes along as notes. */
   writeMessage = async (path: string, scope: CommitScope): Promise<void> => {
     const { drafts } = this.context;
-    const request = drafts.startWriting(path);
+    const { profile } = this, request = drafts.startWriting(path);
     const before = this.workspace.indexChanges(path), stays = this.workspace.sameProfile();
     try {
       if (before.length) {
@@ -834,7 +836,7 @@ export class Commands {
         if (!await stays()) drafts.finishWriting(path, request, null); // the other profile may have another AI
         if (drafts.get(path).writing !== request) return;
       }
-      const message = await this.invoke<string>('ai_generate_commit_message', { path, scope, draft: joinMessage(drafts.get(path).draft) });
+      const message = await this.invoke<string>('ai_generate_commit_message', { profile, path, scope, draft: joinMessage(drafts.get(path).draft) });
       drafts.finishWriting(path, request, message);
     } catch (error) {
       if (drafts.finishWriting(path, request, null)) this.fail(error);

@@ -6,6 +6,9 @@ use std::collections::HashMap;
 
 use gpui::{prelude::*, App, Entity, EventEmitter, Global, SharedString, Task};
 
+use gud_app::hosting::Host;
+use gud_app::trackers::TrackerAccount;
+
 use super::{tell_error, Shared};
 
 /// Which comment it is: that of one profile, at one place, about one thing.
@@ -17,7 +20,22 @@ pub struct DraftKey {
 }
 
 impl DraftKey {
-    /// For the profile of now. `place` is the path of a repository or the name
+    /// For what is commented at a host, such as `pull 12` or `review 12`. It is
+    /// not seen in another profile or repository; another token is no matter.
+    pub fn at(host: &Host, about: impl Into<String>) -> Self {
+        let repo = host.repo();
+        let server = host.server().unwrap_or_default();
+        let place = [host.provider(), server, &repo.owner, &repo.name].join("\n");
+        Self { profile: host.profile().as_str().into(), place, about: about.into() }
+    }
+
+    /// The same for a ticket.
+    pub fn on(account: &TrackerAccount, about: impl Into<String>) -> Self {
+        let place = account.tracker().to_owned();
+        Self { profile: account.profile().as_str().into(), place, about: about.into() }
+    }
+
+    /// For the profile of now, where there is neither. `place` is the path of a repository or the name
     /// of a tracker, and `about` says what is commented there, such as
     /// `pull 12` or `review 12`.
     pub fn new(place: impl Into<String>, about: impl Into<String>, cx: &App) -> Self {
@@ -76,7 +94,9 @@ impl Unsent {
 
     /// Sends it, unless it is on its way already. Then this answers false and
     /// `send` is not called. When it arrived the text is forgotten and `then`
-    /// gets the answer; otherwise the text stays and the user is told why.
+    /// gets the answer; otherwise the text stays and the user is told why. For
+    /// whom it is sent is up to the core: `send` gives it the `Host` that the
+    /// user sees, and it refuses when that is not the account in use any more.
     pub fn send<T: 'static>(
         &mut self,
         key: &DraftKey,

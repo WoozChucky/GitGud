@@ -837,6 +837,8 @@
     "bulkPullAllOk": "Pulled {ok} repo(s).",
     "bulkPullPartial": "Pulled {ok}/{total} repo(s) — {fail}",
     "close": "Close",
+    "otherProfile": "Nothing was sent or changed, because another profile is active by now.",
+    "otherAccount": "Nothing was sent or changed, because the account is not the one this was loaded with. Refresh and try again.",
     "commitEmpty": "Commit message is empty.",
     "amendOutdated": "There is a newer commit by now, so nothing was amended.",
     "notCommitted": "Nothing was committed, because the step before it failed: {reason}",

@@ -1,5 +1,6 @@
 //! The state all commands share: settings per profile, and turns at a
 //! repository's remotes.
+#![allow(clippy::disallowed_methods)] // looks into the vault of each profile
 
 mod common;
 
@@ -32,11 +33,10 @@ async fn settings_and_tokens_go_to_the_profile_they_are_for() {
     core.add_favorite("C:/a".into()).unwrap();
     let saved = Settings::load_profile(&home).unwrap();
     assert_eq!((saved.oauth.github_client_id.as_deref(), saved.favorite_repos.len()), (Some("id"), 1));
-    assert_eq!(core.oauth_client_ids().github.as_deref(), Some("id"));
+    assert_eq!(core.oauth_client_ids(home.as_str().into()).unwrap().github.as_deref(), Some("id"));
 
-    assert_eq!(core.vault().unwrap(), Vault::new(&home));
     core.store_token(&Vault::new(&work), "github", "work-token").unwrap();
-    assert_eq!(core.vault().unwrap().token("github"), None);
+    assert_eq!(Vault::new(&home).token("github"), None);
     assert_eq!(Vault::new(&work).token("github").as_deref(), Some("work-token"));
 
     let gone = Err("this profile no longer exists".to_string());

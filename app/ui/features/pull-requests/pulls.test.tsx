@@ -2,7 +2,9 @@ import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mount } from '../../mount';
 import { $, click, createHost, deferred, fakeShell, settle, texts, type, type Handler } from '../../test-utils';
-import type { PullRequest } from '../../shared/hosting';
+import type { Host, PullRequest } from '../../shared/hosting';
+import type { Provider } from '../../shared/providers';
+import { forgetUnsent } from '../../shared/unsent';
 import { FocusFeed } from './FocusFeed';
 import { PullsPanel, type PullsPanelProps } from './PullsPanel';
 
@@ -14,7 +16,10 @@ let host: ReturnType<typeof createHost>;
 let handlers: Record<string, Handler>;
 let shell: ReturnType<typeof fakeShell>;
 let props: PullsPanelProps;
-const provider = (name: string | null, has_token = true) => () => ({ provider: name, repo: { owner: 'o', name: 'r' }, has_token });
+const at = (name: string, provider: Provider = 'github'): Host => ({ profile: 'default', provider, server: null, repo: { owner: 'o', name }, login: 'x' });
+const provider = (name: string | null, has_token = true) => ({ path }: { path?: string } = {}) => ({
+  provider: name, repo: { owner: 'o', name: 'r' }, has_token, host: name && has_token ? at(path === '/b' ? 'b' : 'a', name as Provider) : null,
+});
 const render = async (patch: Partial<PullsPanelProps> = {}) => {
   props = { ...props, ...patch };
   act(() => mount(host.host, <PullsPanel {...props}/>));
@@ -24,6 +29,7 @@ const calls = (command: string) => shell.invoke.mock.calls.filter(([name]) => na
 
 beforeEach(() => {
   host = createHost();
+  forgetUnsent('default');
   handlers = {
     integrations_status: provider('github'),
     repo_pulls: () => [pull(1), pull(2, { draft: true, body: 'fixes `x`', author: { login: 'bob', avatar_url: null } })],
@@ -127,7 +133,24 @@ describe('pull request detail', () => {
     expect($('#pr-detail')).not.toBeNull();
     await render({ repoPath: '/b' });
     expect($('#pr-detail')).toBeNull();
-    expect(calls('repo_pr_comments')).toEqual([{ path: '/a', number: 1 }]);
+    expect(calls('repo_pr_comments')).toEqual([{ host: at('a'), number: 1 }]);
+  });
+  it('closes when origin is another repository by now, and until then writes to the one shown', async () => {
+    await render();
+    await open();
+    await type($<HTMLTextAreaElement>('#pr-comment-input'), 'hello');
+    handlers.integrations_status = () => ({ provider: 'github', repo: null, has_token: true, host: at('other') });
+    const news = deferred<PullRequest[]>();
+    handlers.repo_pulls = () => news.promise;
+    handlers.repo_pr_comment = () => { throw 'nope'; };
+    await render({ poll: 1 });
+    await click($('#btn-pr-comment'));
+    expect(calls('repo_pr_comment')).toEqual([{ host: at('a'), number: 1, body: 'hello' }]);
+    await act(async () => news.resolve([pull(1)]));
+    await settle();
+    expect($('#pr-detail')).toBeNull();
+    await open();
+    expect($<HTMLTextAreaElement>('#pr-comment-input').value).toBe('');
   });
   it('merges once, in the repository it was opened from', async () => {
     const merging = deferred<void>();
@@ -138,7 +161,7 @@ describe('pull request detail', () => {
     await click($('#btn-pr-merge'));
     await click($('#btn-pr-merge'));
     expect(shell.confirm).toHaveBeenCalledOnce();
-    expect(calls('repo_pr_merge')).toEqual([{ path: '/a', number: 1, method: 'squash' }]);
+    expect(calls('repo_pr_merge')).toEqual([{ host: at('a'), number: 1, method: 'squash' }]);
     await act(async () => merging.resolve());
     await settle();
     expect($('#pr-detail')).toBeNull();
@@ -152,7 +175,7 @@ describe('pull request detail', () => {
     expect(calls('repo_pr_merge')).toEqual([]);
     expect($<HTMLButtonElement>('#btn-pr-merge').disabled).toBe(false);
   });
-  it('keeps a failed comment, sends one per click, and drops drafts with their PR', async () => {
+  it('keeps a failed comment, sends one per click, and keeps drafts with their PR', async () => {
     handlers.repo_pr_comment = () => { throw 'nope'; };
     await render();
     await open();
@@ -169,6 +192,16 @@ describe('pull request detail', () => {
     await type($<HTMLTextAreaElement>('#pr-comment-input'), 'for one');
     await open(1);
     expect($<HTMLTextAreaElement>('#pr-comment-input').value).toBe('');
+    // Closed and opened again while it is on its way, it is not sent again.
+    await open();
+    const slow = deferred<void>();
+    handlers.repo_pr_comment = () => slow.promise;
+    await click($('#btn-pr-comment'));
+    await open(1);
+    await open();
+    expect([$<HTMLTextAreaElement>('#pr-comment-input').value, $<HTMLButtonElement>('#btn-pr-comment').disabled]).toEqual(['for one', true]);
+    await act(async () => slow.reject('nope'));
+    expect([$<HTMLTextAreaElement>('#pr-comment-input').value, $<HTMLButtonElement>('#btn-pr-comment').disabled]).toEqual(['for one', false]);
   });
   it("labels the backend's changesrequested reviews and requires a body to request changes", async () => {
     handlers.repo_pr_reviews = () => [{ id: 1, author: { login: 'bob' }, state: 'changesrequested', body: 'fix', submitted_at: '' }];
@@ -179,7 +212,7 @@ describe('pull request detail', () => {
     expect($<HTMLButtonElement>('#btn-review-changes').disabled).toBe(true);
     await type($<HTMLTextAreaElement>('#pr-review-input'), 'tests');
     await click($('#btn-review-changes'));
-    expect(calls('repo_pr_review')).toEqual([{ path: '/a', number: 1, reviewState: 'request_changes', body: 'tests' }]);
+    expect(calls('repo_pr_review')).toEqual([{ host: at('a'), number: 1, reviewState: 'request_changes', body: 'tests' }]);
   });
   it('walks the stack and hides provider-specific actions elsewhere', async () => {
     handlers.repo_pr_stack = ({ number }) => ({ parent: number === 1 ? pull(7) : null, children: [] });
@@ -190,6 +223,7 @@ describe('pull request detail', () => {
     expect($('#pr-detail-head strong').textContent).toBe('PR 7');
     handlers.integrations_status = provider('gitlab');
     await render({ revision: 1 });
+    await open();
     expect($('#pr-review-section')).toBeNull();
     expect([...$<HTMLSelectElement>('#pr-merge-method').options].map(option => option.value)).toEqual(['merge', 'squash']);
   });

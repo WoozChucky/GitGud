@@ -1,9 +1,12 @@
 import { vi } from 'vitest';
 import type { Backend } from './backend';
+import { OTHER_PROFILE } from '../shared/refusals';
 import type { Profile } from './app';
 
 export const oid = (n: number) => n.toString(16).padStart(40, '0');
 type Args = Record<string, any>;
+/** The account of a profile at the host of o/r. */
+export const hostOf = (profile: string) => ({ profile, provider: 'github' as const, server: null, repo: { owner: 'o', name: 'r' }, login: 'login of ' + profile });
 type Handler = (args: Args) => unknown;
 const done = { code: 0, stdout: '', stderr: '' };
 
@@ -61,18 +64,21 @@ export function fakeBackend() {
     stage_files: ({ paths }) => { state.entries = state.entries.map(entry => paths.includes(entry.Untracked?.path) ? { Modified: { path: entry.Untracked.path, xy: 'A.' } } : entry); },
     unstage_files: () => null, discard_files: () => null, commit: () => { state.entries = []; },
     checkout_branch: () => done, fetch_remote: () => done, fetch_in_background: () => true, repo_stash_pop: () => done, delete_branch: () => null, delete_remote_branch: () => done, commits_only_on: () => 0,
-    pull_targets: () => ({ provider: 'github', targets: [{ repo: { owner: 'o', name: 'r' }, default_branch: 'main', branches: ['feat/search', 'fix/bug', 'main'], remote: 'origin' }] }),
+    pull_targets: ({ profile }) => ({ host: hostOf(profile), provider: 'github', targets: [{ repo: { owner: 'o', name: 'r' }, default_branch: 'main', branches: ['feat/search', 'fix/bug', 'main'], remote: 'origin' }] }),
     pull_commits: () => ({ total: 1, commits: [{ subject: 'Add search', body: 'Across files' }] }), push_repo: () => done, repo_merge: () => done,
     repo_pulls: () => [], repo_issues: () => [],
     repo_reflog: () => [{ oid: oid(1), selector: 'HEAD@{0}', subject: 'commit', date: '' }],
     jira_token_status: () => false, trello_token_status: () => false, github_token_status: () => false, gitlab_token_status: () => false, codeberg_token_status: () => false,
-    integrations_status: () => ({ provider: null, repo: null, has_token: false }),
+    integrations_status: () => ({ provider: null, repo: null, has_token: false, host: null }),
     clone_dir: () => '/src', cancel_clone: () => null, add_favorite: () => null, remove_favorite: () => null, remove_recent: () => null,
     prompt_pending: () => [], rebase_todo_pending: () => [], editor_pending: () => [],
     set_ui_settings: () => null, pick_folder: () => null,
   };
   const invoke = vi.fn(async (command: string, args: Args = {}) => {
     if (!handlers[command]) { state.unexpected.push(command); throw 'unexpected command ' + command; }
+    // As the real one. Only the tabs are saved for whichever profile they are of.
+    const of = args.profile ?? args.host?.profile ?? args.account?.profile;
+    if (of !== undefined && of !== state.profiles.active && command !== 'set_session') throw OTHER_PROFILE;
     return structuredClone(await handlers[command](args));
   });
   const backend: Backend = {

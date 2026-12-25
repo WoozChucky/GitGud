@@ -331,7 +331,7 @@ async fn only_passphrases_that_work_are_remembered(program: &mut Program) {
     Vault::new("default").set("p", "the-key", "outdated").unwrap();
     assert_eq!(unlock(program, &["right"]).await, (Ok(()), 1));
     assert_eq!(stored(program).as_deref(), Some("right"));
-    program.core.forget_credential("p".into(), "the-key".into()).unwrap();
+    program.core.forget_credential("default".into(), "p".into(), "the-key".into()).unwrap();
 }
 
 /// One test, because the environment that keeps the user's own git out
@@ -353,7 +353,7 @@ async fn only_passwords_that_work_are_remembered() {
 
     // Who cancels is told that, and not what git could not read then.
     for (kind, target) in entries(&server) {
-        program.core.forget_credential(kind, target).unwrap();
+        program.core.forget_credential("default".into(), kind, target).unwrap();
     }
     let error = program.cancel_fetch().await;
     assert!(error.starts_with("error: the question for a password was cancelled"), "{error}");
@@ -377,7 +377,7 @@ async fn only_passwords_that_work_are_remembered() {
     assert_eq!(program.remembered(), entries(&server)[1..]);
     assert_eq!(program.fetch(origin, "ann", "-", true).await, (Ok(()), vec![PromptKind::Username]));
     for (kind, target) in entries(&server) {
-        program.core.forget_credential(kind, target).unwrap();
+        program.core.forget_credential("default".into(), kind, target).unwrap();
     }
 
     // A commit succeeds whatever its hook was told, but the password is wrong.
@@ -408,16 +408,19 @@ async fn only_passwords_that_work_are_remembered() {
 
     // Forgetting by hand.
     assert_eq!(program.fetch(origin, "ann", "new", true).await, (Ok(()), BOTH.to_vec()));
-    program.core.forget_credential("pw".into(), server.targets()[1].clone()).unwrap();
+    program.core.forget_credential("default".into(), "pw".into(), server.targets()[1].clone()).unwrap();
     assert_eq!(program.remembered(), entries(&server)[..1]);
     assert_eq!(program.stored("pw", &server.targets()[1]), None);
-    program.core.forget_credential("pw".into(), server.targets()[1].clone()).expect("it is gone already");
+    program
+        .core
+        .forget_credential("default".into(), "pw".into(), server.targets()[1].clone())
+        .expect("it is gone already");
     assert_eq!(program.fetch(origin, "-", "new", true).await, (Ok(()), vec![PromptKind::Password]));
 
     #[cfg(windows)]
     {
-        program.core.forget_credential("u".into(), server.targets()[0].clone()).unwrap();
-        program.core.forget_credential("pw".into(), server.targets()[1].clone()).unwrap();
+        program.core.forget_credential("default".into(), "u".into(), server.targets()[0].clone()).unwrap();
+        program.core.forget_credential("default".into(), "pw".into(), server.targets()[1].clone()).unwrap();
         only_passphrases_that_work_are_remembered(&mut program).await;
     }
 
@@ -435,7 +438,7 @@ async fn only_passwords_that_work_are_remembered() {
     assert_eq!(program.stored("pw", &server.targets()[1]), None);
     git(&program.repo, &["remote", "remove", "c"]);
     for (kind, target) in entries(&second) {
-        program.core.forget_credential(kind, target).unwrap();
+        program.core.forget_credential("default".into(), kind, target).unwrap();
     }
     assert_eq!(program.fetch(None, "ann", "second", true).await, (Ok(()), BOTH.to_vec()));
     assert_eq!(program.remembered(), entries(&second));
@@ -449,7 +452,7 @@ async fn only_passwords_that_work_are_remembered() {
     };
     let work = program.core.create_profile(draft("Work")).unwrap().profiles.pop().unwrap().id;
     for (kind, target) in entries(&second) {
-        program.core.forget_credential(kind, target).unwrap();
+        program.core.forget_credential("default".into(), kind, target).unwrap();
     }
     program.switch_to = Some(work.clone());
     assert_eq!(program.fetch(None, "ann", "second", true).await, (Ok(()), BOTH.to_vec()));

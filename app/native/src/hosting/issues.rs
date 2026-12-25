@@ -21,8 +21,8 @@ pub struct IssuesPanel {
 impl IssuesPanel {
     pub fn new(repo: &Entity<RepoState>, _: &mut Window, cx: &mut Context<Self>) -> Self {
         let issues = cx.new(|_| {
-            HostList::new(repo, |core, path| async move {
-                core.repo_issues(path, "open".to_owned(), Some(LIMIT)).await
+            HostList::new(repo, |core, host| async move {
+                core.repo_issues(host, "open".to_owned(), Some(LIMIT)).await
             })
         });
         let changes = cx.observe(&issues, |_, _, cx| cx.notify());

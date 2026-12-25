@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useApp } from '../../app/context';
+import { useApp, useAppState } from '../../app/context';
 import { Icon } from '../../shared/Icon';
 import { confirmDialog, openForm } from '../overlays/overlays';
 import { Row, Section, TextSetting } from './parts';
@@ -17,8 +17,10 @@ const PRESETS: Preset[] = [
 
 export function AiSettings() {
   const { app, t } = useApp();
+  // Kept by the dialogs opened from here, also when another one is chosen.
+  const profile = useAppState(state => state.profile);
   const [config, setConfig] = useState<Config | null>(null);
-  const run = (command: string, args?: Record<string, unknown>) => app.backend.invoke<Config>(command, args).then(config => {
+  const run = (command: string, args?: Record<string, unknown>) => app.backend.invoke<Config>(command, { profile, ...args }).then(config => {
     setConfig(config);
     app.store.set({ ai: config.active });
   });

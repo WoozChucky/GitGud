@@ -6,6 +6,8 @@ import { Modal } from '../../shared/Modal';
 
 type Step = { provider: string; url: string; code: string | null };
 type Props = {
+  /** Whose account it will be. */
+  profile: string;
   service: { id: string; name: string; appUrl?: string };
   onDone: (login: string) => void;
   onClose: () => void;
@@ -14,7 +16,7 @@ type Props = {
 
 /** Browser sign-in, from the first request until it is approved, cancelled or
  * failed. Closing the window stops the wait. */
-export function SignIn({ service, onDone, onClose, onChangeClientId }: Props) {
+export function SignIn({ profile, service, onDone, onClose, onChangeClientId }: Props) {
   const { app, t } = useApp();
   const [attempt, setAttempt] = useState(0);
   const [step, setStep] = useState<Step | null>(null);
@@ -32,7 +34,7 @@ export function SignIn({ service, onDone, onClose, onChangeClientId }: Props) {
         unlisten = await listen<Step>('gud://sign-in', next => { if (live && next.provider === service.id) setStep(next); });
         if (!live) return unlisten();
         running = true;
-        const login = await invoke<string | null>('oauth_login', { provider: service.id });
+        const login = await invoke<string | null>('oauth_login', { profile, provider: service.id });
         running = false;
         if (live && login !== null) onDone(login);
       } catch (reason) {

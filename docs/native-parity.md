@@ -63,6 +63,9 @@ A file without a folder is in `app/native/tests`; `src/` is that of `app/native`
 | `picture.host` | Users of a host have their picture there, and their first letter without one; the setting for authors has nothing to do with it | `components.rs`: `pictures_of_hosts_do_not_depend_on_the_setting_for_authors` |
 | `comment.kept` | A comment stays in its field until the server has it, also when sending it fails | `components.rs`: `a_comment_stays_until_it_was_sent` |
 | `comment.once` | It is sent once, however often it is pressed | `components.rs`: `a_comment_is_sent_once` |
+| `comment.account` | A comment goes out with the account it was written under, whatever profile is chosen meanwhile, or not at all; then it stays and that is told | `host.rs`: `a_comment_goes_out_with_the_account_that_was_seen`, `a_comment_never_takes_the_account_of_the_next_profile`, `a_comment_is_not_sent_while_another_profile_comes`, `a_comment_is_not_sent_with_a_token_that_was_replaced` |
+| `account.guard` | Whatever is done with an account, reading and writing, is done for the profile that was seen, or refused | `gud-app`: `what_is_sent_goes_out_with_the_account_the_user_saw`, `nothing_is_sent_once_another_profile_is_active`, `nothing_is_sent_with_an_account_that_is_no_longer_the_one_shown`, `nothing_is_sent_for_a_profile_that_was_deleted`, `an_answer_is_all_of_one_profile`, `git_keeps_the_logins_of_the_profile_that_asked` |
+| `setting.profile` | A setting changed while another profile comes is not saved in that one, and that is told | `host.rs`: `settings_are_not_changed_while_another_profile_comes` |
 | `setting.saved` | A text in the settings is saved when it is left or with Enter, and only when it changed | `components.rs`: `a_setting_is_saved_when_it_changed` |
 
 ## Menus, dialogs and messages

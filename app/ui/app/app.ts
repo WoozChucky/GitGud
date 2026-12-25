@@ -15,7 +15,10 @@ import { confirmDialog, openAbout, showToast } from '../features/overlays/overla
 import type { RepoLibrary } from '../features/repositories/library';
 import type { FocusItem } from '../features/pull-requests/FocusFeed';
 import type { PullRequest } from '../shared/hosting';
+import { inWords } from '../shared/refusals';
+import type { HostStatus } from '../shared/repoItems';
 import type { Shell } from '../shared/shell';
+import { forgetUnsent } from '../shared/unsent';
 
 export type Profile = { id: string; name: string; color: string; git_name: string; git_email: string };
 export type ProfileDraft = Omit<Profile, 'id'>;
@@ -118,14 +121,22 @@ export class App {
   private sessionRetry: ReturnType<typeof setTimeout> | undefined;
   /** Done once what starts of GitGud asked for so far is in front or could not be opened. */
   private asked = Promise.resolve();
+  /** The profile whose preferences `ui` are. */
+  private uiProfile = this.store.get().profile;
   private translate = translator(this.store.get().locale);
 
-  constructor(readonly backend: Backend) {
+  readonly backend: Backend;
+
+  constructor({ invoke, listen }: Backend) {
+    const backend = this.backend = {
+      listen,
+      invoke: <T>(command: string, args?: Record<string, unknown>) => invoke<T>(command, args).catch(error => { throw inWords(error, this.translate); }),
+    };
     this.workspace = new Workspace(backend, this.notify);
     this.history = new History(this.store, this.workspace);
     this.commands = new Commands({
       backend, workspace: this.workspace, drafts: this.drafts, notify: this.notify, t: () => this.translate, ui: () => this.store.get().ui, fetched: path => this.sync.fetched(path),
-      ai: () => this.store.get().ai, shell: this.shell,
+      profile: () => this.store.get().profile, ai: () => this.store.get().ai, shell: this.shell,
       showPull: (path, pr) => { this.news.known(path, 'pulls', pr.number); this.store.set(({ poll }) => ({ poll: poll + 1, pullJump: { repoPath: path, pr } })); },
     });
     const minutes = () => this.store.get().switching ? 0 : this.store.get().ui?.sync.minutes ?? 0;
@@ -159,7 +170,7 @@ export class App {
 
   /** Capabilities for the self-contained panels. */
   shell = (): Shell => ({
-    t: this.translate, invoke: this.backend.invoke, toast: this.notify,
+    profile: this.store.get().profile, t: this.translate, invoke: this.backend.invoke, toast: this.notify,
     confirm: options => confirmDialog(options, this.translate),
     openSettings: tab => this.store.set({ settingsTab: tab as SettingsTab }),
     formatTime: iso => this.formatTime(new Date(iso).getTime() / 1000),
@@ -241,6 +252,7 @@ export class App {
     this.notices.load(this.store.get().profile);
     const settings = await this.backend.invoke<Settings>('get_settings');
     if (generation !== this.generation) return;
+    this.uiProfile = this.store.get().profile;
     this.applyUi(settings.ui);
     this.store.set({ ai: settings.ai?.active ?? null });
     void this.loadSaved();
@@ -336,11 +348,11 @@ export class App {
   async updateUi(change: (ui: UiSettings) => void): Promise<void> {
     const before = this.store.get().ui;
     if (!before) return;
-    const ui = structuredClone(before);
+    const ui = structuredClone(before), profile = this.uiProfile;
     change(ui);
     this.applyUi(ui);
     try {
-      await this.backend.invoke('set_ui_settings', { ui });
+      await this.backend.invoke('set_ui_settings', { profile, ui });
     } catch (error) {
       if (this.store.get().ui === ui) this.applyUi(before);
       this.fail(error);
@@ -372,6 +384,7 @@ export class App {
   };
   /** Ids are used again: a new profile must not inherit from a deleted one. */
   private forgetProfile(id: string): void {
+    forgetUnsent(id);
     this.notices.forget(id);
     this.news.forget(id);
   }
@@ -447,8 +460,8 @@ export class App {
   // ---- integrations ----
 
   private async loadTrackers(): Promise<void> {
-    const generation = this.generation;
-    const [jira, trello] = await Promise.all(['jira_token_status', 'trello_token_status'].map(command => this.backend.invoke<boolean>(command).catch(() => false)));
+    const generation = this.generation, { profile } = this.store.get();
+    const [jira, trello] = await Promise.all(['jira_token_status', 'trello_token_status'].map(command => this.backend.invoke<boolean>(command, { profile }).catch(() => false)));
     if (generation === this.generation) this.store.set({ trackers: { jira, trello } });
   }
 
@@ -502,7 +515,9 @@ export class App {
     if (notice.kind === 'issue') return this.commands.openWeb(notice.url);
     if (!await this.openRepo(notice.path) || notice.kind !== 'pull') return;
     // Merged or closed since: its page tells more than the list of open ones.
-    const open = await this.backend.invoke<PullRequest[]>('repo_pulls', { path: notice.path, stateFilter: 'open', limit: 50 }).catch(() => []);
+    const { profile } = this.store.get();
+    const open = await this.backend.invoke<HostStatus>('integrations_status', { profile, path: notice.path })
+      .then(({ host }) => host ? this.backend.invoke<PullRequest[]>('repo_pulls', { host, stateFilter: 'open', limit: 50 }) : []).catch(() => []);
     const pr = open.find(other => other.number === notice.number);
     if (pr) this.store.set({ pullJump: { repoPath: notice.path, pr } });
     else this.commands.openWeb(notice.url);

@@ -29,10 +29,11 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
 
+use crate::account::Account;
 use crate::core::WeakCore;
 use crate::events::{Event, EventSink};
 use crate::waiting::{Question, Waiting};
-use crate::Core;
+use crate::{Core, ProfileId};
 
 /// How long to wait for a user answer before failing the git command.
 pub const PROMPT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
@@ -70,6 +71,7 @@ impl std::fmt::Debug for Outcome {
 /// the other profile's password. None when it was not known which one is
 /// active, and for an id GitGud does not give: then only the user can answer,
 /// and nothing is remembered.
+#[allow(clippy::disallowed_methods)] // the id knows the profile
 fn vault_of(command_id: Option<&str>) -> Option<Vault> {
     let (profile, _) = command_id?.split_once('/')?;
     is_valid_id(profile).then(|| Vault::new(profile))
@@ -435,12 +437,11 @@ impl Core {
         self.hub().cancel(&session_id).await
     }
 
-    /// Deletes a credential the active profile remembers (kind: `u`/`pw`/`p`,
+    /// Deletes a credential `profile` remembers (kind: `u`/`pw`/`p`,
     /// target: the URL or key path), so that git asks for it again.
-    pub fn forget_credential(&self, kind: String, target: String) -> Result<(), String> {
-        let mut settings = self.settings().lock().map_err(|e| e.to_string())?;
-        self.loaded()?;
-        settings.vault().forget(&kind, &target).map_err(|e| e.to_string())?;
+    pub fn forget_credential(&self, profile: ProfileId, kind: String, target: String) -> Result<(), String> {
+        let mut settings = self.settings_of(&profile)?;
+        Account::of(&settings).vault().forget(&kind, &target).map_err(|e| e.to_string())?;
         self.change_settings(&mut settings, |s| s.note_forgotten(&kind, &target))
     }
 }
@@ -451,6 +452,7 @@ fn about(kind: &str, target: &str) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::disallowed_methods)] // they look whether secrets are where they belong
 mod tests {
     use gud_store::DEFAULT_PROFILE;
 

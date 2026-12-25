@@ -273,10 +273,12 @@ impl SidebarView {
     fn ask_servers(&mut self, cx: &mut Context<Self>) {
         let repo = self.repo.read(cx);
         let ticket = self.servers_asked.next().and_also(repo.ticket());
-        let (bridge, path) = (repo.bridge().clone(), self.path.clone());
+        let (bridge, path, profile) = (repo.bridge().clone(), self.path.clone(), repo.profile().clone());
         let work = |core: gud_app::Core| async move {
-            let host = core.integrations_status(path).await.ok().and_then(|status| status.provider);
-            Ok(Servers { host, jira: core.jira_token_status(), trello: core.trello_token_status() })
+            let jira = core.jira_token_status(profile.clone());
+            let trello = core.trello_token_status(profile.clone());
+            let host = core.integrations_status(profile, path).await.ok().and_then(|status| status.provider);
+            Ok(Servers { host, jira, trello })
         };
         let done = |this: &mut Self, servers: Result<Servers, String>, cx: &mut Context<Self>| {
             let servers = servers.ok();

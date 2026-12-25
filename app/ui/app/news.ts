@@ -1,4 +1,4 @@
-import type { Issue, PullRequest } from '../shared/hosting';
+import type { Host as Account, Issue, PullRequest } from '../shared/hosting';
 import type { Backend } from './backend';
 import { uiState } from './ui-state';
 
@@ -36,8 +36,10 @@ export class News {
     try {
       for (const path of this.host.paths()) for (const kind of ['pulls', 'issues'] as const) {
         if (!this.host.wants(kind)) { this.remember(profile, path, kind, undefined); continue; }
+        const { invoke } = this.host.backend;
         // Not connected, not supported or offline: the next look may do better.
-        const items = await this.host.backend.invoke<Item[]>(COMMANDS[kind], { path, stateFilter: 'open', limit: 50 }).catch(() => null);
+        const items = await invoke<{ host: Account | null }>('integrations_status', { profile, path })
+          .then(({ host }) => host && invoke<Item[]>(COMMANDS[kind], { host, stateFilter: 'open', limit: 50 })).catch(() => null);
         if (this.host.profile() !== profile) return;
         if (!items) continue;
         const before = this.seen(profile)[path]?.[kind];

@@ -28,7 +28,7 @@ export function FocusFeed({ shell, active, repoPaths, revision, poll, onJump }: 
   const last = useRef<{ key: string; feed: Feed } | null>(null);
   const { data, error } = useAsync(async () => {
     try {
-      const feed = repoPaths.length ? await shell.invoke<Feed>('focus_prs', { paths: repoPaths, stateFilter: state, limit: 25 }) : { items: [], notes: [] };
+      const feed = repoPaths.length ? await shell.invoke<Feed>('focus_prs', { profile: shell.profile, paths: repoPaths, stateFilter: state, limit: 25 }) : { items: [], notes: [] };
       return last.current = { key, feed };
     } catch (failure) {
       // Nothing new could be found out; what is on screen still holds.

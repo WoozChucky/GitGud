@@ -2,6 +2,7 @@
 import { parseSync } from 'vite';
 import { expect, test } from 'vitest';
 import contract from '../../contract.json';
+import * as refusals from '../shared/refusals';
 import { fakeBackend } from './fake-backend';
 
 // The other half is app/src-tauri/tests/contract.rs, which writes contract.json
@@ -39,7 +40,7 @@ const CALLERS: Record<string, { at: number; adds?: string[] }> = {
   optional: { at: 1, adds: ['path'] }, // workspace.ts
   mutateProfiles: { at: 0 }, changeSaved: { at: 0 }, // app.ts
   settle: { at: 0, adds: ['sessionId'] }, useSessionQueue: { at: 2 }, // git-prompts
-  run: { at: 0 }, // AiSettings.tsx
+  run: { at: 0, adds: ['profile'] }, // AiSettings.tsx
 };
 const calls = nodes.flatMap(({ file, node }) => {
   if (node.type !== 'CallExpression') return [];
@@ -108,6 +109,12 @@ test('names of commands put together while running exist', () => {
 
 test('every command of the pretended backend exists', () => {
   expect(Object.keys(fakeBackend().handlers).filter(name => !Object.hasOwn(commands, name))).toEqual([]);
+});
+
+test('the interface knows what the backend says when it refuses', () => {
+  const said = Object.values(import.meta.glob<string>('../../../crates/gud-app/src/account.rs', { query: '?raw', import: 'default', eager: true })).join();
+  for (const [name, text] of Object.entries(refusals)) if (typeof text === 'string') expect(said).toContain(`pub const ${name}: &str = "${text}";`);
+  expect([...said.matchAll(/^pub const \w+: &str/gm)]).toHaveLength(Object.values(refusals).filter(value => typeof value === 'string').length);
 });
 
 test('every event the interface listens to is sent', () => {

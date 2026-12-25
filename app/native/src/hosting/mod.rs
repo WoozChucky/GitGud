@@ -11,14 +11,15 @@ use std::pin::Pin;
 use std::rc::Rc;
 
 use gpui::{div, prelude::*, px, AnyElement, App, Context, Entity, SharedString, Window};
+use gud_app::hosting::{Host, IntegrationsStatus};
 use gud_app::Core;
 use gud_ui_core::history::SettingsTab;
-use gud_ui_core::hosting::{provider, Listing, Problem, Provider, Why};
+use gud_ui_core::hosting::{provider, Asked, Listing, Problem, Provider, Why};
 
 use crate::app::RepoState;
 use crate::bridge::Epoch;
 use crate::settings;
-use crate::texts::{texts, Translate as _};
+use crate::texts::{error_text, texts, Translate as _};
 use crate::theme::tokens;
 use crate::ui::{EmptyState, IconName};
 
@@ -36,7 +37,7 @@ pub trait Panel: Render + Sized {
 }
 
 type Answer<T> = Pin<Box<dyn Future<Output = Result<Vec<T>, String>> + Send>>;
-type Fetch<T> = Rc<dyn Fn(Core, String) -> Answer<T>>;
+type Fetch<T> = Rc<dyn Fn(Core, Host) -> Answer<T>>;
 
 /// A list of the host of a repository: when it is asked for, and what of it is
 /// known. Whoever shows it observes it.
@@ -44,25 +45,25 @@ pub struct HostList<T> {
     repo: Entity<RepoState>,
     fetch: Fetch<T>,
     list: Listing<T>,
-    provider: Option<&'static Provider>,
+    host: Option<Host>,
     questions: Epoch,
 }
 
-fn boxed<T, F>(fetch: impl Fn(Core, String) -> F + 'static) -> Fetch<T>
+fn boxed<T, F>(fetch: impl Fn(Core, Host) -> F + 'static) -> Fetch<T>
 where
     F: Future<Output = Result<Vec<T>, String>> + Send + 'static,
 {
-    Rc::new(move |core, path| Box::pin(fetch(core, path)))
+    Rc::new(move |core, host| Box::pin(fetch(core, host)))
 }
 
 impl<T: Send + 'static> HostList<T> {
-    /// `fetch` asks the core, with the path of the repository.
-    pub fn new<F>(repo: &Entity<RepoState>, fetch: impl Fn(Core, String) -> F + 'static) -> Self
+    /// `fetch` asks the core for what that host has.
+    pub fn new<F>(repo: &Entity<RepoState>, fetch: impl Fn(Core, Host) -> F + 'static) -> Self
     where
         F: Future<Output = Result<Vec<T>, String>> + Send + 'static,
     {
         let questions = Epoch::default();
-        Self { repo: repo.clone(), fetch: boxed(fetch), list: Listing::default(), provider: None, questions }
+        Self { repo: repo.clone(), fetch: boxed(fetch), list: Listing::default(), host: None, questions }
     }
 
     pub fn list(&self) -> &Listing<T> {
@@ -77,12 +78,19 @@ impl<T: Send + 'static> HostList<T> {
 
     /// None until GitGud knows that it has an account there.
     pub fn provider(&self) -> Option<&'static Provider> {
-        self.provider
+        self.host().and_then(|host| provider(host.provider()))
+    }
+
+    /// Where the list is from, with the account that sees it. Take it when the
+    /// user opens or presses something, and give it to the commands: what is
+    /// written goes there, or nowhere when the core has another account by then.
+    pub fn host(&self) -> Option<&Host> {
+        self.host.as_ref()
     }
 
     /// Something else is listed from now on, such as those that are closed. The
     /// answers for what was before do not count.
-    pub fn ask_for<F>(&mut self, fetch: impl Fn(Core, String) -> F + 'static, cx: &mut Context<Self>)
+    pub fn ask_for<F>(&mut self, fetch: impl Fn(Core, Host) -> F + 'static, cx: &mut Context<Self>)
     where
         F: Future<Output = Result<Vec<T>, String>> + Send + 'static,
     {
@@ -94,53 +102,59 @@ impl<T: Send + 'static> HostList<T> {
     pub fn ask(&mut self, why: Why, is_visible: bool, cx: &mut Context<Self>) {
         let before = self.list.revision();
         let asked = self.list.ask(why, is_visible);
+        if why == Why::Changed {
+            self.host = None; // it can be another account
+        }
         if self.list.revision() != before {
             cx.notify();
         }
         let Some(asked) = asked else { return };
         let repo = self.repo.read(cx);
         let ticket = self.questions.next().and_also(repo.ticket());
-        let (bridge, path, fetch) = (repo.bridge().clone(), repo.path().to_owned(), self.fetch.clone());
-        let status = {
-            let path = path.clone();
-            move |core: Core| async move { core.integrations_status(path).await }
-        };
+        let (bridge, path, profile) = (repo.bridge().clone(), repo.path().to_owned(), repo.profile().clone());
+        let fetch = self.fetch.clone();
+        let status = move |core: Core| async move { core.integrations_status(profile, path).await };
         // First whether there is a host and an account: an error of the host
         // does not say so.
-        let known = move |this: &mut Self,
-                          status: Result<gud_app::hosting::IntegrationsStatus, String>,
-                          cx: &mut Context<Self>| {
-            let problem = match status {
-                Err(error) => Some(Problem::Failed(error)),
-                Ok(status) => {
-                    let host = status.provider.filter(|id| provider(id).is_some());
-                    this.provider = host.as_deref().and_then(provider).filter(|_| status.has_token);
-                    match host {
-                        None => Some(Problem::NoOrigin),
-                        Some(host) if !status.has_token => {
-                            let repo = status.repo.map(|repo| (repo.owner, repo.name));
-                            Some(Problem::Disconnected { host, repo })
-                        }
-                        Some(_) => None,
-                    }
-                }
-            };
-            if let Some(problem) = problem {
-                if this.list.answer(asked, Err(problem)) {
+        let known =
+            move |this: &mut Self, status: Result<IntegrationsStatus, String>, cx: &mut Context<Self>| {
+                let found = status.map_err(Problem::Failed).and_then(|status| {
+                    let of = status.provider.filter(|id| provider(id).is_some()).ok_or(Problem::NoOrigin)?;
+                    let repo = status.repo.map(|repo| (repo.owner, repo.name));
+                    status.host.ok_or(Problem::Disconnected { host: of, repo })
+                });
+                let host = match found {
+                    Ok(host) => host,
+                    Err(problem) => return this.answer(asked, None, Err(problem), cx),
+                };
+                if this.host.is_none() {
+                    this.host = Some(host.clone());
                     cx.notify();
                 }
-                return;
-            }
-            let ticket = this.questions.ticket().and_also(this.repo.read(cx).ticket());
-            let bridge = this.repo.read(cx).bridge().clone();
-            let done = |this: &mut Self, items: Result<Vec<T>, String>, cx: &mut Context<Self>| {
-                if this.list.answer(asked, items.map_err(Problem::Failed)) {
-                    cx.notify();
-                }
+                let ticket = this.questions.ticket().and_also(this.repo.read(cx).ticket());
+                let bridge = this.repo.read(cx).bridge().clone();
+                let from = host.clone();
+                let done = |this: &mut Self, items: Result<Vec<T>, String>, cx: &mut Context<Self>| {
+                    this.answer(asked, Some(from), items.map_err(Problem::Failed), cx);
+                };
+                bridge.call(ticket, move |core| fetch(core, host), done, cx);
             };
-            bridge.call(ticket, move |core| fetch(core, path), done, cx);
-        };
         bridge.call(ticket, status, known, cx);
+    }
+
+    /// The host changes together with the list: what is on the screen stays
+    /// with the account it was loaded with.
+    fn answer(
+        &mut self,
+        asked: Asked,
+        host: Option<Host>,
+        answer: Result<Vec<T>, Problem>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.list.answer(asked, answer) {
+            self.host = host;
+            cx.notify();
+        }
     }
 }
 
@@ -157,7 +171,7 @@ pub fn notice(
             .hint(cx.t("tabs.pulls.noOrigin"))
             .compact(),
         Problem::Failed(error) => EmptyState::new(icon, cx.t("common.loadError"))
-            .hint(crate::ui::visible(error))
+            .hint(crate::ui::visible(&error_text(error, cx)))
             .action("retry", cx.t("common.retry"), move |_, window, cx| retry(window, cx)),
         Problem::Disconnected { host, repo } => {
             let Some(host) = provider(host) else { return gpui::Empty.into_any_element() };

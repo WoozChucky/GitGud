@@ -2,7 +2,7 @@
 
 use std::future::Future;
 
-use gud_git::{ops, GitExecutor};
+use gud_git::ops;
 use md5::{Digest as _, Md5};
 
 use crate::remotes::{remote_out, RemoteOpOutput};
@@ -98,7 +98,7 @@ impl Core {
         message_only: Option<bool>,
         expected_head: Option<String>,
     ) -> impl Future<Output = Result<(), String>> + Send + use<> {
-        let (core, author) = (self.clone(), self.author().map(GitExecutor::as_now));
+        let (core, author) = (self.clone(), self.author());
         async move {
             let _running = core.runs(RunningKind::Change, &path);
             let opts = ops::CommitOptions {

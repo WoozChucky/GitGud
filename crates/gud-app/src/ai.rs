@@ -4,7 +4,8 @@ use gud_git::ops;
 use gud_store::Settings;
 use serde::Serialize;
 
-use crate::Core;
+use crate::account::Account;
+use crate::{Core, ProfileId};
 
 // ---- AI subsystem (Phase 3 part 5) ----
 //
@@ -32,13 +33,14 @@ pub struct AiConfigView {
 }
 
 fn ai_config_view(settings: &Settings) -> AiConfigView {
+    let vault = Account::of(settings).vault();
     AiConfigView {
         providers: settings
             .ai
             .providers
             .iter()
             .map(|p| AiProviderView {
-                has_key: settings.vault().ai_key(&p.name).is_some(),
+                has_key: vault.ai_key(&p.name).is_some(),
                 name: p.name.clone(),
                 base_url: p.base_url.clone(),
                 models: p.models.clone(),
@@ -54,13 +56,13 @@ fn ai_config_view(settings: &Settings) -> AiConfigView {
 }
 
 impl Core {
-    pub fn ai_get_config(&self) -> Result<AiConfigView, String> {
-        let s = self.settings().lock().map_err(|e| e.to_string())?;
-        Ok(ai_config_view(&s))
+    pub fn ai_get_config(&self, profile: ProfileId) -> Result<AiConfigView, String> {
+        Ok(ai_config_view(&*self.settings_of(&profile)?))
     }
 
     pub fn ai_save_provider(
         &self,
+        profile: ProfileId,
         name: String,
         base_url: String,
         models: Vec<String>,
@@ -73,40 +75,50 @@ impl Core {
         if name.is_empty() || !(base_url.starts_with("http://") || base_url.starts_with("https://")) {
             return Err("provider needs a name and an http(s) base URL".into());
         }
+        let mut s = self.settings_of(&profile)?;
+        let vault = Account::of(&s).vault();
         match api_key {
             Some(k) if k.is_empty() => {
-                let _ = self.vault()?.delete_ai_key(&name); // best effort
+                let _ = vault.delete_ai_key(&name); // best effort
             }
-            Some(k) => self.vault()?.set_ai_key(&name, &k).map_err(|e| e.to_string())?,
+            Some(k) => vault.set_ai_key(&name, &k).map_err(|e| e.to_string())?,
             None => {}
         }
-        let mut s = self.settings().lock().map_err(|e| e.to_string())?;
         let provider = gud_store::ai::ProviderConfig { name, base_url, models, default_model };
         self.change_settings(&mut s, |s| s.ai.upsert_provider(provider))?;
         Ok(ai_config_view(&s))
     }
 
-    pub fn ai_delete_provider(&self, name: String) -> Result<AiConfigView, String> {
-        let _ = self.vault()?.delete_ai_key(&name); // best effort
-        let mut s = self.settings().lock().map_err(|e| e.to_string())?;
+    pub fn ai_delete_provider(&self, profile: ProfileId, name: String) -> Result<AiConfigView, String> {
+        let mut s = self.settings_of(&profile)?;
+        let _ = Account::of(&s).vault().delete_ai_key(&name); // best effort
         self.change_settings(&mut s, |s| s.ai.remove_provider(&name))?;
         Ok(ai_config_view(&s))
     }
 
-    pub fn ai_set_active(&self, name: Option<String>) -> Result<AiConfigView, String> {
-        let mut s = self.settings().lock().map_err(|e| e.to_string())?;
+    pub fn ai_set_active(&self, profile: ProfileId, name: Option<String>) -> Result<AiConfigView, String> {
+        let mut s = self.settings_of(&profile)?;
         self.change_settings(&mut s, |s| s.ai.active = name)?;
         Ok(ai_config_view(&s))
     }
 
-    pub fn ai_set_instructions(&self, instructions: String) -> Result<AiConfigView, String> {
-        let mut s = self.settings().lock().map_err(|e| e.to_string())?;
+    pub fn ai_set_instructions(
+        &self,
+        profile: ProfileId,
+        instructions: String,
+    ) -> Result<AiConfigView, String> {
+        let mut s = self.settings_of(&profile)?;
         self.change_settings(&mut s, |s| s.ai.user_instructions = instructions)?;
         Ok(ai_config_view(&s))
     }
 
-    pub fn ai_set_task_model(&self, task: String, model: Option<String>) -> Result<AiConfigView, String> {
-        let mut s = self.settings().lock().map_err(|e| e.to_string())?;
+    pub fn ai_set_task_model(
+        &self,
+        profile: ProfileId,
+        task: String,
+        model: Option<String>,
+    ) -> Result<AiConfigView, String> {
+        let mut s = self.settings_of(&profile)?;
         match task.as_str() {
             "commit" => self.change_settings(&mut s, |s| s.ai.commit_message_model = model),
             "explain" => self.change_settings(&mut s, |s| s.ai.explain_model = model),
@@ -116,8 +128,7 @@ impl Core {
     }
 }
 
-/// Everything `gud_ai::complete` needs, snapshotted OUT of the settings
-/// lock (a std Mutex guard must not be held across an await).
+/// Everything `gud_ai::complete` needs, all of one profile.
 pub(crate) struct ResolvedAi {
     pub(crate) base_url: String,
     pub(crate) api_key: Option<String>,
@@ -125,23 +136,31 @@ pub(crate) struct ResolvedAi {
     pub(crate) user_instructions: String,
 }
 
-/// Active provider + per-task model override → provider default → first
-/// configured model.
-pub(crate) fn resolve_ai(settings: &Settings, task_model: Option<String>) -> Result<ResolvedAi, String> {
-    let name =
-        settings.ai.active.as_deref().ok_or("no active AI provider — configure one under AI settings")?;
-    let provider =
-        settings.ai.provider(name).ok_or_else(|| format!("active AI provider '{name}' is not configured"))?;
-    let model = task_model
-        .or_else(|| provider.default_model.clone())
-        .or_else(|| provider.models.first().cloned())
-        .ok_or_else(|| format!("provider '{name}' has no model configured"))?;
-    Ok(ResolvedAi {
-        base_url: provider.base_url.clone(),
-        api_key: settings.vault().ai_key(name),
-        model,
-        user_instructions: settings.ai.user_instructions.clone(),
-    })
+impl Account {
+    /// For what is written: messages of commits and texts of pull requests.
+    pub(crate) fn commit_ai(&self) -> Result<ResolvedAi, String> {
+        self.ai(&self.settings().ai.commit_message_model)
+    }
+
+    /// Active provider + per-task model override → provider default → first
+    /// configured model.
+    fn ai(&self, task_model: &Option<String>) -> Result<ResolvedAi, String> {
+        let ai = &self.settings().ai;
+        let name = ai.active.as_deref().ok_or("no active AI provider — configure one under AI settings")?;
+        let provider =
+            ai.provider(name).ok_or_else(|| format!("active AI provider '{name}' is not configured"))?;
+        let model = task_model
+            .clone()
+            .or_else(|| provider.default_model.clone())
+            .or_else(|| provider.models.first().cloned())
+            .ok_or_else(|| format!("provider '{name}' has no model configured"))?;
+        Ok(ResolvedAi {
+            base_url: provider.base_url.clone(),
+            api_key: self.vault().ai_key(name),
+            model,
+            user_instructions: ai.user_instructions.clone(),
+        })
+    }
 }
 
 impl Core {
@@ -150,15 +169,13 @@ impl Core {
     /// is what the user typed so far.
     pub async fn ai_generate_commit_message(
         &self,
+        profile: ProfileId,
         path: String,
         scope: String,
         draft: String,
     ) -> Result<String, String> {
         let repo = std::path::Path::new(&path);
-        let ai = {
-            let s = self.settings().lock().map_err(|e| e.to_string())?;
-            resolve_ai(&s, s.ai.commit_message_model.clone())?
-        };
+        let ai = self.account(&profile)?.commit_ai()?;
         let target = match scope.as_str() {
             "staged" => gud_git::DiffTarget::Staged,
             "all" => gud_git::DiffTarget::Unstaged,
@@ -206,15 +223,14 @@ impl Core {
 
     pub async fn ai_explain_changes(
         &self,
+        profile: ProfileId,
         path: String,
         // `staged` | `unstaged` | `commit:<oid>` (same targets as repo_diff)
         target: String,
     ) -> Result<String, String> {
         let repo = std::path::Path::new(&path);
-        let ai = {
-            let s = self.settings().lock().map_err(|e| e.to_string())?;
-            resolve_ai(&s, s.ai.explain_model.clone())?
-        };
+        let account = self.account(&profile)?;
+        let ai = account.ai(&account.settings().ai.explain_model)?;
         let dt = if let Some(oid) = target.strip_prefix("commit:") {
             gud_git::DiffTarget::Commit(oid)
         } else if let Some(range) = target.strip_prefix("range:") {
@@ -243,12 +259,14 @@ impl Core {
     /// "Recompose commit with AI (Preview)"): the commit's current
     /// message plus its diff go in, an improved message comes out; the
     /// frontend offers it as an amend candidate.
-    pub async fn ai_recompose_commit_message(&self, path: String, oid: String) -> Result<String, String> {
+    pub async fn ai_recompose_commit_message(
+        &self,
+        profile: ProfileId,
+        path: String,
+        oid: String,
+    ) -> Result<String, String> {
         let repo = std::path::Path::new(&path);
-        let ai = {
-            let s = self.settings().lock().map_err(|e| e.to_string())?;
-            resolve_ai(&s, s.ai.commit_message_model.clone())?
-        };
+        let ai = self.account(&profile)?.commit_ai()?;
         let message =
             gud_git::commit_message(self.executor(), repo, &oid).await.map_err(|e| e.to_string())?;
         let diff = gud_git::diff_text(self.executor(), repo, gud_git::DiffTarget::Commit(&oid), None)

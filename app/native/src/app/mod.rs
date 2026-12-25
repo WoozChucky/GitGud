@@ -50,6 +50,7 @@ pub use unsent::{unsent, DraftKey, Sent, Unsent};
 use self::page::Pages;
 use crate::bridge::{Bridge, Epoch, Ticket};
 use crate::overlay::{show_toast, Toast};
+use crate::texts::error_text;
 
 /// Milliseconds since 1970.
 pub fn now() -> Millis {
@@ -103,6 +104,7 @@ fn warn(text: impl Into<SharedString>, cx: &mut App) {
 }
 
 fn note_error(text: SharedString, read: bool, cx: &mut App) {
+    let text = error_text(&text, cx);
     if cx.has_global::<Shared>() {
         let note = Facts::Error { text: text.to_string() };
         notices(cx).update(cx, |notices, cx| notices.add(note, read, cx));
@@ -394,13 +396,13 @@ impl AppModel {
     }
 
     fn add_repo(&mut self, path: &str, cx: &mut Context<Self>) {
-        let bridge = self.bridge.clone();
+        let (bridge, profile) = (self.bridge.clone(), self.profile_id());
         let repo = match self.at_work.remove(path) {
             Some((repo, _)) => {
-                repo.update(cx, |repo, cx| repo.reopen(cx));
+                repo.update(cx, |repo, cx| repo.reopen(profile, cx));
                 repo
             }
-            None => cx.new(|cx| RepoState::new(path, bridge, cx)),
+            None => cx.new(|cx| RepoState::new(path, profile, bridge, cx)),
         };
         let changes = cx.observe(&repo, |this, repo, cx| this.repo_changed(&repo, cx));
         let open = Open { repo, status: None, changes: 0, is_busy: false, _changes: changes };

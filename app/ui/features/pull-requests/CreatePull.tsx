@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { joinMessage, splitMessage } from '../../app/drafts';
 import { uiState } from '../../app/ui-state';
-import type { PullRequest } from '../../shared/hosting';
+import type { Host, PullRequest } from '../../shared/hosting';
 import { Icon } from '../../shared/Icon';
 import { Modal } from '../../shared/Modal';
 import { PROVIDERS, type Provider } from '../../shared/providers';
@@ -15,7 +15,7 @@ export type PullTarget = {
   remote: string | null;
 };
 /** The branch's own repository first, then the one that is a fork of. */
-export type PullTargets = { provider: Provider; targets: PullTarget[] };
+export type PullTargets = { host: Host; provider: Provider; targets: PullTarget[] };
 type PullCommits = { total: number; commits: Array<{ subject: string; body: string }> };
 type Text = { title: string; body: string };
 
@@ -47,7 +47,7 @@ export function CreatePull({ options, onClose }: { options: CreatePullOptions; o
   const { t } = shell;
   const key = `${DRAFT_KEY}${path}.${options.branch}`;
   const [attempt, setAttempt] = useState(0);
-  const { data, error: loadError, loading } = useAsync(() => shell.invoke<PullTargets | null>('pull_targets', { path, remote }), [attempt]);
+  const { data, error: loadError, loading } = useAsync(() => shell.invoke<PullTargets | null>('pull_targets', { profile: shell.profile, path, remote }), [attempt]);
   // What is new is told from the last fetch, so there has to be a recent one.
   const [fetched, setFetched] = useState<'waiting' | 'done' | 'failed'>('waiting');
   useEffect(() => {
@@ -97,7 +97,7 @@ export function CreatePull({ options, onClose }: { options: CreatePullOptions; o
     setError(null);
     try {
       const reply = await shell.invoke<string>('ai_generate_pull_request', {
-        path, ...range, branch: head, into: base, draft: own ? joinMessage({ summary: text.title, description: text.body }) : '',
+        profile: shell.profile, path, ...range, branch: head, into: base, draft: own ? joinMessage({ summary: text.title, description: text.body }) : '',
       });
       if (current.current !== request) return; // stopped or closed meanwhile
       const { summary, description } = splitMessage(reply);
@@ -121,7 +121,7 @@ export function CreatePull({ options, onClose }: { options: CreatePullOptions; o
     setError(null);
     try {
       const pr = await shell.invoke<PullRequest>('create_pull', {
-        path, remote, repo: target.repo, head, base, title: text.title.trim(), body: text.body.trim(), draft,
+        host: data!.host, repo: target.repo, head, base, title: text.title.trim(), body: text.body.trim(), draft,
       });
       uiState.set(key, null);
       options.onCreated(pr, target);

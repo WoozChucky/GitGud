@@ -38,8 +38,24 @@ comes before the name, so a test copy never sees or changes a saved login.
 integrations or secrets. Deleting a profile removes its file, its secrets and
 its notices; the default profile and the active profile cannot be deleted.
 
-**Races**: long commands (OAuth sign-in, connect) capture the profile when they
-start and store the result there.
+**Races**: another profile can be chosen at any moment, also while a command
+waits for Git, a server or its turn, and the core has it a little before the
+interface shows it. So the core has no way to "the accounts of the active
+profile":
+
+- A command that uses an account is told whose it is: a `ProfileId`, or the
+  `Host` or `TrackerAccount` that came with what the interface shows. These name
+  the profile, the server, the repository and which login it was, and hold no
+  secret.
+- `Core::account` compares that with what is in use before the command waits for
+  anything, and takes a copy of settings and vault that the command then keeps.
+  With another profile, account or server nothing is done: the error is
+  `OTHER_PROFILE` or `OTHER_ACCOUNT`, which both interfaces put in words, and
+  what was typed stays.
+- `clippy.toml` of `gud-app` forbids every other way to tokens and keys, so a new
+  command cannot forget it.
+- What has begun ends with the account it began with, also in Git: name, mail and
+  logins are fixed when the command is given, not when its turn comes.
 
 ## Repositories
 

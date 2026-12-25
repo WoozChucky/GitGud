@@ -2,26 +2,27 @@ import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CommentBox, CommentList } from '../../shared/Comments';
 import { Avatar, LabelChip } from '../../shared/HoverCard';
-import type { Comment, Issue, UserRef } from '../../shared/hosting';
+import type { Comment, Host, Issue, UserRef } from '../../shared/hosting';
 import { Icon } from '../../shared/Icon';
 import { Markdown } from '../../shared/Markdown';
 import { Modal } from '../../shared/Modal';
-import { PROVIDERS, type Provider } from '../../shared/providers';
+import { PROVIDERS } from '../../shared/providers';
 import { openUrl, type Shell } from '../../shared/shell';
+import { aboutIssue } from '../../shared/unsent';
 import { useAsync } from '../../shared/useAsync';
 import { issueStatus } from './IssuesPanel';
 import '../overlays/dialog.css';
 
-export function IssueDialog({ shell, repoPath, provider, issue, revision, onClose, onCreateBranch }: {
-  shell: Shell; repoPath: string; provider: Provider; issue: Issue; revision: number; onClose: () => void; onCreateBranch: () => void;
+export function IssueDialog({ shell, host, issue, revision, onClose, onCreateBranch }: {
+  shell: Shell; host: Host; issue: Issue; revision: number; onClose: () => void; onCreateBranch: () => void;
 }) {
   const { t } = shell;
   const [sent, setSent] = useState(0);
-  const comments = useAsync(() => shell.invoke<Comment[]>('repo_issue_comments', { path: repoPath, number: issue.number }), [revision, sent]);
+  const comments = useAsync(() => shell.invoke<Comment[]>('repo_issue_comments', { host, number: issue.number }), [revision, sent]);
   const onLink = (url: string) => openUrl(shell, url);
   async function comment(body: string) {
     try {
-      await shell.invoke('repo_issue_comment', { path: repoPath, number: issue.number, body });
+      await shell.invoke('repo_issue_comment', { host, number: issue.number, body });
     } catch (error) {
       shell.toast(String(error), true);
       return false;
@@ -47,11 +48,11 @@ export function IssueDialog({ shell, repoPath, provider, issue, revision, onClos
       <h4>{t('tabs.issues.comments')}</h4>
       {comments.loading && !comments.data && <p className="hint">{t('common.loading')}</p>}
       <CommentList id="issue-comments" comments={comments} emptyText={t('tabs.pulls.noComments')} shell={shell} onLink={onLink}/>
-      <CommentBox rowId="issue-comment-row" inputId="issue-comment-input" buttonId="btn-issue-comment" draftKey={`${repoPath}#${issue.number}`}
+      <CommentBox rowId="issue-comment-row" inputId="issue-comment-input" buttonId="btn-issue-comment" about={aboutIssue(host, issue.number)}
         placeholder={t('tabs.pulls.commentPlaceholder')} label={t('tabs.pulls.comment')} onSubmit={comment}/>
     </div>
     <div className="gg-modal-actions">
-      <button id="btn-issue-open" className="btn-ghost" title={t('tabs.pulls.openTitle')} onClick={() => onLink(issue.url)}>{t(PROVIDERS[provider].openOn)}</button>
+      <button id="btn-issue-open" className="btn-ghost" title={t('tabs.pulls.openTitle')} onClick={() => onLink(issue.url)}>{t(PROVIDERS[host.provider].openOn)}</button>
       <button id="btn-issue-branch" title={t('tabs.issues.createBranchTitle')} onClick={onCreateBranch}>{t('modal.createBranch')}</button>
     </div>
   </Modal>, document.body);

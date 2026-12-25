@@ -23,7 +23,8 @@
     },
     "ai_delete_provider": {
       "args": {
-        "name": "String"
+        "name": "String",
+        "profile": "ProfileId"
       },
       "kind": "sync",
       "returns": "Result<AiConfigView, String>"
@@ -31,6 +32,7 @@
     "ai_explain_changes": {
       "args": {
         "path": "String",
+        "profile": "ProfileId",
         "target": "String"
       },
       "kind": "async",
@@ -40,6 +42,7 @@
       "args": {
         "draft": "String",
         "path": "String",
+        "profile": "ProfileId",
         "scope": "String"
       },
       "kind": "async",
@@ -52,20 +55,24 @@
         "draft": "String",
         "head": "String",
         "into": "String",
-        "path": "String"
+        "path": "String",
+        "profile": "ProfileId"
       },
       "kind": "async",
       "returns": "Result<String, String>"
     },
     "ai_get_config": {
-      "args": {},
+      "args": {
+        "profile": "ProfileId"
+      },
       "kind": "sync",
       "returns": "Result<AiConfigView, String>"
     },
     "ai_recompose_commit_message": {
       "args": {
         "oid": "String",
-        "path": "String"
+        "path": "String",
+        "profile": "ProfileId"
       },
       "kind": "async",
       "returns": "Result<String, String>"
@@ -76,21 +83,24 @@
         "baseUrl": "String",
         "defaultModel": "Option<String>",
         "models": "Vec<String>",
-        "name": "String"
+        "name": "String",
+        "profile": "ProfileId"
       },
       "kind": "sync",
       "returns": "Result<AiConfigView, String>"
     },
     "ai_set_active": {
       "args": {
-        "name": "Option<String>"
+        "name": "Option<String>",
+        "profile": "ProfileId"
       },
       "kind": "sync",
       "returns": "Result<AiConfigView, String>"
     },
     "ai_set_instructions": {
       "args": {
-        "instructions": "String"
+        "instructions": "String",
+        "profile": "ProfileId"
       },
       "kind": "sync",
       "returns": "Result<AiConfigView, String>"
@@ -98,6 +108,7 @@
     "ai_set_task_model": {
       "args": {
         "model": "Option<String>",
+        "profile": "ProfileId",
         "task": "String"
       },
       "kind": "sync",
@@ -121,47 +132,60 @@
     "azure_connect": {
       "args": {
         "organization": "String",
+        "profile": "ProfileId",
         "token": "String"
       },
       "kind": "async",
       "returns": "Result<String, String>"
     },
     "azure_disconnect": {
-      "args": {},
+      "args": {
+        "profile": "ProfileId"
+      },
       "kind": "sync",
       "returns": "Result<(), String>"
     },
     "azure_organization": {
-      "args": {},
+      "args": {
+        "profile": "ProfileId"
+      },
       "kind": "sync",
       "returns": "Result<Option<String>, String>"
     },
     "azure_set_organization": {
       "args": {
-        "organization": "String"
+        "organization": "String",
+        "profile": "ProfileId"
       },
       "kind": "async",
       "returns": "Result<(), String>"
     },
     "azure_token_status": {
-      "args": {},
+      "args": {
+        "profile": "ProfileId"
+      },
       "kind": "sync",
       "returns": "bool"
     },
     "bitbucket_connect": {
       "args": {
+        "profile": "ProfileId",
         "token": "String"
       },
       "kind": "async",
       "returns": "Result<String, String>"
     },
     "bitbucket_disconnect": {
-      "args": {},
+      "args": {
+        "profile": "ProfileId"
+      },
       "kind": "sync",
       "returns": "Result<(), String>"
     },
     "bitbucket_token_status": {
-      "args": {},
+      "args": {
+        "profile": "ProfileId"
+      },
       "kind": "sync",
       "returns": "bool"
     },
@@ -209,18 +233,23 @@
     },
     "codeberg_connect": {
       "args": {
+        "profile": "ProfileId",
         "token": "String"
       },
       "kind": "async",
       "returns": "Result<String, String>"
     },
     "codeberg_disconnect": {
-      "args": {},
+      "args": {
+        "profile": "ProfileId"
+      },
       "kind": "sync",
       "returns": "Result<(), String>"
     },
     "codeberg_token_status": {
-      "args": {},
+      "args": {
+        "profile": "ProfileId"
+      },
       "kind": "sync",
       "returns": "bool"
     },
@@ -300,8 +329,7 @@
         "body": "String",
         "draft": "bool",
         "head": "String",
-        "path": "String",
-        "remote": "String",
+        "host": "Host",
         "repo": "RepoRef",
         "title": "String"
       },
@@ -386,6 +414,7 @@
       "args": {
         "limit": "Option<u32>",
         "paths": "Vec<String>",
+        "profile": "ProfileId",
         "stateFilter": "String"
       },
       "kind": "async",
@@ -394,6 +423,7 @@
     "forget_credential": {
       "args": {
         "kind": "String",
+        "profile": "ProfileId",
         "target": "String"
       },
       "kind": "sync",
@@ -406,35 +436,45 @@
     },
     "github_connect": {
       "args": {
+        "profile": "ProfileId",
         "token": "String"
       },
       "kind": "async",
       "returns": "Result<String, String>"
     },
     "github_disconnect": {
-      "args": {},
+      "args": {
+        "profile": "ProfileId"
+      },
       "kind": "sync",
       "returns": "Result<(), String>"
     },
     "github_token_status": {
-      "args": {},
+      "args": {
+        "profile": "ProfileId"
+      },
       "kind": "sync",
       "returns": "bool"
     },
     "gitlab_connect": {
       "args": {
+        "profile": "ProfileId",
         "token": "String"
       },
       "kind": "async",
       "returns": "Result<String, String>"
     },
     "gitlab_disconnect": {
-      "args": {},
+      "args": {
+        "profile": "ProfileId"
+      },
       "kind": "sync",
       "returns": "Result<(), String>"
     },
     "gitlab_token_status": {
-      "args": {},
+      "args": {
+        "profile": "ProfileId"
+      },
       "kind": "sync",
       "returns": "bool"
     },
@@ -446,12 +486,15 @@
       "returns": "String"
     },
     "hosting_servers": {
-      "args": {},
+      "args": {
+        "profile": "ProfileId"
+      },
       "kind": "sync",
-      "returns": "HostingServers"
+      "returns": "Result<HostingServers, String>"
     },
     "hosting_set_server": {
       "args": {
+        "profile": "ProfileId",
         "provider": "String",
         "url": "String"
       },
@@ -465,7 +508,8 @@
     },
     "integrations_status": {
       "args": {
-        "path": "String"
+        "path": "String",
+        "profile": "ProfileId"
       },
       "kind": "async",
       "returns": "Result<IntegrationsStatus, String>"
@@ -477,6 +521,7 @@
     },
     "jira_add_comment": {
       "args": {
+        "account": "TrackerAccount",
         "body": "String",
         "key": "String"
       },
@@ -486,6 +531,7 @@
     "jira_connect": {
       "args": {
         "email": "String",
+        "profile": "ProfileId",
         "siteUrl": "String",
         "token": "String"
       },
@@ -493,12 +539,15 @@
       "returns": "Result<String, String>"
     },
     "jira_disconnect": {
-      "args": {},
+      "args": {
+        "profile": "ProfileId"
+      },
       "kind": "sync",
       "returns": "Result<(), String>"
     },
     "jira_issue": {
       "args": {
+        "account": "TrackerAccount",
         "key": "String"
       },
       "kind": "async",
@@ -506,6 +555,7 @@
     },
     "jira_list": {
       "args": {
+        "account": "TrackerAccount",
         "limit": "Option<u64>",
         "mine": "bool",
         "project": "Option<String>",
@@ -517,23 +567,29 @@
     },
     "jira_list_comments": {
       "args": {
+        "account": "TrackerAccount",
         "key": "String"
       },
       "kind": "async",
       "returns": "Result<Vec<Comment>, String>"
     },
     "jira_status": {
-      "args": {},
+      "args": {
+        "profile": "ProfileId"
+      },
       "kind": "sync",
-      "returns": "JiraStatus"
+      "returns": "Result<JiraStatus, String>"
     },
     "jira_token_status": {
-      "args": {},
+      "args": {
+        "profile": "ProfileId"
+      },
       "kind": "sync",
       "returns": "bool"
     },
     "jira_transition": {
       "args": {
+        "account": "TrackerAccount",
         "key": "String",
         "transitionId": "String"
       },
@@ -542,6 +598,7 @@
     },
     "jira_transitions": {
       "args": {
+        "account": "TrackerAccount",
         "key": "String"
       },
       "kind": "async",
@@ -549,6 +606,7 @@
     },
     "list_account_repos": {
       "args": {
+        "profile": "ProfileId",
         "provider": "String"
       },
       "kind": "async",
@@ -613,12 +671,15 @@
       "returns": "Result<(), String>"
     },
     "oauth_client_ids": {
-      "args": {},
+      "args": {
+        "profile": "ProfileId"
+      },
       "kind": "sync",
-      "returns": "OAuthClientIds"
+      "returns": "Result<OAuthClientIds, String>"
     },
     "oauth_login": {
       "args": {
+        "profile": "ProfileId",
         "provider": "String"
       },
       "kind": "async",
@@ -627,6 +688,7 @@
     "oauth_set_client_id": {
       "args": {
         "id": "String",
+        "profile": "ProfileId",
         "provider": "String"
       },
       "kind": "sync",
@@ -736,6 +798,7 @@
     "pull_targets": {
       "args": {
         "path": "String",
+        "profile": "ProfileId",
         "remote": "String"
       },
       "kind": "async",
@@ -890,24 +953,24 @@
     "repo_issue_comment": {
       "args": {
         "body": "String",
-        "number": "u64",
-        "path": "String"
+        "host": "Host",
+        "number": "u64"
       },
       "kind": "async",
       "returns": "Result<Comment, String>"
     },
     "repo_issue_comments": {
       "args": {
-        "number": "u64",
-        "path": "String"
+        "host": "Host",
+        "number": "u64"
       },
       "kind": "async",
       "returns": "Result<Vec<Comment>, String>"
     },
     "repo_issues": {
       "args": {
+        "host": "Host",
         "limit": "Option<u32>",
-        "path": "String",
         "stateFilter": "String"
       },
       "kind": "async",
@@ -925,25 +988,25 @@
     "repo_pr_comment": {
       "args": {
         "body": "String",
-        "number": "u64",
-        "path": "String"
+        "host": "Host",
+        "number": "u64"
       },
       "kind": "async",
       "returns": "Result<Comment, String>"
     },
     "repo_pr_comments": {
       "args": {
-        "number": "u64",
-        "path": "String"
+        "host": "Host",
+        "number": "u64"
       },
       "kind": "async",
       "returns": "Result<Vec<Comment>, String>"
     },
     "repo_pr_merge": {
       "args": {
+        "host": "Host",
         "method": "String",
-        "number": "u64",
-        "path": "String"
+        "number": "u64"
       },
       "kind": "async",
       "returns": "Result<(), String>"
@@ -951,8 +1014,8 @@
     "repo_pr_review": {
       "args": {
         "body": "String",
+        "host": "Host",
         "number": "u64",
-        "path": "String",
         "reviewState": "String"
       },
       "kind": "async",
@@ -960,24 +1023,24 @@
     },
     "repo_pr_reviews": {
       "args": {
-        "number": "u64",
-        "path": "String"
+        "host": "Host",
+        "number": "u64"
       },
       "kind": "async",
       "returns": "Result<Vec<Review>, String>"
     },
     "repo_pr_stack": {
       "args": {
-        "number": "u64",
-        "path": "String"
+        "host": "Host",
+        "number": "u64"
       },
       "kind": "async",
       "returns": "Result<PrStack, String>"
     },
     "repo_pulls": {
       "args": {
+        "host": "Host",
         "limit": "Option<u32>",
-        "path": "String",
         "stateFilter": "String"
       },
       "kind": "async",
@@ -1222,6 +1285,7 @@
     },
     "set_ui_settings": {
       "args": {
+        "profile": "ProfileId",
         "ui": "UiSettings"
       },
       "kind": "sync",
@@ -1308,6 +1372,7 @@
     },
     "trello_add_comment": {
       "args": {
+        "account": "TrackerAccount",
         "body": "String",
         "key": "String"
       },
@@ -1315,25 +1380,31 @@
       "returns": "Result<Comment, String>"
     },
     "trello_boards": {
-      "args": {},
+      "args": {
+        "account": "TrackerAccount"
+      },
       "kind": "async",
       "returns": "Result<Vec<TrelloBoard>, String>"
     },
     "trello_connect": {
       "args": {
         "apiKey": "String",
+        "profile": "ProfileId",
         "token": "String"
       },
       "kind": "async",
       "returns": "Result<String, String>"
     },
     "trello_disconnect": {
-      "args": {},
+      "args": {
+        "profile": "ProfileId"
+      },
       "kind": "sync",
       "returns": "Result<(), String>"
     },
     "trello_issue": {
       "args": {
+        "account": "TrackerAccount",
         "key": "String"
       },
       "kind": "async",
@@ -1341,6 +1412,7 @@
     },
     "trello_list": {
       "args": {
+        "account": "TrackerAccount",
         "board": "Option<String>",
         "limit": "Option<u64>",
         "stateFilter": "Option<String>",
@@ -1351,6 +1423,7 @@
     },
     "trello_list_comments": {
       "args": {
+        "account": "TrackerAccount",
         "key": "String"
       },
       "kind": "async",
@@ -1358,6 +1431,7 @@
     },
     "trello_lists": {
       "args": {
+        "account": "TrackerAccount",
         "key": "String"
       },
       "kind": "async",
@@ -1365,6 +1439,7 @@
     },
     "trello_move": {
       "args": {
+        "account": "TrackerAccount",
         "key": "String",
         "listId": "String"
       },
@@ -1372,12 +1447,16 @@
       "returns": "Result<(), String>"
     },
     "trello_status": {
-      "args": {},
+      "args": {
+        "profile": "ProfileId"
+      },
       "kind": "sync",
-      "returns": "TrelloStatus"
+      "returns": "Result<TrelloStatus, String>"
     },
     "trello_token_status": {
-      "args": {},
+      "args": {
+        "profile": "ProfileId"
+      },
       "kind": "sync",
       "returns": "bool"
     },
@@ -1684,6 +1763,15 @@
         "subject": "String"
       }
     },
+    "Host": {
+      "fields": {
+        "login": "String",
+        "profile": "ProfileId",
+        "provider": "String",
+        "repo": "RepoRef",
+        "server": "Option<String>"
+      }
+    },
     "HostingServers": {
       "fields": {
         "github": "Option<String>",
@@ -1715,6 +1803,7 @@
     "IntegrationsStatus": {
       "fields": {
         "has_token": "bool",
+        "host": "Option<Host>",
         "provider": "Option<String>",
         "repo": "Option<RepoRef>",
         "server": "Option<String>"
@@ -1775,6 +1864,7 @@
     },
     "JiraStatus": {
       "fields": {
+        "account": "Option<TrackerAccount>",
         "connected": "bool",
         "email": "Option<String>",
         "site_url": "Option<String>"
@@ -1880,6 +1970,11 @@
         "default"
       ]
     },
+    "ProfileId": {
+      "tuple": [
+        "String"
+      ]
+    },
     "Profiles": {
       "fields": {
         "active": "String",
@@ -1956,6 +2051,7 @@
     },
     "PullTargets": {
       "fields": {
+        "host": "Host",
         "provider": "String",
         "targets": "Vec<PullTarget>"
       }
@@ -2240,6 +2336,13 @@
         "default"
       ]
     },
+    "TrackerAccount": {
+      "fields": {
+        "login": "String",
+        "profile": "ProfileId",
+        "tracker": "String"
+      }
+    },
     "TrackerIssue": {
       "fields": {
         "assignee": "Option<UserRef>",
@@ -2277,6 +2380,7 @@
     },
     "TrelloStatus": {
       "fields": {
+        "account": "Option<TrackerAccount>",
         "api_key": "Option<String>",
         "connected": "bool"
       }

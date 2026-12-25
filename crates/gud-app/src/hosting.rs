@@ -1,11 +1,12 @@
 //! Accounts at GitHub, GitLab, Bitbucket, Azure DevOps and Codeberg.
 
 use gud_git::ops;
-use gud_integrations::{GitHubAdapter, HostingAdapter};
-use serde::Serialize;
+use gud_integrations::{GitHubAdapter, HostingAdapter, Provider, RepoRef, ResolvedHosting};
+use serde::{Deserialize, Serialize};
 
+use crate::account::{mark, Account, OTHER_ACCOUNT};
 use crate::addresses::addresses;
-use crate::Core;
+use crate::{Core, ProfileId};
 
 // ---- hosting integrations (Phase 5 parts 5c + 5l + 5n) ----
 //
@@ -29,6 +30,9 @@ pub struct IntegrationsStatus {
     /// Whether a PAT is stored for the detected provider (whoami is NOT
     /// called here).
     pub has_token: bool,
+    /// The repository with the account it is seen with, for every command
+    /// about it. None without a token.
+    pub host: Option<Host>,
     /// Configured self-hosted server root when the origin resolved to
     /// one; None for cloud repos.
     pub server: Option<String>,
@@ -57,8 +61,8 @@ pub(crate) fn provider_name(p: gud_integrations::Provider) -> &'static str {
 }
 
 /// Provider + optional self-hosted API base + token → live adapter.
-/// Shared by `hosting_adapter_for`, `hosting_connect_adapter` and the
-/// Focus fan-out so all three build identical clients.
+/// Shared by `Core::at`, `Core::connect` and the
+/// Focus fan-out so all of them build identical clients.
 pub(crate) fn build_hosting_adapter(
     p: gud_integrations::Provider,
     api_base: Option<String>,
@@ -95,193 +99,178 @@ pub(crate) fn build_hosting_adapter(
     Ok(adapter)
 }
 
+/// A repository at its host, with the account it is seen with. An interface
+/// keeps it with what it shows and gives it back with every command about that,
+/// so what the user does goes there and nowhere else. It holds no secret: the
+/// token is looked up when it is used, see [`Core::at`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Host {
+    profile: ProfileId,
+    /// As in [`IntegrationsStatus::provider`].
+    provider: String,
+    /// Where the API of a self-hosted server is.
+    server: Option<String>,
+    repo: RepoRef,
+    /// Tells the login from the one before and after it.
+    login: String,
+}
+
+impl Host {
+    /// None when the account is not connected.
+    pub(crate) fn of(account: &Account, hosting: &ResolvedHosting) -> Option<Self> {
+        let token = account.vault().token(provider_key(hosting.provider))?;
+        Some(Self {
+            profile: account.profile(),
+            provider: provider_key(hosting.provider).into(),
+            server: hosting.api_base.clone(),
+            repo: hosting.repo.clone(),
+            login: mark(&[&token]),
+        })
+    }
+
+    pub fn profile(&self) -> &ProfileId {
+        &self.profile
+    }
+
+    pub fn provider(&self) -> &str {
+        &self.provider
+    }
+
+    pub fn server(&self) -> Option<&str> {
+        self.server.as_deref()
+    }
+
+    pub fn repo(&self) -> &RepoRef {
+        &self.repo
+    }
+}
+
+/// The key of a provider in settings, vault and [`Host`] and back.
+fn provider_of(key: &str) -> Option<Provider> {
+    use Provider::{AzureDevOps, Bitbucket, Codeberg, GitHub, GitLab};
+    [GitHub, GitLab, Bitbucket, AzureDevOps, Codeberg].into_iter().find(|one| provider_key(*one) == key)
+}
+
 impl Core {
-    /// origin remote → resolved hosting target (cloud provider, or a
-    /// configured self-hosted server with its derived API base);
-    /// None when the origin matches neither.
-    async fn hosting_origin_repo(
+    /// The adapter for what is done at `host`, with the token its account has
+    /// now. An error when that is not the account the user sees: when another
+    /// profile is active, the account was disconnected or replaced, or its
+    /// server is another one.
+    pub(crate) fn at(&self, host: &Host) -> Result<Box<dyn HostingAdapter>, String> {
+        let account = self.account(&host.profile)?;
+        let provider = provider_of(&host.provider).ok_or(OTHER_ACCOUNT)?;
+        let token = account.vault().token(&host.provider).filter(|token| mark(&[token]) == host.login);
+        let token = token.ok_or(OTHER_ACCOUNT)?;
+        if host.server.is_some() && account.api_base(provider)? != host.server {
+            return Err(OTHER_ACCOUNT.into());
+        }
+        build_hosting_adapter(provider, host.server.clone(), token)
+    }
+
+    /// What is known about the host of `origin` without asking it. Its `host` is
+    /// what the commands for pull requests and issues need.
+    pub async fn integrations_status(
         &self,
-        path: &str,
-    ) -> Result<Option<gud_integrations::ResolvedHosting>, String> {
-        let remotes = ops::branch::remotes(self.executor(), std::path::Path::new(path))
+        profile: ProfileId,
+        path: String,
+    ) -> Result<IntegrationsStatus, String> {
+        let account = self.account(&profile)?;
+        let remotes = ops::branch::remotes(self.executor(), std::path::Path::new(&path))
             .await
             .map_err(|e| e.to_string())?;
         let origin = remotes.iter().find(|r| r.name == "origin").map(|r| r.url.as_str()).unwrap_or("");
-        let s = self.settings().lock().map_err(|e| e.to_string())?;
-        Ok(gud_integrations::resolve_hosting(
-            origin,
-            s.hosting.github_base_url.as_deref(),
-            s.hosting.gitlab_base_url.as_deref(),
-        ))
-    }
-
-    /// Origin + stored token → live adapter for the resolved provider.
-    /// Fresh per call (same pattern as the AI client); the reqwest pool lives
-    /// inside each Client. `Box<dyn HostingAdapter>` keeps the repo commands
-    /// provider-agnostic. Self-hosted matches use the derived API base.
-    pub(crate) async fn hosting_adapter_for(
-        &self,
-        path: &str,
-    ) -> Result<(Box<dyn HostingAdapter>, gud_integrations::RepoRef), String> {
-        let resolved = self.hosting_origin_repo(path)
-        .await?
-        .ok_or_else(|| "This repo's origin is not on GitHub, GitLab, Bitbucket, Azure DevOps, Codeberg, or a configured self-hosted server — pull requests need one (Settings → Integrations).".to_string())?;
-        let p = resolved.provider;
-        let token = self.vault()?.token(provider_key(p)).ok_or_else(|| {
-            format!(
-                "{} is not connected — open Settings → Integrations and paste a personal access token.",
-                provider_name(p)
-            )
-        })?;
-        let adapter = build_hosting_adapter(p, resolved.api_base, token)?;
-        Ok((adapter, resolved.repo))
-    }
-
-    pub async fn integrations_status(&self, path: String) -> Result<IntegrationsStatus, String> {
-        let found = self.hosting_origin_repo(&path).await?;
-        let provider = found.as_ref().map(|r| provider_key(r.provider).to_string());
-        let has_token = found
-            .as_ref()
-            .map(|r| self.vault().is_ok_and(|vault| vault.token(provider_key(r.provider)).is_some()))
-            .unwrap_or(false);
-        // The matched root is the stored one (one per provider), read back
+        let found = account.resolve(origin);
+        let host = found.as_ref().and_then(|found| Host::of(&account, found));
+        // The matched root is the stored one (one per provider), given back
         // for display when the origin resolved to a self-hosted server.
-        let server = match found.as_ref().filter(|r| r.api_base.is_some()).map(|r| r.provider) {
-            Some(gud_integrations::Provider::GitHub) => {
-                let s = self.settings().lock().map_err(|e| e.to_string())?;
-                s.hosting.github_base_url.clone()
-            }
-            Some(gud_integrations::Provider::GitLab) => {
-                let s = self.settings().lock().map_err(|e| e.to_string())?;
-                s.hosting.gitlab_base_url.clone()
-            }
-            // Bitbucket is cloud-only: `resolve_hosting` never
-            // sets an API base for it, so this arm is defensive-only.
-            Some(gud_integrations::Provider::Bitbucket) => None,
-            // Azure DevOps is cloud-only: defensive-only.
-            Some(gud_integrations::Provider::AzureDevOps) => None,
-            Some(gud_integrations::Provider::Codeberg) => None,
-            None => None,
-        };
-        let repo = found.map(|r| r.repo);
-        Ok(IntegrationsStatus { provider, repo, has_token, server })
-    }
-
-    /// PAT-validation adapter: uses the configured self-hosted
-    /// server root when set (API base derived via `api_base`), the cloud
-    /// default otherwise. Shared by both connect commands so validation
-    /// always hits the same API the repo commands will.
-    fn hosting_connect_adapter(
-        &self,
-        p: gud_integrations::Provider,
-        token: &str,
-    ) -> Result<Box<dyn HostingAdapter>, String> {
-        let root = {
-            let s = self.settings().lock().map_err(|e| e.to_string())?;
-            match p {
-                gud_integrations::Provider::GitHub => s.hosting.github_base_url.clone(),
-                gud_integrations::Provider::GitLab => s.hosting.gitlab_base_url.clone(),
-                // Cloud-only provider — no server-root setting exists, so
-                // validation always hits bitbucket.org.
-                gud_integrations::Provider::Bitbucket => None,
-                // Cloud-only provider — validation
-                // always hits dev.azure.com.
-                gud_integrations::Provider::AzureDevOps => None,
-                gud_integrations::Provider::Codeberg => None,
-            }
-        };
-        let api_base = match root.as_deref() {
-            Some(root) => Some(gud_integrations::api_base(p, root).map_err(|e| e.to_string())?),
-            None => None,
-        };
-        build_hosting_adapter(p, api_base, token.to_string())
+        let own = found.as_ref().filter(|found| found.api_base.is_some());
+        Ok(IntegrationsStatus {
+            provider: found.as_ref().map(|found| provider_key(found.provider).to_string()),
+            has_token: host.is_some(),
+            server: own.and_then(|found| account.server(found.provider)).map(String::from),
+            repo: found.map(|found| found.repo),
+            host,
+        })
     }
 
     /// Validate a PAT against the real API BEFORE storing it (whoami), so
     /// the UI never keeps a dead token. Returns the account login. With a
-    /// self-hosted server configured, validation hits that server.
-    pub async fn github_connect(&self, token: String) -> Result<String, String> {
+    /// self-hosted server configured, validation hits that server, the same
+    /// one the repo commands will use.
+    async fn connect(&self, profile: ProfileId, provider: Provider, token: String) -> Result<String, String> {
         let token = token.trim().to_string();
-        let adapter = self.hosting_connect_adapter(gud_integrations::Provider::GitHub, &token)?;
-        let vault = self.vault()?;
-        let core = self.clone();
+        let account = self.account(&profile)?;
+        let adapter = build_hosting_adapter(provider, account.api_base(provider)?, token.clone())?;
+        let (core, vault) = (self.clone(), account.vault());
         self.to_the_end(async move {
             let user = adapter.whoami().await.map_err(|e| e.to_string())?;
-            core.store_token(&vault, "github", &token)?;
+            core.store_token(&vault, provider_key(provider), &token)?;
             Ok(user.login)
         })
         .await
     }
 
-    pub fn github_disconnect(&self) -> Result<(), String> {
-        self.vault()?.delete_token("github").map_err(|e| e.to_string())
+    pub(crate) fn disconnect(&self, profile: &ProfileId, provider: Provider) -> Result<(), String> {
+        let vault = self.account(profile)?.vault();
+        vault.delete_token(provider_key(provider)).map_err(|e| e.to_string())
     }
 
-    /// Local-only: whether a GitHub token is stored (Settings → Integrations
-    /// status line; no repo path needed, no network).
-    pub fn github_token_status(&self) -> bool {
-        self.vault().is_ok_and(|vault| vault.token("github").is_some())
+    /// Local-only: whether a token is stored. No for a profile that is not the
+    /// active one.
+    pub(crate) fn has_token(&self, profile: &ProfileId, key: &str) -> bool {
+        self.account(profile).is_ok_and(|account| account.vault().token(key).is_some())
     }
 
-    /// GitLab mirror of `github_connect`: same validate-then-store
-    /// contract, `whoami()` is GitLab's `GET /user`; self-hosted servers validate
-    /// against the configured root.
-    pub async fn gitlab_connect(&self, token: String) -> Result<String, String> {
-        let token = token.trim().to_string();
-        let adapter = self.hosting_connect_adapter(gud_integrations::Provider::GitLab, &token)?;
-        let vault = self.vault()?;
-        let core = self.clone();
-        self.to_the_end(async move {
-            let user = adapter.whoami().await.map_err(|e| e.to_string())?;
-            core.store_token(&vault, "gitlab", &token)?;
-            Ok(user.login)
-        })
-        .await
+    pub async fn github_connect(&self, profile: ProfileId, token: String) -> Result<String, String> {
+        self.connect(profile, Provider::GitHub, token).await
     }
 
-    pub fn gitlab_disconnect(&self) -> Result<(), String> {
-        self.vault()?.delete_token("gitlab").map_err(|e| e.to_string())
+    pub fn github_disconnect(&self, profile: ProfileId) -> Result<(), String> {
+        self.disconnect(&profile, Provider::GitHub)
     }
 
-    /// Local-only: whether a GitLab token is stored.
-    pub fn gitlab_token_status(&self) -> bool {
-        self.vault().is_ok_and(|vault| vault.token("gitlab").is_some())
+    pub fn github_token_status(&self, profile: ProfileId) -> bool {
+        self.has_token(&profile, "github")
     }
 
-    /// Bitbucket mirror of `github_connect`: same
-    /// validate-then-store contract; the token is an API token.
-    pub async fn bitbucket_connect(&self, token: String) -> Result<String, String> {
-        let token = token.trim().to_string();
-        let adapter = self.hosting_connect_adapter(gud_integrations::Provider::Bitbucket, &token)?;
-        let vault = self.vault()?;
-        let core = self.clone();
-        self.to_the_end(async move {
-            let user = adapter.whoami().await.map_err(|e| e.to_string())?;
-            core.store_token(&vault, "bitbucket", &token)?;
-            Ok(user.login)
-        })
-        .await
+    pub async fn gitlab_connect(&self, profile: ProfileId, token: String) -> Result<String, String> {
+        self.connect(profile, Provider::GitLab, token).await
     }
 
-    pub fn bitbucket_disconnect(&self) -> Result<(), String> {
-        self.vault()?.delete_token("bitbucket").map_err(|e| e.to_string())
+    pub fn gitlab_disconnect(&self, profile: ProfileId) -> Result<(), String> {
+        self.disconnect(&profile, Provider::GitLab)
     }
 
-    /// Local-only: whether a Bitbucket token is stored.
-    pub fn bitbucket_token_status(&self) -> bool {
-        self.vault().is_ok_and(|vault| vault.token("bitbucket").is_some())
+    pub fn gitlab_token_status(&self, profile: ProfileId) -> bool {
+        self.has_token(&profile, "gitlab")
+    }
+
+    /// The token is an API token.
+    pub async fn bitbucket_connect(&self, profile: ProfileId, token: String) -> Result<String, String> {
+        self.connect(profile, Provider::Bitbucket, token).await
+    }
+
+    pub fn bitbucket_disconnect(&self, profile: ProfileId) -> Result<(), String> {
+        self.disconnect(&profile, Provider::Bitbucket)
+    }
+
+    pub fn bitbucket_token_status(&self, profile: ProfileId) -> bool {
+        self.has_token(&profile, "bitbucket")
     }
 
     /// Azure DevOps mirror of `github_connect`: same
     /// validate-then-store contract; the token is a personal access token
     /// (HTTP Basic with the EMPTY username, inside the adapter), checked in the
     /// organization it was made for.
-    pub async fn azure_connect(&self, organization: String, token: String) -> Result<String, String> {
+    pub async fn azure_connect(
+        &self,
+        profile: ProfileId,
+        organization: String,
+        token: String,
+    ) -> Result<String, String> {
         let token = token.trim().to_string();
-        let adapter = gud_integrations::AzureDevOpsAdapter::with_base_url(addresses().azure, &token)
-            .and_then(|adapter| adapter.for_organization(&organization))
-            .map_err(|e| e.to_string())?;
-        let vault = self.vault()?;
+        let vault = self.account(&profile)?.vault();
+        let adapter = azure_adapter(&organization, &token)?;
         let core = self.clone();
         self.to_the_end(async move {
             let user = adapter.whoami().await.map_err(|e| e.to_string())?;
@@ -303,17 +292,19 @@ impl Core {
 
     /// The organization the stored token belongs to. Unknown when it was
     /// connected before GitGud 0.1.3.
-    pub fn azure_organization(&self) -> Result<Option<String>, String> {
-        Ok(self.settings().lock().map_err(|e| e.to_string())?.hosting.azure_organization.clone())
+    pub fn azure_organization(&self, profile: ProfileId) -> Result<Option<String>, String> {
+        Ok(self.settings_of(&profile)?.hosting.azure_organization.clone())
     }
 
     /// Names the organization of a token that is stored already.
-    pub async fn azure_set_organization(&self, organization: String) -> Result<(), String> {
-        let vault = self.vault()?;
+    pub async fn azure_set_organization(
+        &self,
+        profile: ProfileId,
+        organization: String,
+    ) -> Result<(), String> {
+        let vault = self.account(&profile)?.vault();
         let token = vault.token("azure-devops").ok_or("Azure DevOps is not connected")?;
-        let adapter = gud_integrations::AzureDevOpsAdapter::with_base_url(addresses().azure, &token)
-            .and_then(|adapter| adapter.for_organization(&organization))
-            .map_err(|e| e.to_string())?;
+        let adapter = azure_adapter(&organization, &token)?;
         let core = self.clone();
         self.to_the_end(async move {
             adapter.whoami().await.map_err(|e| e.to_string())?;
@@ -322,65 +313,55 @@ impl Core {
         .await
     }
 
-    pub fn azure_disconnect(&self) -> Result<(), String> {
-        self.vault()?.delete_token("azure-devops").map_err(|e| e.to_string())
+    pub fn azure_disconnect(&self, profile: ProfileId) -> Result<(), String> {
+        self.disconnect(&profile, Provider::AzureDevOps)
     }
 
-    /// Local-only: whether an Azure DevOps PAT is stored.
-    pub fn azure_token_status(&self) -> bool {
-        self.vault().is_ok_and(|vault| vault.token("azure-devops").is_some())
+    pub fn azure_token_status(&self, profile: ProfileId) -> bool {
+        self.has_token(&profile, "azure-devops")
     }
 
-    /// Codeberg mirror of `github_connect`; the token is an access token from
-    /// the account's application settings.
-    pub async fn codeberg_connect(&self, token: String) -> Result<String, String> {
-        let token = token.trim().to_string();
-        let adapter = self.hosting_connect_adapter(gud_integrations::Provider::Codeberg, &token)?;
-        let vault = self.vault()?;
-        let core = self.clone();
-        self.to_the_end(async move {
-            let user = adapter.whoami().await.map_err(|e| e.to_string())?;
-            core.store_token(&vault, "codeberg", &token)?;
-            Ok(user.login)
-        })
-        .await
+    /// The token is an access token from the account's application settings.
+    pub async fn codeberg_connect(&self, profile: ProfileId, token: String) -> Result<String, String> {
+        self.connect(profile, Provider::Codeberg, token).await
     }
 
-    pub fn codeberg_disconnect(&self) -> Result<(), String> {
-        self.vault()?.delete_token("codeberg").map_err(|e| e.to_string())
+    pub fn codeberg_disconnect(&self, profile: ProfileId) -> Result<(), String> {
+        self.disconnect(&profile, Provider::Codeberg)
     }
 
-    /// Local-only: whether a Codeberg token is stored.
-    pub fn codeberg_token_status(&self) -> bool {
-        self.vault().is_ok_and(|vault| vault.token("codeberg").is_some())
+    pub fn codeberg_token_status(&self, profile: ProfileId) -> bool {
+        self.has_token(&profile, "codeberg")
     }
 
     /// Repositories of a connected account, to pick one to clone. Self-hosted
     /// servers are used when configured.
     pub async fn list_account_repos(
         &self,
+        profile: ProfileId,
         provider: String,
     ) -> Result<Vec<gud_integrations::AccountRepo>, String> {
         let p = match provider.as_str() {
-            "github" => gud_integrations::Provider::GitHub,
-            "gitlab" => gud_integrations::Provider::GitLab,
-            "bitbucket" => gud_integrations::Provider::Bitbucket,
-            "azure" => gud_integrations::Provider::AzureDevOps,
-            "codeberg" => gud_integrations::Provider::Codeberg,
-            other => return Err(format!("unknown provider: {other}")),
+            "azure" => Provider::AzureDevOps,
+            other => provider_of(other).ok_or_else(|| format!("unknown provider: {other}"))?,
         };
-        let token = self
-            .vault()?
+        let account = self.account(&profile)?;
+        let token = account
+            .vault()
             .token(provider_key(p))
             .ok_or_else(|| format!("{} is not connected", provider_name(p)))?;
-        let adapter: Box<dyn HostingAdapter> = if p == gud_integrations::Provider::AzureDevOps {
-            let organization = self.azure_organization()?.unwrap_or_default();
-            let adapter = gud_integrations::AzureDevOpsAdapter::with_base_url(addresses().azure, &token)
-                .and_then(|adapter| adapter.for_organization(&organization));
-            Box::new(adapter.map_err(|e| e.to_string())?)
+        let adapter: Box<dyn HostingAdapter> = if p == Provider::AzureDevOps {
+            let organization = account.settings().hosting.azure_organization.as_deref().unwrap_or_default();
+            Box::new(azure_adapter(organization, &token)?)
         } else {
-            self.hosting_connect_adapter(p, &token)?
+            build_hosting_adapter(p, account.api_base(p)?, token)?
         };
         adapter.list_account_repos(300).await.map_err(|e| format!("{}: {e}", provider_name(p)))
     }
+}
+
+fn azure_adapter(organization: &str, token: &str) -> Result<gud_integrations::AzureDevOpsAdapter, String> {
+    gud_integrations::AzureDevOpsAdapter::with_base_url(addresses().azure, token)
+        .and_then(|adapter| adapter.for_organization(organization))
+        .map_err(|e| e.to_string())
 }

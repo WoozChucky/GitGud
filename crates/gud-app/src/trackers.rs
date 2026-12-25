@@ -1,10 +1,57 @@
 //! Jira and Trello.
 
 use gud_integrations::{IssueState, IssueTrackerAdapter};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
+use crate::account::{mark, Account, OTHER_ACCOUNT};
 use crate::addresses::addresses;
-use crate::Core;
+use crate::{Core, ProfileId};
+
+/// The account of a profile at Jira or Trello. As with
+/// [`Host`](crate::hosting::Host), an interface keeps it with what it shows and
+/// gives it back with every command about that.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackerAccount {
+    profile: ProfileId,
+    /// `jira` | `trello`
+    tracker: String,
+    /// Tells the login, its site included, from the one before and after it.
+    login: String,
+}
+
+impl TrackerAccount {
+    pub fn profile(&self) -> &ProfileId {
+        &self.profile
+    }
+
+    pub fn tracker(&self) -> &str {
+        &self.tracker
+    }
+}
+
+/// What a login at Jira consists of. None when there is none.
+fn jira_login(account: &Account) -> Option<(String, Option<String>, String)> {
+    let jira = &account.settings().jira;
+    Some((jira.site_url.clone()?, jira.email.clone(), account.vault().token("jira")?))
+}
+
+/// The same for Trello.
+fn trello_login(account: &Account) -> Option<(String, String)> {
+    Some((account.settings().trello.api_key.clone()?, account.vault().token("trello")?))
+}
+
+/// `login` as [`TrackerAccount::login`] has it.
+fn jira_mark((site, email, token): &(String, Option<String>, String)) -> String {
+    mark(&[site, email.as_deref().unwrap_or_default(), token])
+}
+
+fn trello_mark((api_key, token): &(String, String)) -> String {
+    mark(&[api_key, token])
+}
+
+fn tracker_account(account: &Account, tracker: &str, login: String) -> TrackerAccount {
+    TrackerAccount { profile: account.profile(), tracker: tracker.into(), login }
+}
 
 // ---- Jira issue tracking (Phase 6 part 6j) ----
 //
@@ -19,6 +66,8 @@ use crate::Core;
 #[derive(Serialize)]
 pub struct JiraStatus {
     pub connected: bool,
+    /// For the commands about its issues. None when it is not connected.
+    pub account: Option<TrackerAccount>,
     pub site_url: Option<String>,
     pub email: Option<String>,
 }
@@ -41,29 +90,24 @@ fn jira_state_filter(s: Option<&str>) -> Option<IssueState> {
 }
 
 impl Core {
-    /// Build the adapter from stored settings + token. `Err` when Jira is
-    /// not connected (missing token or site URL) — every data command
-    /// starts here.
-    fn jira_adapter(&self) -> Result<gud_integrations::JiraAdapter, String> {
-        let (site, email) = {
-            let s = self.settings().lock().map_err(|e| e.to_string())?;
-            (s.jira.site_url.clone(), s.jira.email.clone())
-        };
-        let token = self
-            .vault()?
-            .token("jira")
-            .ok_or("Jira is not connected — add your site URL and API token in Settings → Integrations")?;
-        let site = site.ok_or("Jira is not connected — no site URL stored")?;
+    /// The adapter for `account`, with the site and the token it has now. An
+    /// error when that is not the login the user sees.
+    fn open_jira(&self, account: &TrackerAccount) -> Result<gud_integrations::JiraAdapter, String> {
+        let login = jira_login(&self.account(&account.profile)?)
+            .filter(|login| account.tracker == "jira" && jira_mark(login) == account.login);
+        let (site, email, token) = login.ok_or(OTHER_ACCOUNT)?;
         gud_integrations::JiraAdapter::new(site, email, token).map_err(|e| e.to_string())
     }
 
-    pub fn jira_status(&self) -> JiraStatus {
-        let s = self.settings().lock().expect("settings mutex poisoned");
-        JiraStatus {
-            connected: s.vault().token("jira").is_some(),
-            site_url: s.jira.site_url.clone(),
-            email: s.jira.email.clone(),
-        }
+    pub fn jira_status(&self, profile: ProfileId) -> Result<JiraStatus, String> {
+        let account = self.account(&profile)?;
+        let jira = &account.settings().jira;
+        Ok(JiraStatus {
+            connected: account.vault().token("jira").is_some(),
+            account: jira_login(&account).map(|login| tracker_account(&account, "jira", jira_mark(&login))),
+            site_url: jira.site_url.clone(),
+            email: jira.email.clone(),
+        })
     }
 
     /// Validate against the real API BEFORE storing (whoami), so the UI
@@ -72,6 +116,7 @@ impl Core {
     /// Server/DC sites ignore it.
     pub async fn jira_connect(
         &self,
+        profile: ProfileId,
         site_url: String,
         email: String,
         token: String,
@@ -82,7 +127,7 @@ impl Core {
         let token = token.trim().to_string();
         let adapter = gud_integrations::JiraAdapter::new(site.clone(), email.clone(), token.clone())
             .map_err(|e| e.to_string())?;
-        let vault = self.vault()?;
+        let vault = self.account(&profile)?.vault();
         let core = self.clone();
         self.to_the_end(async move {
             let user = adapter.whoami().await.map_err(|e| e.to_string())?;
@@ -96,31 +141,32 @@ impl Core {
         .await
     }
 
-    pub fn jira_disconnect(&self) -> Result<(), String> {
+    pub fn jira_disconnect(&self, profile: ProfileId) -> Result<(), String> {
         // Best-effort keyring removal: a missing entry is not a failure —
         // disconnect must always clear the stored config (unlike the
         // hosting disconnects, Jira also owns non-secret settings).
-        let _ = self.vault()?.delete_token("jira");
-        let mut s = self.settings().lock().map_err(|e| e.to_string())?;
+        let mut s = self.settings_of(&profile)?;
+        let _ = Account::of(&s).vault().delete_token("jira");
         self.change_settings(&mut s, |s| s.jira = Default::default())
     }
 
     /// Local-only: whether a Jira token is stored.
-    pub fn jira_token_status(&self) -> bool {
-        self.vault().is_ok_and(|vault| vault.token("jira").is_some())
+    pub fn jira_token_status(&self, profile: ProfileId) -> bool {
+        self.has_token(&profile, "jira")
     }
 
     /// Issue list for the Jira tab. `state` None/"all" = every state;
     /// `limit` clamps to the provider's page cap inside the adapter.
     pub async fn jira_list(
         &self,
+        account: TrackerAccount,
         mine: bool,
         state_filter: Option<String>,
         project: Option<String>,
         text: Option<String>,
         limit: Option<u64>,
     ) -> Result<Vec<gud_integrations::TrackerIssue>, String> {
-        let adapter = self.jira_adapter()?;
+        let adapter = self.open_jira(&account)?;
         let query = gud_integrations::IssueQuery {
             mine,
             state: jira_state_filter(state_filter.as_deref()),
@@ -134,40 +180,55 @@ impl Core {
 
     /// One issue with transitions expanded (the detail pane reads them off
     /// this value).
-    pub async fn jira_issue(&self, key: String) -> Result<gud_integrations::TrackerIssue, String> {
-        let adapter = self.jira_adapter()?;
+    pub async fn jira_issue(
+        &self,
+        account: TrackerAccount,
+        key: String,
+    ) -> Result<gud_integrations::TrackerIssue, String> {
+        let adapter = self.open_jira(&account)?;
         adapter.get_issue(&key).await.map_err(|e| e.to_string())
     }
 
     pub async fn jira_transitions(
         &self,
+        account: TrackerAccount,
         key: String,
     ) -> Result<Vec<gud_integrations::StatusTransition>, String> {
-        let adapter = self.jira_adapter()?;
+        let adapter = self.open_jira(&account)?;
         adapter.list_transitions(&key).await.map_err(|e| e.to_string())
     }
 
     /// Move an issue to a transition's target state; Ok(()) = the workflow
     /// accepted it (fire-and-confirm, the Azure merge precedent).
-    pub async fn jira_transition(&self, key: String, transition_id: String) -> Result<(), String> {
-        let adapter = self.jira_adapter()?;
+    pub async fn jira_transition(
+        &self,
+        account: TrackerAccount,
+        key: String,
+        transition_id: String,
+    ) -> Result<(), String> {
+        let adapter = self.open_jira(&account)?;
         self.to_the_end(async move {
             adapter.transition_issue(&key, &transition_id).await.map_err(|e| e.to_string())
         })
         .await
     }
 
-    pub async fn jira_list_comments(&self, key: String) -> Result<Vec<gud_integrations::Comment>, String> {
-        let adapter = self.jira_adapter()?;
+    pub async fn jira_list_comments(
+        &self,
+        account: TrackerAccount,
+        key: String,
+    ) -> Result<Vec<gud_integrations::Comment>, String> {
+        let adapter = self.open_jira(&account)?;
         adapter.list_comments(&key).await.map_err(|e| e.to_string())
     }
 
     pub async fn jira_add_comment(
         &self,
+        account: TrackerAccount,
         key: String,
         body: String,
     ) -> Result<gud_integrations::Comment, String> {
-        let adapter = self.jira_adapter()?;
+        let adapter = self.open_jira(&account)?;
         self.to_the_end(async move { adapter.add_comment(&key, &body).await.map_err(|e| e.to_string()) })
             .await
     }
@@ -185,36 +246,41 @@ impl Core {
 #[derive(Serialize)]
 pub struct TrelloStatus {
     pub connected: bool,
+    /// For the commands about its cards. None when it is not connected.
+    pub account: Option<TrackerAccount>,
     pub api_key: Option<String>,
 }
 
 impl Core {
-    /// Build the adapter from stored settings + token. `Err` when Trello
-    /// is not connected (missing token or API key) — every data command
-    /// starts here.
-    fn trello_adapter(&self) -> Result<gud_integrations::TrelloAdapter, String> {
-        let api_key = {
-            let s = self.settings().lock().map_err(|e| e.to_string())?;
-            s.trello.api_key.clone()
-        };
-        let token = self
-            .vault()?
-            .token("trello")
-            .ok_or("Trello is not connected — add your API key and token in Settings → Integrations")?;
-        let api_key = api_key.ok_or("Trello is not connected — no API key stored")?;
+    /// The adapter for `account`, with the key and the token it has now. An
+    /// error when that is not the login the user sees.
+    fn open_trello(&self, account: &TrackerAccount) -> Result<gud_integrations::TrelloAdapter, String> {
+        let login = trello_login(&self.account(&account.profile)?)
+            .filter(|login| account.tracker == "trello" && trello_mark(login) == account.login);
+        let (api_key, token) = login.ok_or(OTHER_ACCOUNT)?;
         gud_integrations::TrelloAdapter::with_base_url(addresses().trello, api_key, token)
             .map_err(|e| e.to_string())
     }
 
-    pub fn trello_status(&self) -> TrelloStatus {
-        let s = self.settings().lock().expect("settings mutex poisoned");
-        TrelloStatus { connected: s.vault().token("trello").is_some(), api_key: s.trello.api_key.clone() }
+    pub fn trello_status(&self, profile: ProfileId) -> Result<TrelloStatus, String> {
+        let account = self.account(&profile)?;
+        Ok(TrelloStatus {
+            connected: account.vault().token("trello").is_some(),
+            account: trello_login(&account)
+                .map(|login| tracker_account(&account, "trello", trello_mark(&login))),
+            api_key: account.settings().trello.api_key.clone(),
+        })
     }
 
     /// Validate against the real API BEFORE storing (whoami, `GET
     /// /members/me`), so the UI never keeps a dead token — the connect
     /// contract every provider follows.
-    pub async fn trello_connect(&self, api_key: String, token: String) -> Result<String, String> {
+    pub async fn trello_connect(
+        &self,
+        profile: ProfileId,
+        api_key: String,
+        token: String,
+    ) -> Result<String, String> {
         let api_key = api_key.trim().to_string();
         let token = token.trim().to_string();
         let adapter = gud_integrations::TrelloAdapter::with_base_url(
@@ -223,7 +289,7 @@ impl Core {
             token.clone(),
         )
         .map_err(|e| e.to_string())?;
-        let vault = self.vault()?;
+        let vault = self.account(&profile)?.vault();
         let core = self.clone();
         self.to_the_end(async move {
             let user = adapter.whoami().await.map_err(|e| e.to_string())?;
@@ -236,23 +302,26 @@ impl Core {
         .await
     }
 
-    pub fn trello_disconnect(&self) -> Result<(), String> {
+    pub fn trello_disconnect(&self, profile: ProfileId) -> Result<(), String> {
         // Best-effort keyring removal: a missing entry is not a failure —
         // disconnect must always clear the stored config (Trello also
         // owns the non-secret API key).
-        let _ = self.vault()?.delete_token("trello");
-        let mut s = self.settings().lock().map_err(|e| e.to_string())?;
+        let mut s = self.settings_of(&profile)?;
+        let _ = Account::of(&s).vault().delete_token("trello");
         self.change_settings(&mut s, |s| s.trello.api_key = None)
     }
 
     /// Local-only: whether a Trello token is stored.
-    pub fn trello_token_status(&self) -> bool {
-        self.vault().is_ok_and(|vault| vault.token("trello").is_some())
+    pub fn trello_token_status(&self, profile: ProfileId) -> bool {
+        self.has_token(&profile, "trello")
     }
 
     /// The member's open boards — the Trello tab's scope picker.
-    pub async fn trello_boards(&self) -> Result<Vec<gud_integrations::TrelloBoard>, String> {
-        let adapter = self.trello_adapter()?;
+    pub async fn trello_boards(
+        &self,
+        account: TrackerAccount,
+    ) -> Result<Vec<gud_integrations::TrelloBoard>, String> {
+        let adapter = self.open_trello(&account)?;
         adapter.boards().await.map_err(|e| e.to_string())
     }
 
@@ -261,12 +330,13 @@ impl Core {
     /// `state_filter` None/"all" = open + closed merged.
     pub async fn trello_list(
         &self,
+        account: TrackerAccount,
         board: Option<String>,
         state_filter: Option<String>,
         text: Option<String>,
         limit: Option<u64>,
     ) -> Result<Vec<gud_integrations::TrackerIssue>, String> {
-        let adapter = self.trello_adapter()?;
+        let adapter = self.open_trello(&account)?;
         let query = gud_integrations::IssueQuery {
             mine: false, // cards have members, not assignees
             state: match state_filter.as_deref() {
@@ -284,39 +354,57 @@ impl Core {
 
     /// One card with transitions expanded (the detail pane's move-to
     /// dropdown reads them off this value).
-    pub async fn trello_issue(&self, key: String) -> Result<gud_integrations::TrackerIssue, String> {
-        let adapter = self.trello_adapter()?;
+    pub async fn trello_issue(
+        &self,
+        account: TrackerAccount,
+        key: String,
+    ) -> Result<gud_integrations::TrackerIssue, String> {
+        let adapter = self.open_trello(&account)?;
         adapter.get_issue(&key).await.map_err(|e| e.to_string())
     }
 
     /// The board's open lists minus the card's current one (a move to
     /// the same list is a no-op).
-    pub async fn trello_lists(&self, key: String) -> Result<Vec<gud_integrations::StatusTransition>, String> {
-        let adapter = self.trello_adapter()?;
+    pub async fn trello_lists(
+        &self,
+        account: TrackerAccount,
+        key: String,
+    ) -> Result<Vec<gud_integrations::StatusTransition>, String> {
+        let adapter = self.open_trello(&account)?;
         adapter.list_transitions(&key).await.map_err(|e| e.to_string())
     }
 
     /// Move a card to another list; Ok(()) = Trello confirmed the move
     /// (fire-and-confirm, the Azure/Jira precedent).
-    pub async fn trello_move(&self, key: String, list_id: String) -> Result<(), String> {
-        let adapter = self.trello_adapter()?;
+    pub async fn trello_move(
+        &self,
+        account: TrackerAccount,
+        key: String,
+        list_id: String,
+    ) -> Result<(), String> {
+        let adapter = self.open_trello(&account)?;
         self.to_the_end(
             async move { adapter.transition_issue(&key, &list_id).await.map_err(|e| e.to_string()) },
         )
         .await
     }
 
-    pub async fn trello_list_comments(&self, key: String) -> Result<Vec<gud_integrations::Comment>, String> {
-        let adapter = self.trello_adapter()?;
+    pub async fn trello_list_comments(
+        &self,
+        account: TrackerAccount,
+        key: String,
+    ) -> Result<Vec<gud_integrations::Comment>, String> {
+        let adapter = self.open_trello(&account)?;
         adapter.list_comments(&key).await.map_err(|e| e.to_string())
     }
 
     pub async fn trello_add_comment(
         &self,
+        account: TrackerAccount,
         key: String,
         body: String,
     ) -> Result<gud_integrations::Comment, String> {
-        let adapter = self.trello_adapter()?;
+        let adapter = self.open_trello(&account)?;
         self.to_the_end(async move { adapter.add_comment(&key, &body).await.map_err(|e| e.to_string()) })
             .await
     }
