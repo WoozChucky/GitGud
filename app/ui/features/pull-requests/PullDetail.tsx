@@ -203,12 +203,13 @@ function ReviewSection({ shell, host, pr, revision, onUnsure, onNow }: SectionPr
       })}
     </div>
     {/* Reviews that cannot be read (e.g. token scope) cannot be written either. */}
+    {/* A button that is disabled gives the keyboard away. */}
     {error === null && <div id="pr-review-row">
       <textarea id="pr-review-input" rows={2} placeholder={t('tabs.pulls.reviewPlaceholder')} aria-label={t('tabs.pulls.reviewPlaceholder')}
         spellCheck={false} value={draft} readOnly={sending} onChange={event => write(event.target.value)}/>
-      <button id="btn-review-approve" title={t('tabs.pulls.reviewApproveTitle')} disabled={sending} onClick={() => void submit('approve')}>{t('tabs.pulls.reviewApprove')}</button>
-      <button id="btn-review-changes" title={t('tabs.pulls.reviewChangesNeedBody')} disabled={sending || !draft.trim()} onClick={() => void submit('request_changes')}>{t('tabs.pulls.reviewRequestChanges')}</button>
-      <button id="btn-review-comment" title={t('tabs.pulls.reviewCommentTitle')} disabled={sending} onClick={() => void submit('comment')}>{t('tabs.pulls.reviewComment')}</button>
+      <button id="btn-review-approve" title={t('tabs.pulls.reviewApproveTitle')} aria-disabled={sending} onClick={() => void submit('approve')}>{t('tabs.pulls.reviewApprove')}</button>
+      <button id="btn-review-changes" title={t('tabs.pulls.reviewChangesNeedBody')} aria-disabled={sending || !draft.trim()} onClick={() => { if (draft.trim()) void submit('request_changes'); }}>{t('tabs.pulls.reviewRequestChanges')}</button>
+      <button id="btn-review-comment" title={t('tabs.pulls.reviewCommentTitle')} aria-disabled={sending} onClick={() => void submit('comment')}>{t('tabs.pulls.reviewComment')}</button>
     </div>}
   </div>;
 }

@@ -128,6 +128,14 @@ impl Button {
         self
     }
 
+    /// Disabled as well, but the keyboard stays on it: for what is so because it
+    /// was pressed.
+    pub fn resting(mut self, resting: bool) -> Self {
+        self.press.disabled |= resting;
+        self.press.keeps_focus = resting;
+        self
+    }
+
     /// Also shown while the button is disabled, to say why.
     pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
         self.press.tooltip = Some(text.into());

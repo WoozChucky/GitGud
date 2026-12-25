@@ -22,7 +22,8 @@ export function CommentList({ id, comments: { data, error }, emptyText, shell, o
 }
 
 /** Keeps the text until `onSubmit` resolves true, also in a dialog that is
- * dismissed; disabled while sending, so a double click cannot post twice. */
+ * dismissed. Goes once, however often it is pressed; the button is not disabled
+ * meanwhile, as that gives the keyboard away. */
 export function CommentBox({ rowId, inputId, buttonId, placeholder, label, about, onSubmit }: {
   rowId: string; inputId: string; buttonId: string; placeholder: string; label: string;
   /** Of `unsent.ts`. */
@@ -33,6 +34,6 @@ export function CommentBox({ rowId, inputId, buttonId, placeholder, label, about
   return <div id={rowId}>
     <textarea id={inputId} rows={2} placeholder={placeholder} aria-label={placeholder} spellCheck={false} value={text} readOnly={sending}
       onChange={event => write(event.target.value)}/>
-    <button id={buttonId} disabled={sending} onClick={() => { if (text.trim()) void send(onSubmit); }}>{label}</button>
+    <button id={buttonId} aria-disabled={sending} onClick={() => { if (text.trim()) void send(onSubmit); }}>{label}</button>
   </div>;
 }

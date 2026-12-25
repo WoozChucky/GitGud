@@ -555,6 +555,38 @@ fn the_keyboard_goes_on_after_a_merge(cx: &mut TestAppContext) {
     assert_eq!(has_it(&mut ui).as_deref(), Some("Open"), "the keyboard goes on from here");
 }
 
+#[gpui_kit::test]
+fn the_keyboard_stays_on_what_sends_a_review_or_a_comment(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let (mut ui, ..) = detailed(&place, &host, cx);
+    // The other button with this name is below, for a comment without a review.
+    let buttons = ["approve", "request-changes", "review-comment", "send"];
+    for (id, name) in buttons.into_iter().zip(["Approve", "Request changes", "Comment", "Comment"]) {
+        let (field, at) = if id == "send" { (COMMENT, COMMENTS) } else { (REVIEW, REVIEWS) };
+        let answer = if id == "send" { comment(3, "Text") } else { review("COMMENTED", "Text") };
+        host.answers("POST", at, 200, answer);
+        ui.click(field);
+        ui.write("Text");
+        let before = host.count("POST", at);
+        let gate = host.holds(at);
+        press(&mut ui, id);
+        until(ui.cx, "it is sent", |_| host.count("POST", at) == before + 1);
+        let state = |ui: &mut Ui| {
+            let has_it = ui.with(|window, _| window.find(id).try_focused()) == Ok(Some(true));
+            (has_it, ui.with(|window, _| window.find(id).disabled()) == Some(true))
+        };
+        assert_eq!(state(&mut ui), (true, true), "{id} while it is sent");
+        ui.press("enter");
+        gate.open();
+        shows(&mut ui, "it has arrived", |ui| value(ui, field).is_empty());
+        wait(ui.cx, 50);
+        // Without a text there is nothing to change.
+        assert_eq!(state(&mut ui), (true, id == "request-changes"), "{id}");
+        assert_eq!(ui.focused().last().map(String::as_str), Some(name));
+        assert_eq!(host.count("POST", at), before + 1, "once is enough");
+    }
+}
+
 /// Many in a small window.
 #[gpui_kit::test]
 fn what_the_keyboard_reaches_is_in_view(cx: &mut TestAppContext) {

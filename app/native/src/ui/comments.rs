@@ -82,16 +82,13 @@ impl DraftArea {
         self.unsent.read(cx).is_sending(&self.key)
     }
 
-    /// See [`Unsent::send`]. The keyboard stays here: the button that was
-    /// pressed is disabled meanwhile.
+    /// See [`Unsent::send`].
     pub fn send<T: 'static>(
         &self,
         send: impl FnOnce(String, &mut App) -> Task<Result<T, String>>,
         then: impl FnOnce(T, &mut App) + 'static,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.area.focus_handle(cx).focus(window, cx);
         self.unsent.update(cx, |unsent, cx| unsent.send(&self.key, send, then, cx))
     }
 }
@@ -158,9 +155,9 @@ impl Comments {
     ) -> Self {
         let draft = cx.new(|cx| DraftArea::new(key, texts.placeholder.clone(), window, cx));
         let changes = [
-            cx.subscribe_in(&draft, window, |this, _, event, window, cx| {
+            cx.subscribe(&draft, |this, _, event, cx| {
                 if *event == FieldEvent::Submit {
-                    this.submit(window, cx);
+                    this.submit(cx);
                 }
             }),
             cx.observe(&draft, |_, _, cx| cx.notify()),
@@ -258,7 +255,7 @@ impl Comments {
         })
     }
 
-    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn submit(&mut self, cx: &mut Context<Self>) {
         if self.draft.read(cx).is_empty(cx) {
             return;
         }
@@ -269,7 +266,7 @@ impl Comments {
             unsent(cx).update(cx, |unsent, cx| unsent.has_arrived(key, comment, cx));
             let _ = this.update(cx, |_, cx| cx.emit(Commented));
         };
-        self.draft.update(cx, |draft, cx| draft.send(move |text, cx| send(text, cx), then, window, cx));
+        self.draft.update(cx, |draft, cx| draft.send(move |text, cx| send(text, cx), then, cx));
     }
 }
 
@@ -317,8 +314,8 @@ impl Render for Comments {
         });
         let is_sending = self.draft.read(cx).is_sending(cx);
         let send = Button::new("send", self.texts.send.clone())
-            .disabled(is_sending)
-            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)));
+            .resting(is_sending)
+            .on_click(cx.listener(|this, _, _, cx| this.submit(cx)));
         div()
             .id(ElementId::from(self.id))
             .flex()

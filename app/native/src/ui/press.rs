@@ -184,6 +184,8 @@ pub struct Press {
     pub label: SharedString,
     pub role: Role,
     pub disabled: bool,
+    /// Also while it is disabled.
+    pub keeps_focus: bool,
     /// It has colours of its own for being disabled, and is not made paler.
     pub is_painted_disabled: bool,
     /// For a button that stays pressed.
@@ -203,6 +205,7 @@ impl Press {
             label: label.into(),
             role: Role::Button,
             disabled: false,
+            keeps_focus: false,
             is_painted_disabled: false,
             pressed: None,
             tooltip: None,
@@ -243,6 +246,7 @@ impl Press {
             element,
             id: self.id,
             disabled: self.disabled,
+            has_focus: !self.disabled || self.keeps_focus,
             focus: self.focus,
             mouse_only: self.mouse_only,
             shown: self.shown,
@@ -260,6 +264,7 @@ pub struct Pressed {
     element: ObservedElement<Stateful<Div>>,
     id: ElementId,
     disabled: bool,
+    has_focus: bool,
     focus: Option<FocusHandle>,
     mouse_only: bool,
     shown: Shown,
@@ -299,8 +304,8 @@ impl ParentElement for Pressed {
 impl RenderOnce for Pressed {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let focus = self.focus.unwrap_or_else(|| focus_of(&self.id, window, cx));
-        let is_reached = !self.disabled && !self.mouse_only;
-        let ringed = self.shown == Shown::Focused || (!self.disabled && is_ringed(&focus, window, cx));
+        let is_reached = self.has_focus && !self.mouse_only;
+        let ringed = self.shown == Shown::Focused || (self.has_focus && is_ringed(&focus, window, cx));
         self.element
             .when(is_reached, |this| this.track_focus(&focus.tab_stop(true)))
             .when_some(self.seen_in.filter(|_| !ringed), |this, group| {

@@ -202,6 +202,31 @@ describe('pull request detail', () => {
     await settle();
     expect(document.activeElement).toBe($('#btn-pulls-refresh'));
   });
+  it('keeps the keyboard on the button that sends a review or a comment', async () => {
+    handlers.repo_pr = () => pull(1);
+    await render();
+    await open();
+    for (const [name, field, command] of [
+      ['#btn-review-approve', '#pr-review-input', 'repo_pr_review'], ['#btn-review-changes', '#pr-review-input', 'repo_pr_review'],
+      ['#btn-review-comment', '#pr-review-input', 'repo_pr_review'], ['#btn-pr-comment', '#pr-comment-input', 'repo_pr_comment'],
+    ] as const) {
+      const sending = deferred<void>();
+      handlers[command] = () => sending.promise;
+      await type($<HTMLTextAreaElement>(field), 'text');
+      const button = $<HTMLButtonElement>(name);
+      const before = calls(command).length;
+      const state = () => [button.disabled, button.getAttribute('aria-disabled'), document.activeElement === button, calls(command).length - before];
+      button.focus();
+      await click(button);
+      await click(button);
+      expect([name, ...state()]).toEqual([name, false, 'true', true, 1]);
+      await act(async () => sending.resolve());
+      await settle();
+      // Without a text there is nothing to change.
+      expect([name, ...state()]).toEqual([name, false, String(name === '#btn-review-changes'), true, 1]);
+      expect($<HTMLTextAreaElement>(field).value).toBe('');
+    }
+  });
   it('leaves what was opened meanwhile when a merge answers late', async () => {
     const elsewhere = async (merging: { resolve: (value: void) => void }) => {
       await open();
@@ -396,9 +421,9 @@ describe('pull request detail', () => {
     await click($('#btn-pr-comment'));
     await open(1);
     await open();
-    expect([$<HTMLTextAreaElement>('#pr-comment-input').value, $<HTMLButtonElement>('#btn-pr-comment').disabled]).toEqual(['for one', true]);
+    expect([$<HTMLTextAreaElement>('#pr-comment-input').value, $('#btn-pr-comment').getAttribute('aria-disabled')]).toEqual(['for one', 'true']);
     await act(async () => slow.reject('nope'));
-    expect([$<HTMLTextAreaElement>('#pr-comment-input').value, $<HTMLButtonElement>('#btn-pr-comment').disabled]).toEqual(['for one', false]);
+    expect([$<HTMLTextAreaElement>('#pr-comment-input').value, $('#btn-pr-comment').getAttribute('aria-disabled')]).toEqual(['for one', 'false']);
   });
   it("labels the backend's changesrequested reviews and requires a body to request changes", async () => {
     handlers.repo_pr_reviews = () => [{ id: 1, author: { login: 'bob' }, state: 'changesrequested', body: 'fix', submitted_at: '' }];
@@ -406,7 +431,9 @@ describe('pull request detail', () => {
     await render();
     await open();
     expect(texts('.review-badge')).toEqual(['tabs.pulls.stateChangesRequested']);
-    expect($<HTMLButtonElement>('#btn-review-changes').disabled).toBe(true);
+    expect($('#btn-review-changes').getAttribute('aria-disabled')).toBe('true');
+    await click($('#btn-review-changes'));
+    expect(calls('repo_pr_review')).toEqual([]);
     await type($<HTMLTextAreaElement>('#pr-review-input'), 'tests');
     await click($('#btn-review-changes'));
     expect(calls('repo_pr_review')).toEqual([{ host: at('a'), number: 1, reviewState: 'request_changes', body: 'tests', head: 'aaa' }]);

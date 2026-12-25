@@ -489,7 +489,7 @@ impl PullDetail {
         .detach();
     }
 
-    fn submit(&mut self, review: Judgement, window: &mut Window, cx: &mut Context<Self>) {
+    fn submit(&mut self, review: Judgement, cx: &mut Context<Self>) {
         let (writes, profile) = (self.writes(cx), ticket(cx));
         let (on_said, after) = (self.on_said.clone(), writes.clone());
         let send = self.heard(move |text, cx: &mut App| writes.review(review, text, cx));
@@ -516,7 +516,7 @@ impl PullDetail {
             })
             .detach();
         };
-        self.review.update(cx, |draft, cx| draft.send(send, then, window, cx));
+        self.review.update(cx, |draft, cx| draft.send(send, then, cx));
     }
 
     // ---- drawing ----
@@ -641,8 +641,8 @@ impl PullDetail {
         let send = |id: &'static str, label, title, review, cx: &mut Context<Self>| {
             Button::new(id, cx.t(label))
                 .tooltip(cx.t(title))
-                .disabled(is_sending || (review == Judgement::RequestChanges && is_empty))
-                .on_click(cx.listener(move |this, _, window, cx| this.submit(review, window, cx)))
+                .resting(is_sending || (review == Judgement::RequestChanges && is_empty))
+                .on_click(cx.listener(move |this, _, _, cx| this.submit(review, cx)))
         };
         let buttons = [
             send(
