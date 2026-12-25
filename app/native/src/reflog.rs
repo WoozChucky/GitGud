@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
     div, point, prelude::*, px, uniform_list, AnyElement, App, Context, Entity, FocusHandle, KeyDownEvent,
@@ -15,7 +16,7 @@ use gud_ui_core::menus;
 use gud_ui_core::repo::head;
 
 use crate::app::{actions, AppModel, RepoState};
-use crate::bridge::Epoch;
+use crate::bridge::{Epoch, Ticket};
 use crate::code::Patch;
 use crate::dates;
 use crate::overlay::{self, title, Modal, ModalId};
@@ -29,6 +30,9 @@ use crate::ui::{
 pub const IS_THERE: bool = true;
 
 const LINE: Pixels = px(27.);
+
+/// The arrows go through entries. The change of one is asked for when they rest.
+const PAUSE: Duration = Duration::from_millis(150);
 
 pub fn open(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
     let repo = repo.clone();
@@ -56,10 +60,14 @@ struct Reflog {
     chosen: Option<usize>,
     /// What the chosen entry changed.
     patch: Entity<Patch>,
+    /// Where HEAD and the branches were when the entries were read.
+    seen: Option<Places>,
     list: FocusHandle,
     scroll: UniformListScrollHandle,
     lists: Epoch,
     patches: Epoch,
+    /// Whether the change of the chosen entry is not asked for yet.
+    is_waiting: bool,
     id: ModalId,
     _changes: [Subscription; 3],
 }
@@ -69,6 +77,27 @@ fn refs(repo: &RepoState) -> Vec<SelectOption> {
     let branches = repo.facts().branches.iter();
     let branches = branches.map(|branch| SelectOption::new(branch.name.clone(), one_line(&branch.name)));
     std::iter::once(SelectOption::new("", "HEAD")).chain(branches).collect()
+}
+
+/// HEAD, and what each branch points at.
+type Places = (Option<String>, Vec<(String, String)>);
+
+/// None while they are read: that nothing is known yet is no change.
+fn places(repo: &RepoState) -> Option<Places> {
+    let data = repo.data();
+    let head = head(data.status.as_ref()?).map(str::to_owned);
+    let branches = data.branches.as_ref()?.iter();
+    Some((head, branches.map(|branch| (branch.name.clone(), branch.oid.clone())).collect()))
+}
+
+/// Where an entry is after new ones came in front of it.
+fn same(old: &[ReflogEntry], at: usize, new: &[ReflogEntry]) -> Option<usize> {
+    let entry = old.get(at)?;
+    let is = |other: &ReflogEntry| {
+        (&other.oid, &other.subject, &other.date) == (&entry.oid, &entry.subject, &entry.date)
+    };
+    let moved = (at + new.len()).checked_sub(old.len()).filter(|at| new.get(*at).is_some_and(is));
+    moved.or_else(|| new.iter().position(is))
 }
 
 impl Reflog {
@@ -93,10 +122,12 @@ impl Reflog {
             entries: Entries::Loading,
             chosen: None,
             patch: cx.new(|cx| Patch::new(window, cx)),
+            seen: places(repo.read(cx)),
             list: cx.focus_handle().tab_stop(true),
             scroll: UniformListScrollHandle::new(),
             lists: Epoch::default(),
             patches: Epoch::default(),
+            is_waiting: false,
             id: ModalId::NONE,
             _changes: changes,
         };
@@ -115,8 +146,16 @@ impl Reflog {
         let before = self.refs.read(cx).value();
         self.refs.update(cx, |refs, cx| refs.set_options(options, &before, cx));
         // The branch that was shown is gone, and HEAD is chosen in its place.
-        if self.refs.read(cx).value() != before {
+        let is_other = self.refs.read(cx).value() != before;
+        let now = places(repo.read(cx));
+        let has_moved = now.is_some() && self.seen.is_some() && now != self.seen;
+        if now.is_some() {
+            self.seen = now;
+        }
+        if is_other {
             self.read(cx);
+        } else if has_moved {
+            self.ask(cx);
         }
     }
 
@@ -125,6 +164,11 @@ impl Reflog {
         self.patches.end();
         self.entries = Entries::Loading;
         cx.notify();
+        self.ask(cx);
+    }
+
+    /// What is there stays until the answer comes.
+    fn ask(&mut self, cx: &mut Context<Self>) {
         let of = Some(self.refs.read(cx).value().to_string()).filter(|name| !name.is_empty());
         let repo = self.repo.read(cx);
         let (bridge, path) = (repo.bridge().clone(), repo.path().to_owned());
@@ -133,12 +177,24 @@ impl Reflog {
         let is_new = repo.data().status.as_ref().is_some_and(|status| head(status).is_none());
         let done =
             move |this: &mut Self, entries: Result<Vec<ReflogEntry>, String>, cx: &mut Context<Self>| {
+                let before = std::mem::replace(&mut this.entries, Entries::Loading);
                 this.entries = match entries {
                     Ok(entries) if !entries.is_empty() => Entries::Some(Rc::new(entries)),
                     Err(error) if !is_new => Entries::Said(visible(&error).into()),
                     _ => Entries::Said(cx.t("tabs.reflog.none")),
                 };
-                this.scroll.scroll_to_item(0, ScrollStrategy::Top);
+                match before {
+                    Entries::Some(old) => {
+                        this.chosen = this.chosen.and_then(|at| match &this.entries {
+                            Entries::Some(new) => same(&old, at, new),
+                            _ => None,
+                        });
+                        if this.chosen.is_none() {
+                            this.patches.end();
+                        }
+                    }
+                    _ => this.scroll.scroll_to_item(0, ScrollStrategy::Top),
+                }
                 cx.notify();
             };
         bridge.call(ticket, |core| async move { core.repo_reflog(path, of).await }, done, cx);
@@ -151,21 +207,38 @@ impl Reflog {
         }
     }
 
-    fn choose(&mut self, at: usize, cx: &mut Context<Self>) {
+    /// `pause` is how long its change can wait, for whoever goes on to another.
+    fn choose(&mut self, at: usize, pause: Option<Duration>, cx: &mut Context<Self>) {
         let Some(entry) = self.entry(at) else { return };
         let (oid, label) = (entry.oid.clone(), one_line(&entry.subject));
         self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
         let is_same = self.chosen.and_then(|chosen| self.entry(chosen)).is_some_and(|old| old.oid == oid);
         self.chosen = Some(at);
         cx.notify();
-        if is_same {
+        // The mouse does not wait for what the keyboard has begun.
+        if is_same && (pause.is_some() || !self.is_waiting) {
             return;
         }
         let loading = cx.t("common.loading");
         self.patch.update(cx, |patch, cx| patch.say(loading, cx));
+        let ticket = self.patches.next().and_also(self.repo.read(cx).ticket());
+        self.is_waiting = pause.is_some();
+        let Some(pause) = pause else { return self.load(ticket, oid, label, cx) };
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(pause).await;
+            let _ = this.update(cx, |this, cx| {
+                if ticket.holds() {
+                    this.is_waiting = false;
+                    this.load(ticket, oid, label, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn load(&mut self, ticket: Ticket, oid: String, label: SharedString, cx: &mut Context<Self>) {
         let repo = self.repo.read(cx);
         let (bridge, path) = (repo.bridge().clone(), repo.path().to_owned());
-        let ticket = self.patches.next().and_also(repo.ticket());
         let done = move |this: &mut Self, text: Result<String, String>, cx: &mut Context<Self>| {
             let none = cx.t("tabs.reflog.noDiff");
             this.patch.update(cx, |patch, cx| match text {
@@ -179,7 +252,7 @@ impl Reflog {
     }
 
     fn menu(&mut self, at: usize, place: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        self.choose(at, cx);
+        self.choose(at, None, cx);
         if let Some(entry) = self.entry(at) {
             actions::open_menu(&self.repo, menus::reflog(&entry.oid, &entry.subject), place, window, cx);
         }
@@ -205,7 +278,7 @@ impl Reflog {
             "f10" if key.modifiers.shift => return self.menu_below(window, cx),
             _ => return,
         };
-        self.choose(to.min(last), cx);
+        self.choose(to.min(last), Some(PAUSE), cx);
         cx.stop_propagation();
     }
 
@@ -262,7 +335,7 @@ impl Reflog {
                         true => this.bg(tokens.wash_selected),
                         false => this.hover(|style| style.bg(tokens.wash_white)),
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| this.choose(at, cx)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.choose(at, None, cx)))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {

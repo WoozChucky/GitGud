@@ -2,13 +2,14 @@
 
 mod common;
 
-use common::place::{commit, git, until, Place};
+use common::place::{commit, git, until, wait, Place};
 use common::whole::{shows, start};
 use common::Ui;
 use gitgud_native::app::AppModel;
 use gitgud_native::reflog;
 use gpui_kit::test::{ElementSnapshot, TestEventExt as _};
 use gpui_kit::{Entity, MouseButton, TestAppContext};
+use gud_store::ProfileDraft;
 use gud_ui_core::repo::Scope;
 
 fn open(ui: &mut Ui, model: &Entity<AppModel>) {
@@ -106,6 +107,138 @@ fn an_entry_whose_commit_is_gone_says_so(cx: &mut TestAppContext) {
     std::fs::rename(&object, format!("{path}/moved-away")).unwrap();
     ui.press("down");
     shows(&mut ui, "Git says what is wrong", |ui| change(ui).contains("bad object"));
+}
+
+/// Git calls a program for each text it compares, which waits as long as there
+/// is a file `hold`. Each call leaves a line behind.
+fn slow_diffs(path: &str) {
+    let script = "echo call >> .git/calls\nwhile [ -e .git/hold ]; do sleep 0.05; done\ncat \"$1\"\necho over >> .git/calls\n";
+    common::place::write(path, ".git/slow.sh", script);
+    common::place::write(path, ".git/info/attributes", "*.slow diff=slow\n");
+    git(path, &["config", "diff.slow.textconv", "sh .git/slow.sh"]);
+}
+
+fn calls(path: &str, what: &str) -> usize {
+    let calls = std::fs::read_to_string(format!("{path}/.git/calls")).unwrap_or_default();
+    calls.lines().filter(|line| *line == what).count()
+}
+
+/// Whoever goes on with the arrows does not wait for each of them.
+#[gpui_kit::test]
+fn the_arrows_load_the_change_where_they_stop(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("shop");
+    slow_diffs(&path);
+    for number in 1..=4 {
+        commit(&path, &format!("{number}.slow"), &format!("text {number}\n"), &format!("Add {number}"));
+    }
+    let (mut ui, model) = start(&place, &[&path], cx);
+    open(&mut ui, &model);
+    shows(&mut ui, "it is there", |ui| has_entry(ui, "commit: Add 1"));
+    for _ in 0..4 {
+        ui.press("down");
+    }
+    shows(&mut ui, "the last one", |ui| change(ui).contains("text 1"));
+    assert_eq!(calls(&path, "call"), 1);
+    // The mouse says at once what it wants.
+    let at = entry(&mut ui, "commit: Add 3").bounds().center();
+    ui.click_at(at);
+    until(ui.cx, "it is asked for", |_| calls(&path, "call") == 2);
+}
+
+#[gpui_kit::test]
+fn a_late_change_does_not_replace_another(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("shop");
+    slow_diffs(&path);
+    commit(&path, "late.slow", "comes late\n", "Late");
+    commit(&path, "fast.txt", "comes at once\n", "Fast");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    open(&mut ui, &model);
+    shows(&mut ui, "it is there", |ui| has_entry(ui, "commit: Late"));
+    common::place::write(&path, ".git/hold", "");
+    let press = |ui: &mut Ui, text: &str| {
+        let at = entry(ui, text).bounds().center();
+        ui.click_at(at);
+    };
+    press(&mut ui, "commit: Late");
+    until(ui.cx, "it is asked for", |_| calls(&path, "call") == 1);
+    press(&mut ui, "commit: Fast");
+    shows(&mut ui, "the other", |ui| change(ui).contains("comes at once"));
+    std::fs::remove_file(format!("{path}/.git/hold")).unwrap();
+    until(ui.cx, "the first is over", |_| calls(&path, "over") == 1);
+    wait(ui.cx, 200);
+    assert!(change(&mut ui).contains("comes at once") && !change(&mut ui).contains("comes late"));
+}
+
+/// So many entries that they come after those of HEAD.
+#[gpui_kit::test]
+fn a_late_list_does_not_replace_another(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("shop");
+    git(&path, &["branch", "topic"]);
+    let oid = git(&path, &["rev-parse", "HEAD"]);
+    let line = format!("{oid} {oid} Test <test@example.com> 1767225600 +0000\tof the branch\n");
+    common::place::write(&path, ".git/logs/refs/heads/topic", &line.repeat(100_000));
+    let (mut ui, model) = start(&place, &[&path], cx);
+    until(ui.cx, "the branches are read", |cx| {
+        model.read_with(cx, |model, cx| {
+            model.active().is_some_and(|repo| repo.read(cx).data().branches.is_some())
+        })
+    });
+    open(&mut ui, &model);
+    let choose = |ui: &mut Ui, key: &str| {
+        ui.click("Which ref's reflog to show");
+        ui.press("escape");
+        ui.press(key);
+    };
+    let begin = std::time::Instant::now();
+    choose(&mut ui, "end");
+    shows(&mut ui, "the long one", |ui| has_entry(ui, "topic@{0} of the branch"));
+    let takes = begin.elapsed();
+    choose(&mut ui, "home");
+    shows(&mut ui, "the short one", |ui| has_entry(ui, "HEAD@{0}"));
+    // The long one is asked for, and before it comes the short one.
+    choose(&mut ui, "end");
+    choose(&mut ui, "home");
+    wait(ui.cx, takes.as_millis() as u64 * 2);
+    assert!(has_entry(&mut ui, "HEAD@{0}") && !has_entry(&mut ui, "topic@{0}"));
+}
+
+/// A branch is made, or something is taken back: that is the newest entry.
+#[gpui_kit::test]
+fn what_happens_meanwhile_is_added(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("shop");
+    commit(&path, "b.txt", "of the second\n", "Second");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    open(&mut ui, &model);
+    shows(&mut ui, "it is there", |ui| has_entry(ui, "HEAD@{0} commit: Second"));
+    let at = entry(&mut ui, "commit: Second").bounds().center();
+    ui.click_at(at);
+    shows(&mut ui, "its change", |ui| change(ui).contains("of the second"));
+    git(&path, &["reset", "-q", "--hard", "HEAD~1"]);
+    let repo = model.read_with(ui.cx, |model, _| model.active().cloned().unwrap());
+    ui.with(|_, cx| repo.update(cx, |repo, cx| drop(repo.refresh(Scope::All, cx))));
+    shows(&mut ui, "the way back", |ui| has_entry(ui, "HEAD@{0} reset: moving to HEAD~1"));
+    let chosen: Vec<_> = ui.elements().into_iter().filter(|one| one.selected() == Some(true)).collect();
+    let chosen: Vec<_> =
+        chosen.iter().filter_map(|one| one.label()).filter(|it| it.contains("HEAD@")).collect();
+    assert!(matches!(chosen[..], [one] if one.contains("HEAD@{1} commit: Second")), "{chosen:?}");
+    assert!(change(&mut ui).contains("of the second"), "it stays");
+}
+
+/// The next profile has other repositories.
+#[gpui_kit::test]
+fn it_closes_with_its_profile(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("shop");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    open(&mut ui, &model);
+    shows(&mut ui, "it is there", |ui| has_entry(ui, "HEAD@{0}"));
+    let work = ProfileDraft { name: "Work".into(), ..ProfileDraft::default() };
+    model.update(ui.cx, |model, cx| model.create_profile(work, cx).detach());
+    shows(&mut ui, "it is closed", |ui| !has_entry(ui, "HEAD@{0}"));
 }
 
 #[gpui_kit::test]
