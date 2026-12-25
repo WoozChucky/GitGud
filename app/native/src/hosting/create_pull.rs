@@ -20,7 +20,7 @@ use gud_ui_core::links::pull_request_url;
 
 use crate::app::actions::open_web;
 use crate::app::{tell, ticket, AppModel, RepoState};
-use crate::bridge::{Epoch, Ticket};
+use crate::bridge::Ticket;
 use crate::overlay::{actions, close_modal, error_box, open_modal, title, Modal, ModalId};
 use crate::texts::{error_text, texts, Translate as _};
 use crate::theme::tokens;
@@ -78,7 +78,6 @@ struct CreatePull {
     form: PullForm,
     /// For what the commits were asked.
     asked: Option<(Range, Fetched)>,
-    questions: Epoch,
     head: Entity<Select>,
     into: Entity<Select>,
     base: Entity<Select>,
@@ -146,7 +145,6 @@ impl CreatePull {
             shown: Shown::Loading,
             form,
             asked: None,
-            questions: Epoch::default(),
             head,
             into,
             base,
@@ -267,9 +265,7 @@ impl CreatePull {
             return;
         }
         self.asked = wanted.clone();
-        // Also when there is nothing to ask: the last answer does not count.
-        let ticket = self.questions.next();
-        let Some((range, _)) = wanted else { return };
+        let Some((range, fetched)) = wanted else { return };
         let (path, of) = (self.path.clone(), range.clone());
         let work = |core: Core| async move { core.pull_commits(path, of.base, of.head).await };
         let done = move |this: &mut Self,
@@ -279,10 +275,10 @@ impl CreatePull {
             // The host is asked in the end, so this is no reason to stop anybody.
             let Ok(PullCommits { total, commits }) = commits else { return };
             let newest = commits.into_iter().next().map(|commit| (commit.subject, commit.body));
-            this.form.set_commits(range, total, newest);
+            this.form.set_commits((range, fetched), total, newest);
             this.follow(window, cx);
         };
-        self.ask(ticket, work, done, window, cx);
+        self.ask(Ticket::always(), work, done, window, cx);
     }
 
     /// Shows what the form has now.

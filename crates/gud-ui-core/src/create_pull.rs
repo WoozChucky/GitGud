@@ -234,8 +234,17 @@ impl PullForm {
         })
     }
 
-    /// `newest` are subject and rest of the first ones, without merges.
-    pub fn set_commits(&mut self, range: Range, total: usize, newest: Option<(String, String)>) {
+    /// `newest` are subject and rest of the first ones, without merges. An
+    /// answer about other branches, or from before the fetch, does not count.
+    pub fn set_commits(
+        &mut self,
+        (range, fetched): (Range, Fetched),
+        total: usize,
+        newest: Option<(String, String)>,
+    ) {
+        if self.range().as_ref() != Some(&range) || self.fetched != fetched {
+            return;
+        }
         let only = newest.filter(|_| total == 1).map(|(title, body)| PullText { title, body });
         self.commits = Some(Commits { range, total, only });
     }

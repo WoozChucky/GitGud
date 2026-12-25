@@ -23,7 +23,23 @@ fn form(targets: Vec<Target>) -> PullForm {
 
 fn has(form: &mut PullForm, total: usize) {
     let newest = (total > 0).then(|| ("Do it".to_owned(), "Because".to_owned()));
-    form.set_commits(form.range().unwrap(), total, newest);
+    form.set_commits((form.range().unwrap(), form.fetched()), total, newest);
+}
+
+#[test]
+fn an_answer_about_something_else_does_not_count() {
+    let mut form = form(vec![target("me/shop", Some("origin"))]);
+    let asked = (form.range().unwrap(), form.fetched());
+    form.choose_base("other");
+    has(&mut form, 2);
+    form.set_commits(asked.clone(), 1, Some(("Late".into(), String::new())));
+    assert_eq!(form.commented(), Some(Commented::New { total: 2, base: "other".into() }));
+    // From before the fetch.
+    form.choose_base("main");
+    form.set_fetched(Fetched::Done);
+    has(&mut form, 3);
+    form.set_commits(asked, 0, None);
+    assert_eq!(form.commented(), Some(Commented::New { total: 3, base: "main".into() }));
 }
 
 #[test]
