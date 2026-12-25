@@ -224,10 +224,7 @@ fn news_reach_the_dialog_and_leave_what_is_written(cx: &mut TestAppContext) {
     changed["body"] = json!("Now it works");
     lists(&host, &[changed]);
     host.answers("GET", &comments_of(12), 200, json!([comment(1, "Late")]));
-    let poll = |ui: &mut Ui| {
-        let jump = gud_ui_core::hosting::Jump { path: "elsewhere".into(), pull: pull() };
-        ui.with(|_, cx| model.update(cx, |model, cx| model.show_new_pull(jump, cx)));
-    };
+    let poll = |ui: &mut Ui| ui.with(|_, cx| model.update(cx, |model, cx| model.look_for_news(cx)));
     poll(&mut ui);
     shows(&mut ui, "the news", |ui| {
         let tree = tree(ui);
@@ -242,15 +239,6 @@ fn news_reach_the_dialog_and_leave_what_is_written(cx: &mut TestAppContext) {
     until(ui.cx, "it is asked", |_| host.count("POST", LIST) > asked);
     wait(ui.cx, 100);
     assert_eq!((dialogs(&mut ui), count(&mut ui, "issues").as_deref()), (1, Some("1")));
-}
-
-fn pull() -> gud_integrations::PullRequest {
-    serde_json::from_value(json!({
-        "number": 1, "title": "", "state": "open", "draft": false, "author": { "login": "" },
-        "source_branch": "", "target_branch": "", "url": "", "labels": [], "body": "",
-        "created_at": "", "updated_at": "",
-    }))
-    .unwrap()
 }
 
 #[gpui_kit::test]

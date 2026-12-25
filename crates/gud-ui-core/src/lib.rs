@@ -21,6 +21,7 @@ pub mod notices;
 pub mod repo;
 pub mod sync;
 pub mod tabs;
+pub mod trackers;
 pub mod updates;
 
 pub use label::{t, Label};

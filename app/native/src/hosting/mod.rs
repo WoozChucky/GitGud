@@ -5,6 +5,7 @@ pub mod create_pull;
 mod issue_dialog;
 pub mod issues;
 pub mod pulls;
+mod ticket;
 pub mod trackers;
 
 use std::future::Future;

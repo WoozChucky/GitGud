@@ -94,7 +94,7 @@ impl AppModel {
     }
 
     /// Every few minutes while the window can be seen.
-    pub(super) fn look_for_news(&mut self, cx: &mut Context<Self>) {
+    pub fn look_for_news(&mut self, cx: &mut Context<Self>) {
         self.poll += 1;
         cx.notify();
     }
