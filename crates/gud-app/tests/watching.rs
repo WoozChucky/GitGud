@@ -6,6 +6,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use common::{git, init_repo, text, until, Events};
 use gud_app::{Core, Event};
@@ -209,4 +210,33 @@ async fn refs_in_tables_are_noticed() {
     watched.ignores(&repo, &["fetch", "-q", "--all", "--prune", "--no-write-fetch-head"]).await;
     git(&repo, &["worktree", "add", "-q", "-b", "topic", "../linked"]);
     watched.notices(&repo.with_file_name("linked"), &["checkout", "-q", "-b", "more"]).await;
+}
+
+#[tokio::test]
+async fn a_repository_that_comes_back_is_watched_again() {
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap() {
+            let (entry, to) = (entry.as_ref().unwrap(), to.join(entry.as_ref().unwrap().file_name()));
+            match entry.file_type().unwrap().is_dir() {
+                true => copy(&entry.path(), &to),
+                false => drop(std::fs::copy(entry.path(), to).unwrap()),
+            }
+        }
+    }
+    let tmp = TempDir::new().unwrap();
+    let repo = init_repo(&tmp);
+    let kept = repo.with_file_name("kept");
+    copy(&repo, &kept);
+    let watched = Watched::open(&repo).await;
+    for _ in 0..2 {
+        watched.rest().await;
+        std::fs::remove_dir_all(&repo).unwrap();
+        until("nobody noticed that it is gone", || watched.told() > 0).await;
+        watched.rest().await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        copy(&kept, &repo);
+        until("nobody noticed that it is back", || watched.told() > 0).await;
+        watched.notices(&repo, &["branch", "outside"]).await;
+    }
 }

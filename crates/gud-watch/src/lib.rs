@@ -36,6 +36,9 @@ pub const DEFAULT_QUIET: Duration = Duration::from_millis(500);
 pub const LONGEST_WAIT: Duration = Duration::from_secs(2);
 const MOST_PATIENT: Duration = Duration::from_secs(16);
 
+/// How often to look for a folder that is gone.
+const LOOK_AGAIN: Duration = Duration::from_secs(2);
+
 /// What the debounce thread waits for. It sleeps until something comes: a
 /// program that nobody uses should not be woken to ask whether it may stop.
 enum Message {
@@ -129,12 +132,12 @@ pub fn spawn(
     })?;
     let folders = places.folders();
     watcher.watch(&folders[0], RecursiveMode::Recursive)?;
-    for folder in &folders[1..] {
-        // Without a Git folder, changes of files still show.
-        let _ = watcher.watch(folder, RecursiveMode::Recursive);
-    }
+    // Without a Git folder, changes of files still show.
+    let gone = folders[1..].iter().filter(|folder| watcher.watch(folder, RecursiveMode::Recursive).is_err());
+    let gone = gone.cloned().collect();
 
-    let debounce = Debounce { rx, _watcher: watcher, places, quiet, on_change };
+    let look_at = Instant::now() + LOOK_AGAIN;
+    let debounce = Debounce { rx, watcher, places, folders, gone, look_at, quiet, on_change };
     let handle = std::thread::Builder::new()
         .name("gud-watch".to_string())
         .spawn(move || debounce.run())
@@ -145,8 +148,13 @@ pub fn spawn(
 
 struct Debounce<F> {
     rx: mpsc::Receiver<Message>,
-    _watcher: notify::RecommendedWatcher, // kept alive: dropping it ends the watch
+    watcher: notify::RecommendedWatcher, // kept alive: dropping it ends the watch
     places: Places,
+    folders: Vec<PathBuf>,
+    /// Those that were deleted. The watch ends with them.
+    gone: Vec<PathBuf>,
+    /// When to look for them again.
+    look_at: Instant,
     quiet: Duration,
     on_change: F,
 }
@@ -156,9 +164,9 @@ struct Stopped;
 
 impl<F: Fn()> Debounce<F> {
     /// Returns on stop.
-    fn run(self) {
+    fn run(mut self) {
         let mut longest = LONGEST_WAIT;
-        while let Ok(is_change) = self.hear(self.rx.recv().unwrap_or(Message::Stop)) {
+        while let Ok(is_change) = self.next(None) {
             if !is_change {
                 continue;
             }
@@ -170,9 +178,39 @@ impl<F: Fn()> Debounce<F> {
         }
     }
 
+    /// Waits until something comes, or not longer than `until`. True for a
+    /// relevant event, and for a folder that is back.
+    fn next(&mut self, until: Option<Instant>) -> Result<bool, Stopped> {
+        let look_at = (!self.gone.is_empty()).then_some(self.look_at);
+        let message = match until.into_iter().chain(look_at).min() {
+            None => self.rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            Some(end) => self.rx.recv_timeout(end.saturating_duration_since(Instant::now())),
+        };
+        let is_change = match message {
+            Ok(message) => self.hear(message)?,
+            Err(RecvTimeoutError::Timeout) => false,
+            Err(RecvTimeoutError::Disconnected) => return Err(Stopped),
+        };
+        Ok(self.is_one_back() || is_change)
+    }
+
+    /// Looks for the folders that are gone when it is time to, however much goes
+    /// on in the others.
+    fn is_one_back(&mut self) -> bool {
+        if self.gone.is_empty() || Instant::now() < self.look_at {
+            return false;
+        }
+        let before = self.gone.len();
+        let watcher = &mut self.watcher;
+        self.gone
+            .retain(|folder| !folder.is_dir() || watcher.watch(folder, RecursiveMode::Recursive).is_err());
+        self.look_at = Instant::now() + LOOK_AGAIN;
+        self.gone.len() < before
+    }
+
     /// Holds a deadline of `now + quiet`; each relevant event pushes it out,
     /// but not further than `longest`. False when that has cut it short.
-    fn settle(&self, longest: Duration) -> Result<bool, Stopped> {
+    fn settle(&mut self, longest: Duration) -> Result<bool, Stopped> {
         let start = Instant::now();
         let (mut deadline, last) = (start + self.quiet, start + longest.max(self.quiet));
         loop {
@@ -180,26 +218,33 @@ impl<F: Fn()> Debounce<F> {
             if now >= deadline.min(last) {
                 return Ok(deadline <= last);
             }
-            match self.rx.recv_timeout(deadline.min(last) - now) {
-                Ok(message) => {
-                    if self.hear(message)? {
-                        deadline = Instant::now() + self.quiet;
-                    }
-                }
-                Err(RecvTimeoutError::Timeout) => {} // loop re-checks the deadline
-                Err(RecvTimeoutError::Disconnected) => return Err(Stopped),
+            if self.next(Some(deadline.min(last)))? {
+                deadline = Instant::now() + self.quiet;
             }
         }
     }
 
-    /// Whether this is a relevant event. An error is none: the watch of a folder
-    /// has ended. (An overflow is no error, but an event that says to look at
-    /// everything again.)
-    fn hear(&self, message: Message) -> Result<bool, Stopped> {
-        match message {
-            Message::Stop => Err(Stopped),
-            Message::Event(event) => Ok(event.is_ok_and(|event| is_relevant(&self.places, &event))),
+    /// Whether this is a relevant event.
+    fn hear(&mut self, message: Message) -> Result<bool, Stopped> {
+        let (is_change, paths, may_be_gone) = match message {
+            Message::Stop => return Err(Stopped),
+            Message::Event(Ok(event)) => {
+                let may_be_gone = event.kind.is_remove();
+                (is_relevant(&self.places, &event), event.paths, may_be_gone)
+            }
+            // The watch of a folder has ended. (An overflow is no error, but an
+            // event that says to look at everything again.)
+            Message::Event(Err(error)) => (false, error.paths, true),
+        };
+        if may_be_gone {
+            let lost = |folder: &&PathBuf| paths.contains(folder) && !self.gone.contains(folder);
+            if self.gone.is_empty() {
+                self.look_at = Instant::now() + LOOK_AGAIN;
+            }
+            let lost: Vec<_> = self.folders.iter().filter(lost).cloned().collect();
+            self.gone.extend(lost);
         }
+        Ok(is_change)
     }
 }
 
@@ -453,8 +498,11 @@ mod tests {
         let (told, hears) = mpsc::channel();
         let debounce = Debounce {
             rx,
-            _watcher: notify::recommended_watcher(|_| {}).unwrap(),
+            watcher: notify::recommended_watcher(|_| {}).unwrap(),
             places: Places::new("/repo".into()),
+            folders: vec!["/repo".into()],
+            gone: Vec::new(),
+            look_at: Instant::now(),
             quiet: Duration::from_millis(50),
             on_change: move || told.send(()).unwrap(),
         };
@@ -466,6 +514,70 @@ mod tests {
         assert!(hears.recv_timeout(Duration::from_millis(200)).is_err(), "an error is no change");
         messages.send(Message::Stop).unwrap();
         thread.join().unwrap();
+    }
+
+    /// One that watches `folder`, what it hears and what it tells.
+    fn watching(
+        folder: &Path,
+        gone: Vec<PathBuf>,
+    ) -> (Debounce<impl Fn()>, mpsc::Sender<Message>, mpsc::Receiver<()>) {
+        let (messages, rx) = mpsc::channel();
+        let (told, hears) = mpsc::channel();
+        let events = messages.clone();
+        let watcher = notify::recommended_watcher(move |event| {
+            let _ = events.send(Message::Event(event));
+        });
+        let debounce = Debounce {
+            rx,
+            watcher: watcher.unwrap(),
+            places: Places::new(folder.to_owned()),
+            folders: vec![folder.to_owned()],
+            gone,
+            look_at: Instant::now() + LOOK_AGAIN,
+            quiet: Duration::from_millis(50),
+            on_change: move || {
+                let _ = told.send(());
+            },
+        };
+        (debounce, messages, hears)
+    }
+
+    #[test]
+    fn a_watch_that_ended_with_an_error_starts_again() {
+        let folder = std::env::temp_dir().join(format!("gud-watch-error-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (debounce, messages, hears) = watching(&folder, Vec::new());
+        let thread = std::thread::spawn(move || debounce.run());
+        let error = notify::Error::generic("no longer").add_path(folder.clone());
+        messages.send(Message::Event(Err(error))).unwrap();
+        hears.recv_timeout(LOOK_AGAIN * 3).expect("something may have changed meanwhile");
+        std::fs::write(folder.join("a.txt"), "a").unwrap();
+        hears.recv_timeout(Duration::from_secs(5)).expect("it is watched again");
+        messages.send(Message::Stop).unwrap();
+        thread.join().unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_folder_is_looked_for_while_files_keep_changing() {
+        let folder = std::env::temp_dir().join(format!("gud-watch-back-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (mut debounce, messages, _) = watching(&folder, vec![folder.clone()]);
+        let writer = std::thread::spawn(move || {
+            // Until the other side has ended.
+            while messages.send(Message::Event(Ok(create("/elsewhere/a.txt")))).is_ok() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let start = Instant::now();
+        while !debounce.gone.is_empty() && start.elapsed() < LOOK_AGAIN * 3 {
+            assert!(debounce.next(None).is_ok());
+        }
+        assert!(debounce.gone.is_empty(), "nobody has looked");
+        assert!(start.elapsed() >= LOOK_AGAIN, "nor all the time");
+        drop(debounce);
+        writer.join().unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     fn create_no_path() -> Event {
