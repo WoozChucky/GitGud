@@ -9,15 +9,16 @@ use gpui::{
     KeyBinding, MouseButton, Pixels, Role, SharedString, Subscription, Unbind, Window,
 };
 use gpui_base::input::{
-    Copy, Cut, Input, InputAccessibility, InputBase, InputBaseState, InputContextMenuCapabilities,
-    InputEditorStyle, InputEvent, InputModeKind, InputState, Paste, Redo, SelectAll, Textarea, TextareaState,
-    Undo,
+    Copy, Cut, DiagnosticColors, Input, InputAccessibility, InputBase, InputBaseState,
+    InputContextMenuCapabilities, InputEditorStyle, InputEvent, InputModeKind, InputState, Paste, Redo,
+    SelectAll, Textarea, TextareaState, Undo,
 };
 
 use super::in_sight;
 use super::press::{is_by_keyboard, outline, Shown};
 use crate::overlay::{self, Menu, MenuItem};
 use crate::soon::{self, After};
+use crate::spelling::{self, Spelling};
 use crate::texts::{Translate as _, Words};
 use crate::theme::tokens;
 
@@ -190,7 +191,8 @@ macro_rules! field {
                     |(caret, line)| gpui::point(caret.left(), caret.top() + line),
                 );
                 let can = field.context_menu_capabilities();
-                window.defer(cx, move |window, cx| edit_menu(&state, can, at, window, cx));
+                let place = field.cursor();
+                window.defer(cx, move |window, cx| edit_menu(&state, can, place, at, window, cx));
             }
         }
     };
@@ -350,6 +352,13 @@ impl TextArea {
         self
     }
 
+    /// Checks the spelling: for a text that people read, where the browser does
+    /// it on the web page.
+    pub fn spelled(self, cx: &mut App) -> Self {
+        Spelling::check(&self.state, cx);
+        self
+    }
+
     pub fn rows(mut self, rows: usize) -> Self {
         self.rows = Some(rows);
         self
@@ -382,20 +391,53 @@ fn prepare<M: InputModeKind, V: 'static>(state: &Entity<InputBaseState<M>>, cx: 
             border: tokens.border,
             selection: tokens.accent_selection,
             caret: tokens.fg,
+            // Under words that are spelled wrong.
+            diagnostics: DiagnosticColors { error: tokens.red, ..DiagnosticColors::default() },
             ..InputEditorStyle::default()
         });
         state.on_context_menu(Rc::new(move |_, can, at, window, cx| {
             if let Some(field) = field.upgrade() {
-                edit_menu(&field, can, at, window, cx);
+                let place = field.read(cx).context_menu_offset().unwrap_or(0);
+                edit_menu(&field, can, place, at, window, cx);
             }
         }));
     });
 }
 
-/// The menu of a field, as Windows programs have it.
+/// What the menu has for a word that is spelled wrong, at a byte of the text.
+fn corrections<M: InputModeKind>(field: &Entity<InputBaseState<M>>, place: usize, cx: &App) -> Vec<MenuItem> {
+    let Some(spelling) = Spelling::shared(cx).filter(|spelling| spelling.checks(field.entity_id())) else {
+        return Vec::new();
+    };
+    let text = field.read(cx).value();
+    let Some((range, guesses)) = spelling.wrong_at(&text, place) else { return Vec::new() };
+    let word: SharedString = text.get(range.clone()).unwrap_or("").to_owned().into();
+    let mut items: Vec<_> = guesses
+        .iter()
+        .map(|guess| {
+            let (field, word, range, guess) = (field.clone(), word.clone(), range.clone(), guess.clone());
+            MenuItem::new(guess.clone(), move |window, cx| {
+                field.update(cx, |field, cx| {
+                    // Something else may be there by now, such as a text of the AI.
+                    if field.value().get(range.clone()) == Some(word.as_ref()) {
+                        field.set_selected_range(range.clone(), cx);
+                        field.replace(guess.clone(), window, cx);
+                    }
+                });
+            })
+        })
+        .collect();
+    let learn = MenuItem::new(spelling::learn_text(cx), move |_, cx| spelling.learn(&word, cx));
+    items.push(learn);
+    items
+}
+
+/// The menu of a field, as Windows programs have it. `place` is the byte of the
+/// text that it is for.
 fn edit_menu<M: InputModeKind>(
     field: &Entity<InputBaseState<M>>,
     can: InputContextMenuCapabilities,
+    place: usize,
     at: gpui::Point<Pixels>,
     window: &mut Window,
     cx: &mut App,
@@ -406,14 +448,17 @@ fn edit_menu<M: InputModeKind>(
     let item = |label: SharedString, enabled: bool, action: fn() -> Box<dyn gpui::Action>| {
         MenuItem::new(label, move |window, cx| window.dispatch_action(action(), cx)).disabled(!enabled)
     };
-    let items = vec![
-        item(cx.t("edit.undo"), editable, || Box::new(Undo)),
+    let mut items = if editable { corrections(field, place, cx) } else { Vec::new() };
+    let is_first = items.is_empty();
+    let undo = item(cx.t("edit.undo"), editable, || Box::new(Undo));
+    items.push(if is_first { undo } else { undo.separated() });
+    items.extend([
         item(cx.t("edit.redo"), editable, || Box::new(Redo)),
         item(cx.t("edit.cut"), editable && copyable, || Box::new(Cut)).separated(),
         item(cx.t("edit.copy"), copyable, || Box::new(Copy)),
         item(cx.t("edit.paste"), editable, || Box::new(Paste)),
         item(cx.t("edit.selectAll"), true, || Box::new(SelectAll)).separated(),
-    ];
+    ]);
     let focus = field.read(cx).presentation().focus_handle().clone();
     focus.focus(window, cx);
     overlay::open_menu(Menu::new(at, items), window, cx);

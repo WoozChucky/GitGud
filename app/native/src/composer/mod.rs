@@ -54,7 +54,7 @@ impl Composer {
         });
         let description = cx.new(|cx| {
             let name = words(|cx| cx.t("tabs.changes.descPlaceholder"));
-            TextArea::new(name.clone(), window, cx).in_panel().placeholder(name, window, cx)
+            TextArea::new(name.clone(), window, cx).in_panel().placeholder(name, window, cx).spelled(cx)
         });
         let (line, text) = (summary.read(cx).state().clone(), description.read(cx).state().clone());
         let changes = vec![

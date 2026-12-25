@@ -36,6 +36,7 @@ pub mod settings;
 pub mod shell;
 pub mod sidebar;
 pub mod soon;
+pub mod spelling;
 pub mod start;
 pub mod terminal;
 pub mod texts;

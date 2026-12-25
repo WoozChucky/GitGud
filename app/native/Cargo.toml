@@ -46,6 +46,13 @@ gud-ui-core = { path = "../../crates/gud-ui-core" }
 gud-graph = { path = "../../crates/gud-graph" }
 gud-diff = { path = "../../crates/gud-diff" }
 gud-highlight = { path = "../../crates/gud-highlight" }
+# For the dictionaries, which only come as objects of COM. The version that GPUI has.
+windows = { version = "=0.62.2", features = [
+  "Foundation_Collections",
+  "System_UserProfile",
+  "Win32_Globalization",
+  "Win32_System_Com",
+] }
 windows-sys = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_Globalization",

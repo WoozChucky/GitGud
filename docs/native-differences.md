@@ -35,8 +35,6 @@ differs is a mistake.
 - **Ctrl+Tab in Focus** goes to the repository that was in front.
 - **When another program keeps the clipboard**, GitGud says that nothing was copied. The web interface says nothing.
 
-Not there yet, so left out: checking the spelling of a commit message.
-
 ## Settings and profiles
 
 - **Two changes of a profile right after each other**, such as its name and its colour, are both kept. The web interface can lose the first one.
@@ -96,6 +94,7 @@ Not there yet, so left out: checking the spelling of a commit message.
 - **Space on a changed file** goes on to the next one at once, and the keyboard stays in the list.
 - **The file whose menu is open** stays marked and keeps its buttons.
 - **The description of a commit** grows with its text, from 3 to 10 lines.
+- **Spelling** is checked in the languages of Windows that have a dictionary, and in English; a word is right if one of them has it. Names from code and what is in backticks have no red line. A word added to the dictionary is right in all programs.
 - **Commit is disabled while there are conflicts**, its tooltip says why, and it does not count files in conflict as staged.
 - **"Amend last commit"** is disabled when there is no commit.
 - **A row of a conflict** is disabled while its command runs. Before one side replaces a file that is not the one that was seen, or before that is deleted, it asks.

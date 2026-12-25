@@ -87,7 +87,7 @@
     {
       "description": "GPUI and its kit promise no stable interface yet and fit each other in one version only. They move together, by hand, with a look at the native interface.",
       "matchManagers": ["cargo"],
-      "matchPackageNames": ["gpui", "gpui_platform_windows", "gpui-base", "gpui-kit"],
+      "matchPackageNames": ["gpui", "gpui_platform_windows", "gpui-base", "gpui-kit", "windows"],
       "enabled": false
     }
   ],

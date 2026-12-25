@@ -2,6 +2,7 @@
 # written is in ../native-shots.ps1.
 [ordered]@{
     'changes-typed'     = { Click 'Commit summary'; Enter-Text 'Change the third part'; Click 'Description (optional)'; Enter-Text 'Because it was wrong.' }
+    'changes-spelling'  = { Enter-Text ' The thrid one, in src/thrid.txt.'; Wait 1500 }
     'changes-folders'   = { Click 'Tree' }
     'changes-committed' = { Click 'Path'; Click 'Commit 1 staged'; See 'Committed.'; Wait 700 }
     'commit'            = { Click 'Commits'; Press Home; Press ArrowDown; Wait 700 }

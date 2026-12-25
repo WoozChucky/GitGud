@@ -10,9 +10,12 @@ use std::time::{Duration, Instant};
 
 use common::place::{commit, git, many_commits, runtime, until, wait, write, Place};
 use common::Ui;
+use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender};
+use futures::StreamExt as _;
 use gitgud_native::app::{self, actions, flow, AppModel, RepoState};
 use gitgud_native::composer::Composer;
 use gitgud_native::shell::{self, Shell};
+use gitgud_native::spelling::{self, Answers, Ask, Dictionary, Script};
 use gitgud_native::ui::SCROLLBAR;
 use gitgud_native::{memory, texts};
 use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestInput, TestQueryExt as _, TestWindowExt as _};
@@ -2006,6 +2009,67 @@ fn nothing_is_committed_while_something_is_composed(cx: &mut TestAppContext) {
     ui.with(|window, cx| TestInput::new(handler(), window).commit_text("ê", cx));
     ui.press("ctrl-enter");
     committed(&mut ui, &repo, &path, "Notã\n\nê");
+}
+
+/// Knows three words.
+struct Few;
+
+impl Dictionary for Few {
+    fn script(&self) -> Script {
+        Script::Latin
+    }
+    fn is_right(&self, word: &str) -> bool {
+        ["the", "wrong", "word"].contains(&word.to_lowercase().as_str())
+    }
+    fn guesses(&self, _: &str) -> Vec<String> {
+        vec!["wrong".into(), "word".into()]
+    }
+    fn learn(&self, _: &str) {}
+}
+
+#[gpui_kit::test]
+fn a_wrong_word_is_underlined_and_replaced(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let model = place.model(cx);
+    cx.update(|cx| {
+        let work = |mut asks: UnboundedReceiver<Ask>, answers: UnboundedSender<Answers>, cx: &mut App| {
+            let work = async move {
+                while let Some(ask) = asks.next().await {
+                    let _ = answers.unbounded_send(spelling::answer(ask, &[Box::new(Few)]));
+                }
+            };
+            cx.background_executor().spawn(work).detach();
+        };
+        spelling::init(work, cx);
+    });
+    let mut ui = start_with(&model, &[&path], cx);
+    ui.click(DESCRIPTION);
+    ui.write("the wrogn word");
+    // Three words back is the start of the wrong one, and in it is enough.
+    for key in ["ctrl-left", "ctrl-left", "right"] {
+        ui.press(key);
+    }
+    ui.press("shift-f10");
+    assert!(ui.has("word") && ui.has("Add to dictionary"));
+    ui.click("wrong");
+    assert_eq!(text(&mut ui, DESCRIPTION), "the wrong word");
+    ui.press("ctrl-z");
+    assert_eq!(text(&mut ui, DESCRIPTION), "the wrogn word", "it can be undone");
+    for key in ["ctrl-home", "ctrl-right", "right"] {
+        ui.press(key);
+    }
+    ui.press("shift-f10");
+    ui.click("Add to dictionary");
+    ui.press("shift-f10");
+    assert!(ui.has("Undo") && !ui.has("Add to dictionary"));
+    ui.press("escape");
+
+    // The first line is not checked, as on the web page.
+    ui.click(SUMMARY);
+    ui.write("othre");
+    ui.press("shift-f10");
+    assert!(ui.has("Undo") && !ui.has("Add to dictionary"));
 }
 
 #[gpui_kit::test]
