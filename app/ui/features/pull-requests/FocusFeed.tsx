@@ -8,7 +8,7 @@ import './rows.css';
 import './focus.css';
 
 export type FocusItem = { repo_path: string; repo_name: string; host: Host; pr: PullRequest };
-type Feed = { items: FocusItem[]; notes: string[] };
+type Feed = { items: FocusItem[]; notes: { repo_path: string; text: string }[] };
 export type FocusFeedProps = {
   shell: Shell;
   active: boolean;
@@ -48,7 +48,7 @@ export function FocusFeed({ shell, active, repoPaths, revision, poll, onJump }: 
     {error !== null && <p id="focus-notice" className="hint">{error}</p>}
     {/* Notes already explain an empty feed. */}
     {feed && !feed.items.length && !feed.notes.length && <p id="focus-notice" className="hint">{t('tabs.focus.empty', { state: t(STATE_KEYS[state]) })}</p>}
-    <div id="focus-notes">{feed && feed.notes.map(note => <p className="hint focus-note" key={note}>{note}</p>)}</div>
+    <div id="focus-notes">{feed && feed.notes.map(note => <p className="hint focus-note" key={note.repo_path}>{note.text}</p>)}</div>
     <div id="focus-list">
       {!feed && error === null && <p className="hint">{t('common.loading')}</p>}
       {feed && feed.items.map(item => <div className="pulls-row focus-row" key={item.repo_path + '#' + item.pr.number}

@@ -346,6 +346,7 @@ const FOCUS_MAX_TOTAL: usize = 200;
 #[derive(Serialize)]
 pub struct FocusPr {
     pub repo_path: String,
+    /// With folders above it where another one has the same name.
     pub repo_name: String,
     /// Where it is from: `origin` can be another repository by the time
     /// somebody opens it.
@@ -353,11 +354,18 @@ pub struct FocusPr {
     pub pr: gud_integrations::PullRequest,
 }
 
+/// Why nothing came from a repository, beginning with its name.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct FocusNote {
+    pub repo_path: String,
+    pub text: String,
+}
+
 /// Merged Focus feed: items newest-first + per-repo skip notes.
 #[derive(Serialize)]
 pub struct FocusFeed {
     pub items: Vec<FocusPr>,
-    pub notes: Vec<String>,
+    pub notes: Vec<FocusNote>,
 }
 
 /// One repo's slice of the feed, or the note explaining why it was
@@ -369,13 +377,23 @@ struct FocusPart {
     prs: Vec<gud_integrations::PullRequest>,
 }
 
-/// Display name for a repo path (last component; fallback: the full
-/// path). Same semantics as the frontend's repoName().
-fn focus_repo_name(path: &str) -> String {
-    std::path::Path::new(path)
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| path.to_string())
+/// Display name for each repo path: its last component, as the frontend's
+/// repoName(), with as many folders above it as tell it from the others
+/// (fallback: the full path).
+fn focus_repo_names(paths: &[String]) -> Vec<String> {
+    fn end(path: &str, count: usize) -> Option<String> {
+        let parts: Vec<_> = path.split(['/', '\\']).filter(|part| !part.is_empty()).collect();
+        let from = parts.len().checked_sub(count)?;
+        Some(parts.get(from..)?.join("/"))
+    }
+    let name = |path: &String| {
+        let mut ends = (1..).map_while(|count| Some((count, end(path, count)?)));
+        let is_only = |(count, name): &(usize, String)| {
+            paths.iter().all(|other| other == path || end(other, *count).as_ref() != Some(name))
+        };
+        ends.find(is_only).map_or_else(|| path.clone(), |(_, name)| name)
+    };
+    paths.iter().map(name).collect()
 }
 
 /// Pure merge of the per-repo fan-out results: items sorted
@@ -383,9 +401,9 @@ fn focus_repo_name(path: &str) -> String {
 /// lexicographic ≈ chronological), tie-break repo_path asc then number
 /// desc (deterministic); truncated to FOCUS_MAX_TOTAL; notes sorted
 /// (JoinSet completion order is nondeterministic).
-fn merge_focus(parts: Vec<Result<FocusPart, String>>) -> FocusFeed {
+fn merge_focus(parts: Vec<Result<FocusPart, FocusNote>>) -> FocusFeed {
     let mut items: Vec<FocusPr> = Vec::new();
-    let mut notes: Vec<String> = Vec::new();
+    let mut notes: Vec<FocusNote> = Vec::new();
     for part in parts {
         match part {
             Ok(p) => {
@@ -407,7 +425,7 @@ fn merge_focus(parts: Vec<Result<FocusPart, String>>) -> FocusFeed {
             .then_with(|| b.pr.number.cmp(&a.pr.number))
     });
     items.truncate(FOCUS_MAX_TOTAL);
-    notes.sort();
+    notes.sort_by(|a, b| (&a.text, &a.repo_path).cmp(&(&b.text, &b.repo_path)));
     FocusFeed { items, notes }
 }
 
@@ -428,29 +446,30 @@ impl Core {
         let per_repo = limit.unwrap_or(FOCUS_PER_REPO);
         let account = Arc::new(self.account(&profile)?);
         let mut set = tokio::task::JoinSet::new();
-        for path in paths {
+        for (name, path) in focus_repo_names(&paths).into_iter().zip(paths) {
             let (core, account) = (self.clone(), account.clone());
             set.spawn(async move {
-                let name = focus_repo_name(&path);
+                let note =
+                    |why: String| FocusNote { repo_path: path.clone(), text: format!("{name}: {why}") };
                 let remotes = ops::branch::remotes(core.executor(), std::path::Path::new(&path))
                     .await
-                    .map_err(|e| format!("{name}: {e}"))?;
+                    .map_err(|e| note(e.to_string()))?;
                 let origin =
                     remotes.iter().find(|r| r.name == "origin").map(|r| r.url.as_str()).unwrap_or("");
                 let resolved = account.resolve(origin).ok_or_else(|| {
-                    format!("{name}: origin is not on a supported host or a configured self-hosted server")
+                    note("origin is not on a supported host or a configured self-hosted server".into())
                 })?;
                 let host = Host::of(&account, &resolved).ok_or_else(|| {
-                    format!(
-                        "{name}: {} is not connected — Settings → Integrations",
+                    note(format!(
+                        "{} is not connected — Settings → Integrations",
                         provider_name(resolved.provider)
-                    )
+                    ))
                 })?;
-                let adapter = core.at(&host).map_err(|e| format!("{name}: {e}"))?;
+                let adapter = core.at(&host).map_err(note)?;
                 let prs = adapter
                     .list_prs(host.repo(), st, per_repo as usize)
                     .await
-                    .map_err(|e| format!("{name}: {e}"))?;
+                    .map_err(|e| note(e.to_string()))?;
                 Ok(FocusPart { repo_path: path, repo_name: name, host, prs })
             });
         }
@@ -458,7 +477,10 @@ impl Core {
         while let Some(joined) = set.join_next().await {
             match joined {
                 Ok(part) => parts.push(part),
-                Err(e) => parts.push(Err(format!("focus task failed: {e}"))),
+                Err(e) => {
+                    let text = format!("focus task failed: {e}");
+                    parts.push(Err(FocusNote { repo_path: String::new(), text }));
+                }
             }
         }
         Ok(merge_focus(parts))
@@ -471,10 +493,14 @@ impl Core {
 mod focus_tests {
     use super::*;
 
-    fn part(path: &str, prs: Vec<(u64, &str)>) -> Result<FocusPart, String> {
+    fn note(path: &str, text: &str) -> FocusNote {
+        FocusNote { repo_path: path.into(), text: text.into() }
+    }
+
+    fn part(path: &str, prs: Vec<(u64, &str)>) -> Result<FocusPart, FocusNote> {
         Ok(FocusPart {
             repo_path: path.into(),
-            repo_name: focus_repo_name(path),
+            repo_name: path.into(),
             host: serde_json::from_value(serde_json::json!({
                 "profile": "default", "provider": "github", "server": null,
                 "repo": { "owner": "o", "name": "r" }, "login": "",
@@ -502,20 +528,26 @@ mod focus_tests {
 
     #[test]
     fn focus_repo_name_variants() {
-        assert_eq!(focus_repo_name("C:\\dev\\gitshot"), "gitshot");
-        assert_eq!(focus_repo_name("C:\\dev\\gitshot\\"), "gitshot");
-        assert_eq!(focus_repo_name("/home/u/repos/api"), "api");
+        let names =
+            |paths: &[&str]| focus_repo_names(&paths.iter().map(|path| path.to_string()).collect::<Vec<_>>());
+        assert_eq!(names(&["C:\\dev\\gitshot"]), ["gitshot"]);
+        assert_eq!(names(&["C:\\dev\\gitshot\\"]), ["gitshot"]);
+        assert_eq!(names(&["/home/u/repos/api"]), ["api"]);
         // Fallback: no file name (empty path) → the input itself.
-        assert_eq!(focus_repo_name(""), "");
+        assert_eq!(names(&[""]), [""]);
+        // As much as tells them apart.
+        let same = ["C:/work/shop", "C:/home/shop", "D:/home/shop", "C:/shops", "C:/home/tools"];
+        assert_eq!(names(&same), ["work/shop", "C:/home/shop", "D:/home/shop", "shops", "tools"]);
+        assert_eq!(names(&["C:/shop", "C:/x/C:/shop"]), ["C:/shop", "x/C:/shop"]);
     }
 
     #[test]
     fn merge_focus_sorts_ties_and_collects_notes() {
         let parts = vec![
             part("/r/b", vec![(2, "2026-01-02T00:00:00Z"), (1, "2026-01-01T00:00:00Z")]),
-            Err("b: nope".to_string()),
+            Err(note("/r/b", "b: nope")),
             part("/r/a", vec![(3, "2026-01-03T00:00:00Z"), (4, "2026-01-03T00:00:00Z")]),
-            Err("a: also nope".to_string()),
+            Err(note("/r/a", "a: also nope")),
         ];
         let feed = merge_focus(parts);
         // Newest first; the equal-timestamp pair tie-breaks repo_path
@@ -523,7 +555,7 @@ mod focus_tests {
         let order: Vec<u64> = feed.items.iter().map(|i| i.pr.number).collect();
         assert_eq!(order, vec![4, 3, 2, 1]);
         // Notes sorted (JoinSet order is nondeterministic).
-        assert_eq!(feed.notes, vec!["a: also nope", "b: nope"]);
+        assert_eq!(feed.notes, [note("/r/a", "a: also nope"), note("/r/b", "b: nope")]);
     }
 
     #[test]

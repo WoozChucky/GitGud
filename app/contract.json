@@ -1827,7 +1827,13 @@
     "FocusFeed": {
       "fields": {
         "items": "Vec<FocusPr>",
-        "notes": "Vec<String>"
+        "notes": "Vec<FocusNote>"
+      }
+    },
+    "FocusNote": {
+      "fields": {
+        "repo_path": "String",
+        "text": "String"
       }
     },
     "FocusPr": {

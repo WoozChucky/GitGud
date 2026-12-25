@@ -8,7 +8,7 @@ use gpui::{
     ListOffset, ListState, Role, SharedString, Subscription, Window,
 };
 use gpui_base::{Scrollbar, TestSupportExt as _};
-use gud_app::pulls::{FocusFeed, FocusPr};
+use gud_app::pulls::{FocusFeed, FocusNote, FocusPr};
 use gud_integrations::PrState;
 use gud_ui_core::hosting::{Jump, LineIds};
 
@@ -162,7 +162,7 @@ impl Feed {
                 let items = feed.items.into_iter().map(Rc::new).collect();
                 let items = with_unread(items, before.iter().flat_map(|items| &**items), &feed.notes);
                 self.items = Some(Rc::new(items));
-                self.notes = feed.notes.iter().map(|note| visible(note).into()).collect();
+                self.notes = feed.notes.iter().map(|note| visible(&note.text).into()).collect();
                 self.error = None;
             }
             // Nothing new could be found out; what is there still holds.
@@ -173,17 +173,13 @@ impl Feed {
     }
 }
 
-/// A repository that could not be read this time has what it had before. A note
-/// begins with its name.
+/// A repository that could not be read this time has what it had before.
 fn with_unread<'a>(
     mut items: Vec<Rc<FocusPr>>,
     before: impl Iterator<Item = &'a Rc<FocusPr>>,
-    notes: &[String],
+    notes: &[FocusNote],
 ) -> Vec<Rc<FocusPr>> {
-    let is_unread = |item: &Rc<FocusPr>| {
-        let rest = |note: &String| note.strip_prefix(item.repo_name.as_str())?.strip_prefix(": ").map(drop);
-        notes.iter().any(|note| rest(note).is_some())
-    };
+    let is_unread = |item: &Rc<FocusPr>| notes.iter().any(|note| note.repo_path == item.repo_path);
     let read: BTreeSet<_> = items.iter().map(|item| item.repo_path.clone()).collect();
     let old = before.filter(|item| !read.contains(&item.repo_path) && is_unread(item)).cloned();
     let count = items.len();
@@ -436,12 +432,13 @@ mod tests {
     fn what_could_not_be_read_this_time_keeps_what_it_had() {
         let before = [item("a", 1, 9), item("b", 2, 8), item("c", 3, 7)];
         let numbers = |now: Vec<Rc<FocusPr>>, notes: &[&str]| {
-            let notes: Vec<_> = notes.iter().map(|note| note.to_string()).collect();
+            let note = |name: &&str| FocusNote { repo_path: format!("C:/{name}"), text: "no".into() };
+            let notes: Vec<_> = notes.iter().map(note).collect();
             let items = with_unread(now, before.iter(), &notes);
             items.iter().map(|item| item.pr.number).collect::<Vec<_>>()
         };
-        assert_eq!(numbers(vec![item("b", 4, 8)], &["a: no answer"]), [1, 4], "`c` has none any more");
-        assert_eq!(numbers(vec![], &["ab: no answer"]), [0; 0]);
-        assert_eq!(numbers(vec![], &["a: no", "b: no", "c: no"]), [1, 2, 3]);
+        assert_eq!(numbers(vec![item("b", 4, 8)], &["a"]), [1, 4], "`c` has none any more");
+        assert_eq!(numbers(vec![], &["ab"]), [0; 0]);
+        assert_eq!(numbers(vec![], &["a", "b", "c"]), [1, 2, 3]);
     }
 }

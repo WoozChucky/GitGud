@@ -202,8 +202,6 @@ fn a_repository_whose_folder_is_gone_is_not_asked(cx: &mut TestAppContext) {
     assert_eq!(said.filter(|text| text.starts_with("there:")).collect::<Vec<_>>(), Vec::<String>::new());
 }
 
-/// Two folders with the same name, and the same is wrong with both.
-/// Also the same one from two folders of a repository.
 #[gpui_kit::test]
 fn an_answer_can_have_the_same_twice(cx: &mut TestAppContext) {
     let (place, host) = (Place::new(cx), Host::start());
@@ -243,14 +241,30 @@ fn what_is_read_stays_where_it_is(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_same_can_be_said_twice(cx: &mut TestAppContext) {
-    let place = Place::new(cx);
+fn folders_with_the_same_name_are_told_apart(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    place.connected_to(&host, "github");
     let [one, two] = ["one/shop", "two/shop"].map(|name| place.repo(name));
     let (mut ui, model) = start(&place, &[&one, &two], cx);
     show(&mut ui, &model, Page::Focus);
     let notes = |ui: &mut Ui| {
         let all = ui.elements().into_iter().filter_map(|one| one.label().map(str::to_owned));
-        all.filter(|text| text.starts_with("shop: ")).count()
+        all.filter_map(|text| text.split_once("shop: ").map(|(folder, _)| folder.to_owned()))
+            .collect::<Vec<_>>()
     };
-    shows(&mut ui, "both", |ui| notes(ui) == 2);
+    shows(&mut ui, "why there is none", |ui| notes(ui) == ["one/", "two/"]);
+
+    // One of them has an answer, and later the other one.
+    for (path, name) in [(&one, "shop"), (&two, "tools")] {
+        git(path, &["remote", "add", "origin", &host.url(&format!("/example/{name}.git"))]);
+    }
+    host.answers("GET", &list("shop"), 200, json!([pull(1, "First", 1)]));
+    host.answers("GET", &list("tools"), 200, json!([pull(2, "Second", 2)]));
+    poll(&mut ui, &model);
+    let both = ["two/shop #2 Second", "one/shop #1 First"];
+    shows(&mut ui, "both", |ui| rows(ui) == both);
+    host.answers("GET", &list("shop"), 200, json!([]));
+    host.answers("GET", &list("tools"), 500, json!({ "message": "not now" }));
+    poll(&mut ui, &model);
+    shows(&mut ui, "what is known of the other", |ui| rows(ui) == ["two/shop #2 Second"]);
 }

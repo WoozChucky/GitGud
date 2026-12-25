@@ -297,7 +297,7 @@ describe('hover card', () => {
 describe('focus feed', () => {
   it('reloads when the open repositories change and hands over the clicked PR', async () => {
     const item = { repo_path: '/a', repo_name: 'a', host: at('a'), pr: pull(3) };
-    handlers.focus_prs = ({ paths }) => paths.length > 1 ? { items: [], notes: ['b: not connected'] } : { items: [item], notes: [] };
+    handlers.focus_prs = ({ paths }) => paths.length > 1 ? { items: [], notes: [{ repo_path: '/b', text: 'b: not connected' }] } : { items: [item], notes: [] };
     const onJump = vi.fn();
     const show = async (repoPaths: string[], active = true, poll = 0) => { act(() => mount(host.host, <FocusFeed shell={shell} active={active} repoPaths={repoPaths} revision={0} poll={poll} onJump={onJump}/>)); await settle(); };
     await show(['/a'], false);
