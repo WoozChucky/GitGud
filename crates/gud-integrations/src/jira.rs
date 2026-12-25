@@ -321,12 +321,15 @@ impl JiraAdapter {
             .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}: {}", snippet(&text))))
     }
 
-    /// JiraUser → unified UserRef. Cloud identity is `accountId`,
-    /// Server's is `name` (username); `displayName` is the last
-    /// resort, then "unknown". Avatars: the 32x32 variant.
+    /// Whom the user reads about: `displayName` on Cloud, where all other
+    /// names are gone and `accountId` says nothing, and `name` (username) on a
+    /// server. Avatars: the 32x32 variant.
     fn user_ref(&self, user: &JiraUser) -> UserRef {
-        let pick = |v: &Option<String>| v.as_deref().filter(|s| !s.is_empty()).map(str::to_string);
-        let login = pick(&user.account_id)
+        let pick = |v: &Option<String>| v.as_deref().filter(|s| !s.trim().is_empty()).map(str::to_string);
+        let account = pick(&user.account_id);
+        let cloud = account.is_some().then(|| pick(&user.display_name)).flatten();
+        let login = cloud
+            .or(account)
             .or_else(|| pick(&user.name))
             .or_else(|| pick(&user.display_name))
             .unwrap_or_else(|| "unknown".to_string());
@@ -411,16 +414,7 @@ impl IssueTrackerAdapter for JiraAdapter {
     /// (username). Both carry `displayName` + `avatarUrls`.
     async fn whoami(&self) -> Result<UserRef, IntegrationsError> {
         let v = self.call(reqwest::Method::GET, "/myself", &[], None, "current user").await?;
-        let pick =
-            |field: &str| v.get(field).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
-        let login = pick("accountId")
-            .or_else(|| pick("name"))
-            .or_else(|| pick("displayName"))
-            .unwrap_or_else(|| "unknown".to_string());
-        Ok(UserRef {
-            login,
-            avatar_url: v.pointer("/avatarUrls/32x32").and_then(Value::as_str).map(str::to_string),
-        })
+        Ok(self.user_ref(&serde_json::from_value(v).unwrap_or_default()))
     }
 
     /// One search page: Cloud POSTs the JQL in
@@ -687,7 +681,7 @@ struct JiraProject {
 
 /// Cloud identity is `accountId` (+ empty `name`/`key`); Server's is
 /// `name` (username) + `key`. `displayName` is present on both.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct JiraUser {
     #[serde(default)]
@@ -823,13 +817,13 @@ mod tests {
     }
 
     #[test]
-    fn user_ref_prefers_account_id_then_name() {
+    fn people_have_the_name_that_is_read() {
         let a = JiraAdapter::with_base_url("http://127.0.0.1:1", "t").unwrap();
         let cloud_user: JiraUser = serde_json::from_str(
             r#"{"accountId":"5b10abc","name":"","key":"","displayName":"Mia","avatarUrls":{"32x32":"https://x/32"}}"#,
         )
         .unwrap();
-        assert_eq!(a.user_ref(&cloud_user).login, "5b10abc");
+        assert_eq!(a.user_ref(&cloud_user).login, "Mia");
         let server_user: JiraUser =
             serde_json::from_str(r#"{"name":"admin","displayName":"Admin","emailAddress":""}"#).unwrap();
         assert_eq!(a.user_ref(&server_user).login, "admin");
@@ -878,8 +872,8 @@ mod tests {
         assert_eq!(issue.status_category, "indeterminate");
         assert_eq!(issue.issue_type, "Bug");
         assert_eq!(issue.project_key, "GUD");
-        assert_eq!(issue.author.login, "5b10xyz");
-        assert_eq!(issue.assignee.as_ref().unwrap().login, "5b10abc");
+        assert_eq!(issue.author.login, "Sam");
+        assert_eq!(issue.assignee.as_ref().unwrap().login, "Mia");
         assert_eq!(issue.labels[0].name, "regression");
         assert_eq!(issue.url, "https://acme.atlassian.net/browse/GUD-7");
         assert_eq!(issue.description.as_deref(), Some("stack trace here"));

@@ -187,8 +187,8 @@ async fn cloud_search_posts_jql_to_search_jql_with_basic_auth() {
     assert_eq!(issues[0].status_category, "indeterminate");
     assert_eq!(issues[0].issue_type, "Bug");
     assert_eq!(issues[0].project_key, "GUD");
-    assert_eq!(issues[0].assignee.as_ref().unwrap().login, "5b10abc");
-    assert_eq!(issues[0].author.login, "5b10xyz");
+    assert_eq!(issues[0].assignee.as_ref().unwrap().login, "Mia");
+    assert_eq!(issues[0].author.login, "Sam");
     assert_eq!(issues[0].labels[0].name, "regression");
     assert_eq!(issues[0].url, format!("http://{}/browse/GUD-7", &base[7..]));
     assert_eq!(issues[1].state, IssueState::Closed);
@@ -245,14 +245,14 @@ async fn server_whoami_uses_name_username() {
 }
 
 #[tokio::test]
-async fn cloud_whoami_uses_account_id() {
+async fn cloud_whoami_uses_the_name() {
     let (base, mut rx) = mock_server(vec![ok(
         r#"{"accountId":"5b10abc","name":"","key":"","displayName":"Mia","avatarUrls":{"32x32":"https://x/32.png"}}"#,
     )])
     .await;
     let a = cloud(&base);
     let u = a.whoami().await.unwrap();
-    assert_eq!(u.login, "5b10abc");
+    assert_eq!(u.login, "Mia");
     assert_eq!(u.avatar_url.as_deref(), Some("https://x/32.png"));
     let r = rx.recv().await.unwrap();
     assert_eq!(r.path, "/rest/api/3/myself");
@@ -379,7 +379,7 @@ async fn list_comments_requests_created_order_and_parses() {
     assert_eq!(cs.len(), 2);
     assert_eq!(cs[0].id, "10001");
     assert_eq!(cs[0].body, "first");
-    assert_eq!(cs[0].author.login, "5b10abc");
+    assert_eq!(cs[0].author.login, "Mia");
     assert_eq!(cs[1].author.login, "admin");
     let r = rx.recv().await.unwrap();
     assert_eq!(r.method, "GET");
@@ -542,7 +542,7 @@ async fn adapter_is_usable_as_trait_object() {
     let boxed: Box<dyn IssueTrackerAdapter> = Box::new(cloud(&base));
     assert_eq!(boxed.provider_id(), "jira");
     let u = boxed.whoami().await.unwrap();
-    assert_eq!(u.login, "5b10abc");
+    assert_eq!(u.login, "Mia");
     rx.recv().await.unwrap();
 }
 
