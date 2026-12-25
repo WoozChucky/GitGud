@@ -25,9 +25,10 @@ literals.push(...Object.values(early).flatMap(text => [...text.matchAll(/\bt\("(
 const prefixes = [...sources.matchAll(/['`]([a-z][A-Za-z]+\.[A-Za-z.]*)(?:' \+|\$\{)/g)].map(match => match[1])
   .concat([...sources.matchAll(/'([a-z][A-Za-z]+(?:\.[A-Za-z]+)+)' \+/g)].map(match => match[1]));
 
-/** The native interface writes each key as a whole, in a call of t("…"). Any
- * other text with a dot in it, like "settings.toml", is no key. */
-const nativeKeys = (rust: string) => [...rust.matchAll(/(?<![\w!])t\(\s*"([^"\\]*)"/g)].map(match => match[1]);
+/** The native interface writes each key as a whole, in a call of
+ * t("…") or .with("…"). Any other text with a dot in it, like
+ * "settings.toml", is no key. */
+const nativeKeys = (rust: string) => [...rust.matchAll(/(?<![\w!])t\(\s*"([^"\\]*)"|\.with\(\s*"(\w+(?:\.\w+)+)"/g)].map(match => match[1] ?? match[2]);
 const nativeFiles = import.meta.glob<string>(['../../native/src/**/*.rs', '../../../crates/gud-ui-core/src/**/*.rs'], { query: '?raw', import: 'default', eager: true });
 const native = Object.values(nativeFiles).flatMap(nativeKeys);
 
@@ -62,9 +63,10 @@ describe('dictionaries', () => {
       let text = t(
           "native.long", &[("n", &5)],
       );
+      let named = texts(cx).with("native.named", &[("name", &name)]);
       open("settings.toml"); print!("native.printed"); assert("native.asserted"); format!("t(native.quoted)"); let key = "native.key";
       start("native.started"); t(key);`;
-    expect(nativeKeys(rust)).toEqual(['native.title', 'native.save', 'native.long']);
+    expect(nativeKeys(rust)).toEqual(['native.title', 'native.save', 'native.long', 'native.named']);
     expect(undefinedKeys(['common.save', 'native.title'])).toEqual(['native.title']);
     expect(unusedKeys(nativeKeys(rust), ['common.save', 'native.long', 'native.key', 'settings.toml'])).toEqual(['native.key', 'settings.toml']);
   });
