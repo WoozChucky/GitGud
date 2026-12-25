@@ -207,13 +207,13 @@ fn an_item_can_be_changed_in_place() {
 fn a_jump_happens_once() {
     let mut jumps = Jumps::default();
     assert_eq!(jumps.take("a"), None);
-    jumps.set(Jump { path: "a".into(), pull: 7 });
+    jumps.set(Jump { path: "a".into(), host: "one", pull: 7 });
     assert_eq!(jumps.take("b"), None);
-    assert_eq!(jumps.take("a"), Some(7));
+    assert_eq!(jumps.take("a").map(|jump| (jump.host, jump.pull)), Some(("one", 7)));
     assert_eq!(jumps.take("a"), None);
     // Only the last one counts, and none after the tab or the profile is gone.
-    jumps.set(Jump { path: "a".into(), pull: 7 });
-    jumps.set(Jump { path: "b".into(), pull: 8 });
+    jumps.set(Jump { path: "a".into(), host: "one", pull: 7 });
+    jumps.set(Jump { path: "b".into(), host: "one", pull: 8 });
     assert_eq!(jumps.take("a"), None);
     jumps.clear();
     assert_eq!(jumps.take("b"), None);

@@ -6,8 +6,9 @@ use gpui::{
     div, prelude::*, px, AnyElement, App, Context, Entity, EntityId, FocusHandle, ScrollHandle, Subscription,
     Window,
 };
+use gud_app::hosting::Host;
 use gud_integrations::PullRequest;
-use gud_ui_core::hosting::Why;
+use gud_ui_core::hosting::{Jump, Why};
 use gud_ui_core::Save;
 
 use super::line::HEAD;
@@ -204,15 +205,15 @@ impl SidebarView {
         let path = self.repo.read(cx).path().to_owned();
         if model.read(cx).has_jump(&path) {
             cx.defer_in(window, move |this, window, cx| {
-                let pull = AppModel::get(cx).update(cx, |model, _| model.take_jump(&path));
-                if let Some(pull) = pull {
-                    this.show_pull(pull, window, cx);
+                let jump = AppModel::get(cx).update(cx, |model, _| model.take_jump(&path));
+                if let Some(jump) = jump {
+                    this.show_pull(jump, window, cx);
                 }
             });
         }
     }
 
-    fn show_pull(&mut self, pull: PullRequest, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_pull(&mut self, jump: Jump<Host, PullRequest>, window: &mut Window, cx: &mut Context<Self>) {
         // A filter hides all that comes from servers.
         self.clear(window, cx);
         if self.open.insert(Section::Pulls.id().to_owned()) {
@@ -225,7 +226,7 @@ impl SidebarView {
             _ => None,
         });
         if let Some(view) = view {
-            view.update(cx, |view, cx| view.show(pull, window, cx));
+            view.update(cx, |view, cx| view.jump(jump.host, jump.pull, window, cx));
         }
         if let Some(head) = self.rows.iter().position(|row| row.is_head(Section::Pulls)) {
             self.column.put(head, 0.);

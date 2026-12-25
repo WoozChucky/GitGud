@@ -1372,7 +1372,11 @@ fn the_next_profile_begins_with_its_repositories(cx: &mut TestAppContext) {
     }));
     // It waits for a repository that is not in front, or the list would take it.
     let elsewhere = place.repo("b");
-    let jump = Jump { path: elsewhere.clone(), pull: pull.unwrap() };
+    let host = serde_json::from_value(serde_json::json!({
+        "profile": "default", "provider": "github", "server": null,
+        "repo": { "owner": "example", "name": "shop" }, "login": "ann",
+    }));
+    let jump = Jump { path: elsewhere.clone(), host: host.unwrap(), pull: pull.unwrap() };
     // It has the same repository open.
     let core = ui.with(|_, cx| model.read(cx).bridge().core().clone());
     let draft = ProfileDraft { name: "Work".into(), ..ProfileDraft::default() };

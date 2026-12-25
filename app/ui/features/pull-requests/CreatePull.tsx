@@ -29,7 +29,8 @@ export type CreatePullOptions = {
   ai: string | null;
   /** The host is not known or not connected. */
   onUnsupported: () => void;
-  onCreated: (pr: PullRequest, target: PullTarget) => void;
+  /** `host` is that of the repository it went into. */
+  onCreated: (pr: PullRequest, target: PullTarget, host: Host) => void;
 };
 
 /** What was typed and not used yet, by repository and branch. */
@@ -124,7 +125,7 @@ export function CreatePull({ options, onClose }: { options: CreatePullOptions; o
         host: data!.host, repo: target.repo, head, base, title: text.title.trim(), body: text.body.trim(), draft,
       });
       uiState.set(key, null);
-      options.onCreated(pr, target);
+      options.onCreated(pr, target, { ...data!.host, repo: target.repo });
     } catch (reason) {
       setError(String(reason));
       setBusy(false);

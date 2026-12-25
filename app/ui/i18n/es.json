@@ -731,6 +731,7 @@
       "by": "por {author}",
       "comment": "Comentar",
       "commentPlaceholder": "Escribe un comentario…",
+      "elsewhere": "El PR #{number} está en {repo}, pero origin ya es otro repositorio.",
       "confirmMerge": "¿Fusionar el PR #{number} «{title}»?\nEsto {label} en GitHub.",
       "confirmMergeGitlab": "¿Fusionar el PR #{number} «{title}»?\nEsto {label} en GitLab.",
       "confirmMergeBitbucket": "¿Fusionar el PR #{number} «{title}»?\nEsto {label} en Bitbucket.",

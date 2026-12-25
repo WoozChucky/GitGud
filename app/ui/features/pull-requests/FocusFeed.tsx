@@ -1,13 +1,13 @@
 import { useRef, useState } from 'react';
 import { Icon } from '../../shared/Icon';
-import { STATE_KEYS, type PullRequest, type PullState } from '../../shared/hosting';
+import { STATE_KEYS, type Host, type PullRequest, type PullState } from '../../shared/hosting';
 import type { Shell } from '../../shared/shell';
 import { Toggle } from '../../shared/Toggle';
 import { useAsync } from '../../shared/useAsync';
 import './rows.css';
 import './focus.css';
 
-export type FocusItem = { repo_path: string; repo_name: string; pr: PullRequest };
+export type FocusItem = { repo_path: string; repo_name: string; host: Host; pr: PullRequest };
 type Feed = { items: FocusItem[]; notes: string[] };
 export type FocusFeedProps = {
   shell: Shell;

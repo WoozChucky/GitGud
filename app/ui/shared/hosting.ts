@@ -24,6 +24,8 @@ export type PullRequest = {
   /** Markdown. */
   body: string;
 };
+/** One to show. `host` is where it was read from: `origin` need not be that any more. */
+export type PullJump = { repoPath: string; host: Host; pr: PullRequest };
 export type Issue = {
   number: number; title: string; state: 'open' | 'closed'; author: UserRef; assignees: UserRef[];
   /** The host's own state and type names, e.g. "Active" and "Bug" on Azure DevOps. */

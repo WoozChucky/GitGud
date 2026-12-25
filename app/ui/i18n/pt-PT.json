@@ -705,6 +705,7 @@
       "badgeDraft": "rascunho",
       "badgeMerged": "integrado",
       "by": "de {author}",
+      "elsewhere": "O PR #{number} está em {repo}, mas origin já é outro repositório.",
       "confirmMerge": "Fazer merge do PR #{number} «{title}»?\nNo GitHub, o método será: {label}.",
       "confirmMergeGitlab": "Fazer merge do PR #{number} «{title}»?\nNo GitLab, o método será: {label}.",
       "confirmMergeBitbucket": "Fazer merge do PR #{number} «{title}»?\nNo Bitbucket, o método será: {label}.",

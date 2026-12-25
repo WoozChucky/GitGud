@@ -11,12 +11,12 @@ use gpui_base::TestSupportExt as _;
 use gud_app::hosting::Host;
 use gud_app::Core;
 use gud_integrations::{PrState, PullRequest};
-use gud_ui_core::hosting::{matches, Why};
+use gud_ui_core::hosting::{matches, Problem, Why};
 use gud_ui_core::repo::Scope;
 
 use super::pull_detail::{PullDetail, Wanted};
 use super::{loading, notice, HostList, Panel};
-use crate::app::{settings, ticket, AppModel, RepoState};
+use crate::app::{settings, tell, ticket, AppModel, RepoState};
 use crate::texts::{texts, Translate as _};
 use crate::theme::{tokens, Tokens};
 use crate::ui::{
@@ -112,7 +112,11 @@ impl Row {
 /// The one that is open below its row.
 struct Open {
     row: Rc<Row>,
-    /// None until it is known which account sees it.
+    /// Where it was read from. A number means something else anywhere else.
+    host: Host,
+    /// Around its row and its detail.
+    focus: FocusHandle,
+    /// None until it is known that `origin` is there, and which account sees it.
     detail: Option<Detail>,
 }
 
@@ -140,7 +144,8 @@ pub struct PullsPanel {
     is_quiet: bool,
     /// Around everything. The keyboard comes here when what had it is gone.
     focus: FocusHandle,
-    has_gone: bool,
+    /// What was open until now, for that.
+    gone: Option<Open>,
     _changes: [Subscription; 2],
 }
 
@@ -180,18 +185,29 @@ impl PullsPanel {
             is_led_later: false,
             is_quiet: false,
             focus: cx.focus_handle(),
-            has_gone: false,
+            gone: None,
             _changes: changes,
         }
     }
 
     /// Opens the detail of one, also of one that is not in the list. It comes
     /// from the focus view, the bell, and whoever has just made one.
-    pub fn show(&mut self, pull: PullRequest, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn jump(&mut self, host: Host, pull: PullRequest, window: &mut Window, cx: &mut Context<Self>) {
+        let is_elsewhere = |known: &Host| !known.is_same_place(&host);
+        if self.pulls.read(cx).host().is_some_and(is_elsewhere) {
+            // `origin` may have changed since the list was read.
+            self.is_quiet = true;
+            self.pulls.update(cx, |pulls, cx| pulls.ask(Why::Changed, true, cx));
+        }
+        self.show(host, pull, window, cx);
+    }
+
+    fn show(&mut self, host: Host, pull: PullRequest, window: &mut Window, cx: &mut Context<Self>) {
         self.is_led.set(true);
         self.is_led_later = self.pulls.read(cx).list().items().is_none();
-        if !self.is_open(pull.number) {
-            self.select(Some(pull), window, cx);
+        let is_it = |open: &Open| open.row.pull.number == pull.number && open.host.is_same_place(&host);
+        if !self.open.as_ref().is_some_and(is_it) {
+            self.select(Some((host, pull)), window, cx);
         }
         cx.notify();
     }
@@ -204,48 +220,76 @@ impl PullsPanel {
         self.shown().is_some_and(|pull| pull.number == number)
     }
 
-    fn select(&mut self, pull: Option<PullRequest>, window: &mut Window, cx: &mut Context<Self>) {
-        self.open = pull.map(|pull| {
-            let known = self.rows.iter().find(|row| row.pull.number == pull.number);
-            Open { row: known.cloned().unwrap_or_else(|| Rc::new(Row::new(pull))), detail: None }
+    fn select(&mut self, pull: Option<(Host, PullRequest)>, window: &mut Window, cx: &mut Context<Self>) {
+        let listed = self.pulls.read(cx).host();
+        self.open = pull.map(|(host, pull)| {
+            let is_there = listed.is_some_and(|listed| listed.is_same_place(&host));
+            let known = self.rows.iter().find(|row| is_there && row.pull.number == pull.number);
+            let row = known.cloned().unwrap_or_else(|| Rc::new(Row::new(pull)));
+            Open { row, host, focus: cx.focus_handle(), detail: None }
         });
         self.show_detail(window, cx);
         cx.notify();
     }
 
-    /// Makes the detail once the host is known, and drops one of another
-    /// account. What was written there stays.
+    /// Makes the detail once the host is known, and closes one of another
+    /// repository. What was written there stays, for when that is back.
     fn show_detail(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
         let pulls = self.pulls.read(cx);
         let Some(open) = &mut self.open else { return };
         let Some((host, provider)) = pulls.host().zip(pulls.provider()) else {
-            open.detail = None;
+            // While it is asked again nothing is known to be different.
+            if matches!(pulls.list().problem(), Some(Problem::NoOrigin | Problem::Disconnected { .. })) {
+                open.detail = None;
+            }
             return;
         };
-        // Also after a new login: the core refuses what was meant for the old one.
-        if open.detail.as_ref().is_some_and(|detail| detail.view.read(cx).host() == host) {
+        if !host.is_same_place(&open.host) {
+            if open.detail.is_none() {
+                // Somebody was led here, and sees another list.
+                let repo = one_line(&open.host.repo().full_name());
+                let number = open.row.pull.number;
+                let text = texts(cx).with("tabs.pulls.elsewhere", &[("number", &number), ("repo", &repo)]);
+                cx.defer(move |cx| tell(text, cx));
+            }
+            self.close(cx);
             return;
         }
         // It is read already, so the list that comes now or later need not do it.
         let is_ahead = pulls.list().is_loading() || pulls.list().revision() != self.revision;
         let host = host.clone();
+        if let Some(detail) = &mut open.detail {
+            // After a new login the core refuses what was meant for the old one.
+            if open.host != host {
+                open.host = host.clone();
+                detail.is_ahead = is_ahead;
+                detail.view.update(cx, |view, cx| view.seen_by(host, cx));
+            }
+            return;
+        }
+        open.host = host.clone();
+        let of = host.clone();
         let on_merged = move |number: u64, cx: &mut App| {
-            let _ = this.update(cx, |this, cx| this.merged(number, cx));
+            let _ = this.update(cx, |this, cx| this.merged(&of, number, cx));
         };
         let (repo, pull) = (self.repo.clone(), open.row.pull.clone());
         let view = cx.new(|cx| PullDetail::new(&repo, provider, host, pull, on_merged, window, cx));
-        let wanted = cx.subscribe_in(&view, window, |this, _, Wanted(pull), window, cx| {
-            this.show(pull.clone(), window, cx);
+        let wanted = cx.subscribe_in(&view, window, |this, view, Wanted(pull), window, cx| {
+            this.show(view.read(cx).host(), pull.clone(), window, cx);
             this.focus.focus(window, cx);
         });
         open.detail = Some(Detail { view, is_ahead, _wanted: wanted });
     }
 
-    fn merged(&mut self, number: u64, cx: &mut Context<Self>) {
-        if self.is_open(number) {
-            self.open = None;
-            self.has_gone = true;
+    fn close(&mut self, cx: &mut Context<Self>) {
+        self.gone = self.open.take();
+        cx.notify();
+    }
+
+    fn merged(&mut self, host: &Host, number: u64, cx: &mut Context<Self>) {
+        if self.open.as_ref().is_some_and(|open| open.host.is_same_place(host)) && self.is_open(number) {
+            self.close(cx);
         }
         self.ask(Why::Refresh, true, cx);
         look_for_it(&self.repo, cx);
@@ -320,7 +364,8 @@ impl PullsPanel {
         let press = {
             let row = row.clone();
             cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
-                let pull = (!this.is_open(row.pull.number)).then(|| row.pull.clone());
+                let host = this.pulls.read(cx).host().cloned();
+                let pull = host.filter(|_| !this.is_open(row.pull.number)).zip(Some(row.pull.clone()));
                 this.select(pull, window, cx);
             })
         };
@@ -403,10 +448,14 @@ fn look_for_it(repo: &Entity<RepoState>, cx: &mut App) {
 
 impl Render for PullsPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if std::mem::take(&mut self.has_gone)
-            && window.focused(cx).is_none_or(|focus| !focus.is_rendered(window))
-        {
-            cx.defer_in(window, |this, window, cx| this.focus.focus(window, cx));
+        let had_keyboard = self.gone.take().filter(|gone| gone.focus.contains_focused(window, cx));
+        if let Some(focus) = had_keyboard.and_then(|_| window.focused(cx)) {
+            // Only once this picture is there it is known what is not in it.
+            cx.defer_in(window, move |this, window, cx| {
+                if !focus.is_rendered(window) {
+                    this.focus.focus(window, cx);
+                }
+            });
         }
         let query = self.search.read(cx).text(cx);
         let list = self.pulls.read(cx).list();
@@ -438,13 +487,12 @@ impl Render for PullsPanel {
             .collect();
         let rows = seen.iter().map(|row| {
             let line = self.row(row, cx);
-            if self.is_open(row.pull.number) {
-                let detail = self.open.as_ref().and_then(|open| open.detail.as_ref());
-                let detail = div().w_full().children(detail.map(|detail| detail.view.clone()));
-                Sticky::new(line, detail).top(px(HEADING)).into_any_element()
-            } else {
-                line
-            }
+            let Some(open) = self.open.as_ref().filter(|_| self.is_open(row.pull.number)) else {
+                return line;
+            };
+            let detail = open.detail.as_ref().map(|detail| detail.view.clone());
+            let card = Sticky::new(line, div().w_full().children(detail)).top(px(HEADING));
+            div().w_full().track_focus(&open.focus).child(card).into_any_element()
         });
         let rows: Vec<_> = rows.collect();
         let search = div().pt(px(6.)).pb(px(2.)).px(px(14.)).child(self.search.clone());

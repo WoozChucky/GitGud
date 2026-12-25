@@ -1832,6 +1832,7 @@
     },
     "FocusPr": {
       "fields": {
+        "host": "Host",
         "pr": "PullRequest",
         "repo_name": "String",
         "repo_path": "String"

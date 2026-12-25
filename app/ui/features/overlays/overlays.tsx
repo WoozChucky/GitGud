@@ -94,7 +94,7 @@ export function openCreatePull(options: CreatePullOptions): void {
   layer.render(<CreatePull onClose={close} options={{
     ...options,
     onUnsupported: () => { close(); options.onUnsupported(); },
-    onCreated: (pr, target) => { close(); options.onCreated(pr, target); },
+    onCreated: (...made) => { close(); options.onCreated(...made); },
   }}/>);
 }
 

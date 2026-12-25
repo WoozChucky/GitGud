@@ -63,8 +63,9 @@ export function useRepoItems<T>({ shell, command, repoPath, state, limit, active
   return { view, host, loaded };
 }
 
-/** Which repository it is, whoever looks at it. */
-export const repoKey = ({ provider, server, repo }: Host) => [provider, server, repo.owner, repo.name].join('\0');
+/** Which repository it is, whoever looks at it. Hosts do not tell capital
+ * letters from small ones. */
+export const repoKey = ({ provider, server, repo }: Host) => [provider, server, repo.owner.toLowerCase(), repo.name.toLowerCase()].join('\0');
 
 export const matchesQuery = (search: string, ...values: string[]) => values.join(' ').toLowerCase().includes(search.trim().toLowerCase());
 

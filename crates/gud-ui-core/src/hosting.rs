@@ -240,31 +240,33 @@ impl<T> Listing<T> {
 }
 
 /// A pull request to show, with all that is known of it: it may not be among
-/// those that the list has.
+/// those that the list has. `host` is where it is from, which `origin` need not
+/// be any more.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Jump<P> {
+pub struct Jump<H, P> {
     pub path: String,
+    pub host: H,
     pub pull: P,
 }
 
 /// The one that waits until its repository is there. Another one replaces it.
 #[derive(Debug)]
-pub struct Jumps<P>(Option<Jump<P>>);
+pub struct Jumps<H, P>(Option<Jump<H, P>>);
 
-impl<P> Default for Jumps<P> {
+impl<H, P> Default for Jumps<H, P> {
     fn default() -> Self {
         Self(None)
     }
 }
 
-impl<P> Jumps<P> {
-    pub fn set(&mut self, jump: Jump<P>) {
+impl<H, P> Jumps<H, P> {
+    pub fn set(&mut self, jump: Jump<H, P>) {
         self.0 = Some(jump);
     }
 
     /// Whoever shows this repository takes it, once.
-    pub fn take(&mut self, path: &str) -> Option<P> {
-        self.0.take_if(|jump| jump.path == path).map(|jump| jump.pull)
+    pub fn take(&mut self, path: &str) -> Option<Jump<H, P>> {
+        self.0.take_if(|jump| jump.path == path)
     }
 
     /// Whether [`Self::take`] would give one.

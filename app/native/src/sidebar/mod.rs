@@ -109,6 +109,12 @@ pub struct SidebarView {
     _changes: [Subscription; 5],
 }
 
+/// Where the servers that the panels ask are from.
+fn origin(data: &Data) -> Option<&str> {
+    let mut remotes = data.remotes.iter().flat_map(|remotes| remotes.iter());
+    remotes.find(|remote| remote.name == "origin").map(|remote| remote.url.as_str())
+}
+
 fn same<T>(one: &Option<Arc<T>>, other: &Option<Arc<T>>) -> bool {
     one.as_ref().map(Arc::as_ptr) == other.as_ref().map(Arc::as_ptr)
 }
@@ -244,8 +250,9 @@ impl SidebarView {
             return;
         }
         let ask = !same(&new.remotes, &old.remotes);
-        // The first time the panels ask by themselves.
-        let moved = old.remotes.is_some() && old.remotes != new.remotes;
+        // The first time the panels ask by themselves. Other remotes do not
+        // matter to them.
+        let moved = old.remotes.is_some() && origin(old) != origin(new);
         let first = self.first_in_view();
         // Not the commits: they are many, and nobody else needs old ones.
         self.data = Data { graph: None, history: None, ..new.clone() };

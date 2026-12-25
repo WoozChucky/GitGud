@@ -380,7 +380,7 @@ impl CreatePull {
         let Some(into) = targets.get(pull.target) else { return };
         let answer = create(&self.core, host.clone(), into, pull);
         // The panels list what is in the repository of `origin`.
-        let is_listed = into.remote.as_deref() == Some("origin");
+        let listed = (into.remote.as_deref() == Some("origin")).then(|| host.with_repo(into.repo.clone()));
         self.is_busy = true;
         self.error = None;
         self.follow(window, cx);
@@ -406,9 +406,9 @@ impl CreatePull {
                     return;
                 }
                 tell(texts(cx).with("toasts.pullCreated", &[("n", &pull.number)]), cx);
-                if is_listed {
+                if let Some(host) = listed {
                     let model = AppModel::get(cx);
-                    model.update(cx, |model, cx| model.show_new_pull(Jump { path, pull }, cx));
+                    model.update(cx, |model, cx| model.show_new_pull(Jump { path, host, pull }, cx));
                 } else {
                     open_web(Some(pull.url), cx);
                 }

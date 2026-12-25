@@ -3,7 +3,7 @@
 mod common;
 
 use common::host::Host;
-use common::place::{git, until, wait, Place};
+use common::place::{git, runtime, until, wait, Place};
 use common::whole::{count, fold, is_read, shows, start};
 use common::Ui;
 use gitgud_native::app::{self, AppModel};
@@ -14,6 +14,7 @@ use gud_integrations::{PrState, PullRequest, UserRef};
 use gud_store::{Session, SessionTab, Settings};
 use gud_ui_core::hosting::Jump;
 use gud_ui_core::notices::Facts;
+use gud_ui_core::repo::Scope;
 use serde_json::{json, Value};
 
 const PULLS: &str = "/api/v3/repos/example/shop/pulls";
@@ -199,13 +200,21 @@ fn the_card_comes_after_300_ms_and_goes_with_the_list(cx: &mut TestAppContext) {
     assert!(!is_there(&mut ui));
 }
 
+/// What the core says about the host of a repository now.
+fn origin(ui: &mut Ui, model: &Entity<AppModel>, path: &str) -> gud_app::hosting::Host {
+    let (core, profile) =
+        model.read_with(ui.cx, |model, _| (model.bridge().core().clone(), model.profile_id()));
+    runtime().block_on(core.integrations_status(profile, path.into())).unwrap().host.unwrap()
+}
+
 #[gpui_kit::test]
 fn a_jump_opens_the_pull_request_once_also_when_it_is_not_in_the_list(cx: &mut TestAppContext) {
     let (place, host) = (Place::new(cx), Host::start());
     let list: Vec<_> = (1..=50).map(|number| pull(number, "In the list")).collect();
     let (mut ui, model, path) = listed(&place, &host, json!(list), cx);
+    let there = origin(&mut ui, &model, &path);
     let jump = |ui: &mut Ui, pull: PullRequest| {
-        let jump = Jump { path: path.clone(), pull };
+        let jump = Jump { path: path.clone(), host: there.clone(), pull };
         ui.with(|_, cx| model.update(cx, |model, cx| model.jump_to_pull(jump, cx)));
     };
     jump(&mut ui, known(99, "Elsewhere"));
@@ -447,6 +456,8 @@ fn merging_asks_and_reloads_list_and_repository(cx: &mut TestAppContext) {
     shows(&mut ui, "it is not in the list any more", |ui| count(ui, "pulls").as_deref() == Some("0"));
     assert!(!ui.has("Merge"));
     shows(&mut ui, "the repository is read", |ui| ui.has("from-elsewhere"));
+    ui.press("tab");
+    assert_eq!(ui.focused().last().map(String::as_str), Some("Open"), "the keyboard goes on from here");
     assert_eq!(written(&host), [format!("PUT {MERGE}")]);
     let sent = host.requests().into_iter().find(|request| request.method == "PUT").unwrap();
     assert_eq!(sent.json()["merge_method"], "squash");
@@ -793,4 +804,139 @@ fn a_stack_leads_to_the_others(cx: &mut TestAppContext) {
     // It is merged, so there is nothing to do with it any more.
     assert!(!ui.has("Merge") && ui.has("Open on GitHub"));
     assert_eq!(rows(&mut ui), ["#4 Below", "#1 One"]);
+}
+
+/// Makes `repo` the `origin`, as in a terminal, and waits until that was seen.
+fn origin_is(ui: &mut Ui, model: &Entity<AppModel>, host: &Host, path: &str, repo: &str) {
+    let url = host.url(&format!("/{repo}.git"));
+    git(path, &["remote", "set-url", "origin", &url]);
+    ui.with(|_, cx| model.update(cx, |model, cx| model.refresh(path, Scope::All, cx)));
+    until(ui.cx, "origin", |cx| {
+        model.read_with(cx, |model, cx| {
+            let remotes = model.active().and_then(|repo| repo.read(cx).data().remotes.clone());
+            remotes.is_some_and(|remotes| remotes.iter().any(|remote| remote.url == url))
+        })
+    });
+}
+
+/// #1 is another pull request there.
+#[gpui_kit::test]
+fn a_card_closes_when_origin_is_another_repository(cx: &mut TestAppContext) {
+    const OTHER: &str = "/api/v3/repos/example/other";
+    for list in [json!([pull(1, "Another one")]), json!([pull(7, "Another one")])] {
+        let (place, host) = (Place::new(cx), Host::start());
+        let (mut ui, model, path) = detailed(&place, &host, cx);
+        host.answers("PUT", MERGE, 200, json!({ "merged": true }));
+        host.answers("PUT", &format!("{OTHER}/pulls/1/merge"), 200, json!({ "merged": true }));
+        host.answers("GET", &format!("{OTHER}/pulls"), 200, list.clone());
+        ui.click(COMMENT);
+        ui.write("About the shop");
+        origin_is(&mut ui, &model, &host, &path, "example/other");
+        shows(&mut ui, "the other list", |ui| names(ui).iter().any(|name| name.ends_with("Another one")));
+        wait(ui.cx, 100);
+        assert!(!ui.has("Merge") && !ui.has(COMMENT), "{:?}", names(&mut ui));
+        assert!(!ui.has("#1 One"));
+        ui.press("tab");
+        assert_eq!(ui.focused().last().map(String::as_str), Some("Open"), "the keyboard goes on from here");
+        assert_eq!(host.count("GET", &format!("{OTHER}/issues/1/comments")), 0);
+        if ui.has("#1 Another one") {
+            ui.click("#1 Another one");
+            shows(&mut ui, "its card", |ui| ui.has(COMMENT));
+            assert_eq!(value(&mut ui, COMMENT), "", "that was about another one");
+            ui.click("#1 Another one");
+        }
+        // What was typed is still there for the one it is about.
+        origin_is(&mut ui, &model, &host, &path, "example/shop");
+        shows(&mut ui, "the first list", |ui| ui.has("#1 One"));
+        ui.click("#1 One");
+        shows(&mut ui, "its card", |ui| ui.has(COMMENT));
+        assert_eq!(value(&mut ui, COMMENT), "About the shop");
+        assert_eq!(written(&host), Vec::<String>::new());
+    }
+}
+
+/// Another remote is no other repository, and another login sees the same one.
+#[gpui_kit::test]
+fn a_card_stays_as_it_is_when_its_repository_does(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let (mut ui, model, path) = detailed(&place, &host, cx);
+    ui.click("Merge strategy");
+    ui.click("Squash");
+    ui.click(COMMENT);
+    ui.write("Half");
+    let is_as_it_was = |ui: &mut Ui, when: &str| {
+        shows(ui, when, |ui| ui.has(COMMENT));
+        assert_eq!(ui.focused().last().map(String::as_str), Some(COMMENT), "{when}");
+        assert_eq!(ui.find("Merge strategy").value(), Some("Squash"), "{when}");
+        assert_eq!(value(ui, COMMENT), "Half", "{when}");
+    };
+    is_as_it_was(&mut ui, "before");
+
+    let asked = host.count("GET", PULLS);
+    git(&path, &["remote", "add", "elsewhere", "https://example.invalid/shop.git"]);
+    ui.with(|_, cx| model.update(cx, |model, cx| model.refresh(&path, Scope::All, cx)));
+    shows(&mut ui, "the remote", |ui| {
+        ui.elements().iter().any(|one| one.label().is_some_and(|name| name.contains("elsewhere")))
+    });
+    wait(ui.cx, 200);
+    is_as_it_was(&mut ui, "another remote");
+    assert_eq!(host.count("GET", PULLS), asked, "nothing else is asked for");
+
+    Settings::load().unwrap().vault().set_token("github", "a-new-token").unwrap();
+    let (gate, read) = (host.holds(PULLS), host.count("GET", COMMENTS));
+    ui.with(|_, cx| model.update(cx, |model, cx| model.accounts_changed(cx)));
+    until(ui.cx, "it is asked", |_| host.count("GET", PULLS) > asked);
+    is_as_it_was(&mut ui, "while it is read again");
+    gate.open();
+    shows(&mut ui, "the list again", |ui| count(ui, "pulls").as_deref() == Some("1"));
+    until(ui.cx, "the comments too", |_| host.count("GET", COMMENTS) > read);
+    wait(ui.cx, 100);
+    is_as_it_was(&mut ui, "another login");
+    assert_eq!(host.count("GET", COMMENTS), read + 1, "they are read once");
+
+    // And what is sent goes out with the new one.
+    host.answers("PUT", MERGE, 200, json!({ "merged": true }));
+    host.answers("POST", COMMENTS, 201, comment(3, "Half"));
+    ui.press("ctrl-enter");
+    until(ui.cx, "it is sent", |_| host.count("POST", COMMENTS) == 1);
+    ui.click("Merge");
+    ui.press("enter");
+    until(ui.cx, "it is merged", |_| host.count("PUT", MERGE) == 1);
+    let sent: Vec<_> = host.requests().into_iter().filter(|request| request.method != "GET").collect();
+    assert!(sent.iter().all(|request| request.header("authorization") == Some("Bearer a-new-token")));
+    assert_eq!(sent.last().unwrap().json()["merge_method"], "squash");
+}
+
+/// What the Focus view knows can be older than `origin`, and newer than the list.
+#[gpui_kit::test]
+fn a_jump_shows_what_was_meant_or_nothing(cx: &mut TestAppContext) {
+    const OTHER: &str = "/api/v3/repos/example/other";
+    let (place, host) = (Place::new(cx), Host::start());
+    let (mut ui, model, path) = detailed(&place, &host, cx);
+    host.answers("GET", &format!("{OTHER}/pulls"), 200, json!([pull(1, "Another one"), pull(2, "Two")]));
+    host.answers("GET", &format!("{OTHER}/issues/1/comments"), 200, json!([]));
+    let there = |ui: &mut Ui, repo: &str| {
+        git(&path, &["remote", "set-url", "origin", &host.url(&format!("/example/{repo}.git"))]);
+        origin(ui, &model, &path)
+    };
+    let jump = |ui: &mut Ui, host, pull| {
+        let jump = Jump { path: path.clone(), host, pull };
+        ui.with(|_, cx| model.update(cx, |model, cx| model.jump_to_pull(jump, cx)));
+    };
+
+    // The list is older: `origin` has changed and it was not read since. The
+    // card with the same number is about something else.
+    let shop = there(&mut ui, "shop");
+    let other = there(&mut ui, "other");
+    jump(&mut ui, other, known(1, "Another one"));
+    shows(&mut ui, "the other one", |ui| ui.has("#1 Another one") && ui.has(COMMENT));
+    assert!(is_open(&mut ui, "#1 Another one"));
+    assert!(ui.has("#2 Two") && !ui.has("#1 One"));
+
+    // The jump is older.
+    jump(&mut ui, shop, known(1, "One"));
+    let told = "PR #1 is in example/shop, but origin is another repository by now.";
+    shows(&mut ui, "why nothing opens", |ui| ui.has(told));
+    assert!(!ui.has("Merge") && !ui.has("#1 One") && ui.has("#1 Another one"));
+    shows(&mut ui, "the list as it was", |ui| rows(ui) == ["#1 Another one", "#2 Two"]);
 }

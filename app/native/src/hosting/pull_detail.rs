@@ -2,6 +2,7 @@
 //! on, its reviews and its comments. Each part is asked for by itself, and one
 //! that does not come leaves the others.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
@@ -27,7 +28,7 @@ use crate::ui::{
 
 // ---- what is written to the host ----
 
-/// All of it goes to the host the list was read from.
+/// All of it goes to the host the pull request was read from.
 struct Writes {
     bridge: Bridge,
     host: Host,
@@ -142,7 +143,8 @@ type OnMerged = Rc<dyn Fn(u64, &mut App)>;
 pub struct PullDetail {
     repo: Entity<RepoState>,
     provider: &'static Provider,
-    host: Host,
+    /// Also for the comments, which are sent without asking this view.
+    host: Rc<RefCell<Host>>,
     pull: PullRequest,
     method: Entity<Select>,
     /// None when nothing was written.
@@ -187,6 +189,7 @@ impl PullDetail {
         let method = cx.new(|cx| Select::new(cx.t("tabs.pulls.mergeStrategy"), methods, "merge", cx));
         let key = |what: &str| DraftKey::at(&host, format!("{what} {}", pull.number));
         let (merge, review, comment) = (key("merge"), key("review"), key("pull"));
+        let host = Rc::new(RefCell::new(host));
         let unsent = unsent(cx);
         let mut changes = vec![cx.observe(&unsent, |_, _, cx| cx.notify())];
         changes.push(cx.subscribe(&unsent, {
@@ -208,9 +211,10 @@ impl PullDetail {
                 placeholder: cx.t("tabs.pulls.commentPlaceholder"),
                 send: cx.t("tabs.pulls.comment"),
             };
-            let writes =
-                Writes { bridge: repo.read(cx).bridge().clone(), host: host.clone(), number: pull.number };
-            let send = move |text: String, cx: &mut App| writes.comment(text, cx);
+            let (bridge, host, number) = (repo.read(cx).bridge().clone(), host.clone(), pull.number);
+            let send = move |text: String, cx: &mut App| {
+                Writes { bridge: bridge.clone(), host: host.borrow().clone(), number }.comment(text, cx)
+            };
             cx.new(|cx| Comments::new("pull-comments", comment, texts, send, window, cx))
         };
         let body = read(&pull.body, cx);
@@ -235,8 +239,14 @@ impl PullDetail {
         this
     }
 
-    pub fn host(&self) -> &Host {
-        &self.host
+    pub fn host(&self) -> Host {
+        self.host.borrow().clone()
+    }
+
+    /// Somebody else has logged in there. All that was chosen and written stays.
+    pub fn seen_by(&mut self, host: Host, cx: &mut Context<Self>) {
+        self.host.replace(host);
+        self.load(false, cx);
     }
 
     /// How the list has it now.
@@ -271,7 +281,7 @@ impl PullDetail {
     }
 
     fn load_stack(&mut self, is_quiet: bool, cx: &mut Context<Self>) {
-        let (host, number, repo) = (self.host.clone(), self.pull.number, self.repo.read(cx));
+        let (host, number, repo) = (self.host(), self.pull.number, self.repo.read(cx));
         let ticket = self.stack.questions.next().and_also(repo.ticket());
         let done = move |this: &mut Self, stack: Result<PrStack, String>, cx: &mut Context<Self>| {
             this.stack.answer(stack, is_quiet, cx);
@@ -286,7 +296,7 @@ impl PullDetail {
     }
 
     fn load_reviews(&mut self, is_quiet: bool, cx: &mut Context<Self>) {
-        let (host, number, repo) = (self.host.clone(), self.pull.number, self.repo.read(cx));
+        let (host, number, repo) = (self.host(), self.pull.number, self.repo.read(cx));
         let ticket = self.reviews.questions.next().and_also(repo.ticket());
         let done = move |this: &mut Self, reviews: Result<Vec<Review>, String>, cx: &mut Context<Self>| {
             let reviews = reviews.map(|reviews| {
@@ -315,7 +325,7 @@ impl PullDetail {
     }
 
     fn load_comments(&mut self, is_quiet: bool, cx: &mut Context<Self>) {
-        let (host, number, repo) = (self.host.clone(), self.pull.number, self.repo.read(cx));
+        let (host, number, repo) = (self.host(), self.pull.number, self.repo.read(cx));
         let ticket = self.comment_questions.next().and_also(repo.ticket());
         let asked = Moment::now();
         let done = move |this: &mut Self, answer: Result<Discussion, String>, cx: &mut Context<Self>| {
@@ -337,7 +347,7 @@ impl PullDetail {
 
     fn writes(&self, cx: &App) -> Writes {
         let bridge = self.repo.read(cx).bridge().clone();
-        Writes { bridge, host: self.host.clone(), number: self.pull.number }
+        Writes { bridge, host: self.host(), number: self.pull.number }
     }
 
     fn is_merging(&self, cx: &App) -> bool {

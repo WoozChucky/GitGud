@@ -2,6 +2,7 @@
 //! What is behind a page stays as it is, terminals too.
 
 use gpui::{prelude::*, App, Entity};
+use gud_app::hosting::Host;
 use gud_integrations::PullRequest;
 use gud_ui_core::history::SettingsTab;
 use gud_ui_core::hosting::Jump;
@@ -101,7 +102,7 @@ impl AppModel {
 
     /// Opens a repository and there this pull request, when the repository can
     /// be opened.
-    pub fn jump_to_pull(&mut self, jump: Jump<PullRequest>, cx: &mut Context<Self>) {
+    pub fn jump_to_pull(&mut self, jump: Jump<Host, PullRequest>, cx: &mut Context<Self>) {
         let (path, this) = (jump.path.clone(), cx.weak_entity());
         let then = move |cx: &mut App| {
             let _ = this.update(cx, |this, cx| {
@@ -114,7 +115,7 @@ impl AppModel {
 
     /// The same for one that was just made there, without changing what is in
     /// front. The lists look for it.
-    pub fn show_new_pull(&mut self, jump: Jump<PullRequest>, cx: &mut Context<Self>) {
+    pub fn show_new_pull(&mut self, jump: Jump<Host, PullRequest>, cx: &mut Context<Self>) {
         self.knows_pull(&jump.path, jump.pull.number, cx);
         self.jumps.set(jump);
         self.look_for_news(cx);
@@ -125,7 +126,7 @@ impl AppModel {
     }
 
     /// The sidebar of the repository takes it, once.
-    pub fn take_jump(&mut self, path: &str) -> Option<PullRequest> {
+    pub fn take_jump(&mut self, path: &str) -> Option<Jump<Host, PullRequest>> {
         self.jumps.take(path)
     }
 }

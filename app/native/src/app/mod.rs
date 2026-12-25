@@ -28,6 +28,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use futures::channel::oneshot;
 use gpui::{prelude::*, App, Entity, EventEmitter, Global, SharedString, Subscription, Task};
+use gud_app::hosting::Host;
 use gud_app::problems::About;
 use gud_app::repos::RepoSummary;
 use gud_app::Event;
@@ -171,7 +172,7 @@ pub struct AppModel {
     revision: u64,
     poll: u64,
     /// The pull request that the sidebar is to show next.
-    jumps: Jumps<PullRequest>,
+    jumps: Jumps<Host, PullRequest>,
     schedule: Schedule,
     news: News,
     is_visible: bool,

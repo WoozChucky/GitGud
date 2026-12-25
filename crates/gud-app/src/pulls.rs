@@ -347,6 +347,9 @@ const FOCUS_MAX_TOTAL: usize = 200;
 pub struct FocusPr {
     pub repo_path: String,
     pub repo_name: String,
+    /// Where it is from: `origin` can be another repository by the time
+    /// somebody opens it.
+    pub host: Host,
     pub pr: gud_integrations::PullRequest,
 }
 
@@ -362,6 +365,7 @@ pub struct FocusFeed {
 struct FocusPart {
     repo_path: String,
     repo_name: String,
+    host: Host,
     prs: Vec<gud_integrations::PullRequest>,
 }
 
@@ -385,10 +389,11 @@ fn merge_focus(parts: Vec<Result<FocusPart, String>>) -> FocusFeed {
     for part in parts {
         match part {
             Ok(p) => {
-                let FocusPart { repo_path, repo_name, prs } = p;
+                let FocusPart { repo_path, repo_name, host, prs } = p;
                 items.extend(prs.into_iter().map(|pr| FocusPr {
                     repo_path: repo_path.clone(),
                     repo_name: repo_name.clone(),
+                    host: host.clone(),
                     pr,
                 }));
             }
@@ -446,7 +451,7 @@ impl Core {
                     .list_prs(host.repo(), st, per_repo as usize)
                     .await
                     .map_err(|e| format!("{name}: {e}"))?;
-                Ok(FocusPart { repo_path: path, repo_name: name, prs })
+                Ok(FocusPart { repo_path: path, repo_name: name, host, prs })
             });
         }
         let mut parts = Vec::new();
@@ -470,6 +475,11 @@ mod focus_tests {
         Ok(FocusPart {
             repo_path: path.into(),
             repo_name: focus_repo_name(path),
+            host: serde_json::from_value(serde_json::json!({
+                "profile": "default", "provider": "github", "server": null,
+                "repo": { "owner": "o", "name": "r" }, "login": "",
+            }))
+            .unwrap(),
             prs: prs
                 .into_iter()
                 .map(|(number, updated)| gud_integrations::PullRequest {

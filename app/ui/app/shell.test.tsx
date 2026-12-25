@@ -2369,7 +2369,7 @@ describe('starting a pull request', () => {
     await settle();
     expect(fake.calls('create_pull')).toEqual([{ host: hostOf('default'), repo: { owner: 'o', name: 'r' }, head: 'feat/search', base: 'main', title: 'Search files', body: 'Across files', draft: true }]);
     expect($('#create-pull')).toBeNull();
-    expect(app.store.get().pullJump).toMatchObject({ repoPath: '/src/alpha', pr: { number: 12 } });
+    expect(app.store.get().pullJump).toMatchObject({ repoPath: '/src/alpha', host: hostOf('default'), pr: { number: 12 } });
   });
 
   it('gives a branch that follows main a place of its own instead of pushing to main', async () => {

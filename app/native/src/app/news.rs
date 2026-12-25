@@ -4,7 +4,6 @@
 use gpui::prelude::*;
 use gpui::App;
 use gud_app::{Core, ProfileId};
-use gud_integrations::PullRequest;
 use gud_store::NotifySettings;
 use gud_ui_core::hosting::Jump;
 use gud_ui_core::news::{place, Item, Kind, LIST_LENGTH};
@@ -167,20 +166,21 @@ impl AppModel {
     /// Merged or closed since, its page tells more than the list of open ones.
     fn find_pull(&mut self, path: String, number: u64, url: String, cx: &mut Context<Self>) {
         let (bridge, ticket) = (self.bridge.clone(), self.ticket());
-        let (profile, of) = (self.profile_id(), path.clone());
-        let work = |core: Core| async move {
-            let Some(host) = core.integrations_status(profile, of).await?.host else { return Ok(Vec::new()) };
-            core.repo_pulls(host, "open".into(), Some(LIST_LENGTH)).await
+        let (profile, of, wanted) = (self.profile_id(), path.clone(), url.clone());
+        let work = move |core: Core| async move {
+            let Some(host) = core.integrations_status(profile, of).await?.host else { return Ok(None) };
+            let open = core.repo_pulls(host.clone(), "open".into(), Some(LIST_LENGTH)).await?;
+            // The remote can be another repository by now, which has its own.
+            let pull = open.into_iter().find(|pull| pull.number == number && pull.url == wanted);
+            Ok(pull.map(|pull| (host, pull)))
         };
-        let done = move |this: &mut Self, open: Result<Vec<_>, String>, cx: &mut Context<Self>| {
+        let done = move |this: &mut Self, found: Result<_, String>, cx: &mut Context<Self>| {
             // Whoever went on to something else is not called back.
             if this.tabs.active() != Some(path.as_str()) {
                 return;
             }
-            let mut open = open.unwrap_or_default().into_iter();
-            // The remote can be another repository by now, which has its own.
-            match open.find(|pull: &PullRequest| pull.number == number && pull.url == url) {
-                Some(pull) => this.jump_to_pull(Jump { path, pull }, cx),
+            match found.ok().flatten() {
+                Some((host, pull)) => this.jump_to_pull(Jump { path, host, pull }, cx),
                 None => cx.defer(move |cx| actions::open_web(Some(url), cx)),
             }
         };

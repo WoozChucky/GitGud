@@ -3,7 +3,7 @@ import type { ChangeEntry, ChangeSide } from '../features/changes/ChangesList';
 import type { DiffHunk } from '../features/changes/ChangesDiff';
 import type { MenuItem } from '../features/overlays/ContextMenu';
 import { confirmDialog, openCreatePull, openExplanation, openForm, promptDialog } from '../features/overlays/overlays';
-import type { PullRequest } from '../shared/hosting';
+import type { PullJump, PullRequest } from '../shared/hosting';
 import type { ConfirmOptions, Shell, Translate } from '../shared/shell';
 import type { Backend } from './backend';
 import { isStaged, isUnstaged, namesOn, splitChanges } from './changes';
@@ -33,7 +33,7 @@ export type CommandContext = {
   ai: () => string | null;
   shell: () => Shell;
   /** Shows a new pull request among those of the repository. */
-  showPull: (path: string, pr: PullRequest) => void;
+  showPull: (jump: PullJump) => void;
   /** The remotes have just been asked for news. */
   fetched: (path: string) => void;
 };
@@ -419,10 +419,10 @@ export class Commands {
     openCreatePull({
       shell: this.context.shell(), path, remote: remote.name, branch, ai: this.context.ai(),
       onUnsupported: () => this.openWeb(pullRequestUrl(remote, null, branch)),
-      onCreated: (pr, target) => {
+      onCreated: (pr, target, host) => {
         this.notify(this.t('toasts.pullCreated', { n: pr.number }));
         // The panels list what is in the repository of `origin`.
-        if (target.remote === 'origin') this.context.showPull(path, pr);
+        if (target.remote === 'origin') this.context.showPull({ repoPath: path, host, pr });
         else this.openWeb(pr.url);
       },
     });

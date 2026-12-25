@@ -243,9 +243,37 @@ describe('pull request detail', () => {
     expect(calls('repo_pr_stack')).toEqual([]);
   });
   it('opens the PR handed over by the Focus feed', async () => {
-    await render({ jump: { repoPath: '/a', pr: pull(42, { state: 'merged' }) } });
+    await render({ jump: { repoPath: '/a', host: at('A'), pr: pull(42, { state: 'merged' }) } });
     expect($('#pr-detail-head strong').textContent).toBe('PR 42');
     expect($('#btn-pr-merge')).toBeNull();
+  });
+  it('opens nothing when origin is another repository than the Focus feed had, also with the same number', async () => {
+    await render({ jump: { repoPath: '/a', host: at('before'), pr: pull(1, { title: 'Elsewhere' }) } });
+    await settle();
+    expect($('#pr-detail')).toBeNull();
+    expect(texts('.pulls-title')).toEqual(['PR 1', 'PR 2']);
+    expect(shell.toast.mock.calls).toEqual([[expect.stringContaining('"repo":"o/before"')]]);
+    expect(calls('repo_pr_comments')).toEqual([]);
+  });
+  it('reads the list again when the Focus feed knew origin better', async () => {
+    await render();
+    handlers.integrations_status = () => ({ provider: 'github', repo: null, has_token: true, host: at('other') });
+    handlers.repo_pulls = () => [pull(1, { title: 'Another one' })];
+    await render({ jump: { repoPath: '/a', host: at('other'), pr: pull(1, { title: 'Another one' }) } });
+    await settle();
+    expect(texts('.pulls-title')).toEqual(['Another one']);
+    expect(calls('repo_pr_comments')).toEqual([{ host: at('other'), number: 1 }]);
+    expect(shell.toast).not.toHaveBeenCalled();
+  });
+  it('forgets what was open while origin changed behind another tab', async () => {
+    await render();
+    await open();
+    await render({ repoPath: '/b' });
+    handlers.integrations_status = () => ({ provider: 'github', repo: null, has_token: true, host: at('other') });
+    await render({ repoPath: '/a' });
+    await settle();
+    expect($('#pr-detail')).toBeNull();
+    expect(calls('repo_pr_comments')).toHaveLength(1);
   });
 });
 
@@ -268,7 +296,7 @@ describe('hover card', () => {
 
 describe('focus feed', () => {
   it('reloads when the open repositories change and hands over the clicked PR', async () => {
-    const item = { repo_path: '/a', repo_name: 'a', pr: pull(3) };
+    const item = { repo_path: '/a', repo_name: 'a', host: at('a'), pr: pull(3) };
     handlers.focus_prs = ({ paths }) => paths.length > 1 ? { items: [], notes: ['b: not connected'] } : { items: [item], notes: [] };
     const onJump = vi.fn();
     const show = async (repoPaths: string[], active = true, poll = 0) => { act(() => mount(host.host, <FocusFeed shell={shell} active={active} repoPaths={repoPaths} revision={0} poll={poll} onJump={onJump}/>)); await settle(); };

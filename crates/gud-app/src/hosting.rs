@@ -143,6 +143,20 @@ impl Host {
     pub fn repo(&self) -> &RepoRef {
         &self.repo
     }
+
+    /// Another repository there, seen with the same account.
+    pub fn with_repo(&self, repo: RepoRef) -> Self {
+        Self { repo, ..self.clone() }
+    }
+
+    /// Whether both are the same repository in the same profile, whoever has
+    /// logged in there by now. Hosts do not tell capital letters from small ones.
+    pub fn is_same_place(&self, other: &Self) -> bool {
+        self.profile == other.profile
+            && self.provider == other.provider
+            && self.server == other.server
+            && self.repo.full_name().eq_ignore_ascii_case(&other.repo.full_name())
+    }
 }
 
 /// The key of a provider in settings, vault and [`Host`] and back.

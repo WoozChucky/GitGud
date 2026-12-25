@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use common::host::Host;
-use common::place::{commit, commits, git, many_commits, until, wait, write, Place};
+use common::place::{commit, commits, git, many_commits, runtime, until, wait, write, Place};
 use common::Ui;
 use gitgud_native::app::{self, actions, flow, AppModel, RepoEvent, RepoState};
 use gpui_kit::{
@@ -1144,7 +1144,7 @@ fn new_ones_are_told_once_oldest_first(cx: &mut TestAppContext) {
         "number": 8, "title": "Mine", "state": "open", "draft": false, "author": { "login": "me" },
         "source_branch": "topic", "target_branch": "main", "url": "", "labels": [], "body": "", "created_at": "", "updated_at": "",
     }));
-    let jump = Jump { path, pull: pull.unwrap() };
+    let jump = Jump { host: there(&model, &path, cx), path, pull: pull.unwrap() };
     model.update(cx, |model, cx| model.show_new_pull(jump, cx));
     has_pulls(&host, &[8, 7, 5, 3]);
     look(&model, &host, 25, cx);
@@ -1220,6 +1220,12 @@ fn nothing_is_asked_when_nobody_wants_to_know(cx: &mut TestAppContext) {
     assert_eq!(host.count("POST", ISSUES), 1);
 }
 
+/// What the core says about the host of that repository now.
+fn there(model: &Entity<AppModel>, path: &str, cx: &mut TestAppContext) -> gud_app::hosting::Host {
+    let (core, profile) = model.read_with(cx, |model, _| (model.bridge().core().clone(), model.profile_id()));
+    runtime().block_on(core.integrations_status(profile, path.into())).unwrap().host.unwrap()
+}
+
 fn follow(model: &Entity<AppModel>, facts: Facts, cx: &mut TestAppContext) {
     let notice = Notice { facts, id: "one".into(), at: 0, read: false };
     model.update(cx, |model, cx| model.open_notice(&notice, cx));
@@ -1239,7 +1245,7 @@ fn pull_notice(path: &str, number: u64) -> Facts {
 #[gpui_kit::test]
 fn a_notice_opens_its_pull_request(cx: &mut TestAppContext) {
     thread_local!(static OPENED: Cell<Option<String>> = const { Cell::new(None) });
-    let (place, _host, path, model) = news_place(cx);
+    let (place, host, path, model) = news_place(cx);
     cx.update(|cx| {
         cx.set_global(actions::Browser(|url| {
             OPENED.set(Some(url));
@@ -1249,8 +1255,8 @@ fn a_notice_opens_its_pull_request(cx: &mut TestAppContext) {
     open(&model, &place.repo("other"), cx);
     follow(&model, pull_notice(&path, 3), cx);
     until(cx, "the sidebar is asked for it", |cx| model.read_with(cx, |model, _| model.has_jump(&path)));
-    let pull = model.update(cx, |model, _| model.take_jump(&path)).unwrap();
-    assert_eq!(pull.number, 3);
+    let jump = model.update(cx, |model, _| model.take_jump(&path)).unwrap();
+    assert_eq!((jump.host.repo().full_name(), jump.pull.number), ("example/shop".into(), 3));
     assert_eq!(model.read_with(cx, |model, _| model.tabs().active().map(str::to_owned)), Some(path.clone()));
 
     // It is not among the open ones any more.
@@ -1266,6 +1272,20 @@ fn a_notice_opens_its_pull_request(cx: &mut TestAppContext) {
     follow(&model, Facts::Pull { path: of, repo, number, title, author, url: url.clone() }, cx);
     until(cx, "its page", |_| OPENED.take().is_some_and(|opened| opened == url));
     assert!(!model.read_with(cx, |model, _| model.has_jump(&path)));
+
+    // `origin` is another repository since the lists were read, and the notice
+    // is about that one.
+    let mut fork = on_the_host(3);
+    fork["html_url"] = "https://github.invalid/me/shop/3".into();
+    host.answers("GET", "/api/v3/repos/me/shop/pulls", 200, json!([fork]));
+    let origin = git(&path, &["remote", "get-url", "origin"]).trim().replace("example/", "me/");
+    git(&path, &["remote", "set-url", "origin", &origin]);
+    let Facts::Pull { path: of, repo, number, title, author, .. } = pull_notice(&path, 3) else { panic!() };
+    let url = String::from("https://github.invalid/me/shop/3");
+    follow(&model, Facts::Pull { path: of, repo, number, title, author, url }, cx);
+    until(cx, "the sidebar is asked for it", |cx| model.read_with(cx, |model, _| model.has_jump(&path)));
+    let jump = model.update(cx, |model, _| model.take_jump(&path)).unwrap();
+    assert_eq!(jump.host.repo().full_name(), "me/shop");
 }
 
 /// Switched off, or its tab closed, while the host thinks about it.

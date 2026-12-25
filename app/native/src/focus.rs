@@ -224,7 +224,9 @@ impl FocusView {
         let items = self.feed.read(cx).items.clone().unwrap_or_default();
         if !Rc::ptr_eq(&items, &self.items) {
             // Only what changed is measured again, and the place stays.
-            let is_same = |(a, b): &(&Rc<FocusPr>, &Rc<FocusPr>)| a.repo_path == b.repo_path && a.pr == b.pr;
+            let is_same = |(a, b): &(&Rc<FocusPr>, &Rc<FocusPr>)| {
+                a.repo_path == b.repo_path && a.host == b.host && a.pr == b.pr
+            };
             let same = self.items.iter().zip(&*items).take_while(is_same).count();
             self.list.list.splice(same..self.items.len(), items.len() - same);
             self.items = items;
@@ -260,7 +262,8 @@ impl FocusView {
         let jump = {
             let item = item.clone();
             move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| {
-                let jump = Jump { path: item.repo_path.clone(), pull: item.pr.clone() };
+                let (path, host) = (item.repo_path.clone(), item.host.clone());
+                let jump = Jump { path, host, pull: item.pr.clone() };
                 AppModel::get(cx).update(cx, |model, cx| model.jump_to_pull(jump, cx));
             }
         };
@@ -402,7 +405,11 @@ mod tests {
             labels: Vec::new(),
             body: String::new(),
         };
-        Rc::new(FocusPr { repo_path: format!("C:/{name}"), repo_name: name.into(), pr })
+        let host = serde_json::from_value(serde_json::json!({
+            "profile": "default", "provider": "github", "server": null,
+            "repo": { "owner": "o", "name": name }, "login": "",
+        }));
+        Rc::new(FocusPr { repo_path: format!("C:/{name}"), repo_name: name.into(), host: host.unwrap(), pr })
     }
 
     #[test]

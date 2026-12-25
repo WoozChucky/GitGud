@@ -705,6 +705,7 @@
       "badgeDraft": "draft",
       "badgeMerged": "merged",
       "by": "by {author}",
+      "elsewhere": "PR #{number} is in {repo}, but origin is another repository by now.",
       "confirmMerge": "Merge PR #{number} \"{title}\"?\nThis will {label} it on GitHub.",
       "confirmMergeGitlab": "Merge PR #{number} \"{title}\"?\nThis will {label} it on GitLab.",
       "confirmMergeBitbucket": "Merge PR #{number} \"{title}\"?\nThis will {label} it on Bitbucket.",

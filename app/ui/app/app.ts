@@ -14,7 +14,7 @@ import { Workspace, type RepoTab } from './workspace';
 import { confirmDialog, openAbout, showToast } from '../features/overlays/overlays';
 import type { RepoLibrary } from '../features/repositories/library';
 import type { FocusItem } from '../features/pull-requests/FocusFeed';
-import type { PullRequest } from '../shared/hosting';
+import type { PullJump, PullRequest } from '../shared/hosting';
 import { inWords, OF_THE_ACTIVE_PROFILE } from '../shared/refusals';
 import type { HostStatus } from '../shared/repoItems';
 import type { Shell } from '../shared/shell';
@@ -54,7 +54,7 @@ export type AppState = {
   ai: string | null;
   /** Which trackers this profile is connected to. */
   trackers: { jira: boolean; trello: boolean };
-  pullJump: { repoPath: string; pr: PullRequest } | null;
+  pullJump: PullJump | null;
   /** Set once the update check has answered. */
   version: string | null;
   about: { version: string; system: string } | null;
@@ -148,7 +148,7 @@ export class App {
     this.commands = new Commands({
       backend, workspace: this.workspace, drafts: this.drafts, notify: this.notify, t: () => this.translate, ui: () => this.store.get().ui, fetched: path => this.sync.fetched(path),
       profile: () => this.store.get().profile, ai: () => this.store.get().ai, shell: this.shell,
-      showPull: (path, pr) => { this.news.known(path, 'pulls', pr.number); this.store.set(({ poll }) => ({ poll: poll + 1, pullJump: { repoPath: path, pr } })); },
+      showPull: jump => { this.news.known(jump.repoPath, 'pulls', jump.pr.number); this.store.set(({ poll }) => ({ poll: poll + 1, pullJump: jump })); },
     });
     const minutes = () => this.store.get().switching ? 0 : this.store.get().ui?.sync.minutes ?? 0;
     this.news = new News({
@@ -489,7 +489,7 @@ export class App {
 
   jumpToPull = async (item: FocusItem): Promise<void> => {
     if (!await this.openRepo(item.repo_path)) return;
-    this.store.set({ focusMode: false, pullJump: { repoPath: item.repo_path, pr: item.pr } });
+    this.store.set({ focusMode: false, pullJump: { repoPath: item.repo_path, host: item.host, pr: item.pr } });
   };
 
   showAbout = (): void => openAbout(this.store.get().about, this.commands.openWeb, () => void this.reportProblem(), this.t);
@@ -533,11 +533,11 @@ export class App {
     if (!await this.openRepo(notice.path) || notice.kind !== 'pull') return;
     // Merged or closed since: its page tells more than the list of open ones.
     const { profile } = this.store.get();
-    const open = await this.backend.invoke<HostStatus>('integrations_status', { profile, path: notice.path })
-      .then(({ host }) => host ? this.backend.invoke<PullRequest[]>('repo_pulls', { host, stateFilter: 'open', limit: 50 }) : []).catch(() => []);
+    const host = await this.backend.invoke<HostStatus>('integrations_status', { profile, path: notice.path }).then(status => status.host).catch(() => null);
+    const open = host ? await this.backend.invoke<PullRequest[]>('repo_pulls', { host, stateFilter: 'open', limit: 50 }).catch(() => []) : [];
     // The remote can be another repository by now, which has its own.
     const pr = open.find(other => other.number === notice.number && other.url === notice.url);
-    if (pr) this.store.set({ pullJump: { repoPath: notice.path, pr } });
+    if (host && pr) this.store.set({ pullJump: { repoPath: notice.path, host, pr } });
     else this.commands.openWeb(notice.url);
   };
 
