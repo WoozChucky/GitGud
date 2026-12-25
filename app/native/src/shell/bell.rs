@@ -5,11 +5,13 @@ use gpui::{
     ScrollHandle, SharedString, Subscription, Window,
 };
 use gpui_base::{Scrollbar, TestSupportExt as _};
+use gud_ui_core::history::SettingsTab;
 use gud_ui_core::notices::{Facts, Notice};
 
 use crate::app::{actions, notices, AppModel, NoticeStore};
 use crate::dates;
 use crate::overlay::layer;
+use crate::settings;
 use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
 use crate::ui::{in_sight, tooltip, tooltips_only_in, Anchor, Icon, IconButton, IconName, Press, ToggleRow};
@@ -191,6 +193,16 @@ impl Bell {
             )))
     }
 
+    /// Leads to where it is chosen what is told.
+    fn choose(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        IconButton::new("choose", IconName::Sliders, cx.t("notices.settings"))
+            .disabled(!settings::IS_THERE)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.close(window, cx);
+                cx.defer(|cx| settings::open(SettingsTab::General, cx));
+            }))
+    }
+
     fn list(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = tokens(cx);
         let store = self.store.clone();
@@ -266,8 +278,7 @@ impl Bell {
                     }),
                 ),
             )
-            // Comes with the settings.
-            .child(IconButton::new("choose", IconName::Sliders, cx.t("notices.settings")).disabled(true));
+            .child(self.choose(cx));
         let room = window.viewport_size();
         let card = crate::ui::text(cx)
             .id("notices")

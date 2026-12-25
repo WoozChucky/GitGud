@@ -299,6 +299,15 @@ impl Flow {
         app.update(act)
     }
 
+    /// Opens something that goes on by itself, such as a dialog of its own. Not
+    /// in the next profile, and not when the window is gone.
+    pub fn show(&mut self, open: impl FnOnce(&Entity<RepoState>, &mut Window, &mut App)) {
+        if self.profile.holds() {
+            let repo = self.repo.clone();
+            let _ = self.cx.update(|window, cx| open(&repo, window, cx));
+        }
+    }
+
     /// The same once it is known: the core may be about to take another one, but
     /// that can fail.
     pub async fn settled(&mut self) -> bool {

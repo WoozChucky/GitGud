@@ -38,10 +38,13 @@ use repo_view::{filling, Panes, RepoView};
 use status_bar::{OutputPanel, StatusBar};
 use top_bar::TopBar;
 
-use crate::app::AppModel;
+use crate::app::{AppModel, Page};
+use crate::focus::FocusView;
 use crate::memory;
+use crate::settings::SettingsView;
 use crate::ui::{PaneSize, PaneSizeEvent, Side};
 
+pub(crate) use guard::Guard;
 pub(crate) use keys::is_never_for_a_shell;
 #[cfg(test)]
 pub(crate) use keys::opens_terminal;
@@ -59,6 +62,33 @@ pub fn init(cx: &mut App) {
     crate::sidebar::init(cx);
 }
 
+/// A page above the repositories, which stay as they are behind it.
+#[derive(Clone)]
+enum Above {
+    Settings {
+        view: Entity<Guard<SettingsView>>,
+        /// Whose they are.
+        profile: Option<String>,
+    },
+    Focus(Entity<Guard<FocusView>>),
+}
+
+impl Above {
+    fn focus(&self, cx: &App) -> FocusHandle {
+        match self {
+            Self::Settings { view, .. } => view.focus_handle(cx),
+            Self::Focus(view) => view.focus_handle(cx),
+        }
+    }
+
+    fn drawn(&self) -> gpui::AnyElement {
+        match self {
+            Self::Settings { view, .. } => view.clone().cached(filling()).into_any_element(),
+            Self::Focus(view) => view.clone().cached(filling()).into_any_element(),
+        }
+    }
+}
+
 pub struct Shell {
     model: Entity<AppModel>,
     focus: FocusHandle,
@@ -72,6 +102,13 @@ pub struct Shell {
     views: HashMap<EntityId, Entity<RepoView>>,
     /// The repository in front.
     shown: Option<EntityId>,
+    page: Page,
+    /// While [`Self::page`] is one.
+    above: Option<Above>,
+    /// Around it.
+    above_focus: FocusHandle,
+    /// What had the keyboard before.
+    before: Option<FocusHandle>,
     panes: Panes,
     _prompts: Entity<Prompts>,
     _changes: Vec<Subscription>,
@@ -125,6 +162,10 @@ impl Shell {
             home: None,
             views: HashMap::new(),
             shown: None,
+            page: Page::default(),
+            above: None,
+            above_focus: cx.focus_handle(),
+            before: None,
             panes,
             _prompts: cx.new(|cx| Prompts::new(window, cx)),
             _changes: changes,
@@ -172,10 +213,66 @@ impl Shell {
             self.shown = shown;
             changed = true;
         }
+        changed |= self.update_page(window, cx);
         // Each part watches for itself what else there is to see.
         if changed {
             cx.notify();
         }
+    }
+
+    /// Whether another page is shown than before, or none.
+    fn update_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let model = self.model.read(cx);
+        let (page, of) = (model.page(), model.profile().map(|profile| profile.id.clone()));
+        let is_same = match (&self.above, page) {
+            (None, Page::Repositories) | (Some(Above::Focus(_)), Page::Focus) => true,
+            (Some(Above::Settings { profile, .. }), Page::Settings(_)) => *profile == of,
+            _ => false,
+        };
+        let before = std::mem::replace(&mut self.page, page);
+        if is_same {
+            if let (Some(Above::Settings { view, .. }), Page::Settings(tab)) = (&self.above, page) {
+                if page != before {
+                    let view = view.read(cx).view().clone();
+                    view.update(cx, |view, cx| view.show(tab, window, cx));
+                }
+            }
+            return false;
+        }
+        let had_keyboard = self.above_focus.contains_focused(window, cx);
+        if self.above.is_none() {
+            self.before = window.focused(cx);
+        }
+        self.above = match page {
+            Page::Repositories => None,
+            Page::Settings(tab) => {
+                let model = self.model.clone();
+                // Made again after a failure, it shows the tab of then.
+                let make = move |window: &mut Window, cx: &mut Context<SettingsView>| {
+                    let tab = match model.read(cx).page() {
+                        Page::Settings(tab) => tab,
+                        _ => tab,
+                    };
+                    SettingsView::new(tab, window, cx)
+                };
+                Some(Above::Settings { view: Guard::new(make, window, cx), profile: of })
+            }
+            Page::Focus => Some(Above::Focus(Guard::new(FocusView::new, window, cx))),
+        };
+        // It is drawn first. A dialog or the bell keeps the keyboard.
+        let next = match &self.above {
+            Some(above) => Some(above.focus(cx)),
+            None => self.before.take().filter(|_| had_keyboard),
+        };
+        if let Some(next) = next {
+            let bell = self.bell.clone();
+            window.defer(cx, move |window, cx| {
+                if !bell::covers(&bell, cx) {
+                    next.focus(window, cx);
+                }
+            });
+        }
+        true
     }
 }
 
@@ -187,8 +284,13 @@ impl Focusable for Shell {
 
 impl Render for Shell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let view = self.shown.and_then(|id| self.views.get(&id)).cloned();
-        let home = self.home.clone().filter(|_| view.is_none());
+        let above = self.above.as_ref().map(|above| {
+            let place = div().size_full().track_focus(&self.above_focus);
+            place.child(above.drawn())
+        });
+        let is_free = above.is_none();
+        let view = self.shown.and_then(|id| self.views.get(&id)).filter(|_| is_free).cloned();
+        let home = self.home.clone().filter(|_| is_free && self.shown.is_none());
         let bar = |height: f32| StyleRefinement::default().w_full().h(px(height)).flex_none();
         div()
             .size_full()
@@ -202,6 +304,7 @@ impl Render for Shell {
                 div()
                     .flex_1()
                     .min_h_0()
+                    .children(above)
                     .children(view.map(|view| view.cached(filling())))
                     .children(home.map(|home| home.cached(filling()))),
             )

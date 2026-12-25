@@ -11,6 +11,7 @@ use gpui::{
 };
 use gpui_base::TestSupportExt as _;
 use gud_git::{BranchInfo, SubmoduleInfo, SubmoduleState, WorktreeInfo};
+use gud_ui_core::history::SettingsTab;
 use gud_ui_core::menus::Action;
 use gud_ui_core::tabs::repo_name;
 
@@ -18,6 +19,7 @@ use super::column::{Line, Place};
 use super::rows::{leaf, Key, Row, Section};
 use super::{is_same_path, MenuAt, SidebarView};
 use crate::app::{actions, DraggedRef, Grip, RepoState};
+use crate::settings;
 use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
 use crate::ui::{caps, is_ringed, lit_when, steady, tooltip, Anchor, EmptyState, Icon, IconName, Press};
@@ -25,14 +27,12 @@ use crate::ui::{caps, is_ringed, lit_when, steady, tooltip, Anchor, EmptyState, 
 const ROW: f32 = 26.;
 const HEAD: f32 = 30.;
 
-/// The sections for what is on servers have nothing to show before step 5.
-const NOT_YET: &str = "Not in the native interface yet";
-
 pub(super) fn height(row: &Row) -> Line {
     match row {
         Row::Head { .. } => Line::Head(HEAD),
         Row::Remote { .. } | Row::Folder { .. } | Row::Item { .. } => Line::Row(ROW),
         Row::Empty(_) | Row::NoMatch | Row::Connect => Line::Text,
+        Row::Panel(section) => Line::Panel(*section as u8),
         Row::End { open } => Line::End(if *open { 7. } else { 1. }),
     }
 }
@@ -226,7 +226,11 @@ impl SidebarView {
                     None => gpui::Empty.into_any_element(),
                 }
             }
-            Row::Empty(section) => self.empty(section, cx),
+            Row::Empty(section) => empty(section, cx),
+            Row::Panel(section) => match self.panels.iter().find(|panel| panel.section == section) {
+                Some(panel) => panel.drawn(),
+                None => gpui::Empty.into_any_element(),
+            },
             Row::End { .. } => {
                 div().size_full().border_b_1().border_color(tokens(cx).border).into_any_element()
             }
@@ -677,41 +681,35 @@ impl SidebarView {
             .when(!is_shown, |this| this.invisible().group_hover("row", |style| style.visible()))
             .children(buttons)
     }
+}
 
-    // ---- the rest ----
+// ---- the rest ----
 
-    fn empty(&self, section: Section, cx: &App) -> AnyElement {
-        let text = match section {
-            Section::Branches => cx.t("empty.branches"),
-            Section::Remotes => cx.t("empty.remotesHint"),
-            Section::Stashes => cx.t("empty.stashHint"),
-            Section::Tags => cx.t("empty.tagsHint"),
-            Section::Worktrees => cx.t("empty.worktreesHint"),
-            Section::Submodules => cx.t("tabs.submodules.none"),
-            _ => {
-                let (icon, _) = self.title(section, cx);
-                let has_no_host = self.servers.as_ref().is_some_and(|servers| servers.host.is_none());
-                let state = if section == Section::Pulls && has_no_host {
-                    EmptyState::new(icon, cx.t("tabs.pulls.emptyNoOrigin")).hint(cx.t("tabs.pulls.noOrigin"))
-                } else {
-                    EmptyState::new(icon, NOT_YET)
-                };
-                return wide(state.compact());
-            }
-        };
-        let tokens = tokens(cx);
-        div()
-            .w_full()
-            .pt(px(2.))
-            .pr(px(12.))
-            .pb(px(6.))
-            .pl(px(28.))
-            .text_size(tokens.text_md)
-            .line_height(gpui::relative(1.4))
-            .text_color(tokens.fg_faint)
-            .child(text)
-            .into_any_element()
-    }
+fn empty(section: Section, cx: &App) -> AnyElement {
+    let text = match section {
+        Section::Branches => cx.t("empty.branches"),
+        Section::Remotes => cx.t("empty.remotesHint"),
+        Section::Stashes => cx.t("empty.stashHint"),
+        Section::Tags => cx.t("empty.tagsHint"),
+        Section::Worktrees => cx.t("empty.worktreesHint"),
+        Section::Submodules => cx.t("tabs.submodules.none"),
+        // They have a panel, which says so itself.
+        Section::Pulls | Section::Issues | Section::Jira | Section::Trello => {
+            return gpui::Empty.into_any_element()
+        }
+    };
+    let tokens = tokens(cx);
+    div()
+        .w_full()
+        .pt(px(2.))
+        .pr(px(12.))
+        .pb(px(6.))
+        .pl(px(28.))
+        .text_size(tokens.text_md)
+        .line_height(gpui::relative(1.4))
+        .text_color(tokens.fg_faint)
+        .child(text)
+        .into_any_element()
 }
 
 /// Takes the whole width: a line says itself how wide it is.
@@ -724,12 +722,13 @@ fn frame(colour: Hsla) -> impl IntoElement {
     div().absolute().inset_0().border_1().border_color(colour)
 }
 
-/// Leads to the settings, which are not there yet.
+/// Leads to the settings.
 fn connect(cx: &mut App) -> impl IntoElement {
     let tokens = tokens(cx);
     let label = cx.t("sidebar.connectTracker");
     let mut press = Press::new("connect-tracker", label.clone());
-    press.disabled = true;
+    press.disabled = !settings::IS_THERE;
+    press.on_click = Some(Box::new(|_, _, cx| settings::open(SettingsTab::Integrations, cx)));
     let button = press
         .element(1., tokens.radius_sm)
         .gap(px(7.))
@@ -737,6 +736,7 @@ fn connect(cx: &mut App) -> impl IntoElement {
         .py(px(5.))
         .text_size(tokens.text_md)
         .text_color(tokens.fg_dim)
+        .hover(lit_when(settings::IS_THERE, |style| style.bg(tokens.wash_white).text_color(tokens.fg)))
         .child(Icon::new(IconName::Plug).size(px(13.)))
         .child(label);
     // Not margins: they are no part of how high the line is.

@@ -44,7 +44,7 @@ impl StatusBar {
             // Nothing is drawn again when there is nothing to tell.
             let told = this.update(cx, |this, cx| {
                 let model = this.model.read(cx);
-                let active = model.active().and_then(|repo| model.last_look(repo.read(cx).path()));
+                let active = model.front().and_then(|repo| model.last_look(repo.read(cx).path()));
                 if active.is_some() {
                     cx.notify();
                 }
@@ -97,7 +97,7 @@ impl StatusBar {
     /// may ask for the password that a background one had to do without.
     fn last_look(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let model = self.model.read(cx);
-        let repo = model.active()?.clone();
+        let repo = model.front()?.clone();
         let look = model.last_look(repo.read(cx).path())?.clone();
         let hint = cx.t("statusbar.fetchNow");
         let (label, title, colour) = match look.error {
@@ -155,7 +155,10 @@ impl Render for StatusBar {
         let tokens = tokens(cx);
         let model = self.model.read(cx);
         let version = model.about().map(|about| SharedString::from(format!("v{}", about.version)));
-        let state = model.active().map(|repo| {
+        let is_in_front = model.front().is_some();
+        // What runs is told on a page too, where the repository is not seen.
+        let state = model.active().filter(|repo| is_in_front || repo.read(cx).doing().is_some());
+        let state = state.map(|repo| {
             let repo = repo.read(cx);
             match repo.doing() {
                 Some((operation, waiting)) => {

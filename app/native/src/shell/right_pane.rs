@@ -12,6 +12,7 @@ use super::parts::{pane_head, pane_title};
 use super::repo_view::filling;
 use crate::app::actions::{self, Stopped};
 use crate::app::RepoState;
+use crate::assist;
 use crate::changes::{ChangesView, CommitView, ConflictsView, LEAST_BOTH};
 use crate::composer::Composer;
 use crate::overlay;
@@ -170,6 +171,9 @@ impl RightPane {
         let tokens = tokens(cx);
         let short: SharedString = oid.get(..7).unwrap_or(oid).to_owned().into();
         let (back, copied) = (self.repo.clone(), oid.to_owned());
+        let (explained, target) = (self.repo.clone(), format!("commit:{oid}"));
+        let row = self.repo.read(cx).commit(oid);
+        let subject = row.map_or_else(|| short.to_string(), |row| format!("{short} {}", row.subject));
         let mut press = Press::new("oid", short.clone());
         press.tooltip = Some(cx.t("menu.copyId"));
         press.on_click = Some(Box::new(move |_, _, cx| actions::copy(copied.clone(), cx)));
@@ -190,11 +194,13 @@ impl RightPane {
             )
             .child(id)
             .child(div().flex_1())
-            // Comes with the rest of the AI.
             .child(
                 Button::new("explain", cx.t("tabs.commits.explain"))
                     .tooltip(cx.t("tabs.commits.explainTitle"))
-                    .disabled(true),
+                    .disabled(!assist::IS_THERE)
+                    .on_click(move |_, window, cx| {
+                        assist::explain(&explained, target.clone(), subject.clone(), window, cx);
+                    }),
             )
             .child(
                 self.more.around(

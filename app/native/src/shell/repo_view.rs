@@ -10,6 +10,7 @@ use super::toolbar::Toolbar;
 use crate::app::{AppModel, RepoState};
 use crate::code::CodeView;
 use crate::graph::GraphView;
+use crate::merge::{self, MergeView};
 use crate::overlay;
 use crate::sidebar::SidebarView;
 use crate::terminal::TerminalView;
@@ -37,6 +38,9 @@ pub struct RepoView {
     graph: Entity<Guard<GraphView>>,
     /// While a file is open.
     code: Option<Entity<Guard<CodeView>>>,
+    /// While the conflicts of a file are solved, above anything else. The file
+    /// and the view for it.
+    merge: Option<(String, Entity<Guard<MergeView>>)>,
     right: Entity<RightPane>,
     /// From the first time on that it is seen: each starts a program.
     terminal: Option<Entity<Guard<TerminalView>>>,
@@ -70,6 +74,7 @@ impl RepoView {
             sidebar,
             graph,
             code: None,
+            merge: None,
             right: cx.new(|cx| RightPane::new(repo, window, cx)),
             terminal: None,
             is_next: false,
@@ -91,6 +96,14 @@ impl RepoView {
             let of = repo.clone();
             self.code = Some(Guard::new(move |window, cx| CodeView::new(&of, window, cx), window, cx));
         }
+        let solved = merge::file(repo.read(cx)).map(str::to_owned);
+        if solved.as_ref() != self.merge.as_ref().map(|(file, _)| file) {
+            self.is_next |= is_in_front && solved.is_none();
+            self.merge = solved.map(|file| {
+                let of = repo.clone();
+                (file, Guard::new(move |window, cx| MergeView::new(&of, window, cx), window, cx))
+            });
+        }
         let model = AppModel::get(cx).read(cx);
         if self.terminal.is_none() && is_in_front && model.is_terminal_open() {
             let of = repo;
@@ -101,13 +114,13 @@ impl RepoView {
     }
 
     fn is_in_front(repo: &Entity<RepoState>, cx: &App) -> bool {
-        AppModel::get(cx).read(cx).active() == Some(repo)
+        AppModel::get(cx).read(cx).front() == Some(repo)
     }
 
     /// Also the views of the other tabs hear of it.
     fn on_focus_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let is_next = std::mem::take(&mut self.is_next) && Self::is_in_front(&self.repo, cx);
-        if is_next && self.code.is_none() && !overlay::is_open(cx) {
+        if is_next && self.code.is_none() && self.merge.is_none() && !overlay::is_open(cx) {
             let focus = self.graph.focus_handle(cx);
             // After the outermost element got it, as always.
             window.defer(cx, move |window, cx| focus.focus(window, cx));
@@ -155,9 +168,10 @@ impl RepoView {
                 .text_color(tokens.red)
                 .child(error)
         });
-        let shown = match &self.code {
-            Some(code) => code.clone().cached(filling()).into_any_element(),
-            None => self.graph.clone().cached(filling()).into_any_element(),
+        let shown = match (&self.merge, &self.code) {
+            (Some((_, merge)), _) => merge.clone().cached(filling()).into_any_element(),
+            (None, Some(code)) => code.clone().cached(filling()).into_any_element(),
+            (None, None) => self.graph.clone().cached(filling()).into_any_element(),
         };
         div()
             .size_full()

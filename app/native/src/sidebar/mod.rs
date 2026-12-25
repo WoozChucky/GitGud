@@ -4,6 +4,7 @@
 
 mod column;
 mod line;
+mod panels;
 mod rows;
 
 use std::collections::{BTreeSet, HashSet};
@@ -16,13 +17,15 @@ use gpui::{
 };
 use gpui_base::{Scrollbar, TestSupportExt as _};
 use gud_git::{BranchInfo, SubmoduleState};
+use gud_ui_core::hosting::Why;
 use gud_ui_core::menus::{self, Action, Entry};
 use gud_ui_core::Save;
 use serde_json::Value;
 
 use self::column::{column, ColumnState};
+use self::panels::Mounted;
 use self::rows::{folder_key, looked_for, remote_key, Key, Look, Row, Section};
-use crate::app::{actions as act, Data, RepoEvent, RepoState};
+use crate::app::{actions as act, AppModel, Data, RepoEvent, RepoState};
 use crate::bridge::Epoch;
 use crate::memory;
 use crate::overlay::{self, Menu};
@@ -85,6 +88,15 @@ pub struct SidebarView {
     /// The sections that are open, and the folders that are closed.
     open: BTreeSet<String>,
     closed: BTreeSet<String>,
+    /// For the sections that come from servers.
+    panels: Vec<Mounted>,
+    /// How much is in them, as the headings say it.
+    shown_counts: Vec<(Section, Option<usize>)>,
+    /// As the model said it last.
+    revision: u64,
+    poll: u64,
+    /// Whether the repository can be seen.
+    is_in_front: bool,
     rows: Vec<Row>,
     column: ColumnState,
     /// The lines have the focus together. One of them is where the keyboard is.
@@ -94,7 +106,7 @@ pub struct SidebarView {
     clicked: Option<Key>,
     /// The line whose menu is open. Each time it opens it is another `Rc`.
     menu: Option<Rc<Key>>,
-    _changes: [Subscription; 4],
+    _changes: [Subscription; 5],
 }
 
 fn same<T>(one: &Option<Arc<T>>, other: &Option<Arc<T>>) -> bool {
@@ -157,6 +169,7 @@ impl SidebarView {
         });
         let changes = [
             cx.observe(repo, |this, _, cx| this.follow(cx)),
+            cx.observe_in(&AppModel::get(cx), window, |this, _, window, cx| this.follow_model(window, cx)),
             cx.subscribe_in(repo, window, |this, _, event, window, cx| {
                 if *event == RepoEvent::Filter {
                     this.filter.update(cx, |filter, cx| {
@@ -176,6 +189,8 @@ impl SidebarView {
         ];
         let path = repo.read(cx).path().to_owned();
         let (open, closed) = folds(&path, cx);
+        let model = AppModel::get(cx).read(cx);
+        let (revision, poll) = (model.revision(), model.poll());
         let mut this = Self {
             repo: repo.clone(),
             path,
@@ -188,6 +203,11 @@ impl SidebarView {
             servers_asked: Epoch::default(),
             open,
             closed,
+            panels: Vec::new(),
+            shown_counts: Vec::new(),
+            revision,
+            poll,
+            is_in_front: false,
             rows: Vec::new(),
             column: ColumnState::default(),
             focus: cx.focus_handle(),
@@ -198,6 +218,8 @@ impl SidebarView {
         };
         this.fill(cx);
         this.follow(cx);
+        this.follow_model(window, cx);
+        this.mount(window, cx);
         this
     }
 
@@ -222,6 +244,8 @@ impl SidebarView {
             return;
         }
         let ask = !same(&new.remotes, &old.remotes);
+        // The first time the panels ask by themselves.
+        let moved = old.remotes.is_some() && old.remotes != new.remotes;
         let first = self.first_in_view();
         // Not the commits: they are many, and nobody else needs old ones.
         self.data = Data { graph: None, history: None, ..new.clone() };
@@ -238,6 +262,9 @@ impl SidebarView {
         }
         if ask {
             self.ask_servers(cx);
+        }
+        if moved {
+            self.ask_panels(Why::Changed, cx);
         }
         cx.notify();
     }
@@ -263,26 +290,34 @@ impl SidebarView {
 
     /// Makes the lines again. What was in view stays where it is.
     fn fill(&mut self, cx: &mut Context<Self>) {
+        self.shown_counts = self.counts(cx);
         self.fill_around(self.first_in_view());
         cx.notify();
     }
 
     fn first_in_view(&self) -> Option<(Key, f64)> {
-        self.column.in_view().find_map(|line| {
+        let in_view = self.column.in_view();
+        // A panel can be higher than the view: then it is its heading.
+        let above = (0..in_view.start).rev();
+        in_view.chain(above).find_map(|line| {
             let key = self.rows.get(line)?.key(&self.data)?;
             Some((key, self.column.place(line)))
         })
     }
 
+    fn server_sections(&self) -> Vec<Section> {
+        Servers::sections(self.servers.as_ref()).0
+    }
+
     /// The same, with this line `y` below the upper edge.
     fn fill_around(&mut self, fixed: Option<(Key, f64)>) {
-        let (sections, connect) = Servers::sections(self.servers.as_ref());
+        let (_, connect) = Servers::sections(self.servers.as_ref());
         let look = Look {
             data: &self.data,
             filter: &self.looked_for,
             open: &self.open,
             closed: &self.closed,
-            servers: &sections,
+            servers: &self.shown_counts,
             connect,
         };
         self.rows = look.rows();
@@ -350,6 +385,9 @@ impl SidebarView {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panels.iter().any(|panel| panel.focus.contains_focused(window, cx)) {
+            return;
+        }
         let held = event.keystroke.modifiers;
         let (at, last) = (self.cursor.0, self.rows.len().saturating_sub(1));
         let Some(row) = self.rows.get(at).cloned() else { return };
@@ -374,21 +412,21 @@ impl SidebarView {
                 "pageup" => self.go(self.stop(at.saturating_sub(page), false), cx),
                 "home" => self.go(self.stop(0, false), cx),
                 "end" => self.go(self.stop(last, true), cx),
-                "right" if opens == Some(false) => self.toggle(at, cx),
+                "right" if opens == Some(false) => self.toggle(at, window, cx),
                 "right" => {
                     let next = self.stop(at + 1, false);
                     let is_inside =
                         |line: &usize| self.rows.get(*line).is_some_and(|other| other.level() > row.level());
                     self.go(next.filter(is_inside), cx);
                 }
-                "left" if opens == Some(true) => self.toggle(at, cx),
+                "left" if opens == Some(true) => self.toggle(at, window, cx),
                 "left" => {
                     let mut before = self.rows.get(..at).unwrap_or_default().iter();
                     self.go(before.rposition(|other| other.is_stop() && other.level() < row.level()), cx);
                 }
-                "enter" if is_line && row.open().is_some() => self.toggle(at, cx),
+                "enter" if is_line && row.open().is_some() => self.toggle(at, window, cx),
                 "enter" if is_line => self.activate(at, window, cx),
-                "space" if is_line && row.open().is_some() => self.toggle(at, cx),
+                "space" if is_line && row.open().is_some() => self.toggle(at, window, cx),
                 "space" if is_line => self.select(at, cx),
                 _ => return,
             }
@@ -407,7 +445,7 @@ impl SidebarView {
         self.press(key, cx);
         if self.rows.get(at).is_some_and(|row| row.open().is_some()) {
             // Also the second of two quick ones: each opens or closes.
-            return self.toggle(at, cx);
+            return self.toggle(at, window, cx);
         }
         match clicks {
             2 if before.as_ref() == Some(key) => self.activate(at, window, cx),
@@ -418,12 +456,16 @@ impl SidebarView {
 
     // ---- what a line does ----
 
-    fn toggle(&mut self, at: usize, cx: &mut Context<Self>) {
+    fn toggle(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         // While something is looked for, all that is found shows.
         if self.is_filtered() {
             return;
         }
         let Some(row) = self.rows.get(at) else { return };
+        let shown = match row {
+            Row::Head { section, open: false, .. } => Some(*section),
+            _ => None,
+        };
         let (names, name, key) = match row {
             Row::Head { section, .. } => (&mut self.open, section.id().to_owned(), sections_key(&self.path)),
             Row::Remote { name, .. } => (&mut self.closed, remote_key(name), folders_key(&self.path)),
@@ -441,6 +483,11 @@ impl SidebarView {
         memory::set(Save { key, value }, cx);
         self.fill_around(fixed);
         cx.notify();
+        match shown {
+            _ if self.is_unmounted() => self.mount(window, cx),
+            Some(section) => self.ask_panel(section, Why::Shown, cx),
+            None => {}
+        }
     }
 
     /// Shows it in the graph.
@@ -606,6 +653,11 @@ enum MenuAt {
 
 impl Render for SidebarView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.is_unmounted() {
+            cx.defer_in(window, Self::mount);
+        }
+        let held = self.panels.iter().find(|panel| panel.focus.contains_focused(window, cx));
+        self.column.hold(held.map(|panel| panel.section as u8));
         let label = cx.t("sidebar.label");
         let lines = column("lines", &self.column, cx.processor(Self::line));
         div()

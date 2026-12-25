@@ -7,17 +7,17 @@ use gpui::{point, px, App, Bounds, Entity, PathPromptOptions, Pixels, Point, Tas
 use gud_app::external::{open_in_browser, ExternalTarget};
 use gud_git::StatusReport;
 use gud_ui_core::changes::{Change, Discard};
-use gud_ui_core::links::pull_request_url;
 use gud_ui_core::menus::{delete_remote_branch, Action, Entry, ResetMode, Start};
 use gud_ui_core::repo::{after_pull, find_stash, AfterPull, Operation, Push, RemoteCheckout, Review};
 use gud_ui_core::{t, Label};
 
 use super::flow::{self, Ended, Flow};
 use super::{settings, tell, tell_error, AppModel, RepoState};
-use crate::clipboard;
+use crate::hosting::create_pull;
 use crate::overlay::{self, FormField, Menu, MenuItem, PromptDialog};
 use crate::texts::{texts, Translate as _};
 use crate::ui::SelectOption;
+use crate::{assist, clipboard};
 
 /// Git allows no spaces in a name.
 fn branch_name(typed: &str) -> String {
@@ -45,7 +45,10 @@ fn optional(text: &str) -> Option<String> {
 /// Whether the native interface can do it already. What it cannot is shown
 /// disabled.
 fn is_there(action: &Action) -> bool {
-    !matches!(action, Action::Explain { .. } | Action::RecomposeMessage(_))
+    match action {
+        Action::Explain { .. } | Action::RecomposeMessage(_) => assist::IS_THERE,
+        _ => true,
+    }
 }
 
 /// The entries of a menu of `gud-ui-core`, ready to be shown.
@@ -196,6 +199,10 @@ pub fn perform(repo: &Entity<RepoState>, action: Action, window: &mut Window, cx
             repo.set_hidden(&names, hidden, cx);
         }),
         Action::OpenWorktree(path) => AppModel::get(cx).update(cx, |model, cx| model.open(&path, cx)),
+        Action::Explain { target, subject } => {
+            assist::explain(repo, target, subject, window, cx);
+        }
+        Action::RecomposeMessage(oid) => assist::recompose(repo, oid, window, cx),
         Action::Discard(files) => flow::start(repo, window, cx, async move |flow| {
             discard(flow, files).await;
         }),
@@ -266,7 +273,6 @@ async fn act(flow: &mut Flow, action: Action) {
         | Action::SetHidden { .. }
         | Action::OpenWorktree(_)
         | Action::Discard(_)
-        // They wait for the answers of the AI: see `is_there`.
         | Action::Explain { .. }
         | Action::RecomposeMessage(_) => {}
 
@@ -305,7 +311,8 @@ async fn act(flow: &mut Flow, action: Action) {
         Action::PushForReview(name) => push_for_review(flow, name).await,
         Action::PullRequest { remote, branch } => pull_request(flow, &remote, &branch),
         Action::SetUpstream { branch, upstream } => {
-            let work = |core: gud_app::Core, path| async move { core.set_upstream(path, branch, upstream).await };
+            let work =
+                |core: gud_app::Core, path| async move { core.set_upstream(path, branch, upstream).await };
             let ended = flow.run(Operation::SetUpstream, work).await;
             flow.say(ended, None);
         }
@@ -322,7 +329,8 @@ async fn act(flow: &mut Flow, action: Action) {
             }
         }
         Action::PushTo { remote, branch } => {
-            let work = |core: gud_app::Core, path| async move { core.repo_push_head_to(path, remote, branch).await };
+            let work =
+                |core: gud_app::Core, path| async move { core.repo_push_head_to(path, remote, branch).await };
             let ended = flow.run(Operation::Push, work).await;
             say_push(flow, ended);
         }
@@ -338,7 +346,8 @@ async fn act(flow: &mut Flow, action: Action) {
 
         Action::CherryPick(oid) => {
             let done = t("toasts.cherryPicked").with("oid", short(&oid));
-            let work = |core: gud_app::Core, path| async move { core.repo_cherry_pick(path, vec![oid]).await };
+            let work =
+                |core: gud_app::Core, path| async move { core.repo_cherry_pick(path, vec![oid]).await };
             let ended = flow.run(Operation::CherryPick, work).await;
             flow.say(ended, done);
         }
@@ -356,7 +365,8 @@ async fn act(flow: &mut Flow, action: Action) {
                 ResetMode::Mixed => "mixed",
                 ResetMode::Hard => "hard",
             };
-            let work = |core: gud_app::Core, path| async move { core.repo_reset(path, oid, mode.into()).await };
+            let work =
+                |core: gud_app::Core, path| async move { core.repo_reset(path, oid, mode.into()).await };
             let ended = flow.run(Operation::Reset, work).await;
             flow.say(ended, done);
         }
@@ -385,7 +395,9 @@ async fn act(flow: &mut Flow, action: Action) {
         Action::RemoveWorktree(dir) => {
             for force in [false, true] {
                 let dir = dir.clone();
-                let work = move |core: gud_app::Core, path| async move { core.repo_worktree_remove(path, dir, force).await };
+                let work = move |core: gud_app::Core, path| async move {
+                    core.repo_worktree_remove(path, dir, force).await
+                };
                 let ended = flow.run(Operation::RemoveWorktree, work).await;
                 // Work in it that is not committed needs a second yes.
                 match asks_again(flow, &action, &ended, force).await {
@@ -432,7 +444,8 @@ async fn act(flow: &mut Flow, action: Action) {
         }
         Action::OpenInDiffTool { path: file, staged } => {
             let of = file.clone();
-            let work = |core: gud_app::Core, path| async move { core.open_in_diff_tool(path, of, staged).await };
+            let work =
+                |core: gud_app::Core, path| async move { core.open_in_diff_tool(path, of, staged).await };
             if let Some(tool) = flow.get(work).await {
                 flow.tell(t("tabs.changes.diffOpenedInTool").with("path", file).with("tool", tool));
             }
@@ -580,13 +593,8 @@ async fn push_for_review(flow: &mut Flow, name: String) {
     }
 }
 
-/// On the website of the host.
 fn pull_request(flow: &mut Flow, remote: &str, branch: &str) {
-    let url = flow.read(|repo| {
-        let remote = repo.facts().remotes.iter().find(|one| one.name == remote)?;
-        pull_request_url(remote, None, branch)
-    });
-    flow.with(|cx| open_web(url, cx));
+    flow.show(|repo, window, cx| create_pull::open(repo, remote, branch, window, cx));
 }
 
 pub fn add_remote(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {

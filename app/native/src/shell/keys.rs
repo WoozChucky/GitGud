@@ -7,7 +7,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MapVirtualKeyW, MAPVK_VK_T
 
 use super::repo_dialog::{self, Tab};
 use super::{bell, shortcuts, Shell};
-use crate::app::RepoEvent;
+use crate::app::{Page, RepoEvent};
 
 /// What the key left of the 1 is called now. It opens the terminal whatever is
 /// printed on it, as in the browser.
@@ -70,15 +70,17 @@ impl Shell {
         let (ctrl, alt, shift) = (held.control, held.alt, held.shift);
         let digit = key.parse::<usize>().ok().filter(|digit| (1..=9).contains(digit));
         let model = self.model.clone();
+        let page = model.read(cx).page();
+        let in_settings = matches!(page, Page::Settings(_));
         let go = |step, cx: &mut Context<Self>| model.update(cx, |model, cx| model.go(step, cx));
         if opens_terminal(&event.keystroke) {
-            if model.read(cx).active().is_none() {
+            if model.read(cx).front().is_none() {
                 return;
             }
             model.update(cx, |model, cx| model.show_terminal(!model.is_terminal_open(), cx));
         } else if ctrl && !alt && !shift && key == "o" {
             repo_dialog::open(Tab::Find, window, cx);
-        } else if ctrl && !alt && key == "tab" {
+        } else if ctrl && !alt && key == "tab" && !in_settings {
             model.update(cx, |model, cx| model.show_neighbour(shift, cx));
         } else if ctrl && shift && !alt && matches!(key, "pageup" | "pagedown") && !is_in("Terminal", window)
         {
@@ -89,14 +91,18 @@ impl Shell {
         } else if key == "forward" {
             go(Step::Forward, cx);
         } else if let Some(event) = looks_for(event, is_in("Terminal", window), is_writing(window)) {
-            let Some(repo) = model.read(cx).active().cloned() else { return };
+            let Some(repo) = model.read(cx).front().cloned() else { return };
             repo.update(cx, |_, cx| cx.emit(event));
+        } else if key == "escape" && !held.modified() && in_settings {
+            model.update(cx, |model, cx| model.close_settings(cx));
         } else if is_writing(window) {
             return;
         } else if alt && !ctrl && !shift && key == "left" {
             go(Step::Back, cx);
         } else if alt && !ctrl && !shift && key == "right" {
             go(Step::Forward, cx);
+        } else if in_settings {
+            return;
         } else if let Some(digit) = digit.filter(|_| alt && !ctrl) {
             let Some(path) = model.read(cx).library().favorites.get(digit - 1).cloned() else { return };
             model.update(cx, |model, cx| model.open(&path, cx));

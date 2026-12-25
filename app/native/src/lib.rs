@@ -13,19 +13,25 @@
 
 pub mod alive;
 pub mod app;
+pub mod assist;
 pub mod bridge;
 pub mod changes;
 mod clipboard;
 pub mod code;
 pub mod composer;
 pub mod dates;
+pub mod focus;
 pub mod frame;
 #[cfg(debug_assertions)]
 pub mod gallery;
 pub mod graph;
+pub mod hosting;
 pub mod memory;
+pub mod merge;
 pub mod overlay;
 pub mod problems;
+pub mod reflog;
+pub mod settings;
 pub mod shell;
 pub mod sidebar;
 pub mod soon;

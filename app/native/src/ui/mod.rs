@@ -24,6 +24,7 @@ mod press;
 mod select;
 mod setting;
 mod splitter;
+mod sticky;
 mod tab_list;
 mod type_ahead;
 mod write_button;
@@ -64,6 +65,7 @@ pub use press::{
 pub use select::{Select, SelectEvent, SelectOption};
 pub use setting::{SettingRow, SettingSection, SettingText};
 pub use splitter::{PaneSize, PaneSizeEvent, Side, Splitter};
+pub use sticky::Sticky;
 pub use tab_list::{tab_list, TabRows};
 pub use type_ahead::{letter, TypeAhead};
 pub use write_button::{WriteButton, WritePress, Writing};

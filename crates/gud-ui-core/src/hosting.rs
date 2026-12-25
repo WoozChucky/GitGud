@@ -252,6 +252,11 @@ impl<P> Jumps<P> {
         self.0.take_if(|jump| jump.path == path).map(|jump| jump.pull)
     }
 
+    /// Whether [`Self::take`] would give one.
+    pub fn is_for(&self, path: &str) -> bool {
+        self.0.as_ref().is_some_and(|jump| jump.path == path)
+    }
+
     pub fn clear(&mut self) {
         self.0 = None;
     }

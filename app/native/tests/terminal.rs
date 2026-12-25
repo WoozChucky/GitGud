@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use common::place::{commit, git, until, wait, Place};
 use common::Ui;
-use gitgud_native::app::AppModel;
+use gitgud_native::app::{AppModel, Page};
 use gitgud_native::memory;
 use gitgud_native::shell::{self, Shell};
 use gitgud_native::terminal::TerminalView;
@@ -19,6 +19,7 @@ use gpui_kit::{
     WeakEntity,
 };
 use gud_store::{Session, SessionTab, UiSettings};
+use gud_ui_core::history::SettingsTab;
 
 /// The program with these repositories, the last one in front, and a shell that
 /// starts at once.
@@ -878,4 +879,34 @@ fn the_panel_has_a_name(cx: &mut TestAppContext) {
     let elements = program.ui.elements();
     let panel = elements.iter().find(|element| element.role() == Some(Role::Region));
     assert_eq!(panel.and_then(|panel| panel.label()), Some("Terminal"));
+}
+
+#[gpui_kit::test]
+fn the_terminal_keeps_running_behind_a_page(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("shop");
+    let mut program = start(&place, &[&path], cx);
+    program.toggle();
+    program.sees(">");
+    program.run("ping -n 2 127.0.0.1 > nul & echo th^ere & echo 1 > done.txt");
+
+    let page = |program: &mut Program, page| {
+        let model = program.model.clone();
+        program.ui.with(|_, cx| model.update(cx, |model, cx| model.show_page(page, cx)));
+    };
+    page(&mut program, Page::Settings(SettingsTab::General));
+    assert!(!program.is_shown());
+    assert_eq!(program.ui.focused(), ["Exit settings"]);
+    program.ui.write("not for the shell");
+    program.ui.press("ctrl-`");
+    let done = std::path::Path::new(&path).join("done.txt");
+    until(program.ui.cx, "the shell goes on", |_| done.exists());
+    program.ui.press("escape");
+    assert!(program.is_shown(), "the shortcut did nothing");
+    program.sees("there");
+    // What is typed next is for the shell again.
+    program.run("echo ag^ain");
+    program.sees("again");
+    assert!(!program.text().contains("not for"));
+    assert_eq!(program.views.borrow().len(), 1, "it is the same one");
 }

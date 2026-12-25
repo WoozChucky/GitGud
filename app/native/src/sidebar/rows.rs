@@ -72,6 +72,8 @@ pub enum Row {
     },
     /// Says why there is nothing in the section.
     Empty(Section),
+    /// All of a section that comes from a server. It draws itself.
+    Panel(Section),
     /// The end of a section, with the line below it.
     End {
         open: bool,
@@ -130,7 +132,9 @@ impl Row {
                 let (remote, name) = item(data, *section, *index)?;
                 Key::Item(*section, remote.to_owned(), name.to_owned())
             }
-            Self::Empty(_) | Self::End { .. } | Self::NoMatch | Self::Connect => return None,
+            Self::Empty(_) | Self::Panel(_) | Self::End { .. } | Self::NoMatch | Self::Connect => {
+                return None
+            }
         })
     }
 
@@ -149,9 +153,13 @@ impl Row {
         }
     }
 
+    pub fn is_head(&self, of: Section) -> bool {
+        matches!(self, Self::Head { section, .. } if *section == of)
+    }
+
     /// Whether the keyboard stops here.
     pub fn is_stop(&self) -> bool {
-        !matches!(self, Self::Empty(_) | Self::End { .. } | Self::NoMatch | Self::Connect)
+        !matches!(self, Self::Empty(_) | Self::Panel(_) | Self::End { .. } | Self::NoMatch | Self::Connect)
     }
 
     /// Whether it is open, for what opens and closes.
@@ -283,8 +291,9 @@ pub struct Look<'a> {
     pub open: &'a BTreeSet<String>,
     /// The folders and remotes that are closed.
     pub closed: &'a BTreeSet<String>,
-    /// Sections for what is on servers.
-    pub servers: &'a [Section],
+    /// Sections for what is on servers, with how much there is as far as that
+    /// is known.
+    pub servers: &'a [(Section, Option<usize>)],
     /// Whether to offer to connect a tracker.
     pub connect: bool,
 }
@@ -327,9 +336,9 @@ impl Look<'_> {
             }
             return rows;
         }
-        for section in self.servers {
-            if self.head(*section, 0, None, &mut rows) {
-                rows.push(Row::Empty(*section));
+        for (section, count) in self.servers {
+            if self.head(*section, 0, *count, &mut rows) {
+                rows.push(Row::Panel(*section));
             }
             self.end(*section, &mut rows);
         }
@@ -506,7 +515,8 @@ mod tests {
     /// The lines as text, without the ends of the sections.
     fn show(data: &Data, filter: &str, open: &[&str], closed: &[&str], servers: &[Section]) -> Vec<String> {
         let (open, closed) = (set(open), set(closed));
-        let look = Look { data, filter, open: &open, closed: &closed, servers, connect: false };
+        let servers: Vec<_> = servers.iter().map(|section| (*section, None)).collect();
+        let look = Look { data, filter, open: &open, closed: &closed, servers: &servers, connect: false };
         let arrow = |open: &bool| if *open { '▾' } else { '▸' };
         let rows = look.rows();
         for row in &rows {
@@ -528,6 +538,7 @@ mod tests {
                 Row::Folder { path, count, open, .. } => format!("{}{path}/ {count}", arrow(open)),
                 Row::Item { section, index, .. } => leaf(item(data, *section, *index).unwrap().1).to_owned(),
                 Row::Empty(section) => format!("no {}", section.id()),
+                Row::Panel(section) => format!("all {}", section.id()),
                 Row::NoMatch => "nothing".into(),
                 Row::Connect => "connect".into(),
                 Row::End { .. } => return None,
@@ -667,7 +678,7 @@ mod tests {
     fn what_is_on_servers_comes_last() {
         let data = data(&[], &[], &[]);
         let lines = show(&data, "", &["pulls"], &[], &[Section::Pulls, Section::Issues]);
-        assert_eq!(lines[5..], ["▾pulls", "no pulls", "▸issues"]);
+        assert_eq!(lines[5..], ["▾pulls", "all pulls", "▸issues"]);
     }
 
     #[test]

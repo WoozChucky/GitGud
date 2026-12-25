@@ -10,8 +10,9 @@ use std::time::Duration;
 use common::place::{commit, git, runtime, until, wait, write, Place};
 use common::whole::{is_read, shows, start, start_with};
 use common::Ui;
-use gitgud_native::app::{self, AppModel, RepoEvent};
+use gitgud_native::app::{self, AppModel, Page, RepoEvent};
 use gitgud_native::overlay::ConfirmDialog;
+use gitgud_native::settings::SettingsView;
 use gitgud_native::terminal::TerminalView;
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
@@ -24,6 +25,7 @@ use gud_ipc::protocol::{
 };
 use gud_ipc::server::DomainHandler as _;
 use gud_store::{ProfileDraft, SessionTab};
+use gud_ui_core::history::SettingsTab;
 
 fn active(ui: &mut Ui, model: &Entity<AppModel>) -> Option<String> {
     model.read_with(ui.cx, |model, _| model.tabs().active().map(str::to_owned))
@@ -1308,4 +1310,178 @@ fn the_shortcuts_are_as_far_apart_as_on_the_web_page(cx: &mut TestAppContext) {
         let apart = tops.windows(2).map(|two| two[1] - two[0]).fold(f32::MAX, f32::min);
         assert!((apart - row).abs() < 0.01, "at {scale}: {tops:?}");
     }
+}
+
+// ---- pages ----
+
+fn show(ui: &mut Ui, model: &Entity<AppModel>, page: Page) {
+    ui.with(|_, cx| model.update(cx, |model, cx| model.show_page(page, cx)));
+}
+
+fn page(ui: &mut Ui, model: &Entity<AppModel>) -> Page {
+    model.read_with(ui.cx, |model, _| model.page())
+}
+
+const SETTINGS: Page = Page::Settings(SettingsTab::General);
+
+#[gpui_kit::test]
+fn settings_and_focus_come_back_with_back_and_forward(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    for next in [Page::Focus, SETTINGS, Page::Settings(SettingsTab::Ai)] {
+        wait(ui.cx, 500); // places right after each other are one
+        show(&mut ui, &model, next);
+        assert_eq!(page(&mut ui, &model), next);
+    }
+    assert!(ui.has("Settings") && !ui.has("Branches"));
+    wait(ui.cx, 500);
+    // In the settings it works too.
+    for before in [SETTINGS, Page::Focus, Page::Repositories] {
+        ui.press("alt-left");
+        assert_eq!(page(&mut ui, &model), before);
+    }
+    assert!(ui.has("Branches"));
+    for after in [Page::Focus, SETTINGS, Page::Settings(SettingsTab::Ai)] {
+        ui.press("alt-right");
+        assert_eq!(page(&mut ui, &model), after);
+    }
+    // Whatever shows a repository takes the page away.
+    ui.click("a");
+    assert_eq!(page(&mut ui, &model), Page::Repositories);
+    show(&mut ui, &model, SETTINGS);
+    let home = ui.with(|window, _| window.find("home")).bounds().center();
+    ui.click_at(home);
+    assert_eq!((page(&mut ui, &model), active(&mut ui, &model)), (Page::Repositories, None));
+}
+
+#[gpui_kit::test]
+fn no_tab_is_marked_on_a_page(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let marked = |ui: &mut Ui| ui.find("a").selected();
+    assert_eq!(marked(&mut ui), Some(true));
+    assert!(ui.has("Fetch"));
+    for page in [Page::Focus, SETTINGS] {
+        show(&mut ui, &model, page);
+        assert_eq!(marked(&mut ui), Some(false), "{page:?}");
+        assert!(ui.with(|window, _| window.try_find("path").is_none()), "it is not seen");
+    }
+    show(&mut ui, &model, Page::Repositories);
+    assert_eq!(marked(&mut ui), Some(true));
+    assert!(ui.with(|window, _| window.try_find("path").is_some()));
+}
+
+#[gpui_kit::test]
+fn ctrl_tab_does_nothing_in_the_settings(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (a, b) = (place.repo("a"), place.repo("b"));
+    let (mut ui, model) = start(&place, &[&a, &b], cx);
+    show(&mut ui, &model, SETTINGS);
+    for key in ["ctrl-tab", "ctrl-shift-tab", "ctrl-`", "ctrl-f", "ctrl-alt-f", "alt-1", "?"] {
+        ui.press(key);
+        assert_eq!(page(&mut ui, &model), SETTINGS, "{key}");
+        assert!(!ui.is_open(), "{key}");
+    }
+    assert!(!model.read_with(ui.cx, |model, _| model.is_terminal_open()));
+    assert_eq!(active(&mut ui, &model), Some(b), "the one behind it");
+    // On the page with the pull requests it leads to the next one.
+    ui.press("escape");
+    show(&mut ui, &model, Page::Focus);
+    ui.press("ctrl-tab");
+    assert_eq!((page(&mut ui, &model), active(&mut ui, &model)), (Page::Repositories, Some(a)));
+}
+
+#[gpui_kit::test]
+fn escape_closes_the_settings(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    ui.tab_to("a");
+    show(&mut ui, &model, SETTINGS);
+    assert_eq!(ui.focused(), ["Exit settings"]);
+    // First what lies above it.
+    ui.press("ctrl-o");
+    assert!(ui.is_open());
+    ui.press("escape");
+    assert!(!ui.is_open());
+    assert_eq!((page(&mut ui, &model), ui.focused()), (SETTINGS, vec!["Exit settings".to_owned()]));
+    ui.press("escape");
+    assert_eq!(page(&mut ui, &model), Page::Repositories);
+    assert_eq!(ui.focused(), ["a"], "the keyboard is where it was");
+
+    // They lie above the other page.
+    show(&mut ui, &model, Page::Focus);
+    show(&mut ui, &model, SETTINGS);
+    ui.press("enter");
+    assert_eq!(page(&mut ui, &model), Page::Focus);
+    ui.press("escape");
+    assert_eq!(page(&mut ui, &model), Page::Focus);
+}
+
+#[gpui_kit::test]
+fn focus_is_not_offered_without_repositories(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let (mut ui, model) = start(&place, &[], cx);
+    show(&mut ui, &model, Page::Focus);
+    assert_eq!(page(&mut ui, &model), Page::Repositories);
+    assert_eq!(ui.find("Focus").disabled(), Some(true));
+
+    ui.with(|_, cx| model.update(cx, |model, cx| model.open(&path, cx)));
+    is_read(&mut ui, &model);
+    show(&mut ui, &model, Page::Focus);
+    assert_eq!(page(&mut ui, &model), Page::Focus);
+    ui.with(|_, cx| model.update(cx, |model, cx| model.close(&path, cx)));
+    assert_eq!(page(&mut ui, &model), Page::Repositories);
+    assert!(ui.has("Search repositories"));
+}
+
+#[gpui_kit::test]
+fn a_repository_that_opens_slowly_does_not_take_a_page_away(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (a, b) = (place.repo("a"), place.repo("b"));
+    let (mut ui, model) = start(&place, &[&a], cx);
+    ui.with(|_, cx| {
+        model.update(cx, |model, cx| {
+            model.open(&b, cx);
+            model.show_page(SETTINGS, cx);
+        });
+    });
+    until(ui.cx, "it is open", |cx| model.read_with(cx, |model, _| model.repo(&b).is_some()));
+    assert_eq!((page(&mut ui, &model), active(&mut ui, &model)), (SETTINGS, Some(a)));
+}
+
+#[gpui_kit::test]
+fn the_settings_of_the_next_profile_take_the_place_of_these(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let made = Rc::new(Cell::new(0));
+    let of = made.clone();
+    let _watching = ui.cx.update(|cx| cx.observe_new::<SettingsView>(move |_, _, _| of.set(of.get() + 1)));
+    show(&mut ui, &model, SETTINGS);
+    show(&mut ui, &model, Page::Settings(SettingsTab::Ai));
+    assert_eq!(made.get(), 1);
+    let before = model.read_with(ui.cx, |model, _| model.revision());
+    switch(&mut ui, &model, "Work");
+    assert_eq!(page(&mut ui, &model), Page::Settings(SettingsTab::Ai));
+    assert_eq!(made.get(), 2, "nothing typed for one profile is saved in another");
+    assert!(model.read_with(ui.cx, |model, _| model.revision()) > before);
+}
+
+#[gpui_kit::test]
+fn the_wheel_moves_tabs_that_do_not_fit(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let paths: Vec<String> = (10..25).map(|at| place.path(&format!("repository-{at}"))).collect();
+    let (mut ui, _) = start(&place, &paths.iter().map(String::as_str).collect::<Vec<_>>(), cx);
+    let strip = ui.with(|window, _| window.find("tab-strip")).bounds();
+    assert_eq!(ui.find("repository-24").bounds().right(), strip.right());
+    ui.wheel(strip.center(), 90.);
+    assert_eq!(ui.find("repository-24").bounds().right(), strip.right() + px(90.));
+    ui.wheel(strip.center(), 9000.);
+    assert_eq!(ui.find("repository-10").bounds().left(), strip.left());
+    ui.wheel(strip.center(), -60.);
+    assert_eq!(ui.find("repository-10").bounds().left(), strip.left() - px(60.));
 }

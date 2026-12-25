@@ -31,6 +31,8 @@ differs is a mistake.
 - **There is no splash screen**: the first picture has the settings and the tabs.
 - **Ctrl+F and Ctrl+Alt+F** do nothing while a menu is open, like every other shortcut. Where AltGr+F writes something, a field gets that.
 - **A clone that fails after its dialog was closed** says so.
+- **While Focus is shown**, no tab is marked, and the status line shows neither a path nor the last fetch. What runs is shown there also over the settings.
+- **Ctrl+Tab in Focus** goes to the repository that was in front.
 - **When another program keeps the clipboard**, GitGud says that nothing was copied. The web interface says nothing.
 
 Not there yet, so disabled or left out: the focus feed, the settings, the reflog,

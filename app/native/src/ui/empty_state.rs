@@ -1,4 +1,5 @@
-use gpui::{div, prelude::*, px, App, ClickEvent, ElementId, SharedString, Window};
+use gpui::{div, prelude::*, px, App, ClickEvent, ElementId, Role, SharedString, Window};
+use gpui_base::TestSupportExt as _;
 
 use super::press::{OnClick, Press};
 use super::{Icon, IconName};
@@ -66,6 +67,10 @@ impl RenderOnce for EmptyState {
                 .child(label)
         });
         div()
+            .id(self.title.clone())
+            .test_support()
+            .role(Role::Group)
+            .aria_label(self.title.clone())
             .flex()
             .flex_col()
             .items_center()

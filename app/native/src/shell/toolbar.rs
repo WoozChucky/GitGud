@@ -7,6 +7,7 @@ use gud_ui_core::repo::{Operation, Scope};
 
 use crate::app::{actions, settings, AppModel, RepoState};
 use crate::overlay::{self, MenuItem};
+use crate::reflog;
 use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
 use crate::ui::{Anchor, Icon, IconName, Press, Tool};
@@ -43,8 +44,11 @@ impl Toolbar {
         items.push(external(cx.t("repoHeader.openExplorer"), ExternalTarget::Explorer, None));
         let copied = path.clone();
         items.push(MenuItem::new(cx.t("menu.copyPath"), move |_, cx| actions::copy(copied.clone(), cx)));
-        // Comes with its own view.
-        items.push(MenuItem::new(cx.t("repoHeader.reflogMenu"), |_, _| {}).disabled(true).separated());
+        let repo = self.repo.clone();
+        let lost = MenuItem::new(cx.t("repoHeader.reflogMenu"), move |window, cx| {
+            reflog::open(&repo, window, cx);
+        });
+        items.push(lost.disabled(!reflog::IS_THERE).separated());
         let repo = self.repo.clone();
         let patch = move |window: &mut Window, cx: &mut gpui::App| actions::apply_patch(&repo, window, cx);
         items.push(MenuItem::new(cx.t("menu.applyPatch"), patch));

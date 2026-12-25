@@ -4,7 +4,8 @@
 //!
 //! GPUI has a list for lines of one height, and one that has to draw a line
 //! before it knows its height, which leaves the scrollbar guessing. Here all
-//! heights are known, besides those of a few lines with a text that wraps.
+//! heights are known, besides those of a few lines with a text that wraps, and
+//! those of the panels, which draw themselves and change when they want to.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -28,6 +29,9 @@ pub enum Line {
     Row(f32),
     /// As high as what is in it.
     Text,
+    /// The same, but it can be another height the next time. The number is its
+    /// own, by which it is known again among other lines.
+    Panel(u8),
     /// The last one of its section.
     End(f32),
 }
@@ -41,6 +45,14 @@ enum Goal {
     InView(usize),
 }
 
+#[derive(Clone, Copy)]
+struct Panel {
+    id: u8,
+    line: usize,
+    /// Of the last time it was made.
+    height: f64,
+}
+
 #[derive(Default)]
 struct Lines {
     lines: Vec<Line>,
@@ -49,13 +61,15 @@ struct Lines {
     /// Each heading and the end of its section.
     sections: Vec<(usize, usize)>,
     texts: Vec<usize>,
+    panels: Vec<Panel>,
     /// The size for which all that is right.
     measured: Option<gpui::Size<Pixels>>,
     width: Pixels,
 }
 
 impl Lines {
-    fn new(lines: Vec<Line>) -> Self {
+    /// `panels` are those of the lines before.
+    fn new(lines: Vec<Line>, panels: &[Panel]) -> Self {
         let mut this = Self { lines, ..Self::default() };
         for (index, line) in this.lines.iter().enumerate() {
             match line {
@@ -66,6 +80,11 @@ impl Lines {
                     }
                 }
                 Line::Text => this.texts.push(index),
+                Line::Panel(id) => {
+                    let known = panels.iter().find(|panel| panel.id == *id);
+                    let height = known.map_or(0., |panel| panel.height);
+                    this.panels.push(Panel { id: *id, line: index, height });
+                }
                 Line::Row(_) => {}
             }
         }
@@ -75,13 +94,14 @@ impl Lines {
 
     /// `texts` are the heights of those that say none themselves.
     fn place(&mut self, texts: &[f64]) {
-        let (mut top, mut texts) = (0., texts.iter());
+        let (mut top, mut texts, mut panels) = (0., texts.iter(), self.panels.iter());
         self.tops.clear();
         self.tops.push(top);
         for line in &self.lines {
             top += match line {
                 Line::Head(height) | Line::Row(height) | Line::End(height) => f64::from(*height),
                 Line::Text => texts.next().copied().unwrap_or_default(),
+                Line::Panel(_) => panels.next().map_or(0., |panel| panel.height),
             };
             self.tops.push(top);
         }
@@ -135,6 +155,10 @@ pub struct ColumnState {
     scroll: ScrollHandle,
     lines: Rc<RefCell<Lines>>,
     goal: Rc<Cell<Option<Goal>>>,
+    /// A panel has changed, perhaps one that is out of view.
+    is_changed: Rc<Cell<bool>>,
+    /// The panel with the keyboard.
+    held: Rc<Cell<Option<u8>>>,
 }
 
 impl ColumnState {
@@ -165,7 +189,20 @@ impl ColumnState {
     /// Other lines. What is scrolled to stays as far from the top as it is.
     pub fn set_lines(&self, lines: Vec<Line>) {
         self.scroll_to(self.scrolled());
-        *self.lines.borrow_mut() = Lines::new(lines);
+        let mut old = self.lines.borrow_mut();
+        *old = Lines::new(lines, &old.panels);
+    }
+
+    /// After every change of a panel: those that are out of view are not made
+    /// each time.
+    pub fn panel_changed(&self) {
+        self.is_changed.set(true);
+    }
+
+    /// The panel that has the keyboard is made also while it is out of view.
+    /// What is not made cannot have the keyboard.
+    pub fn hold(&self, panel: Option<u8>) {
+        self.held.set(panel);
     }
 
     /// The next time it is drawn, `line` is `y` below the upper edge.
@@ -254,33 +291,91 @@ impl InteractiveElement for Column {
 impl StatefulInteractiveElement for Column {}
 
 impl Column {
-    /// Finds out how high the texts are, if anything they depend on changed.
-    fn measure(&self, room: gpui::Size<Pixels>, window: &mut Window, cx: &mut App) {
-        let texts = {
-            let lines = self.state.lines.borrow();
-            if lines.measured == Some(room) {
-                return;
+    /// Makes one that says itself how high it is.
+    fn made(&self, line: usize, width: Pixels, window: &mut Window, cx: &mut App) -> (AnyElement, f64) {
+        let mut element = (self.render)(Place { line, hovered: false, pinned: false }, window, cx);
+        let space = size(AvailableSpace::Definite(width), AvailableSpace::MinContent);
+        let height = element.layout_as_root(space, window, cx).height.to_f64();
+        (element, height)
+    }
+
+    /// Finds out how high the texts are, if anything they depend on changed,
+    /// and the panels in view, which are ready to be drawn then.
+    fn measure(
+        &self,
+        room: gpui::Size<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<(usize, AnyElement)> {
+        let state = &self.state;
+        let (texts, panels, known) = {
+            let lines = state.lines.borrow();
+            let known = lines.measured.filter(|size| *size == room).map(|_| lines.width);
+            if known.is_some() && lines.panels.is_empty() {
+                return Vec::new();
             }
-            lines.texts.clone()
+            (lines.texts.clone(), lines.panels.clone(), known)
         };
+        let is_changed = state.is_changed.take();
+        let (scrolled, view) = (state.scrolled(), room.height.to_f64());
+        let (wide, narrow) = (room.width, room.width - SCROLLBAR);
         // The scrollbar needs a place of its own, but only when there is one.
-        for width in [room.width, room.width - SCROLLBAR] {
-            let heights: Vec<f64> = texts
-                .iter()
-                .map(|line| {
-                    let place = Place { line: *line, hovered: false, pinned: false };
-                    let space = size(AvailableSpace::Definite(width), AvailableSpace::MinContent);
-                    (self.render)(place, window, cx).layout_as_root(space, window, cx).height.to_f64()
-                })
-                .collect();
-            let mut lines = self.state.lines.borrow_mut();
-            lines.place(&heights);
+        // Most of the time that is as it was.
+        let widths = match known {
+            Some(width) if width == narrow => [narrow, wide, narrow],
+            _ => [wide, narrow, narrow],
+        };
+        let mut ready = Vec::new();
+        for width in widths {
+            let is_known = known == Some(width);
+            let texts: Option<Vec<f64>> =
+                (!is_known).then(|| texts.iter().map(|line| self.made(*line, width, window, cx).1).collect());
+            ready.clear();
+            let mut heights = Vec::with_capacity(panels.len());
+            for panel in &panels {
+                let is_in_view = {
+                    let lines = state.lines.borrow();
+                    lines.top(panel.line) < scrolled + view && lines.top(panel.line + 1) > scrolled
+                };
+                if is_known && !is_changed && !is_in_view && state.held.get() != Some(panel.id) {
+                    heights.push(panel.height);
+                    continue;
+                }
+                let (element, height) = self.made(panel.line, width, window, cx);
+                ready.push((panel.line, element));
+                heights.push(height);
+            }
+            let mut lines = state.lines.borrow_mut();
+            for (panel, height) in lines.panels.iter_mut().zip(heights) {
+                panel.height = height;
+            }
+            match texts {
+                Some(texts) => lines.place(&texts),
+                None => {
+                    let texts: Vec<f64> = lines.texts.iter().map(|line| lines.height(*line)).collect();
+                    lines.place(&texts);
+                }
+            }
             lines.width = width;
             lines.measured = Some(room);
-            if lines.end() <= room.height.to_f64() {
+            if (lines.end() <= view) == (width == wide) {
                 break;
             }
         }
+        // What is looked at stays where it is, whatever happens above it.
+        if state.goal.get().is_none() {
+            let lines = state.lines.borrow();
+            let mut moved = 0.;
+            for (old, new) in panels.iter().zip(&lines.panels) {
+                if old.height > 0. && lines.top(old.line) + old.height - moved <= scrolled {
+                    moved += new.height - old.height;
+                }
+            }
+            if moved != 0. {
+                state.scroll_to(lines.scrolled_to(Goal::At(0, -(scrolled + moved)), scrolled, view));
+            }
+        }
+        ready
     }
 }
 
@@ -318,7 +413,7 @@ impl Element for Column {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        self.measure(bounds.size, window, cx);
+        let mut ready = self.measure(bounds.size, window, cx);
         let view = bounds.size.height.to_f64();
         let end = {
             let lines = self.state.lines.borrow();
@@ -345,11 +440,14 @@ impl Element for Column {
                     let pinned = lines.pinned(scrolled);
                     let range = lines.at(scrolled)..(lines.at(scrolled + view) + 1).min(lines.lines.len());
                     let is_pinned = |line: usize| pinned.is_some_and(|(head, _)| head == line);
-                    let inline = range.filter(|line| !is_pinned(*line));
+                    let inline = range.clone().filter(|line| !is_pinned(*line));
                     let inline =
                         inline.map(|line| (line, lines.top(line) - scrolled, lines.height(line), false));
+                    let held = lines.panels.iter().find(|panel| Some(panel.id) == state.held.get());
+                    let held = held.map(|panel| panel.line).filter(|line| !range.contains(line));
+                    let held = held.map(|line| (line, lines.top(line) - scrolled, lines.height(line), false));
                     let pinned = pinned.map(|(head, y)| (head, y, lines.height(head), true));
-                    (lines.width, inline.chain(pinned).collect::<Vec<_>>())
+                    (lines.width, held.into_iter().chain(inline).chain(pinned).collect::<Vec<_>>())
                 };
                 let mouse = Some(window.mouse_position()).filter(|mouse| bounds.contains(mouse));
                 let covered =
@@ -359,6 +457,12 @@ impl Element for Column {
                     for (line, y, height, pinned) in wanted {
                         let origin = bounds.origin + point(px(0.), Pixels::from(y));
                         let room = size(width, Pixels::from(height));
+                        if let Some(at) = ready.iter().position(|(of, _)| *of == line) {
+                            let (_, mut element) = ready.swap_remove(at);
+                            element.prepaint_at(origin, window, cx);
+                            elements.push(element);
+                            continue;
+                        }
                         let hovered = mouse.is_some_and(|mouse| {
                             Bounds::new(origin, room).contains(&mouse)
                                 && (pinned || (mouse.y - bounds.top()).to_f64() >= covered)
@@ -395,12 +499,14 @@ impl Element for Column {
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::test::TestWindowExt as _;
+
     use super::*;
 
     /// Two sections with three rows each, and something below them.
     fn lines() -> Lines {
         let section = [Line::Head(30.), Line::Row(26.), Line::Row(26.), Line::Row(26.), Line::End(7.)];
-        let mut lines = Lines::new([&section[..], &section[..], &[Line::Text]].concat());
+        let mut lines = Lines::new([&section[..], &section[..], &[Line::Text]].concat(), &[]);
         lines.place(&[40.]);
         lines.measured = Some(size(px(200.), px(100.)));
         lines
@@ -468,8 +574,108 @@ mod tests {
     fn a_line_far_down_is_at_its_place() {
         let mut rows = vec![Line::Head(30.)];
         rows.extend(std::iter::repeat_n(Line::Row(26.), 1_000_000));
-        let lines = Lines::new(rows);
+        let lines = Lines::new(rows, &[]);
         assert_eq!(lines.top(1_000_000), 30. + 26. * 999_999.);
         assert_eq!(lines.at(lines.top(777_777)), 777_777);
+    }
+
+    /// Twenty rows, a panel, and twenty rows more.
+    struct Example {
+        state: ColumnState,
+        /// Its line.
+        panel: usize,
+        /// Of what is in the panel.
+        height: f32,
+        focus: gpui::FocusHandle,
+        /// How often the panel was made, and how wide it was then.
+        made: Rc<RefCell<Vec<Pixels>>>,
+    }
+
+    impl Render for Example {
+        fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            self.state.hold(self.focus.contains_focused(window, cx).then_some(7));
+            column(
+                "lines",
+                &self.state,
+                cx.processor(|this, place: Place, _, _| {
+                    if place.line != this.panel {
+                        return gpui::div().size_full().into_any_element();
+                    }
+                    let made = this.made.clone();
+                    let seen = gpui::canvas(
+                        |_, _, _| (),
+                        move |bounds, (), _, _| made.borrow_mut().push(bounds.size.width),
+                    );
+                    let field = gpui::div()
+                        .track_focus(&this.focus)
+                        .w_full()
+                        .h(px(this.height))
+                        .child(seen.size_full());
+                    gpui::div().w_full().child(field).into_any_element()
+                }),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_panel_changes_its_height_and_nothing_else_moves(cx: &mut gpui_kit::TestAppContext) {
+        let made = Rc::<RefCell<Vec<Pixels>>>::default();
+        let of = made.clone();
+        let window = cx.open_window(size(px(200.), px(100.)), |_, cx| {
+            let state = ColumnState::default();
+            let rows = || std::iter::repeat_n(Line::Row(20.), 20);
+            state.set_lines(rows().chain([Line::Panel(7)]).chain(rows()).collect());
+            Example { state, panel: 20, height: 50., focus: cx.focus_handle(), made: of }
+        });
+        let state = window.read_with(cx, |view, _| view.state.clone()).unwrap();
+        let act = |cx: &mut gpui_kit::TestAppContext, act: &dyn Fn(&mut Example, &mut Window, &mut App)| {
+            window
+                .update(cx, |view, window, cx| {
+                    act(view, window, cx);
+                    cx.notify();
+                })
+                .unwrap();
+            cx.run_until_parked();
+            cx.update_window(window.into(), |_, window, cx| window.render_frame(cx)).unwrap();
+        };
+        act(cx, &|view, _, _| view.state.put(30, 0.));
+        assert_eq!(state.place(30), 0.);
+        assert_eq!(state.lines.borrow().end(), 20. * 40. + 50. + FOOT);
+        assert_eq!(state.lines.borrow().width, px(200.) - SCROLLBAR);
+
+        // Higher and lower above what is looked at.
+        made.take();
+        for height in [500., 10.] {
+            act(cx, &|view, _, _| {
+                view.height = height;
+                view.state.panel_changed();
+            });
+            assert_eq!((state.place(30), state.lines.borrow().height(20)), (0., f64::from(height)));
+        }
+        assert_eq!(made.take(), [], "it was only measured");
+        // Drawn again without a change it is not even that.
+        act(cx, &|view, _, _| view.height = 33.);
+        assert_eq!(state.lines.borrow().height(20), 10.);
+
+        // In view its upper edge stays, and it is as high as it is.
+        act(cx, &|view, _, _| view.state.put(20, 30.));
+        assert_eq!((state.place(20), state.lines.borrow().height(20)), (30., 33.));
+        act(cx, &|view, _, _| view.height = 60.);
+        assert_eq!((state.place(20), state.lines.borrow().height(20)), (30., 60.));
+
+        // With the keyboard in it, it is there also when nobody sees it.
+        act(cx, &|view, window, cx| view.focus.focus(window, cx));
+        made.take();
+        act(cx, &|view, _, _| view.state.put(0, 0.));
+        assert_eq!(made.take().last(), Some(&(px(200.) - SCROLLBAR)));
+        assert!(window.update(cx, |view, window, _| view.focus.is_focused(window)).unwrap());
+
+        // What it was is known among other lines, before they are drawn.
+        state.set_lines(vec![Line::Row(20.), Line::Panel(7), Line::Row(20.)]);
+        assert_eq!(state.place(2), 80.);
+        act(cx, &|view, _, _| view.panel = 1);
+        assert_eq!(state.lines.borrow().width, px(200.) - SCROLLBAR);
+        act(cx, &|view, _, _| view.height = 40.);
+        assert_eq!(state.lines.borrow().width, px(200.), "now there is no scrollbar");
     }
 }

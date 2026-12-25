@@ -12,6 +12,7 @@ mod asked;
 mod dragged;
 pub mod flow;
 mod library;
+mod page;
 mod profile;
 mod repo;
 mod stores;
@@ -29,8 +30,10 @@ use gud_app::problems::About;
 use gud_app::repos::RepoSummary;
 use gud_app::Event;
 use gud_git::StatusReport;
+use gud_integrations::PullRequest;
 use gud_store::{Profiles, SessionTab, UiSettings};
 use gud_ui_core::history::{History, Place, Step};
+use gud_ui_core::hosting::Jumps;
 use gud_ui_core::notices::Facts;
 use gud_ui_core::repo::Scope;
 use gud_ui_core::sync::Schedule;
@@ -39,10 +42,12 @@ use gud_ui_core::Millis;
 
 pub use dragged::{DraggedRef, Ghost, Grip};
 pub use library::Library;
+pub use page::Page;
 pub use repo::{Data, RepoEvent, RepoState};
 pub use stores::{DraftStore, NoticeStore};
 pub use unsent::{unsent, DraftKey, Sent, Unsent};
 
+use self::page::Pages;
 use crate::bridge::{Bridge, Epoch, Ticket};
 use crate::overlay::{show_toast, Toast};
 
@@ -156,6 +161,12 @@ pub struct AppModel {
     saving: Option<Saving>,
     save_later: Task<()>,
     history: History,
+    pages: Pages,
+    /// See [`AppModel::revision`] and [`AppModel::poll`].
+    revision: u64,
+    poll: u64,
+    /// The pull request that the sidebar is to show next.
+    jumps: Jumps<PullRequest>,
     schedule: Schedule,
     is_visible: bool,
     log: Option<CommandLog>,
@@ -195,6 +206,10 @@ impl AppModel {
             saving: None,
             save_later: Task::ready(()),
             history: History::default(),
+            pages: Pages::default(),
+            revision: 0,
+            poll: 0,
+            jumps: Jumps::default(),
             schedule: Schedule::new(now()),
             is_visible: true,
             log: None,
@@ -268,7 +283,8 @@ impl AppModel {
         self.tabs.label(path)
     }
 
-    /// The repository in front; None on the start page.
+    /// The repository in front, also while a page covers it; None on the start
+    /// page. See [`Self::front`].
     pub fn active(&self) -> Option<&Entity<RepoState>> {
         self.repo(self.tabs.active()?)
     }
@@ -301,6 +317,7 @@ impl AppModel {
             // is looked for again when it comes to the front.
             let is_shown = self.tabs.active() == Some(path);
             if self.tabs.show(path) {
+                self.pages.close();
                 self.tabs_changed(cx);
                 if parent.is_none() {
                     cx.emit(Shown);
@@ -331,8 +348,11 @@ impl AppModel {
                     this.add_repo(&root, cx);
                     this.has_opened(&root, summary, cx);
                 }
-                if this.tabs.show_if_wanted(wish, &root) && remember {
-                    cx.emit(Shown);
+                if this.tabs.show_if_wanted(wish, &root) {
+                    this.pages.close();
+                    if remember {
+                        cx.emit(Shown);
+                    }
                 }
                 this.tabs_changed(cx);
                 this.load_library(cx);
@@ -424,6 +444,7 @@ impl AppModel {
 
     /// The start page; the tabs stay.
     pub fn go_home(&mut self, cx: &mut Context<Self>) {
+        self.pages.close();
         self.tabs.go_home();
         self.tabs_changed(cx);
     }
@@ -485,6 +506,9 @@ impl AppModel {
     /// After every change of the tabs. Whatever came to the front is read
     /// again: only the one in front is kept up to date completely.
     fn tabs_changed(&mut self, cx: &mut Context<Self>) {
+        if self.tabs.tabs().is_empty() {
+            self.pages.leave_focus();
+        }
         let active = self.tabs.active().map(str::to_owned);
         let mut came = None;
         for (path, open) in &self.open {
@@ -591,6 +615,11 @@ impl AppModel {
     // ---- back and forward ----
 
     fn here(&self, cx: &App) -> Place {
+        match self.page() {
+            Page::Settings(tab) => return Place::Settings(tab),
+            Page::Focus => return Place::Focus,
+            Page::Repositories => {}
+        }
         let Some(repo) = self.active() else { return Place::Home };
         let repo = repo.read(cx);
         let view = repo.view();
@@ -615,7 +644,8 @@ impl AppModel {
         }
         let (here, open) = (self.here(cx), &self.open);
         let exists = |place: &Place| match place {
-            Place::Home => true,
+            Place::Home | Place::Settings(_) => true,
+            Place::Focus => !open.is_empty(),
             Place::Repo { path, commit, changed_file, .. } => open.get(path).is_some_and(|open| {
                 let repo = open.repo.read(cx);
                 let status = repo.data().status.as_deref();
@@ -624,7 +654,6 @@ impl AppModel {
                         status.is_some_and(|status| gud_ui_core::changes::locate(status, file).is_some())
                     })
             }),
-            Place::Settings(_) | Place::Focus => false,
         };
         let place = self.history.go(now(), step, here, exists);
         match place {
@@ -641,10 +670,13 @@ impl AppModel {
                     repo.open_changed_file(file, cx);
                 });
                 self.tabs.show(&path);
+                self.pages.close();
                 self.tabs_changed(cx);
             }
             Some(Place::Home) => self.go_home(cx),
-            Some(Place::Settings(_) | Place::Focus) | None => {}
+            Some(Place::Settings(tab)) => self.show_page(Page::Settings(tab), cx),
+            Some(Place::Focus) => self.show_page(Page::Focus, cx),
+            None => {}
         }
     }
 

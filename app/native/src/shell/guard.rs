@@ -51,6 +51,11 @@ impl<V: Render> Guard<V> {
         })
     }
 
+    /// The one that is shown. After a failure another one takes its place.
+    pub fn view(&self) -> &Entity<V> {
+        &self.view
+    }
+
     fn retry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let make = self.make.clone();
         self.view = cx.new(|cx| make(window, cx));

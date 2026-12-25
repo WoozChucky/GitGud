@@ -13,8 +13,8 @@ use gitgud_native::ui::pictures::{self, PictureOf};
 use gitgud_native::ui::{
     in_sight, Avatar, Button, Checkbox, Chip, CommentTexts, Comments, DetailCard, FieldEvent, FileTree,
     HoverCard, IconButton, IconName, Markdown, PaneSize, PaneSizeEvent, Press, Segment, Select, SelectEvent,
-    SelectOption, SettingText, Side, SortedFiles, Splitter, TextArea, TextField, ToggleRow, WriteButton,
-    WritePress, Writing,
+    SelectOption, SettingText, Side, SortedFiles, Splitter, Sticky, TextArea, TextField, ToggleRow,
+    WriteButton, WritePress, Writing,
 };
 use gpui_kit::test::{TestEventExt, TestInput, TestQueryExt, TestSupportExt as _, TestWindowExt};
 use gpui_kit::{
@@ -1284,4 +1284,32 @@ fn a_card_cuts_what_is_too_long(cx: &mut TestAppContext) {
     assert!(card.size.width == DetailCard::WIDTH && card.size.height < px(690.), "{card:?}");
     assert!(labels(&mut ui, Role::Link).is_empty(), "the mouse cannot reach it");
     assert!(labels(&mut ui, Role::Paragraph).len() < 30, "only what is seen is drawn");
+}
+
+fn draw_scrolled((): &(), _: &mut Window, _: &mut Context<Page<()>>) -> AnyElement {
+    let head = Button::new("head", "Head").on_click(|_, _, _| ());
+    let part = |height: f32| div().flex_none().w_full().h(px(height));
+    let body = part(300.).child(Button::new("below", "Below"));
+    let rows = [part(50.).into_any_element(), Sticky::new(head, body).top(px(30.)).into_any_element()];
+    let all = div().id("all").size_full().flex().flex_col().overflow_y_scroll();
+    div().size_full().pt(px(10.)).child(all.children(rows).child(part(2000.))).into_any_element()
+}
+
+#[gpui_kit::test]
+fn a_head_stays_while_its_body_is_there(cx: &mut TestAppContext) {
+    let (mut ui, _) = open(cx, |_, _| ((), Vec::new()), draw_scrolled);
+    let top = |ui: &mut Ui| f32::from(ui.find("Head").bounds().top());
+    let height = f32::from(ui.find("Head").bounds().size.height);
+    assert_eq!(top(&mut ui), 60.);
+    let mut to = |by: f32| {
+        ui.wheel(point(px(500.), px(400.)), -by);
+        top(&mut ui)
+    };
+    assert_eq!(to(15.), 45.);
+    assert_eq!(to(30.), 40., "below what stays above it");
+    assert_eq!(to(200.), 40.);
+    // 245 so far; the body ends 300 below the head.
+    assert_eq!(to(100.), 60. + 300. - 345.);
+    assert!(to(200.) < 0.);
+    assert_eq!(height, f32::from(ui.find("Head").bounds().size.height));
 }

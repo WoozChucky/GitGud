@@ -2,9 +2,11 @@
 
 use gpui::{div, prelude::*, px, App, Entity, Hsla, Rgba, Window};
 use gud_store::{Profile, ProfileDraft};
+use gud_ui_core::history::SettingsTab;
 
 use crate::app::AppModel;
 use crate::overlay::{FormDialog, FormField, MenuItem};
+use crate::settings;
 use crate::texts::Translate as _;
 use crate::theme::tokens;
 
@@ -44,8 +46,9 @@ pub fn items(model: &Entity<AppModel>, cx: &App) -> Vec<MenuItem> {
         })
     });
     let more = [
-        // Comes with the settings.
-        MenuItem::new(cx.t("profiles.manage"), |_, _| {}).disabled(true).separated(),
+        MenuItem::new(cx.t("profiles.manage"), |_, cx| settings::open(SettingsTab::Profile, cx))
+            .disabled(!settings::IS_THERE)
+            .separated(),
         MenuItem::new(cx.t("profiles.newItem"), new_profile),
     ];
     profiles.chain(more).collect()

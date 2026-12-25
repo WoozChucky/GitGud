@@ -9,6 +9,7 @@ use std::sync::Arc;
 use common::place::{commit, git, until, wait, write, Place};
 use common::Ui;
 use gitgud_native::app::{AppModel, Data, DraggedRef, Grip, RepoEvent, RepoState};
+use gitgud_native::hosting::pulls::PullsPanel;
 use gitgud_native::memory;
 use gitgud_native::shell::{self, Shell};
 use gitgud_native::sidebar::SidebarView;
@@ -1228,4 +1229,42 @@ fn a_menu_that_closes_leaves_the_mark_of_the_next_one(cx: &mut TestAppContext) {
     ui.move_to(away);
     assert!(ui.has("Check out zeta"), "{:?}", labels(&mut ui));
     assert!(has_more(&mut ui, "branch:zeta") && !has_more(&mut ui, "branch:side"));
+}
+
+// ---- what comes from servers ----
+
+/// Waits for what a section says, which has asked the core before.
+fn says(ui: &mut Ui, what: &str) {
+    for _ in 0..2000 {
+        if ui.has(what) {
+            return;
+        }
+        wait(ui.cx, 5);
+    }
+    panic!("nothing says {what}");
+}
+
+#[gpui_kit::test]
+fn a_section_of_a_server_is_made_when_it_is_first_opened(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("shop");
+    git(&path, &["remote", "add", "origin", "https://github.com/example/shop.git"]);
+    let made = Rc::new(Cell::new(0));
+    let of = made.clone();
+    let _watching = cx.update(|cx| cx.observe_new::<PullsPanel>(move |_, _, _| of.set(of.get() + 1)));
+    let (mut ui, _) = start(&place, &path, cx);
+    assert_eq!(made.get(), 0);
+    click(&mut ui, "head:pulls");
+    says(&mut ui, "Connect GitHub");
+    click(&mut ui, "head:pulls");
+    assert!(!ui.has("Connect GitHub"));
+    click(&mut ui, "head:pulls");
+    assert!(ui.has("Connect GitHub"), "it knows it still");
+    assert_eq!(made.get(), 1);
+
+    // Another address, another answer.
+    git(&path, &["remote", "set-url", "origin", "C:/somewhere/else.git"]);
+    let model = ui.with(|_, cx| AppModel::get(cx));
+    ui.with(|_, cx| model.update(cx, |model, cx| model.refresh_active(cx)));
+    says(&mut ui, "No hosting remote");
 }

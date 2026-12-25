@@ -268,6 +268,10 @@ impl AppModel {
             self.forget_repo(&path, cx);
         }
         self.history.clear();
+        // The settings of the next profile show in place of those of this one.
+        self.pages.leave_focus();
+        self.jumps.clear();
+        self.revision += 1;
         (self.log, self.is_log_open, self.is_terminal_open) = (None, false, false);
         self.library = Library::default();
         self.saving = None;

@@ -11,19 +11,21 @@ use gpui::{
 };
 use gpui_base::TestSupportExt as _;
 use gud_app::external::ExternalTarget;
+use gud_ui_core::history::SettingsTab;
 use gud_ui_core::tabs::repo_name;
 
 use self::drag::{Drag, Dragged};
 use super::bell::Bell;
 use super::profile_menu;
 use super::repo_dialog::{self, Tab};
-use crate::app::{actions, AppModel};
+use crate::app::{actions, AppModel, Page};
 use crate::overlay::{self, Menu, MenuItem};
 use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
 use crate::ui::{
     is_ringed, lit_when, steady, tooltip, Anchor, Icon, IconButton, IconName, Press, Spinner, Tool,
 };
+use crate::{focus, settings};
 
 pub struct TopBar {
     model: Entity<AppModel>,
@@ -91,6 +93,8 @@ impl TopBar {
     fn tabs(&self, dragged: &[String], cx: &App) -> Vec<Shown> {
         let model = self.model.read(cx);
         let (tabs, texts) = (model.tabs(), texts(cx));
+        // A page belongs to none of them.
+        let front = tabs.active().filter(|_| model.page() == Page::Repositories);
         let shown = tabs.tabs().iter().map(|tab| {
             let label = tabs.label(&tab.path);
             let is_twin =
@@ -112,7 +116,7 @@ impl TopBar {
                 twin: twin.map(|folder| folder.to_owned().into()),
                 title: title.into(),
                 is_under: parent.is_some(),
-                is_active: tabs.active() == Some(&tab.path),
+                is_active: front == Some(&tab.path),
                 is_missing: tabs.is_missing(&tab.path),
                 is_dragged: dragged.contains(&tab.path),
                 busy: operation.map(|operation| operation.title().text(&texts).into()),
@@ -184,7 +188,8 @@ impl TopBar {
     /// The same for the tab that shows the keyboard, else for the one in front.
     pub(super) fn step(&mut self, back: bool, window: &Window, cx: &mut Context<Self>) {
         let focused = self.focus.iter().find(|(_, focus)| is_ringed(focus, window, cx));
-        let active = self.model.read(cx).tabs().active();
+        let model = self.model.read(cx);
+        let active = model.tabs().active().filter(|_| model.page() == Page::Repositories);
         if let Some(path) = focused.map(|(path, _)| path.as_str()).or(active).map(str::to_owned) {
             self.step_tab(&path, back, cx);
         }
@@ -413,7 +418,14 @@ impl Render for TopBar {
             .map(|(at, (tab, under))| self.tab(at, tab, under, window, cx))
             .collect();
         let home = self.model.clone();
-        let is_home = active.is_none();
+        let model = self.model.read(cx);
+        let page = model.page();
+        let is_home = active.is_none() && page == Page::Repositories;
+        let has_tabs = !model.tabs().tabs().is_empty();
+        let in_settings = matches!(page, Page::Settings(_));
+        // Pressed again, each leads back to where it came from.
+        let to_focus = if page == Page::Focus { Page::Repositories } else { Page::Focus };
+        let (focus_of, settings_of) = (self.model.clone(), self.model.clone());
         div()
             .size_full()
             .flex()
@@ -468,16 +480,26 @@ impl Render for TopBar {
                     .on_click(|_, window, cx| repo_dialog::open(Tab::Find, window, cx)),
             )
             .child(div().flex_1())
-            // These two come with their own screens.
             .child(
                 Tool::new("focus", IconName::Focus, cx.t("tabLabels.focus"))
                     .tooltip(cx.t("tabs.focusTitle"))
-                    .disabled(true),
+                    .pressed(page == Page::Focus)
+                    .disabled(!focus::IS_THERE || !has_tabs)
+                    .on_click(move |_, _, cx| {
+                        focus_of.update(cx, |model, cx| model.show_page(to_focus, cx));
+                    }),
             )
             .child(self.bell.clone())
             .child(
                 IconButton::new("settings", IconName::Sliders, cx.t("repoHeader.settingsTitle"))
-                    .disabled(true),
+                    .pressed(in_settings)
+                    .disabled(!settings::IS_THERE)
+                    .on_click(move |_, _, cx| {
+                        settings_of.update(cx, |model, cx| match in_settings {
+                            true => model.close_settings(cx),
+                            false => model.show_page(Page::Settings(SettingsTab::General), cx),
+                        });
+                    }),
             )
     }
 }

@@ -58,8 +58,11 @@ impl AppModel {
             active,
         };
         let before = repo.and_then(|repo| repo.data().status.clone());
-        // The lists that come from a host reload with `poll`, once they exist.
-        let Some(path) = self.schedule.tick(now(), &situation).fetch else { return };
+        let tick = self.schedule.tick(now(), &situation);
+        if tick.poll {
+            self.look_for_news(cx);
+        }
+        let Some(path) = tick.fetch else { return };
         let (bridge, ticket, of) = (self.bridge.clone(), self.ticket(), path.clone());
         let work = |core: gud_app::Core| async move {
             // Its failure is an answer too: see `finish`.
