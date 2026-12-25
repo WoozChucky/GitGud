@@ -336,6 +336,63 @@ fn what_is_typed_belongs_to_one_place(_: &mut TestAppContext) {
     }
 }
 
+/// The accounts are others: nothing on the screen may lead to the one before,
+/// also when what was asked with it comes only now.
+#[gpui_kit::test]
+fn a_list_forgets_the_account_that_changed(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let mut two = Two::start(&place, &host, cx);
+    let list = two.list.clone();
+    let ask = |two: &mut Two, why, is_visible| {
+        let list = list.clone();
+        two.ui.with(|_, cx| list.update(cx, |list, cx| list.ask(why, is_visible, cx)));
+    };
+    let knows = |two: &mut Two| {
+        list.read_with(two.ui.cx, |list, _| (list.host().is_some(), list.provider().is_some()))
+    };
+    assert_eq!(knows(&mut two), (true, true));
+    ask(&mut two, Why::Changed, false);
+    assert_eq!(knows(&mut two), (false, false));
+    // Once in the core, and once at the server.
+    two.ui.with(|_, cx| {
+        list.update(cx, |list, cx| {
+            list.ask(Why::Shown, true, cx);
+            list.ask(Why::Changed, false, cx);
+        })
+    });
+    wait(two.ui.cx, 300);
+    assert_eq!(knows(&mut two), (false, false));
+    let (gate, before) = (host.holds(PULLS), host.count("GET", PULLS));
+    ask(&mut two, Why::Shown, true);
+    until(two.ui.cx, "it is asked", |_| host.count("GET", PULLS) == before + 1);
+    ask(&mut two, Why::Changed, false);
+    gate.open();
+    wait(two.ui.cx, 300);
+    assert_eq!(knows(&mut two), (false, false));
+}
+
+/// Merged here while a look for news was on its way.
+#[gpui_kit::test]
+fn what_was_changed_here_does_not_come_back(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let mut two = Two::start(&place, &host, cx);
+    let (list, before, gate) = (two.list.clone(), host.count("GET", PULLS), host.holds(PULLS));
+    two.ui.with(|_, cx| list.update(cx, |list, cx| list.ask(Why::Poll, true, cx)));
+    until(two.ui.cx, "it is asked", |_| host.count("GET", PULLS) == before + 1);
+    two.ui.with(|_, cx| list.update(cx, |list, cx| list.update(|all| all.clear(), cx)));
+    until(two.ui.cx, "it is asked again", |_| host.count("GET", PULLS) == before + 2);
+    let numbers = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let seen = numbers.clone();
+    let _watching = two
+        .ui
+        .cx
+        .update(|cx| cx.observe(&list, move |list, cx| seen.borrow_mut().push(list.read(cx).list().count())));
+    host.answers("GET", PULLS, 200, json!([pull(1, "One"), pull(2, "Two"), pull(3, "Three")]));
+    gate.open();
+    until(two.ui.cx, "the later one", |cx| list.read_with(cx, |list, _| list.list().count() == Some(3)));
+    assert_eq!(*numbers.borrow(), [Some(3)], "and never the one before");
+}
+
 /// The id of a profile that was deleted is given to the next one.
 #[gpui_kit::test]
 fn a_new_profile_does_not_see_what_another_one_typed(cx: &mut TestAppContext) {

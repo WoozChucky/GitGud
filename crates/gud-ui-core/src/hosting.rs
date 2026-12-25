@@ -143,12 +143,14 @@ pub struct Listing<T> {
     is_loading: bool,
     /// Of the last question.
     number: u64,
+    /// Its answer is on its way.
+    is_asked: bool,
     revision: u64,
 }
 
 impl<T> Default for Listing<T> {
     fn default() -> Self {
-        Self { items: None, problem: None, is_loading: false, number: 0, revision: 0 }
+        Self { items: None, problem: None, is_loading: false, number: 0, is_asked: false, revision: 0 }
     }
 }
 
@@ -182,13 +184,14 @@ impl<T> Listing<T> {
     pub fn ask(&mut self, why: Why, is_visible: bool) -> Option<Asked> {
         if why == Why::Changed || (why == Why::Refresh && is_visible) {
             self.number += 1; // an answer that is under way is about something else
-            self.is_loading = false;
+            (self.is_loading, self.is_asked) = (false, false);
             self.set(None, None);
         }
         if !is_visible {
             return None;
         }
         self.number += 1;
+        self.is_asked = true;
         let is_quiet = !self.is_loading && (self.items.is_some() || self.problem.is_some());
         if !is_quiet && !self.is_loading {
             self.is_loading = true;
@@ -199,7 +202,11 @@ impl<T> Listing<T> {
 
     /// Answers whether anything is different now.
     pub fn answer(&mut self, asked: Asked, answer: Result<Vec<T>, Problem>) -> bool {
-        if asked.number != self.number || (asked.is_quiet && matches!(answer, Err(Problem::Failed(_)))) {
+        if asked.number != self.number {
+            return false;
+        }
+        self.is_asked = false;
+        if asked.is_quiet && matches!(answer, Err(Problem::Failed(_))) {
             return false;
         }
         self.is_loading = false;
@@ -210,12 +217,17 @@ impl<T> Listing<T> {
         true
     }
 
-    /// Changes what is there, without asking the host again.
-    pub fn update(&mut self, change: impl FnOnce(&mut Vec<T>)) {
+    /// Changes what is there as the host has it by now. An answer that is on its
+    /// way may be older and does not count any more. Then this is true, and the
+    /// host has to be asked again.
+    #[must_use = "the list may wait for another answer"]
+    pub fn update(&mut self, change: impl FnOnce(&mut Vec<T>)) -> bool {
         if let Some(items) = &mut self.items {
             change(items);
             self.revision += 1;
         }
+        self.number += 1;
+        std::mem::take(&mut self.is_asked)
     }
 
     fn set(&mut self, items: Option<Vec<T>>, problem: Option<Problem>) {

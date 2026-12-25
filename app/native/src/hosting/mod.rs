@@ -70,9 +70,13 @@ impl<T: Send + 'static> HostList<T> {
         &self.list
     }
 
-    /// Changes what is there without asking the host.
+    /// Changes what is there without asking the host, for what was just done
+    /// there. When it was being asked already it is asked again: that answer may
+    /// be from before.
     pub fn update(&mut self, change: impl FnOnce(&mut Vec<T>), cx: &mut Context<Self>) {
-        self.list.update(change);
+        if self.list.update(change) {
+            self.ask(Why::Poll, true, cx);
+        }
         cx.notify();
     }
 
@@ -103,7 +107,10 @@ impl<T: Send + 'static> HostList<T> {
         let before = self.list.revision();
         let asked = self.list.ask(why, is_visible);
         if why == Why::Changed {
-            self.host = None; // it can be another account
+            // It can be another account. Whoever still looks for the one before
+            // must not find it.
+            self.host = None;
+            self.questions.end();
         }
         if self.list.revision() != before {
             cx.notify();

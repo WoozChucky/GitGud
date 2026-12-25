@@ -122,6 +122,29 @@ fn nothing_is_asked_while_closed() {
     assert_eq!(list.items(), Some(&[1][..]));
 }
 
+/// What was on its way when the user changed something does not know of it.
+#[test]
+fn a_change_is_not_undone_by_an_older_answer() {
+    let mut list = listed(&[1, 2]);
+    assert!(!list.update(|all| all.retain(|one| *one != 1)), "nobody was asked");
+    let poll = list.ask(Why::Poll, true).unwrap();
+    assert!(list.update(|all| all.clear()), "the host has to be asked again");
+    assert!(!list.answer(poll, Ok(vec![2])));
+    assert_eq!(list.items(), Some(&[][..]));
+    assert!(!list.update(|all| all.push(3)), "once");
+    let asked = list.ask(Why::Poll, true).unwrap();
+    assert!(!list.is_loading() && list.answer(asked, Ok(vec![4])));
+    assert_eq!(list.items(), Some(&[4][..]));
+
+    // The same while there is nothing to change yet.
+    let first = list.ask(Why::Refresh, true).unwrap();
+    assert!(list.update(|_| panic!("nothing is there")));
+    assert!(!list.answer(first, Ok(vec![4])));
+    let asked = list.ask(Why::Poll, true).unwrap();
+    assert!(list.is_loading() && list.answer(asked, Ok(vec![])));
+    assert!(!list.is_loading());
+}
+
 /// What is under way when the section closes is still an answer.
 #[test]
 fn an_answer_counts_after_closing() {
@@ -172,11 +195,11 @@ fn a_change_of_account_starts_again() {
 fn an_item_can_be_changed_in_place() {
     let mut list = listed(&[1, 2, 3]);
     let revision = list.revision();
-    list.update(|items| items.retain(|item| *item != 2));
+    assert!(!list.update(|items| items.retain(|item| *item != 2)));
     assert_eq!(list.items(), Some(&[1, 3][..]));
     assert_ne!(list.revision(), revision);
     let mut empty = Listing::<u32>::default();
-    empty.update(|items| items.push(1));
+    assert!(!empty.update(|items| items.push(1)));
     assert_eq!(empty.items(), None, "what is not there yet cannot be changed");
 }
 
