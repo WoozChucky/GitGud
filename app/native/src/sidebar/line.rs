@@ -25,7 +25,7 @@ use crate::theme::tokens;
 use crate::ui::{caps, is_ringed, lit_when, steady, tooltip, Anchor, EmptyState, Icon, IconName, Press};
 
 const ROW: f32 = 26.;
-const HEAD: f32 = 30.;
+pub(super) const HEAD: f32 = 30.;
 
 pub(super) fn height(row: &Row) -> Line {
     match row {
@@ -228,7 +228,7 @@ impl SidebarView {
             }
             Row::Empty(section) => empty(section, cx),
             Row::Panel(section) => match self.panels.iter().find(|panel| panel.section == section) {
-                Some(panel) => panel.drawn(),
+                Some(panel) => panel.drawn(self.column.scroll()),
                 None => gpui::Empty.into_any_element(),
             },
             Row::End { .. } => {

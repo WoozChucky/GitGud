@@ -52,15 +52,16 @@ pub use file_tree::{FileTree, SortedFiles, TreeRow};
 pub use hover_card::HoverCard;
 pub(crate) use icon::Logo;
 pub use icon::{Assets, Icon, IconName};
-pub use in_sight::in_sight;
+pub(crate) use in_sight::part_in_sight;
+pub use in_sight::{in_sight, to_top};
 pub use live::Live;
 pub use markdown::{one_line, visible, Markdown};
 pub use order::Order;
 pub use placed::{fit, placed, Placed};
 pub(crate) use press::{focus_in_view, hush, place_focus, tooltips_only_in, watch_mouse};
 pub use press::{
-    is_by_keyboard, is_ringed, lit_when, outline, ring, steady, tooltip, with_focus, Paint, Press, Pressed,
-    Shown,
+    is_by_keyboard, is_ringed, lit_when, outline, ring, row_ring, steady, tooltip, with_focus, Paint, Press,
+    Pressed, Shown,
 };
 pub use select::{Select, SelectEvent, SelectOption};
 pub use setting::{SettingRow, SettingSection, SettingText};

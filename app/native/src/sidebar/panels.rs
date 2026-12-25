@@ -2,11 +2,15 @@
 //! its section is first open, and kept while that is closed: what was typed
 //! there and what is unfolded stays.
 
-use gpui::{div, prelude::*, AnyElement, App, Context, Entity, EntityId, FocusHandle, Subscription, Window};
+use gpui::{
+    div, prelude::*, px, AnyElement, App, Context, Entity, EntityId, FocusHandle, ScrollHandle, Subscription,
+    Window,
+};
 use gud_integrations::PullRequest;
 use gud_ui_core::hosting::Why;
 use gud_ui_core::Save;
 
+use super::line::HEAD;
 use super::rows::Section;
 use super::{sections_key, SidebarView};
 use crate::app::{AppModel, RepoState};
@@ -16,6 +20,7 @@ use crate::hosting::trackers::{Tracker, TrackerPanel};
 use crate::hosting::Panel;
 use crate::memory;
 use crate::shell::Guard;
+use crate::ui::part_in_sight;
 
 enum Kind {
     Pulls(Entity<Guard<PullsPanel>>),
@@ -103,9 +108,11 @@ impl Mounted {
         });
     }
 
-    pub fn drawn(&self) -> AnyElement {
+    /// `scroll` is that of the sidebar.
+    pub fn drawn(&self, scroll: &ScrollHandle) -> AnyElement {
         let view = of!(&self.kind, view => view.clone().into_any_element());
-        div().w_full().track_focus(&self.focus).child(view).into_any_element()
+        let place = div().relative().w_full().track_focus(&self.focus);
+        place.child(view).child(part_in_sight(scroll, px(HEAD))).into_any_element()
     }
 }
 

@@ -2,8 +2,9 @@
 
 use gpui::{
     canvas, div, linear_color_stop, linear_gradient, prelude::*, px, relative, AnyElement, App, ElementId,
-    Entity, SharedString, Window,
+    Entity, Role, SharedString, Window,
 };
+use gpui_base::TestSupportExt as _;
 use gud_integrations::time::epoch;
 use gud_integrations::{Label, UserRef};
 
@@ -151,6 +152,10 @@ impl RenderOnce for DetailCard {
             .child(div().flex_none().text_color(tokens.fg_dim).child(self.number))
             .child(div().flex_1().min_w_0().line_clamp(4).child(one_line(&self.title)));
         div()
+            .id("detail-card")
+            .test_support()
+            .role(Role::Tooltip)
+            .aria_label(one_line(&self.title))
             .flex()
             .flex_col()
             .gap(px(12.))

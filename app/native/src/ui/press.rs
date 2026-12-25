@@ -41,6 +41,11 @@ pub fn ring(border: f32, radius: Pixels, cx: &App) -> Div {
     outline(border, 1., 2., radius, cx).child(in_sight::mark())
 }
 
+/// The same for a row of a list, within its edges.
+pub fn row_ring(cx: &App) -> Div {
+    div().absolute().inset_0().border_1().border_color(tokens(cx).accent_line).child(in_sight::mark())
+}
+
 /// An outline `gap` pixels away. GPUI has none, so this is an element of its
 /// own, which takes no room.
 pub fn outline(border: f32, gap: f32, width: f32, radius: Pixels, cx: &App) -> Div {

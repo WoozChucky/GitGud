@@ -1,6 +1,9 @@
 //! What gets the keyboard is brought into view, as in a browser. GPUI only
 //! draws the ring where it is, even when that is not to be seen.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui::{
     canvas, point, prelude::*, px, App, Bounds, DispatchPhase, Global, Pixels, ScrollEvent, ScrollHandle,
     Window,
@@ -14,6 +17,11 @@ struct Sight {
     is_after_key: bool,
     /// Where the ring is in this picture.
     ring: Option<Bounds<Pixels>>,
+    /// How much stays above it while it is scrolled, besides what stays above
+    /// everything.
+    above: Pixels,
+    /// Where something is that belongs at the top.
+    top: Option<Bounds<Pixels>>,
 }
 
 impl Global for Sight {}
@@ -27,7 +35,7 @@ pub(super) fn begin() -> impl IntoElement {
     let begin = |_, _: &mut Window, cx: &mut App| {
         let sight = cx.default_global::<Sight>();
         sight.is_after_key = std::mem::take(&mut sight.is_pressed);
-        sight.ring = None;
+        (sight.ring, sight.above, sight.top) = (None, px(0.), None);
     };
     let listen = |_, (), window: &mut Window, _: &mut App| {
         window.on_mouse_event(|_: &ScrollEvent, phase, _, cx| {
@@ -56,10 +64,58 @@ pub(super) fn want(place: Bounds<Pixels>, cx: &mut App) {
     cx.default_global::<Sight>().ring = Some(place);
 }
 
+/// While this place is scrolled, something so high stays above it.
+pub(super) fn covers(place: Bounds<Pixels>, height: Pixels, cx: &mut App) {
+    let sight = cx.default_global::<Sight>();
+    if sight.ring.is_some_and(|ring| place.contains(&ring.center())) {
+        sight.above += height;
+    }
+}
+
+/// Belongs into what somebody may be led to: when they were, it comes to the
+/// top of what scrolls, below what stays there.
+pub fn to_top(is_led: &Rc<Cell<bool>>) -> impl IntoElement {
+    let is_led = is_led.clone();
+    let mark = move |place, _: &mut Window, cx: &mut App| {
+        if is_led.take() {
+            cx.default_global::<Sight>().top = Some(place);
+        }
+    };
+    canvas(mark, |_, _, _, _| ()).absolute().inset_0()
+}
+
+const AIR: Pixels = px(4.);
+
+/// Belongs into a part of something that scrolls, as its last child. Does what
+/// [`in_sight`] does for what is in this part. `covered` is how much stays at
+/// the top, above the rest.
+pub(crate) fn part_in_sight(scroll: &ScrollHandle, covered: Pixels) -> impl IntoElement {
+    let scroll = scroll.clone();
+    let look = move |part: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+        let sight = cx.default_global::<Sight>();
+        let is_in = |place: &Bounds<Pixels>| part.contains(&place.center());
+        let (ring, top) = (sight.ring.filter(is_in), sight.top.filter(is_in));
+        let view = scroll.bounds();
+        let edge = view.top() + covered + sight.above;
+        let by = match (top, ring) {
+            (Some(top), _) => view.top() + covered - top.top(),
+            (None, Some(ring)) if ring.top() < edge => edge - ring.top() + AIR,
+            (None, Some(ring)) if ring.bottom() > view.bottom() => view.bottom() - ring.bottom() - AIR,
+            _ => return,
+        };
+        let offset = scroll.offset();
+        let to = (offset.y + by).clamp(-scroll.max_offset().y, px(0.));
+        if to != offset.y {
+            scroll.set_offset(point(offset.x, to));
+            window.defer(cx, |window, _| window.refresh());
+        }
+    };
+    canvas(look, |_, _, _, _| ()).absolute().inset_0()
+}
+
 /// Belongs behind something that scrolls and has controls in it, and not into
 /// it. Scrolls to the one that has got the keyboard.
 pub fn in_sight(scroll: &ScrollHandle) -> impl IntoElement {
-    const AIR: Pixels = px(4.);
     let scroll = scroll.clone();
     let look = move |_, window: &mut Window, cx: &mut App| {
         let Some(ring) = cx.default_global::<Sight>().ring else { return };
