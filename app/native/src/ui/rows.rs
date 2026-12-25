@@ -2,14 +2,14 @@
 //! something that scrolls, which has other things too, so this is no list of
 //! its own.
 
-use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    div, point, prelude::*, px, relative, size, AnyElement, App, AvailableSpace, Bounds, Element, ElementId,
-    FocusHandle, GlobalElementId, InspectorElementId, LayoutId, Pixels, Style, Window,
+    point, px, relative, size, AnyElement, App, AvailableSpace, Bounds, Element, ElementId, GlobalElementId,
+    InspectorElementId, LayoutId, Pixels, Style, Window,
 };
 
 use super::in_sight;
@@ -184,122 +184,5 @@ impl<L: Listed> Element for InView<L> {
         for element in drawn {
             element.paint(window, cx);
         }
-    }
-}
-
-struct Row {
-    /// Around everything in it, to know whether the keyboard is there.
-    focus: FocusHandle,
-    height: Option<(Pixels, Pixels)>,
-}
-
-/// What a panel keeps of its rows between two pictures.
-#[derive(Clone, Default)]
-pub struct RowsState {
-    reading: Rc<Reading>,
-    known: Rc<RefCell<HashMap<u64, Row>>>,
-}
-
-type Draw = Box<dyn Fn(usize, &mut Window, &mut App) -> AnyElement>;
-
-/// The rows of a panel in the sidebar, or of something like it.
-pub struct Rows {
-    id: &'static str,
-    keys: Vec<u64>,
-    open: Option<u64>,
-    state: RowsState,
-    usual: Pixels,
-    draw: Draw,
-}
-
-impl Rows {
-    /// Each row has a key of its own, whatever else is in the list. `usual` is
-    /// about how high one is. `draw` gets the place of a row among the keys. A
-    /// screen reader only knows of rows that are drawn, so each has to say which
-    /// one of how many it is.
-    pub fn new(
-        id: &'static str,
-        state: &RowsState,
-        keys: Vec<u64>,
-        usual: Pixels,
-        draw: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static,
-        cx: &mut App,
-    ) -> Self {
-        let mut known = state.known.borrow_mut();
-        if known.len() > keys.len() {
-            let there: HashSet<_> = keys.iter().collect();
-            known.retain(|key, _| there.contains(key));
-        }
-        for key in &keys {
-            known.entry(*key).or_insert_with(|| Row { focus: cx.focus_handle(), height: None });
-        }
-        drop(known);
-        Self { id, keys, open: None, state: state.clone(), usual, draw: Box::new(draw) }
-    }
-
-    /// This one is there also when nobody sees it, with what is being written in
-    /// it.
-    pub fn open(mut self, key: Option<u64>) -> Self {
-        self.open = key;
-        self
-    }
-}
-
-impl IntoElement for Rows {
-    type Element = InView<Self>;
-
-    fn into_element(self) -> InView<Self> {
-        InView { id: self.id, reading: self.state.reading.clone(), listed: Rc::new(self) }
-    }
-}
-
-impl Listed for Rows {
-    const GAP: Pixels = px(0.);
-
-    fn count(&self) -> usize {
-        self.keys.len()
-    }
-
-    fn key(&self, at: usize) -> u64 {
-        self.keys.get(at).copied().unwrap_or_default()
-    }
-
-    fn height(&self, at: usize, width: Pixels, _: &mut Window, _: &mut App) -> Pixels {
-        let known = self.state.known.borrow();
-        let height = known.get(&self.key(at)).and_then(|row| row.height);
-        // In another width that of before is still the best guess for a row that
-        // is open.
-        height
-            .filter(|(of, _)| *of == width || self.open == Some(self.key(at)))
-            .map_or(self.usual, |(_, height)| height)
-    }
-
-    fn learn(&self, at: usize, width: Pixels, height: Pixels, _: &mut Window, _: &mut App) {
-        if let Some(row) = self.state.known.borrow_mut().get_mut(&self.key(at)) {
-            row.height = Some((width, height));
-        }
-    }
-
-    /// The window would take the keyboard for gone, and Tab goes to the next row
-    /// or, from outside, to the first or the last.
-    fn besides(&self, seen: &Range<usize>, window: &Window, cx: &App) -> BTreeSet<usize> {
-        let known = self.state.known.borrow();
-        let last = self.keys.len().saturating_sub(1);
-        let mut besides = BTreeSet::from([0, last, seen.start.saturating_sub(1), seen.end.min(last)]);
-        for (at, key) in self.keys.iter().enumerate() {
-            if self.open == Some(*key) {
-                besides.insert(at);
-            }
-            if known.get(key).is_some_and(|row| row.focus.contains_focused(window, cx)) {
-                besides.extend([at.saturating_sub(1), at, (at + 1).min(last)]);
-            }
-        }
-        besides
-    }
-
-    fn draw(&self, at: usize, window: &mut Window, cx: &mut App) -> AnyElement {
-        let row = (self.draw)(at, window, cx);
-        let focus = self.state.known.borrow().get(&self.key(at)).map(|row| row.focus.clone());
-        div().w_full().when_some(focus, |this, focus| this.track_focus(&focus)).child(row).into_any_element()
     }
 }

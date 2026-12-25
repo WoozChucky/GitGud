@@ -12,9 +12,8 @@ use gitgud_native::soon;
 use gitgud_native::ui::pictures::{self, PictureOf};
 use gitgud_native::ui::{
     in_sight, Avatar, Button, Checkbox, Chip, CommentTexts, Comments, DetailCard, EmptyState, FieldEvent,
-    FileTree, HoverCard, IconButton, IconName, Markdown, PaneSize, PaneSizeEvent, Press, Rows, RowsState,
-    Segment, Select, SelectEvent, SelectOption, SettingText, Side, SortedFiles, Splitter, Sticky, TextArea,
-    TextField,
+    FileTree, HoverCard, IconButton, IconName, Markdown, PaneSize, PaneSizeEvent, Press, Segment, Select,
+    SelectEvent, SelectOption, SettingText, Side, SortedFiles, Splitter, Sticky, TextArea, TextField,
     ToggleRow, WriteButton, WritePress, Writing,
 };
 use gpui_kit::test::{TestEventExt, TestInput, TestQueryExt, TestSupportExt as _, TestWindowExt};
@@ -2117,104 +2116,4 @@ fn a_comment_shows_once_in_every_order(cx: &mut TestAppContext) {
         }
     }
     assert!(wrong.is_empty(), "{} times, such as {}", wrong.len(), wrong[0]);
-}
-
-struct Listed {
-    keys: Vec<u64>,
-    open: Option<u64>,
-    state: RowsState,
-    scroll: gpui_kit::ScrollHandle,
-    drawn: Rc<Cell<usize>>,
-}
-
-fn nothing(name: &'static str) -> Button {
-    Button::new(name, name).on_click(|_, _, _| ())
-}
-
-/// As the list of pull requests: rows that can be pressed, and one may be open.
-fn listed<'a>(count: u64, cx: &'a mut TestAppContext) -> (Ui<'a>, Entity<Page<Listed>>) {
-    let make = move |_: &mut Window, _: &mut Context<Page<Listed>>| {
-        let keys = (1..=count).collect();
-        let (state, scroll) = (RowsState::default(), gpui_kit::ScrollHandle::new());
-        (Listed { keys, open: None, state, scroll, drawn: Rc::default() }, Vec::new())
-    };
-    open(cx, make, |list, _, cx| {
-        list.drawn.set(0);
-        let (keys, open, drawn) = (list.keys.clone(), list.open, list.drawn.clone());
-        let draw = move |at: usize, _: &mut Window, _: &mut App| {
-            drawn.set(drawn.get() + 1);
-            let key = keys[at];
-            let row = Button::new(("row", key), format!("row {key}")).on_click(|_, _, _| ());
-            let detail = (open == Some(key)).then(|| div().h(px(500.)).child(nothing("inside")));
-            let height = px(24. + (key % 3) as f32 * 8.);
-            div().w_full().child(div().h(height).child(row)).children(detail).into_any_element()
-        };
-        let rows = Rows::new("rows", &list.state, list.keys.clone(), px(30.), draw, cx).open(list.open);
-        let page = div().id("page").w(px(300.)).h(px(400.)).overflow_y_scroll().track_scroll(&list.scroll);
-        let page = page.child(div().h(px(50.))).child(rows);
-        div()
-            .child(nothing("Before"))
-            .child(div().relative().child(page).child(in_sight(&list.scroll)))
-            .child(nothing("After"))
-            .into_any_element()
-    })
-}
-
-#[gpui_kit::test]
-fn only_rows_in_view_are_drawn_and_the_keyboard_gets_to_all(cx: &mut TestAppContext) {
-    let (mut ui, page) = listed(300, cx);
-    let (scroll, drawn) =
-        page.read_with(ui.cx, |page, _| (page.thing.scroll.clone(), page.thing.drawn.clone()));
-    assert!((10..20).contains(&drawn.get()), "{}", drawn.get());
-    ui.click("Before");
-    for at in 1..=300 {
-        ui.press("tab");
-        assert_eq!(ui.focused(), [format!("row {at}")]);
-        assert!(ui.on().visible(), "row {at}");
-        assert!(drawn.get() < 25, "{}", drawn.get());
-    }
-    ui.press("tab");
-    assert_eq!(ui.focused(), ["After"]);
-    scroll.set_offset(point(px(0.), px(0.)));
-    ui.wait(10);
-    ui.press("shift-tab");
-    assert_eq!(ui.focused(), ["row 300"]);
-    assert!(ui.on().visible());
-    // Out of view it keeps the keyboard, and the next key goes on from there.
-    scroll.set_offset(point(px(0.), px(0.)));
-    ui.wait(10);
-    assert_eq!(ui.focused(), ["row 300"]);
-    ui.press("shift-tab");
-    assert_eq!(ui.focused(), ["row 299"]);
-    assert!(ui.on().visible());
-}
-
-#[gpui_kit::test]
-fn a_row_stays_where_it_is_read(cx: &mut TestAppContext) {
-    let (mut ui, page) = listed(200, cx);
-    let scroll = page.read_with(ui.cx, |page, _| page.thing.scroll.clone());
-    let change = |ui: &mut Ui, change: &dyn Fn(&mut Listed)| {
-        page.update(ui.cx, |page, cx| {
-            change(&mut page.thing);
-            cx.notify();
-        });
-        ui.wait(10);
-    };
-    let top = |ui: &mut Ui, name: &str| ui.find(name).bounds().top();
-    scroll.set_offset(point(px(0.), px(-3000.)));
-    ui.wait(10);
-    let (read, before) = in_the_middle(&mut ui, Role::Button, 400.);
-    let is_there = |ui: &mut Ui| (top(ui, &read) - before).abs() < px(1.);
-    change(&mut ui, &|list| list.keys.splice(0..0, 1000..1050).for_each(drop));
-    assert!(is_there(&mut ui), "others came above");
-    change(&mut ui, &|list| list.keys.retain(|key| *key < 1000 && *key > 20));
-    assert!(is_there(&mut ui), "some above are gone");
-    change(&mut ui, &|list| list.open = Some(30));
-    assert!(is_there(&mut ui), "one above is open");
-    assert!(ui.has("inside"), "also when nobody sees it");
-
-    // At the top the new ones are seen.
-    scroll.set_offset(point(px(0.), px(0.)));
-    change(&mut ui, &|list| list.keys.insert(0, 2000));
-    assert!(ui.find("row 2000").visible());
 }

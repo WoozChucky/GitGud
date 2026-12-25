@@ -61,7 +61,6 @@ A file without a folder is in `app/native/tests`; `src/` is that of `app/native`
 | `markdown.copy` | Text can be selected and copied, over several paragraphs too | `components.rs`: `text_of_a_description_can_be_selected_and_copied` |
 | `markdown.large` | A text of any length or form does not hold up the window | `components.rs`: `a_megabyte_of_markdown_does_not_hold_up_the_window`, `all_lines_in_view_come_in_the_end`; `speed.rs`, built with `--release` |
 | `markdown.still` | What is read stays in its place when it turns out how high the text above it is | `components.rs`: `a_line_stays_where_it_is_read` |
-| `rows.view` | Of long lists only what is in view is drawn; the keyboard gets to every row, and what is read stays in its place when rows above it come, go or change | `components.rs`: `only_rows_in_view_are_drawn_and_the_keyboard_gets_to_all`, `a_row_stays_where_it_is_read` |
 | `card.fades` | A long description fades out at the end of its card | `components.rs`: `a_card_cuts_what_is_too_long`; look: `hosts` |
 | `picture.host` | Users of a host have their picture there, and their first letter without one; the setting for authors has nothing to do with it. One that did not come is asked for again after a while | `components.rs`: `pictures_of_hosts_do_not_depend_on_the_setting_for_authors`, `a_picture_shows_as_soon_as_it_is_there`; `src/ui/pictures.rs` |
 | `comment.kept` | A comment stays in its field until the server has it, also when sending it fails | `components.rs`: `a_comment_stays_until_it_was_sent` |
