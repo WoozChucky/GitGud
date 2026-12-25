@@ -17,7 +17,7 @@ use gpui_base::{
     Scrollbar, TestSupportExt as _, TextSelectionHandle, TextSelectionRegistration, TextSelectionRun,
 };
 
-use super::lines::{Line, Lines, Marker, Part, Words};
+use super::lines::{said, Line, Lines, Marker, Part, Words};
 use super::Markdown;
 use crate::theme::{tokens, Tokens};
 use crate::ui::{in_sight, ring, tooltip, SCROLLBAR};
@@ -309,15 +309,15 @@ impl Sheet {
 /// What is selected of a line. `ends` says whether the selection begins and
 /// whether it ends there. What is known can be from before the other end was
 /// moved away from this line.
-fn selected_in<'a>(
+fn selected_in(
     at: usize,
-    line: &'a Line,
+    line: &Line,
     known: &HashMap<Place, Option<Range<usize>>>,
     ends: (bool, bool),
-) -> Vec<&'a str> {
+) -> Vec<String> {
     let texts = line.texts().into_iter().map(SharedString::as_str);
     if ends == (false, false) {
-        return texts.filter(|text| !text.is_empty()).collect();
+        return texts.map(said).filter(|text| !text.is_empty()).collect();
     }
     let known: Vec<_> =
         texts.enumerate().map(|(cell, text)| (text, known.get(&(at, cell)).cloned().flatten())).collect();
@@ -331,7 +331,7 @@ fn selected_in<'a>(
             (true, true) => part?,
             _ => return None,
         };
-        text.get(part).filter(|text| !text.is_empty())
+        text.get(part).map(said).filter(|text| !text.is_empty())
     });
     cells.collect()
 }
@@ -434,7 +434,7 @@ fn runs(words: &Words, kind: Kind, colour: Hsla, hovered: Option<usize>, tokens:
         if mark.emphasis {
             run.font.style = FontStyle::Italic;
         }
-        if mark.code {
+        if mark.code && !mark.room {
             run.font.family = tokens.font_mono.family.clone();
             run.color = tokens.fg;
         }
@@ -526,11 +526,11 @@ impl Element for Piece {
         let layout = self.styled.layout().clone();
         let selected = self.sheet.seen.borrow().get(*seen).and_then(|seen| seen.selected.clone());
         for part in self.code.iter().flat_map(|code| parts(&layout, bounds, code.clone())) {
-            // Only as high as its letters, and a little wider.
-            let (above, beside) = ((part.size.height - px(17.)).max(px(0.)) / 2., px(2.));
+            // Only as high as its letters.
+            let above = (part.size.height - px(17.)).max(px(0.)) / 2.;
             let ground = Bounds::from_corners(
-                part.origin + point(-beside, above),
-                part.bottom_right() + point(beside, -above),
+                part.origin + point(px(0.), above),
+                part.bottom_right() - point(px(0.), above),
             );
             let tokens = tokens(cx);
             window.paint_quad(gpui::fill(ground, tokens.wash_white_strong).corner_radii(tokens.radius_xs));
@@ -591,8 +591,7 @@ impl Body {
     fn words(&self, words: &Words, at: Place, kind: Kind, colour: Hsla, cx: &App) -> Piece {
         let runs = runs(words, kind, colour, self.hovered, &tokens(cx));
         let styled = StyledText::new(words.text.clone()).with_runs(runs);
-        let code = words.marks.iter().filter(|(_, mark)| mark.code).map(|(range, _)| range.clone());
-        Piece { sheet: self.sheet.clone(), at, text: words.text.clone(), code: code.collect(), styled }
+        Piece { sheet: self.sheet.clone(), at, text: words.text.clone(), code: words.code(), styled }
     }
 
     fn line(&self, at: usize, line: &Line, width: Pixels, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -675,7 +674,7 @@ impl Body {
             }
         };
         let label = line.texts().iter().map(|text| text.as_str()).collect::<Vec<_>>().join(" ");
-        let label = label.replace('\n', " ");
+        let label = said(&label).replace('\n', " ");
         let marker = line.marker.clone().map(|marker| {
             let place = div().absolute().top(px(line.above));
             match marker {

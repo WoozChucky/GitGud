@@ -15,6 +15,16 @@ const MOST_COLUMNS: usize = 40;
 /// So deep there is no room any more; what is deeper stays there.
 const DEEPEST: f32 = 240.;
 
+/// The room on both sides of code in a sentence, which stands on a ground of its
+/// own: narrow blanks that no line ends at. They are not part of what was
+/// written: see [`said`].
+pub(super) const ROOM: char = '\u{202f}';
+
+/// A text without the room in it, for whoever reads or copies it.
+pub(super) fn said(text: &str) -> String {
+    text.replace(ROOM, "")
+}
+
 /// How a part of a text looks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Mark {
@@ -22,6 +32,8 @@ pub(super) struct Mark {
     pub emphasis: bool,
     pub strike: bool,
     pub code: bool,
+    /// Not the code itself but the [`ROOM`] beside it.
+    pub room: bool,
     /// A sign that would be a coloured picture otherwise.
     pub symbol: bool,
     /// Its number among all links.
@@ -82,6 +94,28 @@ pub(super) struct Line {
     pub part: Part,
     /// It goes on with what the one before began, and this was between them.
     pub joint: Option<&'static str>,
+}
+
+impl Words {
+    /// Where code stands, with the room beside it.
+    pub fn code(&self) -> Vec<Range<usize>> {
+        let mut found: Vec<Range<usize>> = Vec::new();
+        let mut is_open = false;
+        for (range, mark) in &self.marks {
+            match found.last_mut().filter(|last| is_open && last.end == range.start) {
+                _ if !mark.code => is_open = false,
+                Some(last) => {
+                    last.end = range.end;
+                    is_open = !mark.room;
+                }
+                None => {
+                    found.push(range.clone());
+                    is_open = true;
+                }
+            }
+        }
+        found
+    }
 }
 
 impl Line {
@@ -320,7 +354,7 @@ impl Make {
 
     fn text(&mut self, inner: Vec<Inline>, heading: bool) {
         let (words, links) = words(inner);
-        for (range, joint) in divide(&words.text, char::is_whitespace) {
+        for (range, joint) in divide(&words.text, |sign| sign.is_whitespace() && sign != ROOM) {
             let mut one = part(&words, range);
             self.place(&mut one, links.clone(), self.lines.lines.len(), 0);
             self.push(if heading { Part::Heading(one) } else { Part::Text(one) }, joint);
@@ -358,7 +392,7 @@ impl Make {
             mark.link = Some(number);
             if let Some(link) = self.lines.links.get_mut(number) {
                 let text = words.text.get(link.range.clone()).unwrap_or_default();
-                link.label = text.replace('\n', " ").into();
+                link.label = said(text).replace('\n', " ").into();
             }
         }
     }
@@ -412,11 +446,18 @@ fn words(inner: Vec<Inline>) -> (Words, Vec<WebUrl>) {
     impl Read {
         fn add(&mut self, text: &str, mark: Mark) {
             let start = self.text.len();
-            self.text.push_str(&visible(text));
+            // One that somebody wrote is as wide as any other blank.
+            self.text.push_str(&visible(text).replace(ROOM, "\u{a0}"));
             let end = self.text.len();
             if end > start && mark != Mark::default() {
                 self.marks.push((start..end, mark));
             }
+        }
+
+        fn room(&mut self, mark: Mark) {
+            let start = self.text.len();
+            self.text.extend([ROOM; 2]); // as wide as in the web interface
+            self.marks.push((start..self.text.len(), Mark { code: true, room: true, ..mark }));
         }
 
         fn read(&mut self, inner: Vec<Inline>, mark: Mark) {
@@ -432,7 +473,12 @@ fn words(inner: Vec<Inline>) -> (Words, Vec<WebUrl>) {
                             self.add(sign, Mark { symbol: true, ..mark });
                         }
                     }
-                    Inline::Code(text) => self.add(&text, Mark { code: true, ..mark }),
+                    Inline::Code(text) if text.is_empty() => {}
+                    Inline::Code(text) => {
+                        self.room(mark);
+                        self.add(&text, Mark { code: true, ..mark });
+                        self.room(mark);
+                    }
                     Inline::Strong(inner) => self.read(inner, Mark { strong: true, ..mark }),
                     Inline::Emphasis(inner) => self.read(inner, Mark { emphasis: true, ..mark }),
                     Inline::Strike(inner) => self.read(inner, Mark { strike: true, ..mark }),
@@ -462,7 +508,25 @@ mod tests {
     }
 
     fn texts(lines: &Lines) -> Vec<String> {
-        lines.lines.iter().flat_map(|line| line.texts().into_iter().map(ToString::to_string)).collect()
+        lines.lines.iter().flat_map(|line| line.texts().into_iter().map(|text| said(text))).collect()
+    }
+
+    #[test]
+    fn code_in_a_sentence_has_room_that_nobody_reads() {
+        let lines = read("a `b c` d`e``f`\u{202f}!");
+        let Part::Text(words) = &lines.lines[0].part else { panic!("{lines:?}") };
+        assert_eq!(&*words.text, "a __b c__ d__e``f__\u{a0}!".replace('_', "\u{202f}"));
+        let code: Vec<_> = words.code().into_iter().map(|range| said(&words.text[range])).collect();
+        assert_eq!(code, ["b c", "e``f"]);
+        let lines = read("**`a`**`b` [`c`](https://a.test)");
+        let Part::Text(words) = &lines.lines[0].part else { panic!("{lines:?}") };
+        let code: Vec<_> = words.code().into_iter().map(|range| said(&words.text[range])).collect();
+        assert_eq!(code, ["a", "b", "c"]);
+        assert_eq!(&*lines.links[0].label, "c");
+        // A line that is cut there does not lose or win a blank.
+        let long = "`a`".to_owned() + &"b".repeat(LONGEST);
+        let cut = texts(&read(&long)).concat();
+        assert_eq!(cut, long.replace('`', ""));
     }
 
     #[test]

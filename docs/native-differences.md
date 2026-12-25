@@ -46,7 +46,6 @@ the spelling of a commit message.
 - **Longer texts than 256 KB**, tables with more than 40 columns and cells with more than 2,000 characters are cut, and it says so.
 - **The links of a text** are one stop for Tab at a time, and what is reached scrolls into view.
 - **What is selected in a text** is copied with line breaks between paragraphs and tabs between the cells of a table.
-- **Code in a sentence** has a little less room around it.
 - **Ctrl+Enter** sends a comment.
 - **A text in the settings** is saved also when the settings are closed while it is typed.
 - **Pictures of users** are asked for once, at most six at once, and kept in the size they are shown in.

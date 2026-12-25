@@ -866,7 +866,9 @@ fn an_address_cannot_look_like_another_one(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn text_of_a_description_can_be_selected_and_copied(cx: &mut TestAppContext) {
     let far = "word\n\n".repeat(40);
-    let written = format!("## Title\n\nfirst **bold** text\n\n- a\n- b\n\n|x|y|\n|-|-|\n|1|2|\n\n{far}last");
+    let written = format!(
+        "## Title\n\nfirst **bold** text\n\n- a\n- b\n\n|x|y|\n|-|-|\n|1|2|\n\nsome `code` here\n\n{far}last"
+    );
     let (mut ui, page) = show_text(cx, &written);
     let place = |ui: &mut Ui, name: &str| ui.find(name).bounds();
     let (from, to) = (place(&mut ui, "Title"), place(&mut ui, "1 2"));
@@ -875,6 +877,13 @@ fn text_of_a_description_can_be_selected_and_copied(cx: &mut TestAppContext) {
     });
     ui.press("ctrl-c");
     assert_eq!(clipboard(&mut ui).as_deref(), Some("Title\n\nfirst bold text\n\na\nb\n\nx\ty\n1\t2"));
+    // Without the room beside code.
+    let (from, to) = (place(&mut ui, "some code here"), place(&mut ui, "some code here"));
+    ui.with(|window, cx| {
+        window.drag(from.origin + point(px(1.), px(8.)), to.bottom_right() - point(px(2.), px(4.)), cx)
+    });
+    ui.press("ctrl-c");
+    assert_eq!(clipboard(&mut ui).as_deref(), Some("some code here"));
     // Only a part of a line.
     let line = place(&mut ui, "first bold text");
     let at = line.bottom_left() + point(px(1.), px(-8.));
