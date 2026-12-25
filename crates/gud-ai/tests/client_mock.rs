@@ -2,7 +2,9 @@
 //! mock HTTP server proves URL join, Bearer auth, request body and
 //! response parsing without touching the internet.
 
-use gud_ai::client::{complete, completions_url, AiError, ChatMessage};
+use std::time::Duration;
+
+use gud_ai::client::{complete, complete_within, completions_url, AiError, ChatMessage, MAX_ANSWER, TIMEOUT};
 use gud_ai::prompts::{
     clean_commit_message, commit_message_prompt, explain_changes_prompt, recompose_prompt, CommitContext,
     MAX_DIFF_BYTES, PROMPT_VERSION,
@@ -116,10 +118,10 @@ fn a_huge_file_does_not_push_out_small_ones() {
 #[test]
 fn wrapping_around_a_message_is_removed() {
     for reply in ["Add x", "\"Add x\"", "`Add x`", "```\nAdd x\n```", "```text\nAdd x\n```\n"] {
-        assert_eq!(clean_commit_message(reply), "Add x", "{reply}");
+        assert_eq!(clean_commit_message(reply).unwrap(), "Add x", "{reply}");
     }
     for kept in ["Say \"hi\"", "\"a\" and \"b\"", "Add `x`\n\nUse `y`"] {
-        assert_eq!(clean_commit_message(kept), kept);
+        assert_eq!(clean_commit_message(kept).unwrap(), kept);
     }
 }
 
@@ -128,10 +130,11 @@ fn wrapping_around_a_message_is_removed() {
 /// One canned exchange: binds an ephemeral port and spawns a server that
 /// serves `status`/`body` to the first request. Returns a receiver for
 /// the raw request text (await AFTER calling `complete`) and the base URL.
-async fn mock_exchange(status: &'static str, body: &'static str) -> (oneshot::Receiver<String>, String) {
+async fn mock_exchange(status: &'static str, body: impl Into<String>) -> (oneshot::Receiver<String>, String) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (tx, rx) = oneshot::channel();
+    let body = body.into();
     tokio::spawn(async move {
         let (mut sock, _peer) = listener.accept().await.unwrap();
         let mut buf: Vec<u8> = Vec::new();
@@ -226,6 +229,53 @@ async fn garbage_body_maps_to_bad_response() {
     assert!(matches!(err, AiError::BadResponse(_)), "{err:?}");
 }
 
+/// The longest that is taken, and one letter more.
+#[tokio::test]
+async fn an_answer_without_end_is_refused() {
+    let says =
+        |length: usize| format!(r#"{{"choices":[{{"message":{{"content":"{}"}}}}]}}"#, "a".repeat(length));
+    let asked = [ChatMessage::user("hi")];
+    let (_rx, base) = mock_exchange("200 OK", says(MAX_ANSWER)).await;
+    assert_eq!(complete(&base, None, "m", &asked).await.unwrap().len(), MAX_ANSWER);
+    let (_rx, base) = mock_exchange("200 OK", says(MAX_ANSWER + 1)).await;
+    let error = complete(&base, None, "m", &asked).await.unwrap_err();
+    assert!(matches!(error, AiError::TooLong), "{error:?}");
+}
+
+/// It is not even read to its end.
+#[tokio::test]
+async fn a_server_that_never_stops_is_left() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let sends = tokio::spawn(async move {
+        let (mut connection, _) = listener.accept().await.unwrap();
+        connection.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n").await.unwrap();
+        while connection.write_all(&[b' '; 64 * 1024]).await.is_ok() {}
+    });
+    let error = complete(&base, None, "m", &[ChatMessage::user("hi")]).await.unwrap_err();
+    assert!(matches!(error, AiError::TooLong), "{error:?}");
+    sends.await.unwrap();
+}
+
+#[tokio::test]
+async fn it_is_told_how_long_was_waited() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let asked = [ChatMessage::user("hi")];
+    let error = complete_within(Duration::from_millis(200), &base, None, "m", &asked).await.unwrap_err();
+    assert!(matches!(error, AiError::TooSlow(_)), "{error:?}");
+    assert_eq!(AiError::TooSlow(TIMEOUT).to_string(), "the AI has not answered within 120 seconds");
+}
+
+#[test]
+fn nothing_in_a_fence_is_no_message() {
+    for reply in ["```\n```", "``````", "```text\n\n```", "\"\"", " \n"] {
+        assert!(clean_commit_message(reply).is_err(), "{reply}");
+        assert!(gud_ai::clean_pull_request(reply).is_err(), "{reply}");
+    }
+    assert!(gud_ai::clean_pull_request("Title:").is_err());
+}
+
 #[test]
 fn pull_request_prompt_carries_commits_draft_and_changes() {
     let commits = ["feat: search\n\nAcross files".to_string(), "fix: typo".to_string()];
@@ -256,7 +306,7 @@ fn a_marked_title_is_plain_again() {
         "```\nTitle: Add search\n\nBody\n```",
         "**Add search**\n\nBody",
     ] {
-        assert_eq!(gud_ai::clean_pull_request(reply), "Add search\n\nBody");
+        assert_eq!(gud_ai::clean_pull_request(reply).unwrap(), "Add search\n\nBody");
     }
-    assert_eq!(gud_ai::clean_pull_request("Add search"), "Add search");
+    assert_eq!(gud_ai::clean_pull_request("Add search").unwrap(), "Add search");
 }

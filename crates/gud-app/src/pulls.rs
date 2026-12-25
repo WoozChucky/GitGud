@@ -324,7 +324,7 @@ impl Core {
         let messages = gud_ai::pull_request_prompt(&context, &ai.user_instructions);
         gud_ai::complete(&ai.base_url, ai.api_key.as_deref(), &ai.model, &messages)
             .await
-            .map(|reply| gud_ai::clean_pull_request(&reply))
+            .and_then(|reply| gud_ai::clean_pull_request(&reply))
             .map_err(|e| e.to_string())
     }
 }

@@ -11,7 +11,14 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 /// 120s covers slow local models (cold load, CPU-only inference).
-const TIMEOUT: Duration = Duration::from_secs(120);
+pub const TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The longest text that is taken, in bytes. What GitGud asks for has a few
+/// thousand, and more than this would only fill the window.
+pub const MAX_ANSWER: usize = 256 * 1024;
+
+/// The same for all that comes: some models send their thoughts too.
+const MAX_BODY: usize = 8 * 1024 * 1024;
 
 /// Low temperature: commit messages and explanations should be
 /// deterministic, not creative.
@@ -27,6 +34,10 @@ pub enum AiError {
     BadResponse(String),
     #[error("network error: {0}")]
     Network(#[from] reqwest::Error),
+    #[error("the AI has not answered within {} seconds", .0.as_secs())]
+    TooSlow(Duration),
+    #[error("the answer of the AI is too long")]
+    TooLong,
     /// Misconfiguration (empty base_url etc.) — user-fixable.
     #[error("{0}")]
     Config(String),
@@ -89,25 +100,47 @@ pub async fn complete(
     model: &str,
     messages: &[ChatMessage],
 ) -> Result<String, AiError> {
+    complete_within(TIMEOUT, base_url, api_key, model, messages).await
+}
+
+/// The same with another patience.
+pub async fn complete_within(
+    limit: Duration,
+    base_url: &str,
+    api_key: Option<&str>,
+    model: &str,
+    messages: &[ChatMessage],
+) -> Result<String, AiError> {
+    let slow = |error: reqwest::Error| match error.is_timeout() {
+        true => AiError::TooSlow(limit),
+        false => error.into(),
+    };
     let url = completions_url(base_url)?;
-    let client = crate::http::client(TIMEOUT)?;
+    let client = crate::http::client(limit)?;
     let mut req =
         client.post(&url).json(&ChatRequest { model, messages, temperature: TEMPERATURE, stream: false });
     if let Some(key) = api_key.filter(|k| !k.is_empty()) {
         req = req.bearer_auth(key);
     }
-    let resp = req.send().await?;
+    let mut resp = req.send().await.map_err(slow)?;
     let status = resp.status();
-    let text = resp.text().await?;
+    let mut body = Vec::new();
+    while let Some(part) = resp.chunk().await.map_err(slow)? {
+        if body.len() + part.len() > MAX_BODY {
+            return Err(AiError::TooLong);
+        }
+        body.extend_from_slice(&part);
+    }
+    let text = String::from_utf8_lossy(&body);
     if !status.is_success() {
         return Err(AiError::Http { status: status.as_u16(), body: text.chars().take(300).collect() });
     }
     let parsed: ChatResponse = serde_json::from_str(&text)
         .map_err(|e| AiError::BadResponse(format!("{e}: {}", text.chars().take(200).collect::<String>())))?;
-    parsed
-        .choices
-        .first()
-        .map(|c| c.message.content.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| AiError::BadResponse("response contained no choices".into()))
+    let answer = parsed.choices.first().map(|c| c.message.content.trim()).filter(|s| !s.is_empty());
+    match answer {
+        Some(answer) if answer.len() > MAX_ANSWER => Err(AiError::TooLong),
+        Some(answer) => Ok(answer.to_string()),
+        None => Err(AiError::BadResponse("response contained no choices".into())),
+    }
 }

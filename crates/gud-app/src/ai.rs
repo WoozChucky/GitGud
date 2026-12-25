@@ -217,7 +217,7 @@ impl Core {
         let messages = gud_ai::commit_message_prompt(&context, &ai.user_instructions);
         gud_ai::complete(&ai.base_url, ai.api_key.as_deref(), &ai.model, &messages)
             .await
-            .map(|reply| gud_ai::clean_commit_message(&reply))
+            .and_then(|reply| gud_ai::clean_commit_message(&reply))
             .map_err(|e| e.to_string())
     }
 
@@ -278,7 +278,7 @@ impl Core {
         let messages = gud_ai::recompose_prompt(&message, &diff, &ai.user_instructions);
         gud_ai::complete(&ai.base_url, ai.api_key.as_deref(), &ai.model, &messages)
             .await
-            .map(|reply| gud_ai::clean_commit_message(&reply))
+            .and_then(|reply| gud_ai::clean_commit_message(&reply))
             .map_err(|e| e.to_string())
     }
 }

@@ -15,6 +15,7 @@ use gitgud_native::app::{self, AppModel, Page, RepoState};
 use gitgud_native::assist;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{Entity, Role, TestAppContext};
+use gpui_platform_windows::WindowsPlatform;
 use gud_store::ai::ProviderConfig;
 use gud_store::ProfileDraft;
 use gud_ui_core::history::SettingsTab;
@@ -326,6 +327,24 @@ fn typing_while_it_is_written_is_not_replaced(cx: &mut TestAppContext) {
     assert_eq!(text(&mut ui, SUMMARY), "Mine");
 }
 
+/// A code block with nothing in it is no message.
+#[gpui_kit::test]
+fn an_empty_message_replaces_nothing(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = host_with("```\n```");
+    let path = place.repo("shop");
+    write(&path, "new.txt", "new\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    sees_changes(&mut ui, &model);
+    ui.click(SUMMARY);
+    ui.write("Mine");
+    ui.click(WRITE);
+    until(ui.cx, "it is asked", |_| asked(&host) == 1);
+    shows(&mut ui, "it is over", |ui| ui.has(WRITE));
+    assert_eq!(text(&mut ui, SUMMARY), "Mine");
+    assert!(!ui.has("Undo") && !ui.has("Use the AI's text"));
+}
+
 #[gpui_kit::test]
 fn a_message_arrives_in_its_repository_also_from_another_tab(cx: &mut TestAppContext) {
     let place = Place::new(cx);
@@ -395,4 +414,46 @@ fn another_profile_ends_what_was_asked(cx: &mut TestAppContext) {
     });
     ui.wait(0);
     assert_eq!(dialogs(&mut ui), 0);
+}
+
+/// `cargo test --release -p gitgud-native --test assist -- --ignored --nocapture`
+#[gpui_kit::test]
+#[ignore = "only prints how long it takes"]
+fn how_long_a_very_long_answer_takes(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    // As on the screen. In other tests every letter is as wide, at no cost.
+    let system = WindowsPlatform::new(true).unwrap();
+    let system = gpui::Platform::text_system(&system);
+    let mut cx = TestAppContext::build_with_text_system(cx.dispatcher.clone(), None, system);
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        gitgud_native::ui::init(cx);
+        gitgud_native::texts::init(Some("en"), cx);
+    });
+    let host = host_with("");
+    let path = place.repo("shop");
+    let (mut ui, model) = start(&place, &[&path], &mut cx);
+    for (kind, piece) in [("words", "some words of it "), ("no space", "abcdefghijklmnop")] {
+        for kilobytes in [16, 32, 64, 200] {
+            let text = piece.repeat(kilobytes * 1024 / piece.len());
+            says(&host, &text);
+            assert_eq!(dialogs(&mut ui), 0);
+            explain(&mut ui, &model, "One");
+            let mut longest = std::time::Duration::ZERO;
+            while !ui.has("Copy") {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                let begin = std::time::Instant::now();
+                ui.wait(0);
+                longest = longest.max(begin.elapsed());
+            }
+            let mut takes = Vec::new();
+            for key in ["down", "down", "end", "up", "up"] {
+                let begin = std::time::Instant::now();
+                ui.press(key);
+                takes.push(begin.elapsed().as_millis());
+            }
+            eprintln!("{kilobytes} KB in one line, {kind}: {longest:?} at first, {takes:?} ms after a key");
+            ui.press("escape");
+        }
+    }
 }
