@@ -50,10 +50,43 @@ pub struct Change {
     pub last: Instant,
 }
 
-impl Change {
-    /// Both together.
-    pub fn and(self, other: Self) -> Self {
-        Self { only_files: self.only_files && other.only_files, last: self.last.max(other.last) }
+/// The same while it is still gathered. What the disk has to be asked for is
+/// only asked at the end: that is once, however many files a build writes.
+#[derive(Debug, Clone, Copy)]
+struct Heard {
+    is_more: bool,
+    /// Something became staged, or not staged any more.
+    is_index: bool,
+    /// Something came, went or has another name.
+    is_moved: bool,
+    last: Instant,
+}
+
+impl Heard {
+    fn new(last: Instant, is_more: bool) -> Self {
+        Self { is_more, is_index: false, is_moved: false, last }
+    }
+
+    fn and(self, other: Self) -> Self {
+        Self {
+            is_more: self.is_more || other.is_more,
+            is_index: self.is_index || other.is_index,
+            is_moved: self.is_moved || other.is_moved,
+            last: self.last.max(other.last),
+        }
+    }
+
+    /// Looks at the disk for what else could be another: submodules, for which
+    /// the index says what belongs to them, and other worktrees. Either can go
+    /// with a folder that is moved or deleted, which has no event for what is in
+    /// it. One that came or went itself has been heard of.
+    fn change(self, places: &Places) -> Change {
+        let has_submodules = || places.root.join(".gitmodules").exists();
+        let has_worktrees = || places.git.iter().any(|git| git.join("worktrees").exists());
+        let is_more = self.is_more
+            || ((self.is_index || self.is_moved) && has_submodules())
+            || (self.is_moved && has_worktrees());
+        Change { only_files: !is_more, last: self.last }
     }
 }
 
@@ -199,13 +232,13 @@ impl<F: Fn(Change)> Debounce<F> {
             let Some(change) = change else { continue };
             let Ok((change, is_quiet)) = self.settle(longest, change) else { return };
             longest = patience(longest, is_quiet);
-            (self.on_change)(change);
+            (self.on_change)(change.change(&self.places));
         }
     }
 
     /// Waits until something comes, or not longer than `until`. Answers with a
     /// relevant event, and with a folder that is back.
-    fn next(&mut self, until: Option<Instant>) -> Result<Option<Change>, Stopped> {
+    fn next(&mut self, until: Option<Instant>) -> Result<Option<Heard>, Stopped> {
         let look_at = (!self.gone.is_empty()).then_some(self.look_at);
         let message = match until.into_iter().chain(look_at).min() {
             None => self.rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
@@ -217,8 +250,8 @@ impl<F: Fn(Change)> Debounce<F> {
             Err(RecvTimeoutError::Disconnected) => return Err(Stopped),
         };
         // Anything may have happened while it was gone.
-        let back = self.is_one_back().then(|| Change { only_files: false, last: Instant::now() });
-        Ok(back.into_iter().chain(change).reduce(Change::and))
+        let back = self.is_one_back().then(|| Heard::new(Instant::now(), true));
+        Ok(back.into_iter().chain(change).reduce(Heard::and))
     }
 
     /// Looks for the folders that are gone when it is time to, however much goes
@@ -238,7 +271,7 @@ impl<F: Fn(Change)> Debounce<F> {
     /// Holds a deadline of `now + quiet`; each relevant event pushes it out,
     /// but not further than `longest`. False when that has cut it short. Also
     /// answers with all that happened, `change` included.
-    fn settle(&mut self, longest: Duration, mut change: Change) -> Result<(Change, bool), Stopped> {
+    fn settle(&mut self, longest: Duration, mut change: Heard) -> Result<(Heard, bool), Stopped> {
         let start = Instant::now();
         let (mut deadline, last) = (start + self.quiet, start + longest.max(self.quiet));
         loop {
@@ -254,13 +287,12 @@ impl<F: Fn(Change)> Debounce<F> {
     }
 
     /// What a relevant event has changed.
-    fn hear(&mut self, message: Message) -> Result<Option<Change>, Stopped> {
+    fn hear(&mut self, message: Message) -> Result<Option<Heard>, Stopped> {
         let (change, paths, may_be_gone) = match message {
             Message::Stop => return Err(Stopped),
             Message::Event(at, Ok(event)) => {
                 let may_be_gone = event.kind.is_remove();
-                let change = is_relevant(&self.places, &event)
-                    .then(|| Change { only_files: is_only_files(&self.places, &event), last: at });
+                let change = is_relevant(&self.places, &event).then(|| heard(&self.places, &event, at));
                 (change, event.paths, may_be_gone)
             }
             // The watch of a folder has ended. (An overflow is no error, but an
@@ -318,29 +350,29 @@ fn is_relevant(places: &Places, event: &Event) -> bool {
     })
 }
 
-/// Whether a relevant event can have changed no more than what `git status`
-/// tells. Looks at the disk for what else could be: submodules, for which the
-/// index says what belongs to them, and other worktrees. Either can go with a
-/// folder that is moved or deleted, which has no event for what is in it.
-fn is_only_files(places: &Places, event: &Event) -> bool {
+/// What a relevant event can have changed.
+fn heard(places: &Places, event: &Event, at: Instant) -> Heard {
     if event.need_rescan() || event.paths.is_empty() {
-        return false;
+        return Heard::new(at, true);
     }
-    let has_submodules = || places.root.join(".gitmodules").exists();
-    let has_worktrees = || places.git.iter().any(|git| git.join("worktrees").exists());
     let is_content = matches!(event.kind, EventKind::Modify(kind) if !matches!(kind, ModifyKind::Name(_)));
     // Also `.gitmodules`, and `.gitconfig`, which the settings may include.
-    let is_of_git = |name: &str| name.get(..4).is_some_and(|start| start.eq_ignore_ascii_case(".git"));
-    event.paths.iter().all(|path| {
+    let is_of_git = |part: &std::ffi::OsStr| {
+        part.as_encoded_bytes().get(..4).is_some_and(|start| start.eq_ignore_ascii_case(b".git"))
+    };
+    let one = |path: &PathBuf| {
         let mut inside = places.inside(path).peekable();
         if inside.peek().is_some() {
-            return inside.all(|rest| !is_state(rest) || (rest == Path::new("index") && !has_submodules()));
+            let (index, other): (Vec<_>, Vec<_>) =
+                inside.filter(|rest| is_state(rest)).partition(|rest| *rest == Path::new("index"));
+            return Heard { is_index: !index.is_empty(), ..Heard::new(at, !other.is_empty()) };
         }
-        let Ok(rest) = path.strip_prefix(&places.root) else { return false };
-        rest != Path::new("")
-            && !rest.components().any(|part| is_of_git(&part.as_os_str().to_string_lossy()))
-            && (is_content || !(has_submodules() || has_worktrees()))
-    })
+        let is_file = path.strip_prefix(&places.root).is_ok_and(|rest| {
+            rest != Path::new("") && !rest.components().any(|part| is_of_git(part.as_os_str()))
+        });
+        Heard { is_moved: !is_content, ..Heard::new(at, !is_file) }
+    };
+    event.paths.iter().map(one).fold(Heard::new(at, false), Heard::and)
 }
 
 /// Whether this file in a folder of Git says something that is shown. The
@@ -632,6 +664,10 @@ mod tests {
         drop(debounce);
         writer.join().unwrap();
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    fn is_only_files(places: &Places, event: &Event) -> bool {
+        heard(places, event, Instant::now()).change(places).only_files
     }
 
     #[test]
