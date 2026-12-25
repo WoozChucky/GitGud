@@ -147,6 +147,11 @@ impl<'a> Ui<'a> {
         start.elapsed()
     }
 
+    /// Looks at the last picture that the window has drawn by itself.
+    pub fn as_drawn<R>(&mut self, look: impl FnOnce(&mut Window) -> R) -> R {
+        self.cx.update_window(self.window, |_, window, _| look(window)).unwrap()
+    }
+
     /// Where something is after that, in the pictures that the window has drawn
     /// by itself.
     pub fn resize_and_find(&mut self, width: f32, height: f32, id: &'static str) -> Bounds<Pixels> {

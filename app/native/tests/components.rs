@@ -30,6 +30,7 @@ type Draw<T> = fn(&T, &mut Window, &mut Context<Page<T>>) -> AnyElement;
 struct Page<T: 'static> {
     focus: FocusHandle,
     log: Vec<String>,
+    pictures: std::cell::Cell<usize>,
     thing: T,
     draw: Draw<T>,
     _events: Vec<Subscription>,
@@ -43,6 +44,7 @@ impl<T> Focusable for Page<T> {
 
 impl<T> Render for Page<T> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.pictures.set(self.pictures.get() + 1);
         div().size_full().track_focus(&self.focus).child((self.draw)(&self.thing, window, cx))
     }
 }
@@ -54,7 +56,14 @@ fn open<T>(
 ) -> (Ui<'_>, Entity<Page<T>>) {
     Ui::open(cx, |window, cx| {
         let (thing, events) = make(window, cx);
-        Page { focus: cx.focus_handle(), log: Vec::new(), thing, draw, _events: events }
+        Page {
+            focus: cx.focus_handle(),
+            log: Vec::new(),
+            pictures: Default::default(),
+            thing,
+            draw,
+            _events: events,
+        }
     })
 }
 
@@ -1515,7 +1524,7 @@ fn long_talk<'a>(
             ((view, scroll), Vec::new())
         },
         |(view, scroll), _, _| {
-            let page = div().id("page").w(px(400.)).h(px(600.)).overflow_y_scroll().track_scroll(scroll);
+            let page = div().id("page").max_w(px(400.)).h(px(600.)).overflow_y_scroll().track_scroll(scroll);
             div().child(page.child(view.clone())).child(in_sight(scroll)).into_any_element()
         },
     )
@@ -1600,6 +1609,56 @@ fn a_comment_keeps_the_keyboard_and_what_is_selected(cx: &mut TestAppContext) {
     }
     assert!(!labels(&mut ui, Role::Paragraph).is_empty());
     assert_eq!(copies(&mut ui), selected);
+}
+
+/// All texts share the time for one picture, which can run out exactly between
+/// two of them. The window has to come to an end by itself: nothing else asks
+/// for another picture here.
+#[gpui_kit::test]
+fn no_comment_in_view_stays_empty(cx: &mut TestAppContext) {
+    let scroll = gpui_kit::ScrollHandle::new();
+    let (mut ui, page) = long_talk(1, &scroll, cx);
+    let links: String = (0..60).map(|at| format!("[l{at}](https://a.test/{at}) ")).collect();
+    let signs = "\u{2192}\u{2588} ".repeat(200);
+    let bodies = [links.clone(), signs.clone(), [links, signs].join("\n\n").repeat(4)];
+    let written = |id: u64| comment(id, &bodies[if id.is_multiple_of(10) { 2 } else { id as usize % 2 }]);
+    set_all(&mut ui, &page, (1..=60).map(written).collect());
+
+    let mut empty = Vec::new();
+    // The first time teaches how high all are.
+    for (round, width) in [(0, 400.), (1, 400.), (2, 300.), (3, 400.)] {
+        ui.resize(width, 600.);
+        let steps = (scroll.max_offset().y / px(230.)) as usize;
+        for step in 0..=steps {
+            // Far from the one before, so that all in view are new.
+            let step = if step % 2 == 0 { step / 2 } else { steps - step / 2 };
+            ui.time(|window, _| {
+                scroll.set_offset(point(px(0.), px(-230.) * step as f32));
+                window.refresh();
+            });
+            ui.cx.run_until_parked();
+            let drawn = page.read_with(ui.cx, |page, _| page.pictures.get());
+            ui.cx.run_until_parked();
+            assert_eq!(page.read_with(ui.cx, |page, _| page.pictures.get()), drawn, "it is at rest");
+            let mut texts = ui.as_drawn(|window| {
+                let texts = window.find_all_by_role(Role::Paragraph);
+                texts.iter().map(|text| (text.bounds().top(), text.bounds().bottom())).collect::<Vec<_>>()
+            });
+            texts.sort_by(|one, other| one.partial_cmp(other).unwrap());
+            // Between two there is only who wrote it and when.
+            let mut end = px(0.);
+            let mut is_empty = false;
+            for (top, bottom) in texts {
+                is_empty |= top < px(600.) && top - end > px(60.);
+                end = end.max(bottom);
+            }
+            is_empty |= end < px(540.) && step < steps;
+            if is_empty {
+                empty.push((round, step));
+            }
+        }
+    }
+    assert!(empty.is_empty(), "{} places: {empty:?}", empty.len());
 }
 
 /// How high the lines above are is only a guess until they were in view.

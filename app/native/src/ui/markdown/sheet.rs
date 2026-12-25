@@ -1010,7 +1010,7 @@ impl Element for Body {
         });
         let mut lines = Vec::new();
         let (mut drawn, mut first) = (Vec::new(), None);
-        let (mut is_full, mut has_new) = (false, false);
+        let mut is_full = false;
         let mut top = bounds.top() - moved;
         for (at, line) in sheet.lines.lines.iter().enumerate() {
             let known = sheet.heights.borrow().first().and_then(|heights| heights.lines.get(at).copied());
@@ -1022,7 +1022,6 @@ impl Element for Body {
                 // bottom.
                 is_full = is_full || !pace::in_view(line.cost, cx);
                 is_drawn = !is_full;
-                has_new |= is_drawn;
             }
             // What has the keyboard is there also when it is out of view, or the
             // window would take it for gone.
@@ -1059,7 +1058,9 @@ impl Element for Body {
             in_sight::stay(Bounds::new(point(bounds.left(), view.top()), size(px(1.), px(1.))), moved, cx);
         }
         let is_moved = (sheet.height() - laid_out).abs() > px(0.5);
-        if is_moved || (is_full && has_new) || !sheet.is_measured() {
+        // When there was no time left, something else in this picture had it, and
+        // what is drawn costs nothing in the next one. So this comes to an end.
+        if is_moved || is_full || !sheet.is_measured() {
             let view = self.view.clone();
             cx.defer(move |cx| drop(view.update(cx, |_, cx| cx.notify())));
         }
