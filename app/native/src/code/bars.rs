@@ -569,6 +569,31 @@ impl Builder<'_> {
     }
 }
 
+/// The lines that stay at the top: a press goes to them.
+pub fn stuck(pane: &Entity<Pane>, view: Bounds<Pixels>, lines: Vec<(u32, f32)>, cx: &mut App) -> Vec<Placed> {
+    let all = lines.into_iter().rev().filter_map(|(line, y)| {
+        let sheet = pane.read(cx).sheet()?.clone();
+        let text = sheet.at(line, None).trim();
+        let label = format!("{} {}: {text}", say(Word::GoToLine, cx).trim_end_matches('…'), line + 1);
+        let mut press = Press::new(("stuck", line), SharedString::from(label));
+        // The keyboard has a way to go to any line.
+        press.mouse_only = true;
+        let of = pane.downgrade();
+        press.on_click = Some(Box::new(move |_, window, cx| {
+            let _ = of.update(cx, |pane, cx| pane.go_to_head(line, window, cx));
+        }));
+        let press = press
+            .element(0., px(0.))
+            .size_full()
+            .block_mouse_except_scroll()
+            .hover(|style| style.bg(gpui::white().opacity(0.06)));
+        let bounds =
+            Bounds::new(view.origin + point(px(0.), px(y)), size(view.size.width - SCROLLBAR, px(ROW)));
+        Some((bounds, press.into_any_element()))
+    });
+    all.collect()
+}
+
 /// The regions that are shown again as a whole, with the row they start at.
 fn folds(rows: &Arranged, seen: std::ops::Range<usize>) -> Vec<(u32, usize)> {
     let flat = |row: usize| match rows.get(row) {

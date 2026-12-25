@@ -529,6 +529,10 @@ pub struct Prepared {
     hitbox: Hitbox,
     layers: Vec<Layer>,
     children: Vec<(Bounds<Pixels>, AnyElement)>,
+    /// The lines that stay at the top, above all others, and what makes them
+    /// something to press.
+    stuck: Vec<Layer>,
+    above: Vec<(Bounds<Pixels>, AnyElement)>,
     /// What is read aloud, a line each.
     spoken: Vec<Spoken>,
 }
@@ -887,6 +891,26 @@ impl Brush<'_> {
         Some(speak(numbers, change, line))
     }
 
+    /// A line that stays at the top, without anything that is marked in it.
+    fn stuck(&self, lane: &Lane, front: &mut Layer, text: &mut Layer, line: u32, top: Pixels) {
+        let rows = &self.shown.rows;
+        let Some((side, number, pieces)) = pieces_at(rows, line, lane.side) else { return };
+        let left = self.view.origin.x + px(lane.left);
+        for layer in [&mut *front, &mut *text] {
+            let whole = Bounds::new(point(layer.clip.left(), top), size(layer.clip.size.width, px(ROW)));
+            layer.under.push((whole, self.tokens.bg.into()));
+        }
+        if let Some(at) = lane.numbers.into_iter().flatten().next_back() {
+            self.number(front, number + 1, point(left + px(at), top), ROW, rgb(NUMBER).into());
+        }
+        let piece = piece(&rows.sheet, side, number, &pieces, 0, self.from);
+        let runs = runs(&piece, self.shown.new.line(number), rgb(CODE).into(), &[]);
+        let shaped = self.system.shape_line(piece.drawn.text.clone().into(), TEXT, &runs, None);
+        let start = left + px(lane.text) - self.slide;
+        let at = point(start + px(piece.indent as f32 * self.pane.lanes().advance), top);
+        text.texts.push((at, px(ROW), shaped));
+    }
+
     /// Whether this is where the caret is before anybody has put it elsewhere,
     /// which only shows once the keyboard is there.
     fn is_first(&self, lane: &Lane, one: &Line, number: u32) -> bool {
@@ -1123,7 +1147,14 @@ impl Element for Surface {
         self.pane.update(cx, |pane, cx| pane.fit(view, window, cx));
         let hitbox = window.insert_hitbox(view, HitboxBehavior::Normal);
         let tokens = tokens(cx);
-        let mut prepared = Prepared { hitbox, layers: Vec::new(), children: Vec::new(), spoken: Vec::new() };
+        let mut prepared = Prepared {
+            hitbox,
+            layers: Vec::new(),
+            children: Vec::new(),
+            stuck: Vec::new(),
+            above: Vec::new(),
+            spoken: Vec::new(),
+        };
         let pane = self.pane.read(cx);
         let Some(shown) = &pane.shown else { return prepared };
         let (rows, lanes) = (&shown.rows, pane.lanes());
@@ -1195,6 +1226,26 @@ impl Element for Surface {
             let line = Bounds::new(front.clip.origin, size(px(1.), view.size.height));
             front.over.push((line, tokens.border));
         }
+        let stuck = pane.stuck();
+        if let ([(front, text)], [lane], Some((_, last))) = (&layers[..], lanes.all(), stuck.last()) {
+            let height = px(last + ROW);
+            let within =
+                |clip: Bounds<Pixels>| Layer::new(Bounds::new(clip.origin, size(clip.size.width, height)));
+            let (mut front, mut text) = (within(front.clip), within(text.clip));
+            // The last one is pushed away by the end of its block, so it is below the others.
+            for &(line, y) in stuck.iter().rev() {
+                brush.stuck(lane, &mut front, &mut text, line, view.top() + px(y));
+            }
+            // A shadow on what goes on below.
+            let mut shadow = Layer::new(view);
+            for (n, dark) in [0.35, 0.2, 0.08].into_iter().enumerate() {
+                let at = point(view.left(), view.top() + height + px(n as f32));
+                shadow
+                    .over
+                    .push((Bounds::new(at, size(view.size.width, px(1.))), gpui::black().opacity(dark)));
+            }
+            prepared.stuck = vec![shadow, front, text];
+        }
         prepared.layers = layers.into_iter().flat_map(|(front, text)| [front, text]).collect();
         if let Kind::Blame(blame) = &rows.sheet.kind {
             // Behind the commits, in one piece, so that nothing shows between them.
@@ -1220,6 +1271,11 @@ impl Element for Surface {
             });
             prepared.children.push((at, child));
         }
+        for (at, mut child) in bars::stuck(&entity, view, stuck, cx) {
+            child.layout_as_root(at.size.map(AvailableSpace::Definite), window, cx);
+            child.prepaint_at(at.origin, window, cx);
+            prepared.above.push((at, child));
+        }
         prepared
     }
 
@@ -1239,6 +1295,12 @@ impl Element for Surface {
         }
         window.with_content_mask(Some(ContentMask { bounds: view }), |window| {
             for (_, child) in &mut prepared.children {
+                child.paint(window, cx);
+            }
+            for layer in prepared.stuck.drain(..) {
+                layer.paint(window, cx);
+            }
+            for (_, child) in &mut prepared.above {
                 child.paint(window, cx);
             }
         });

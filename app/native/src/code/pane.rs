@@ -426,6 +426,7 @@ impl Pane {
         let top = self.top();
         let moved = top - std::mem::replace(&mut self.last_top, top);
         let was = self.scroll.0.view.replace(view);
+        let room_for_stuck = self.room_for_stuck();
         let Some(shown) = &mut self.shown else { return };
         let rows = &mut shown.rows;
         let is_split = self.wants_split && rows.sheet.is_diff() && f32::from(view.size.width) >= SPLIT;
@@ -474,11 +475,11 @@ impl Pane {
             if let Some(spot) = surface::spot(&self.lanes, rows, place, side, window) {
                 let line = spot.y + top;
                 let (above, below) = (line, line + f64::from(spot.height));
-                if above < y || below > y + height {
+                if above < y + room_for_stuck || below > y + height {
                     y = if middle {
                         above - (height - f64::from(spot.height)) / 2.
-                    } else if above < y {
-                        above
+                    } else if above < y + room_for_stuck {
+                        above - room_for_stuck
                     } else {
                         below - height
                     };
@@ -1905,5 +1906,50 @@ mod tests {
         }
         println!("folded and drawn in {best:?}");
         assert!(best.as_millis() < 100, "{best:?} without optimization");
+    }
+
+    #[gpui_kit::test]
+    fn up_to_five_lines_of_the_surrounding_blocks_stay(cx: &mut TestAppContext) {
+        // Seven blocks in each other, and much in the innermost.
+        let deep: String = (0..7).map(|n| format!("{}in{n} {{\n", "  ".repeat(n))).collect();
+        let many: String = (0..60).map(|n| format!("{}a{n};\n", "  ".repeat(7))).collect();
+        let ends: String = (0..7).rev().map(|n| format!("{}}}\n", "  ".repeat(n))).collect();
+        let sheet = Sheet::file("a.ts", Text::new(format!("{deep}{many}{ends}{}", "end\n".repeat(30))));
+        let window = coloured(sheet, cx);
+        let mut stuck = |y: f64| {
+            after(window, cx, |pane, _, _| {
+                pane.scroll.set(0., y);
+                pane.stuck()
+            })
+        };
+        assert_eq!(stuck(0.), [], "everything is seen");
+        assert_eq!(stuck(TOP), []);
+        // 300 pixels have room for four.
+        assert_eq!(stuck(400.), [(0, 0.), (1, 16.), (2, 32.), (3, 48.)]);
+        // The last line of the outermost block is 72, which ends at 6 + 73 * 16.
+        assert_eq!(stuck(6. + 73. * 16. - 10.), [(0, -6.)]);
+        assert_eq!(stuck(6. + 73. * 16. + 1.), []);
+
+        // The caret does not go behind them, and a press on one goes to its line.
+        after(window, cx, |pane, window, cx| {
+            put(pane, 40, 0, cx);
+            window.focus(&pane.focus, cx);
+        });
+        press(window, "pageup", cx);
+        let head = after(window, cx, |pane, _, _| {
+            let rows = &pane.shown.as_ref().unwrap().rows;
+            pane.offset(rows.row_of(pane.selection().unwrap().head.flat))
+        });
+        assert!(head >= 64., "{head}");
+        cx.update_window(window.into(), |_, window, cx| {
+            let at = window.find_by_label("Go to line 3: in2 {").bounds().center();
+            window.pointer_down(at, MouseButton::Left, cx);
+            window.pointer_up(at, MouseButton::Left, cx);
+        })
+        .unwrap();
+        assert_eq!(
+            after(window, cx, |pane, _, _| pane.selection().unwrap().head),
+            Place { flat: 2, byte: 4 }
+        );
     }
 }

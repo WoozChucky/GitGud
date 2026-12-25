@@ -8,7 +8,10 @@ use gud_diff::Side;
 
 use super::motion::Step;
 use super::pane::Pane;
-use super::sheet::{Arranged, Kind, Place};
+use super::sheet::{Arranged, Kind, Place, ROW};
+
+/// So many lines stay at the top at most, as in Monaco.
+const STUCK: usize = 5;
 
 /// What is folded or shown again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,6 +160,15 @@ impl Pane {
         self.toggle_fold(block, false, cx);
     }
 
+    /// To the first letter of a line that stayed at the top.
+    pub fn go_to_head(&mut self, line: u32, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&gpui::Focusable::focus_handle(self, cx), cx);
+        let Some(text) = self.sheet().map(|sheet| sheet.at(line, None)) else { return };
+        let byte = (text.len() - text.trim_start().len()) as u32;
+        let place = Place { flat: line, byte };
+        self.go_to(place..place, None, cx);
+    }
+
     /// Whatever is at the top stays there. A caret in what is hidden goes to
     /// the line that stays for it.
     fn folding(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Arranged)) {
@@ -205,6 +217,48 @@ impl Pane {
         }
         let flat = hidden.start.saturating_sub(1);
         Place { flat, byte: rows.sheet.at(flat, None).len() as u32 }
+    }
+
+    /// How many lines can stay at the top: never more than a quarter of all.
+    fn most_stuck(&self) -> usize {
+        if !self.can_fold() {
+            return 0;
+        }
+        let lines = f32::from(self.scroll.view().size.height) / ROW;
+        ((lines / 4.) as usize).min(STUCK)
+    }
+
+    /// The room they may need, so that the caret does not go behind them.
+    pub(super) fn room_for_stuck(&self) -> f64 {
+        self.most_stuck() as f64 * f64::from(ROW)
+    }
+
+    /// The first lines of the blocks around what is at the top, and how far from
+    /// there each is drawn. The last is pushed out by the end of its block.
+    pub fn stuck(&self) -> Vec<(u32, f32)> {
+        let mut all = Vec::new();
+        let Some(rows) = self.shown.as_ref().map(|shown| &shown.rows) else { return all };
+        let blocks = rows.sheet.blocks(Side::New);
+        let y = self.scroll.at().1 - self.top();
+        for n in 0..self.most_stuck() {
+            // What it covers.
+            let at = y + n as f64 * f64::from(ROW);
+            if at < 0. {
+                break;
+            }
+            let path = blocks.path(rows.line_of(rows.at(at)));
+            let Some(block) = path.get(n).and_then(|&block| blocks.get(block)) else { break };
+            if rows.top(rows.row_of(block.first)) >= at {
+                break;
+            }
+            let end = rows.top(rows.row_of(block.last) + 1);
+            let pushed = (end - at - f64::from(ROW)).min(0.);
+            all.push((block.first, (n as f64 * f64::from(ROW) + pushed) as f32));
+            if pushed < 0. {
+                break;
+            }
+        }
+        all
     }
 
     /// How many matches are in some lines of the list.
