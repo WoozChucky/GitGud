@@ -56,6 +56,14 @@ impl Core {
         Ok(())
     }
 
+    /// For a test that removes its folder: what an interface still does while it
+    /// is taken down is saved nowhere, or it would be in that of the next test.
+    #[cfg(feature = "probe")]
+    pub fn save_nothing_more(&self) {
+        self.set_let_go(true);
+        let _ = self.let_go_of_ui_state(true);
+    }
+
     /// After [`let_go`](Self::let_go), when the other one is gone. The shells
     /// are not started again.
     pub(super) fn take_back(&self) {

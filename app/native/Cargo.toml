@@ -68,7 +68,7 @@ windows-sys = { version = "0.101", features = [
 
 [dev-dependencies]
 # Tests have servers of their own, also for updates, and keep secrets in memory.
-gud-app = { path = "../../crates/gud-app", features = ["test-hosts", "test-feed"] }
+gud-app = { path = "../../crates/gud-app", features = ["probe", "test-hosts", "test-feed"] }
 gud-store = { path = "../../crates/gud-store", features = ["memory-credentials"] }
 gud-update = { path = "../../crates/gud-update", features = ["test-feed"] }
 gud-ipc = { path = "../../crates/gud-ipc" }

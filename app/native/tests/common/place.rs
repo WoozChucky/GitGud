@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use gitgud_native::app::AppModel;
@@ -16,21 +16,26 @@ use gud_app::addresses::{set_addresses, Addresses};
 use gud_app::Core;
 use gud_store::{ProfileDraft, Settings};
 use tempfile::TempDir;
-use tokio::runtime::Runtime;
+use tokio::runtime::{Handle, Runtime};
 
 use super::host::Host;
 
 pub struct Place {
     folder: Option<TempDir>,
+    cx: TestAppContext,
+    /// Ends with the place, and with it whatever is still at work there.
+    runtime: Option<Runtime>,
     /// All that work in it.
     cores: RefCell<Vec<Core>>,
     /// The folder of the settings is one for the whole process.
     _alone: MutexGuard<'static, ()>,
 }
 
-pub fn runtime() -> &'static Runtime {
-    static RUNTIME: OnceLock<Runtime> = OnceLock::new();
-    RUNTIME.get_or_init(|| Runtime::new().unwrap())
+static RUNTIME: Mutex<Option<Handle>> = Mutex::new(None);
+
+/// That of the [`Place`] there is.
+pub fn runtime() -> Handle {
+    RUNTIME.lock().unwrap().clone().expect("there is no place")
 }
 
 impl Place {
@@ -48,12 +53,20 @@ impl Place {
             ui::init(cx);
             texts::init(Some("en"), cx);
         });
-        Self { folder: Some(folder), cores: RefCell::default(), _alone: alone }
+        let runtime = Runtime::new().unwrap();
+        *RUNTIME.lock().unwrap() = Some(runtime.handle().clone());
+        Self {
+            folder: Some(folder),
+            cx: cx.clone(),
+            runtime: Some(runtime),
+            cores: RefCell::default(),
+            _alone: alone,
+        }
     }
 
     /// The program as it is before its profile is loaded.
     pub fn model(&self, cx: &mut TestAppContext) -> Entity<AppModel> {
-        let bridge = Bridge::new(runtime().handle().clone());
+        let bridge = Bridge::new(runtime());
         self.cores.borrow_mut().push(bridge.core().clone());
         cx.update(|cx| AppModel::new(bridge, cx))
     }
@@ -191,12 +204,21 @@ impl Drop for FailingGit {
     }
 }
 
-/// Leaves nothing behind. The model still lives, and what it remembers is
-/// written a moment after it changed: into a folder that would come back.
+/// Leaves nothing behind. What a model changed is written a moment later: into a
+/// folder that would come back, or into that of the next test.
 impl Drop for Place {
     fn drop(&mut self) {
-        for core in self.cores.take() {
+        if !std::thread::panicking() {
+            self.cx.quit(); // the views have shells that run in there
+        }
+        let (cores, runtime) = (self.cores.take(), self.runtime.take().unwrap());
+        for core in &cores {
+            let _ = runtime.block_on(core.run_ordered(|_| Ok(()))); // the last of them
+        }
+        runtime.shutdown_timeout(Duration::from_secs(20));
+        for core in &cores {
             core.shutdown();
+            core.save_nothing_more();
         }
         let folder = self.folder.take().unwrap().keep();
         let start = Instant::now();
