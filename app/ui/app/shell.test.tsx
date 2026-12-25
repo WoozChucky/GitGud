@@ -3004,6 +3004,17 @@ describe('what is sent with an account', () => {
     await act(async () => { answer.reject('work.toml is in use'); await switched; await fetched; });
     expect(fake.calls('fetch_remote')).toHaveLength(1);
   });
+  it('what Git does goes out for the profile that showed when it was asked for', async () => {
+    await start();
+    fake.handlers.fetch_remote = fake.handlers.repo_revert = () => done;
+    await act(async () => { await app.commands.fetch(alpha); await app.setFavorite('/src/delta', true); });
+    await act(() => app.switchProfile('work'));
+    await open(alpha);
+    await act(async () => { await app.commands.fetch(alpha); });
+    expect([fake.profiles('fetch_remote'), fake.profiles('add_favorite')]).toEqual([['default', 'work'], ['default']]);
+    // The first tabs come back before anybody chose one.
+    expect(fake.profiles('open_repo').at(-1)).toBe('work');
+  });
   it('fetches of all repositories end with the profile they were for', async () => {
     await start();
     await open('/src/beta');

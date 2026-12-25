@@ -313,10 +313,15 @@ impl GitExecutor {
 
     /// A copy that keeps the profile of now, whichever is chosen later.
     pub fn as_now(&self) -> Self {
-        Self { scope: Arc::new(RwLock::new(self.scope())), ..self.clone() }
+        self.within(self.scope())
     }
 
-    fn scope(&self) -> Option<GitScope> {
+    /// A copy that runs for this profile, whichever is chosen.
+    pub fn within(&self, scope: Option<GitScope>) -> Self {
+        Self { scope: Arc::new(RwLock::new(scope)), ..self.clone() }
+    }
+
+    pub fn scope(&self) -> Option<GitScope> {
         self.scope.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 

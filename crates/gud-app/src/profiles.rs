@@ -5,7 +5,6 @@
 
 use gud_store::{ProfileDraft, Profiles, Session, Settings, PATIENCE};
 
-use crate::core::scope;
 use crate::Core;
 
 impl Core {
@@ -37,7 +36,7 @@ impl Core {
         let mut profiles = self.profiles().lock().map_err(|e| e.to_string())?;
         self.loaded()?;
         profiles.change(|list| list.update(&id, draft)).map_err(|e| e.to_string())?;
-        self.executor().set_scope(scope(&profiles));
+        self.set_scope(&profiles);
         Ok(profiles.clone())
     }
 
@@ -80,7 +79,7 @@ impl Core {
             // under the lock, so that none is of the new one yet.
             self.stop_watching(None);
         }
-        self.executor().set_scope(scope(&profiles));
+        self.set_scope(&profiles);
         Ok(profiles.clone())
     }
 

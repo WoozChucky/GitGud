@@ -58,7 +58,8 @@ impl Queue {
 impl Core {
     /// Runs an `async` command, from any thread. It starts when all ordered
     /// work given before has ended, so a setting saved with
-    /// [`run_ordered`](Self::run_ordered) counts for it.
+    /// [`run_ordered`](Self::run_ordered) counts for it. It belongs to the
+    /// profile that is active when this is called.
     pub fn run<T, F, Fut>(&self, work: F) -> CoreTask<T>
     where
         F: FnOnce(Core) -> Fut,
@@ -66,7 +67,7 @@ impl Core {
         T: Send + 'static,
     {
         let (sender, answer) = oneshot::channel();
-        let (work, runtime) = (work(self.clone()), self.runtime().clone());
+        let (work, runtime) = (work(self.as_now()), self.runtime().clone());
         self.queue().push(Box::new(move || {
             runtime.spawn(async move {
                 let _ = sender.send(work.await); // perhaps nobody waits
@@ -78,13 +79,14 @@ impl Core {
     /// Runs a command that is not `async`, from any thread and off the
     /// caller's: one at a time, in the order of the calls. It must not wait for
     /// a [`run`](Self::run), which could be behind it. Work that still waits
-    /// when the program ends is lost, see [`shutdown`](Self::shutdown).
+    /// when the program ends is lost, see [`shutdown`](Self::shutdown). It
+    /// belongs to the profile that is active when this is called.
     pub fn run_ordered<T: Send + 'static>(
         &self,
         work: impl FnOnce(&Core) -> Result<T, String> + Send + 'static,
     ) -> CoreTask<T> {
         let (sender, answer) = oneshot::channel();
-        let core = self.clone();
+        let core = self.as_now();
         self.queue().push(Box::new(move || {
             let _ = sender.send(work(&core));
         }));

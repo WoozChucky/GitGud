@@ -7,7 +7,8 @@
     },
     "add_favorite": {
       "args": {
-        "path": "String"
+        "path": "String",
+        "profile": "Option<ProfileId>"
       },
       "kind": "sync",
       "returns": "Result<(), String>"
@@ -219,6 +220,7 @@
         "id": "String",
         "name": "String",
         "parent": "String",
+        "profile": "Option<ProfileId>",
         "url": "String"
       },
       "kind": "async",
@@ -260,6 +262,7 @@
         "message": "String",
         "messageOnly": "Option<bool>",
         "path": "String",
+        "profile": "Option<ProfileId>",
         "signOff": "Option<bool>"
       },
       "kind": "async",
@@ -356,6 +359,7 @@
       "args": {
         "name": "String",
         "path": "String",
+        "profile": "Option<ProfileId>",
         "remote": "String"
       },
       "kind": "async",
@@ -397,7 +401,8 @@
     },
     "fetch_in_background": {
       "args": {
-        "path": "String"
+        "path": "String",
+        "profile": "Option<ProfileId>"
       },
       "kind": "async",
       "returns": "Result<bool, String>"
@@ -405,6 +410,7 @@
     "fetch_remote": {
       "args": {
         "path": "String",
+        "profile": "Option<ProfileId>",
         "remote": "Option<String>"
       },
       "kind": "async",
@@ -743,6 +749,7 @@
     "open_repo": {
       "args": {
         "path": "String",
+        "profile": "Option<ProfileId>",
         "remember": "Option<bool>"
       },
       "kind": "async",
@@ -790,7 +797,8 @@
     },
     "pull_repo": {
       "args": {
-        "path": "String"
+        "path": "String",
+        "profile": "Option<ProfileId>"
       },
       "kind": "async",
       "returns": "Result<RemoteOpOutput, String>"
@@ -808,6 +816,7 @@
       "args": {
         "branch": "Option<String>",
         "path": "String",
+        "profile": "Option<ProfileId>",
         "remote": "Option<String>",
         "setUpstream": "Option<bool>"
       },
@@ -842,14 +851,16 @@
     },
     "remove_favorite": {
       "args": {
-        "path": "String"
+        "path": "String",
+        "profile": "Option<ProfileId>"
       },
       "kind": "sync",
       "returns": "Result<(), String>"
     },
     "remove_recent": {
       "args": {
-        "path": "String"
+        "path": "String",
+        "profile": "Option<ProfileId>"
       },
       "kind": "sync",
       "returns": "Result<(), String>"
@@ -873,7 +884,8 @@
     },
     "reorder_favorites": {
       "args": {
-        "order": "Vec<String>"
+        "order": "Vec<String>",
+        "profile": "Option<ProfileId>"
       },
       "kind": "sync",
       "returns": "Result<(), String>"
@@ -890,7 +902,8 @@
     "repo_cherry_pick": {
       "args": {
         "oids": "Vec<String>",
-        "path": "String"
+        "path": "String",
+        "profile": "Option<ProfileId>"
       },
       "kind": "async",
       "returns": "Result<RemoteOpOutput, String>"
@@ -904,7 +917,8 @@
     },
     "repo_cherry_pick_continue": {
       "args": {
-        "path": "String"
+        "path": "String",
+        "profile": "Option<ProfileId>"
       },
       "kind": "async",
       "returns": "Result<RemoteOpOutput, String>"
@@ -980,7 +994,8 @@
       "args": {
         "ffOnly": "Option<bool>",
         "oid": "String",
-        "path": "String"
+        "path": "String",
+        "profile": "Option<ProfileId>"
       },
       "kind": "async",
       "returns": "Result<RemoteOpOutput, String>"
@@ -1050,6 +1065,7 @@
       "args": {
         "branch": "String",
         "path": "String",
+        "profile": "Option<ProfileId>",
         "remote": "String"
       },
       "kind": "async",
@@ -1058,6 +1074,7 @@
     "repo_push_tags": {
       "args": {
         "path": "String",
+        "profile": "Option<ProfileId>",
         "remote": "Option<String>"
       },
       "kind": "async",
@@ -1072,7 +1089,8 @@
     },
     "repo_rebase_continue": {
       "args": {
-        "path": "String"
+        "path": "String",
+        "profile": "Option<ProfileId>"
       },
       "kind": "async",
       "returns": "Result<RemoteOpOutput, String>"
@@ -1080,7 +1098,8 @@
     "repo_rebase_onto": {
       "args": {
         "base": "String",
-        "path": "String"
+        "path": "String",
+        "profile": "Option<ProfileId>"
       },
       "kind": "async",
       "returns": "Result<RemoteOpOutput, String>"
@@ -1088,7 +1107,8 @@
     "repo_rebase_start": {
       "args": {
         "base": "String",
-        "path": "String"
+        "path": "String",
+        "profile": "Option<ProfileId>"
       },
       "kind": "async",
       "returns": "Result<RemoteOpOutput, String>"
@@ -1131,7 +1151,8 @@
       "args": {
         "mainline": "Option<u32>",
         "oid": "String",
-        "path": "String"
+        "path": "String",
+        "profile": "Option<ProfileId>"
       },
       "kind": "async",
       "returns": "Result<RemoteOpOutput, String>"
@@ -1171,6 +1192,7 @@
       "args": {
         "message": "Option<String>",
         "path": "String",
+        "profile": "Option<ProfileId>",
         "untracked": "bool"
       },
       "kind": "async",
@@ -1188,6 +1210,7 @@
         "force": "bool",
         "init": "bool",
         "path": "String",
+        "profile": "Option<ProfileId>",
         "remote": "bool",
         "submodule": "Option<String>"
       },
@@ -1207,6 +1230,7 @@
         "message": "Option<String>",
         "name": "String",
         "path": "String",
+        "profile": "Option<ProfileId>",
         "target": "Option<String>"
       },
       "kind": "async",

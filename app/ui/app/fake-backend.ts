@@ -1,6 +1,6 @@
 import { vi } from 'vitest';
 import type { Backend } from './backend';
-import { OTHER_PROFILE } from '../shared/refusals';
+import { OF_THE_ACTIVE_PROFILE, OTHER_PROFILE } from '../shared/refusals';
 import type { Profile } from './app';
 
 export const oid = (n: number) => n.toString(16).padStart(40, '0');
@@ -91,6 +91,13 @@ export function fakeBackend() {
   return {
     backend, handlers, state,
     emit: (event: string, payload: unknown) => events[event]?.forEach(handler => handler(payload)),
-    calls: (command: string) => invoke.mock.calls.filter(([name]) => name === command).map(([, args]) => args ?? {}),
+    /** Without the profile that `App` adds. */
+    calls: (command: string) => invoke.mock.calls.filter(([name]) => name === command).map(([, args = {}]) => {
+      if (!OF_THE_ACTIVE_PROFILE.has(command)) return args;
+      const { profile: _, ...own } = args;
+      return own;
+    }),
+    /** The profile each of them was for. */
+    profiles: (command: string) => invoke.mock.calls.filter(([name]) => name === command).map(([, args]) => args?.profile),
   };
 }

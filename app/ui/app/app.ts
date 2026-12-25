@@ -133,8 +133,13 @@ export class App {
     const backend = this.backend = {
       listen,
       invoke: async <T>(command: string, args?: Record<string, unknown>) => {
-        // One that is not remembered changes no list.
-        if (this.leaving && OF_THE_ACTIVE_PROFILE.has(command) && args?.remember !== false) throw this.t('toasts.otherProfile');
+        if (OF_THE_ACTIVE_PROFILE.has(command)) {
+          // One that is not remembered changes no list.
+          if (this.leaving && args?.remember !== false) throw this.t('toasts.otherProfile');
+          // Another one may be chosen before it arrives. None is known at first.
+          const { ui, profile } = this.store.get();
+          args = { ...args, profile: ui ? profile : null };
+        }
         return invoke<T>(command, args).catch(error => { throw inWords(error, this.translate); });
       },
     };

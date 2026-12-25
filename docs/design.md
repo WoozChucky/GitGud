@@ -56,12 +56,17 @@ profile":
   command cannot forget it.
 - What has begun ends with the account it began with, also in Git: name, mail and
   logins are fixed when the command is given, not when its turn comes.
-- Commands of Git do not say whose they are, so none begins while another profile
-  comes. Operations wait until it is known how that ends (`Flow::run_steps`,
+- Commands of Git and those for the lists of repositories have no account in their
+  arguments. A `Core` for one command knows in which profile it was given instead:
+  `Core::run` and `run_ordered` make one, and `Core::of` does for the web page,
+  which adds the profile that it shows to each of them (`OF_THE_ACTIVE_PROFILE`).
+  Git works for that profile then, whichever is the active one, and a list of
+  another profile is not changed.
+- None of them begins while another profile comes. Operations wait until it is known how that ends (`Flow::run_steps`,
   `Workspace.operate`): when it fails they go on, otherwise they are dropped and
   that is told. A clone, a background fetch, a favourite and opening a repository
-  are refused at once (`app/while_here.rs`, `OF_THE_ACTIVE_PROFILE`). In the native
-  interface `clippy.toml` forbids every other way.
+  are refused at once (`app/while_here.rs`, the wrapper of `invoke` in `app.ts`).
+  In the native interface `clippy.toml` forbids every other way.
 
 ## Repositories
 

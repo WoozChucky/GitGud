@@ -18,6 +18,7 @@ use gud_terminal::PtySession;
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
+use crate::account::{ProfileId, OTHER_PROFILE};
 use crate::editor::EditorHub;
 use crate::events::EventSink;
 use crate::lifecycle::interface::Interface;
@@ -48,8 +49,19 @@ pub struct CoreOptions {
 }
 
 /// GitGud without an interface. Clones are the same GitGud.
+///
+/// One that is made for a single command also knows for which profile that was
+/// given, see [`Core::as_now`]. Its Git writes under the name of that profile and
+/// gets its logins, whichever is the active one by then.
 #[derive(Clone)]
-pub struct Core(Arc<Inner>);
+pub struct Core(Arc<Inner>, Option<Arc<Asker>>);
+
+/// The profile a command was given in.
+struct Asker {
+    scope: GitScope,
+    /// From the first use on.
+    git: OnceLock<GitExecutor>,
+}
 
 type Change = Box<dyn Fn(&mut Settings) + Send>;
 
@@ -59,7 +71,7 @@ pub(crate) struct WeakCore(Weak<Inner>);
 
 impl WeakCore {
     pub fn upgrade(&self) -> Option<Core> {
-        self.0.upgrade().map(Core)
+        self.0.upgrade().map(|inner| Core(inner, None))
     }
 }
 
@@ -167,7 +179,61 @@ impl Core {
     }
 
     pub(crate) fn executor(&self) -> &GitExecutor {
-        self.0.executor.get_or_init(|| with_helpers(self.0.git.clone(), &self.0.helpers, None))
+        let all = || self.0.executor.get_or_init(|| with_helpers(self.0.git.clone(), &self.0.helpers, None));
+        let Some(asker) = &self.1 else { return all() };
+        asker.git.get_or_init(|| {
+            let (git, profile) = (all(), &asker.scope.profile);
+            // The same one may have another name by now, and it may only have
+            // become known which one it is.
+            let is_active = git.scope().is_some_and(|scope| scope.profile == *profile);
+            match is_active || profile.is_empty() {
+                true => git.as_now(),
+                false => git.within(Some(asker.scope.clone())),
+            }
+        })
+    }
+
+    /// The same GitGud for one command that is given now: it belongs to the
+    /// active profile, also when another one is chosen before it begins.
+    pub fn as_now(&self) -> Self {
+        if self.1.is_some() {
+            return self.clone();
+        }
+        self.within(self.0.git.scope().unwrap_or_default())
+    }
+
+    /// The same for an interface whose commands arrive a little later: this is
+    /// the profile that it shows. An error when that one was deleted. None while
+    /// the interface does not know any.
+    pub fn of(&self, profile: Option<&ProfileId>) -> Result<Self, String> {
+        let profiles = self.profiles().lock().map_err(|e| e.to_string())?;
+        match profile {
+            Some(profile) if !profiles.active.is_empty() => {
+                let scope = scope_of(&profiles, profile.as_str()).ok_or(OTHER_PROFILE)?;
+                Ok(self.within(scope))
+            }
+            _ => Ok(self.as_now()),
+        }
+    }
+
+    fn within(&self, scope: GitScope) -> Self {
+        Self(self.0.clone(), Some(Arc::new(Asker { scope, git: OnceLock::new() })))
+    }
+
+    /// The settings of the active profile, for a command that changes them. An
+    /// error when it was given in another one.
+    pub(crate) fn own_settings(&self) -> Result<MutexGuard<'_, Settings>, String> {
+        let settings = self.settings().lock().map_err(|e| e.to_string())?;
+        let given_in = self.1.as_ref().map(|asker| &asker.scope.profile).filter(|id| !id.is_empty());
+        match given_in.is_none_or(|profile| *profile == settings.profile) {
+            true => Ok(settings),
+            false => Err(OTHER_PROFILE.into()),
+        }
+    }
+
+    /// Switching, and what is changed in the active profile.
+    pub(crate) fn set_scope(&self, profiles: &Profiles) {
+        self.0.git.set_scope(scope(profiles));
     }
 
     /// Tells the helpers of all git commands from now on where GitGud listens.
@@ -244,7 +310,7 @@ impl Core {
         }
         git.set_scope(scope(&profiles));
 
-        Self(Arc::new_cyclic(|core| Inner {
+        let inner = Arc::new_cyclic(|core| Inner {
             opening: Arc::new(Opening::new(options.events.clone())),
             events: options.events,
             runtime: options.runtime,
@@ -271,7 +337,8 @@ impl Core {
             running: Arc::default(),
             ui_state: OnceLock::new(),
             updates: Updates::new(options.version, options.opened),
-        }))
+        });
+        Self(inner, None)
     }
 
     fn not_loaded(&self) -> MutexGuard<'_, Option<String>> {
@@ -287,12 +354,12 @@ impl Core {
     /// profile is the active one, and with it whose name they would carry.
     /// It stays that name, also when another profile is chosen before Git is done.
     pub(crate) fn author(&self) -> Result<GitExecutor, String> {
-        let profiles = self.profiles().lock().map_err(|e| e.to_string())?;
-        if profiles.active.is_empty() {
+        let git = self.executor().as_now();
+        if git.scope().is_none_or(|scope| scope.profile.is_empty()) {
             self.loaded()
                 .map_err(|e| format!("GitGud does not know yet which profile's name to use: {e}"))?;
         }
-        Ok(self.executor().as_now())
+        Ok(git)
     }
 
     /// Tries again what failed at the start. Only for commands that tell the
@@ -310,7 +377,7 @@ impl Core {
         let read = read_all(Duration::ZERO);
         // The list alone helps too, and one that was read before still does.
         if !read.profiles.active.is_empty() {
-            self.0.git.set_scope(scope(&read.profiles));
+            self.set_scope(&read.profiles);
             (*profiles, *settings) = (read.profiles, read.settings);
             self.note_damaged(read.damaged);
             *self.not_loaded() = read.not_loaded.clone();
@@ -510,10 +577,15 @@ fn read_all(patience: Duration) -> Read {
 }
 
 /// The identity and prompt scope git runs with for the active profile.
-pub fn scope(profiles: &Profiles) -> GitScope {
-    let (user_name, user_email) =
-        profiles.get(&profiles.active).map(|p| (p.git_name.clone(), p.git_email.clone())).unwrap_or_default();
-    GitScope { profile: profiles.active.clone(), user_name, user_email }
+fn scope(profiles: &Profiles) -> GitScope {
+    let unknown = || GitScope { profile: profiles.active.clone(), ..GitScope::default() };
+    scope_of(profiles, &profiles.active).unwrap_or_else(unknown)
+}
+
+fn scope_of(profiles: &Profiles, id: &str) -> Option<GitScope> {
+    let profile = profiles.get(id)?;
+    let (user_name, user_email) = (profile.git_name.clone(), profile.git_email.clone());
+    Some(GitScope { profile: id.into(), user_name, user_email })
 }
 
 /// The helpers Git asks through. Without a port they look it up in the port

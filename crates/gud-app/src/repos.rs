@@ -172,7 +172,7 @@ impl Core {
     /// Drop one repo from the recent list (repo management view, part 3).
     pub fn remove_recent(&self, path: String) -> Result<(), String> {
         let p = PathBuf::from(&path);
-        let mut s = self.settings().lock().map_err(|e| e.to_string())?;
+        let mut s = self.own_settings()?;
         self.change_settings(&mut s, |s| s.recent_repos.retain(|x| *x != p))
     }
 
@@ -184,14 +184,14 @@ impl Core {
 
     /// Star a repo (dedup, moves to front).
     pub fn add_favorite(&self, path: String) -> Result<(), String> {
-        let mut s = self.settings().lock().map_err(|e| e.to_string())?;
+        let mut s = self.own_settings()?;
         self.change_settings(&mut s, |s| s.add_favorite(PathBuf::from(path)))
     }
 
     /// Unstar a repo (no-op when not favorited).
     pub fn remove_favorite(&self, path: String) -> Result<(), String> {
         let p = PathBuf::from(&path);
-        let mut s = self.settings().lock().map_err(|e| e.to_string())?;
+        let mut s = self.own_settings()?;
         self.change_settings(&mut s, |s| s.remove_favorite(&p))
     }
 
@@ -199,7 +199,7 @@ impl Core {
     /// frontend sends the full new order; the command is the single persistence
     /// path (same replace-wholesale shape as `set_ui_settings`).
     pub fn reorder_favorites(&self, order: Vec<String>) -> Result<(), String> {
-        let mut s = self.settings().lock().map_err(|e| e.to_string())?;
+        let mut s = self.own_settings()?;
         self.change_settings(&mut s, |s| s.favorite_repos = order.iter().map(PathBuf::from).collect())
     }
 
@@ -213,7 +213,7 @@ impl Core {
         // Git may take its time, and the profile be switched meanwhile. Both at
         // once, so that a switch comes either before or after them.
         let (opening, profile) = {
-            let settings = self.settings().lock().map_err(|e| e.to_string())?;
+            let settings = self.own_settings()?;
             (Opening::begin(self, asked.clone()), settings.profile.clone())
         };
         let root = repo_root(self, &asked).await?;
@@ -288,10 +288,8 @@ impl Core {
         name: String,
     ) -> Result<String, String> {
         let parent = normalize(&parent);
-        let (profile, git) = {
-            let profiles = self.profiles().lock().map_err(|e| e.to_string())?;
-            (profiles.active.clone(), self.executor().as_now())
-        };
+        let git = self.executor().as_now();
+        let profile = git.scope().unwrap_or_default().profile;
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         self.clones().lock().map_err(|e| e.to_string())?.insert(id.clone(), stop);
         let core = self.clone();

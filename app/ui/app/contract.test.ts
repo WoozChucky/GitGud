@@ -117,6 +117,11 @@ test('the interface knows what the backend says when it refuses', () => {
   expect([...said.matchAll(/^pub const \w+: &str/gm)]).toHaveLength(Object.values(refusals).filter(value => typeof value === 'string').length);
 });
 
+test('the interface tells every command that asks for it which profile shows', () => {
+  const asking = Object.keys(commands).filter(name => commands[name].args.profile === 'Option<ProfileId>');
+  expect([...refusals.OF_THE_ACTIVE_PROFILE].sort()).toEqual(asking.sort());
+});
+
 test('every event the interface listens to is sent', () => {
   const heard = [
     ...calls.flatMap(({ called, args }) => called === 'listen' ? [text(args[0])] : called === 'useSessionQueue' ? [text(args[1])] : []),

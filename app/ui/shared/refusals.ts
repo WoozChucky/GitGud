@@ -5,11 +5,13 @@ import type { Translate } from './shell';
 export const OTHER_PROFILE = 'nothing was done: another profile is active now';
 export const OTHER_ACCOUNT = 'nothing was done: this account is not connected any more';
 
-/** Commands that use the logins or change the lists of whatever profile is
- * active: they do not say which one they mean, so they must not be sent while
- * that changes. */
+/** Commands that use the name, the logins or the lists of a profile without
+ * saying which one in their own arguments. `App` tells them which one shows, and
+ * does not send them while that changes. */
 export const OF_THE_ACTIVE_PROFILE: ReadonlySet<string> = new Set([
   'fetch_remote', 'pull_repo', 'push_repo', 'repo_push_head_to', 'repo_push_tags', 'delete_remote_branch', 'fetch_in_background',
+  'repo_submodule_update', 'commit', 'repo_tag_create', 'repo_revert', 'repo_merge', 'repo_rebase_start', 'repo_rebase_onto', 'repo_rebase_continue',
+  'repo_cherry_pick', 'repo_cherry_pick_continue', 'repo_stash_push',
   'clone_repo', 'open_repo', 'add_favorite', 'remove_favorite', 'reorder_favorites', 'remove_recent',
 ]);
 

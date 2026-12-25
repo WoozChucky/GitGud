@@ -14,6 +14,7 @@ use std::time::Duration;
 use common::{git, text, until, Events};
 use gud_app::account::{OTHER_ACCOUNT, OTHER_PROFILE};
 use gud_app::addresses::{set_addresses, Addresses};
+use gud_app::remotes::RemoteOpOutput;
 use gud_app::sign_in::{GitHubAddresses, GitLabAddresses};
 use gud_app::{Core, Event, ProfileId};
 use gud_integrations::oauth::{OAUTH_CALLBACK_PATH, OAUTH_CALLBACK_PORT};
@@ -731,6 +732,244 @@ async fn git_keeps_the_logins_of_the_profile_that_asked() {
         assert!(whose.lines().all(|one| one == asked.as_str()), "{name}: {whose}");
         std::fs::remove_file(&log).unwrap();
     }
+}
+
+/// Profiles that write under a name of their own; the first is the active one.
+fn two_names(core: &Core) -> [ProfileId; 2] {
+    let ids = ["Ada", "Bob"].map(|name| {
+        let git_email = format!("{name}@example.test");
+        let draft =
+            ProfileDraft { name: name.into(), color: "blue".into(), git_name: name.into(), git_email };
+        core.create_profile(draft).unwrap().profiles.pop().unwrap().id
+    });
+    core.switch_profile(ids[0].clone()).unwrap();
+    ids.map(ProfileId::from)
+}
+
+/// What Git says, in one line.
+fn says(repo: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git").args(args).current_dir(repo).output().unwrap();
+    assert!(out.status.success(), "git {args:?}");
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+/// A command, and how to see under whose name it wrote.
+type Writing = (OnRepository, &'static [&'static str]);
+
+fn yes(run: RemoteOpOutput) -> Result<(), String> {
+    match run.code {
+        Some(0) => Ok(()),
+        _ => Err(run.stderr),
+    }
+}
+
+/// Everything that writes a commit or a tag, for a repository made for it.
+fn writing() -> Vec<Writing> {
+    const LAST: &[&str] = &["log", "-1", "--format=%cn"];
+    vec![
+        (of("commit", |core, path| core.commit(path, "c".into(), Some(true), None, None, None)), LAST),
+        (
+            of("tag", |core, path| async move {
+                core.repo_tag_create(path, "v1".into(), None, Some("m".into()), false).await.and_then(yes)
+            }),
+            &["for-each-ref", "--format=%(taggername)", "refs/tags/v1"],
+        ),
+        (
+            of("revert", |core, path| async move {
+                core.repo_revert(path, "main".into(), None).await.and_then(yes)
+            }),
+            LAST,
+        ),
+        (
+            of("merge", |core, path| async move {
+                core.repo_merge(path, "topic".into(), None).await.and_then(yes)
+            }),
+            LAST,
+        ),
+        (
+            of("cherry-pick", |core, path| async move {
+                core.repo_cherry_pick(path, vec!["topic".into()]).await.and_then(yes)
+            }),
+            LAST,
+        ),
+        (
+            of("rebase", |core, path| async move {
+                core.repo_rebase_onto(path, "topic".into()).await.and_then(yes)
+            }),
+            LAST,
+        ),
+        (
+            of("stash", |core, path| async move {
+                std::fs::write(std::path::Path::new(&path).join("src/a.txt"), "changed").unwrap();
+                core.repo_stash_push(path, None, false).await.and_then(yes)
+            }),
+            &["log", "-1", "--format=%cn", "stash"],
+        ),
+    ]
+}
+
+/// `main` and `topic` have a commit each that the other one does not have.
+fn forked(tmp: &TempDir) -> std::path::PathBuf {
+    let repo = common::init_repo(tmp);
+    git(&repo, &["checkout", "-q", "-b", "topic"]);
+    std::fs::write(repo.join("topic.txt"), "t").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "topic"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    std::fs::write(repo.join("main.txt"), "m").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "main"]);
+    repo
+}
+
+/// Pressed, and then another profile is chosen before Git begins.
+#[tokio::test]
+async fn git_writes_under_the_name_of_the_profile_that_asked() {
+    let (_turn, core, _) = fresh().await;
+    let [ada, bob] = two_names(&core);
+    for ((name, run), whose) in writing() {
+        let tmp = TempDir::new().unwrap();
+        let repo = forked(&tmp);
+        core.switch_profile(ada.as_str().into()).unwrap();
+        let command = core.run(|core| run(core, text(&repo)));
+        core.switch_profile(bob.as_str().into()).unwrap();
+        soon(command).await.unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(says(&repo, whose), "Ada", "{name}");
+    }
+    // The other one is there by now.
+    for ((name, run), whose) in writing() {
+        let tmp = TempDir::new().unwrap();
+        let repo = forked(&tmp);
+        soon(run(core.of(Some(&ada)).unwrap(), text(&repo))).await.unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(says(&repo, whose), "Ada", "{name}");
+    }
+    core.delete_profile(ada.as_str().into()).unwrap();
+    assert_eq!(core.of(Some(&ada)).err().as_deref(), Some(OTHER_PROFILE));
+}
+
+/// The name can be changed at any time, and counts from then on.
+#[tokio::test]
+async fn a_new_name_counts_for_what_is_asked_after_it() {
+    let (_turn, core, _) = fresh().await;
+    let [ada, _] = two_names(&core);
+    let tmp = TempDir::new().unwrap();
+    let repo = forked(&tmp);
+    let draft = ProfileDraft {
+        name: "Ada".into(),
+        color: "blue".into(),
+        git_name: "Ada L".into(),
+        git_email: "ada@example.test".into(),
+    };
+    let id = ada.as_str().to_owned();
+    let saved = core.run_ordered(move |core| core.update_profile(id, draft));
+    let path = text(&repo);
+    let tag = core.run(|core| async move {
+        core.repo_tag_create(path, "v1".into(), None, Some("m".into()), false).await
+    });
+    soon(saved).await.unwrap();
+    soon(tag).await.unwrap();
+    assert_eq!(says(&repo, &["for-each-ref", "--format=%(taggername)"]).lines().last(), Some("Ada L"));
+}
+
+/// The logins, which Git asks for by the id of its command.
+#[tokio::test]
+async fn git_talks_to_a_remote_with_the_logins_of_the_profile_that_asked() {
+    let (_turn, core, _) = fresh().await;
+    let [ada, bob] = two_names(&core);
+    let tmp = TempDir::new().unwrap();
+    let repo = common::init_repo(&tmp);
+    git(tmp.path(), &["init", "-q", "--bare", "-b", "main", "origin.git"]);
+    git(&repo, &["remote", "add", "origin", "../origin.git"]);
+    git(&repo, &["push", "-q", "origin", "main"]);
+    let note = "echo ${GUD_COMMAND_ID%/*} >> ../log";
+    git(&repo, &["config", "remote.origin.uploadpack", &format!("{note}; git-upload-pack")]);
+    let path = text(&repo);
+    let log = || {
+        let log = tmp.path().join("log");
+        let said = std::fs::read_to_string(&log).unwrap();
+        std::fs::remove_file(log).unwrap();
+        said.trim().to_owned()
+    };
+
+    let fetch = |core: Core| {
+        let path = path.clone();
+        async move { core.fetch_remote(path, None).await }
+    };
+    let command = core.run(fetch);
+    core.switch_profile(bob.as_str().into()).unwrap();
+    soon(command).await.unwrap();
+    assert_eq!(log(), ada.as_str());
+    soon(fetch(core.of(Some(&ada)).unwrap())).await.unwrap();
+    assert_eq!(log(), ada.as_str());
+    soon(fetch(core.clone())).await.unwrap();
+    assert_eq!(log(), bob.as_str());
+
+    // A clone also notes where it went.
+    core.switch_profile(ada.as_str().into()).unwrap();
+    let (from, to) = (text(&tmp.path().join("origin.git")), text(tmp.path()));
+    let command = core.run(|core| async move { core.clone_repo("1".into(), from, to, "copy".into()).await });
+    core.switch_profile(bob.as_str().into()).unwrap();
+    let copy = soon(command).await.unwrap();
+    assert!(core.list_recent().unwrap().is_empty());
+    core.switch_profile(ada.as_str().into()).unwrap();
+    assert_eq!(core.list_recent().unwrap(), [copy]);
+    // Its hooks come from here, and one says whose command it is. The switch
+    // comes when it has begun, and Git has not.
+    let template = tmp.path().join("template");
+    std::fs::create_dir_all(template.join("hooks")).unwrap();
+    let hook = format!("#!/bin/sh\necho ${{GUD_COMMAND_ID%/*}} > '{}'\n", text(&tmp.path().join("log")));
+    std::fs::write(template.join("hooks/post-checkout"), hook.replace('\\', "/")).unwrap();
+    std::env::set_var("GIT_TEMPLATE_DIR", &template);
+    let (from, to) = (text(&tmp.path().join("origin.git")), text(tmp.path()));
+    let mut command = Box::pin(core.clone_repo("2".into(), from, to, "again".into()));
+    begun(&mut command).await;
+    core.switch_profile(bob.as_str().into()).unwrap();
+    let cloned = soon(command).await;
+    std::env::remove_var("GIT_TEMPLATE_DIR");
+    cloned.unwrap();
+    assert_eq!(log(), ada.as_str());
+}
+
+/// The lists of a profile change only for whoever sees them.
+#[tokio::test]
+async fn the_lists_of_the_next_profile_stay_as_they_are() {
+    let (_turn, core, _) = fresh().await;
+    let [ada, bob] = two_names(&core);
+    let tmp = TempDir::new().unwrap();
+    let repo = text(&common::init_repo(&tmp));
+    core.switch_profile(bob.as_str().into()).unwrap();
+    for path in ["C:/one", "C:/two"] {
+        core.add_favorite(path.into()).unwrap();
+    }
+    soon(core.open_repo(repo.clone(), None)).await.unwrap();
+    let before = (core.list_favorites().unwrap(), core.list_recent().unwrap());
+
+    type Change = fn(&Core, String) -> Result<(), String>;
+    let changes: [(&str, Change); 4] = [
+        ("add", |core, _| core.add_favorite("C:/three".into())),
+        ("remove", |core, _| core.remove_favorite("C:/one".into())),
+        ("order", |core, _| core.reorder_favorites(vec!["C:/three".into()])),
+        ("forget", |core, repo| core.remove_recent(repo)),
+    ];
+    for (name, change) in changes {
+        let of = core.of(Some(&ada)).unwrap();
+        assert_eq!(change(&of, repo.clone()), Err(OTHER_PROFILE.into()), "{name}");
+        // The one that shows is on its way out, and the next one not there yet.
+        core.switch_profile(ada.as_str().into()).unwrap();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let busy = core.run_ordered(move |_| wait.recv().map_err(|e| e.to_string()));
+        let to = bob.as_str().to_owned();
+        let switched = core.run_ordered(move |core| core.switch_profile(to));
+        let path = repo.clone();
+        let changed = core.run_ordered(move |core| change(core, path));
+        go.send(()).unwrap();
+        soon(busy).await.unwrap();
+        soon(switched).await.unwrap();
+        assert_eq!(soon(changed).await, Err(OTHER_PROFILE.into()), "{name}");
+    }
+    let of = core.of(Some(&ada)).unwrap();
+    assert_eq!(soon(of.open_repo(repo.clone(), None)).await.err().as_deref(), Some(OTHER_PROFILE));
+    assert_eq!((core.list_favorites().unwrap(), core.list_recent().unwrap()), before);
 }
 
 /// Whatever a test forgets: no name is looked up and nothing leaves.
