@@ -280,6 +280,15 @@ fn shape(piece: &Piece, window: &Window) -> ShapedLine {
     window.text_system().shape_line(text, TEXT, &run, None)
 }
 
+/// The side of a letter that is nearest. For all of the last one GPUI says the
+/// end, also for its left half.
+fn nearest(shaped: &ShapedLine, x: Pixels) -> usize {
+    let index = shaped.closest_index_for_x(x);
+    let last = shaped.index_for_x(x).filter(|&last| last < index && index == shaped.len());
+    let is_left = |last: &usize| x - shaped.x_for_index(*last) < shaped.width() - x;
+    last.filter(is_left).unwrap_or(index)
+}
+
 /// The rows of the line at a place of the list.
 pub fn pieces_at(rows: &Arranged, flat: u32, side: Option<Side>) -> Option<(Side, u32, Pieces)> {
     let (side, number) = rows.sheet.line(flat, side)?;
@@ -416,7 +425,7 @@ pub fn place_at(
     let from = (slide / lanes.advance) as u32;
     let piece = piece(&rows.sheet, of, number, &pieces, n, from);
     let shaped = shape(&piece, window);
-    let drawn = shaped.closest_index_for_x(px(x - piece.indent as f32 * lanes.advance));
+    let drawn = nearest(&shaped, px(x - piece.indent as f32 * lanes.advance));
     let mut byte = (piece.range.start + piece.drawn.to_source(drawn)).min(piece.range.end);
     if n + 1 < pieces.len() && byte == piece.range.end {
         // That place is at the start of the next row.
@@ -472,7 +481,7 @@ pub fn rows_away(
     let Some((of, number, pieces)) = pieces_at(rows, flat, side) else { return start };
     let piece = piece(&rows.sheet, of, number, &pieces, n, (goal / lanes.advance) as u32);
     let x = px(goal - piece.indent as f32 * lanes.advance);
-    let drawn = shape(&piece, window).closest_index_for_x(x);
+    let drawn = nearest(&shape(&piece, window), x);
     let mut byte = (piece.range.start + piece.drawn.to_source(drawn)).min(piece.range.end);
     if n + 1 < pieces.len() && byte == piece.range.end {
         byte = line::floor(rows.sheet.text(of).line(number), byte.saturating_sub(1)).max(piece.range.start);

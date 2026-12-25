@@ -2095,6 +2095,30 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_click_goes_to_the_nearer_side_of_a_letter(cx: &mut TestAppContext) {
+        let window = coloured(Sheet::file("a.ts", Text::new("abc\n\nx\n")), cx);
+        let (left, advance) =
+            after(window, cx, |pane, _, _| (pane.lanes().all()[0].text, pane.lanes().advance));
+        let click = |row: f32, column: f32, cx: &mut TestAppContext| {
+            let at = point(px(left + column * advance), px(6. + 16. * row + 8.));
+            cx.update_window(window.into(), |_, window, cx| {
+                window.pointer_down(at, MouseButton::Left, cx);
+                window.pointer_up(at, MouseButton::Left, cx);
+            })
+            .unwrap();
+            after(window, cx, |pane, _, _| pane.selection().unwrap().head.byte)
+        };
+        for (column, byte) in [(0.3, 0), (0.7, 1), (1.7, 2), (2.3, 2), (2.7, 3), (9., 3)] {
+            assert_eq!(click(0., column, cx), byte, "at {column}");
+        }
+        assert_eq!((click(1., 0.3, cx), click(2., 0.3, cx), click(2., 0.7, cx)), (0, 0, 1));
+        // Up and Down go to the nearer side as well.
+        after(window, cx, |pane, _, cx| put(pane, 0, 3, cx));
+        press(window, "down down up up", cx);
+        assert_eq!(after(window, cx, |pane, _, _| pane.selection().unwrap().head.byte), 3);
+    }
+
+    #[gpui_kit::test]
     fn a_column_has_the_hidden_lines_too(cx: &mut TestAppContext) {
         let window = coloured(Sheet::file("a.ts", Text::new(CODE)), cx);
         after(window, cx, |pane, _, cx| put(pane, 1, 2, cx));
