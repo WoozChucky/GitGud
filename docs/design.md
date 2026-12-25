@@ -213,6 +213,8 @@ a preview.
 - What cannot be saved at the end, because the disk does not answer or refuses,
   keeps nobody in GitGud, unless it is a text somebody typed. `gg.unsaved` in
   `ui-state.json` says so, and the next start tells it.
+- Work on a conflict that is in no file yet is only in the memory of the
+  interface. It asks before a change or an update; native also before it closes.
 
 ## Layout
 

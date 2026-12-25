@@ -52,7 +52,7 @@ impl InterfaceRow {
         let answer = dialog.ask(window, cx);
         cx.spawn_in(window, async move |this, cx| {
             if answer.await {
-                if let Ok(change) = cx.update(|_, cx| switch::ask_for_web(cx)) {
+                if let Ok(change) = cx.update(switch::ask_for_web) {
                     change.await; // it says itself why it did not
                 }
             }

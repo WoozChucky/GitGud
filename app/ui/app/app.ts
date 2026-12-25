@@ -151,7 +151,8 @@ export class App {
       },
     };
     this.workspace = new Workspace(backend, this.notify, () => this.t('toasts.otherProfile'));
-    this.interfaces = new Interfaces({ backend, notices: this.notices, t: () => this.translate, notify: this.notify, confirm: options => this.commands.confirm(options), leave: this.settle });
+    this.interfaces = new Interfaces({ backend, notices: this.notices, t: () => this.translate, notify: this.notify, confirm: options => this.commands.confirm(options),
+      hasUnsaved: () => this.commands.hasUnsaved(), mayLose: () => this.commands.mayLose(), leave: this.settle });
     this.history = new History(this.store, this.workspace);
     this.commands = new Commands({
       backend, workspace: this.workspace, drafts: this.drafts, notify: this.notify, t: () => this.translate, ui: () => this.store.get().ui, fetched: path => this.sync.fetched(path), kept: this.tellKept,
@@ -671,6 +672,7 @@ export class App {
       this.store.set({ downloading: null });
     }
     if (!await this.commands.confirm({ title: this.t('modal.updateReady', { version }), message: this.t('modal.updateReadyHint'), confirmLabel: this.t('modal.updateInstall') })) return;
+    if (!await this.commands.mayLose()) return;
     // The installer closes the app, and must not cut a git command short.
     if (this.isWorking()) { this.notify(this.t('toasts.updateBusy')); return; }
     await this.backend.invoke('install_update').catch(error => {

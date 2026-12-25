@@ -56,6 +56,9 @@ type Options = {
   backend: Backend; notices: Notices; t: () => Translate;
   notify: (message: string, isError?: boolean) => void;
   confirm: (options: { title: string; message: string; confirmLabel: string }) => Promise<boolean>;
+  /** Whether a text is open that only this page has, and whether it may go. */
+  hasUnsaved: () => boolean;
+  mayLose: () => Promise<boolean>;
   /** Resolves when the backend has everything the user did. Throws what stands
    * in the way, in the words of the backend. */
   leave: () => Promise<void>;
@@ -115,9 +118,10 @@ export class Interfaces {
     let goOn = hold();
     // Without an answer there may be one.
     const programs = await backend.invoke<boolean>('terminals_at_work').catch(() => true);
-    if (programs || always) {
+    if (programs || always || this.options.hasUnsaved()) {
       goOn();
-      if (!await this.mayEnd(programs)) { this.asking = false; return; }
+      const mayEnd = !(programs || always) || await this.mayEnd(programs);
+      if (!mayEnd || !await this.options.mayLose()) { this.asking = false; return; }
       goOn = hold();
     }
     this.store.set({ changing: true, error: null });

@@ -5,7 +5,7 @@ mod common;
 
 use std::time::Duration;
 
-use common::place::{until, wait, write, Place};
+use common::place::{commit, git, until, wait, write, Place};
 use common::whole::{shows, start};
 use common::Ui;
 use gitgud_native::alive;
@@ -399,6 +399,35 @@ fn a_message_that_was_not_committed_is_there_after_the_update(cx: &mut TestAppCo
         assert!(drafts.contains("Half done"), "{drafts}");
         assert_eq!(*mark, 0, "it would count as a crash");
     });
+}
+
+/// Nothing keeps it for the next version.
+#[gpui_kit::test]
+fn unsaved_work_on_a_conflict_is_asked_about(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    commit(&path, "a.txt", "both\n", "Base");
+    git(&path, &["checkout", "-q", "-b", "other"]);
+    commit(&path, "a.txt", "right\n", "Theirs");
+    git(&path, &["checkout", "-q", "main"]);
+    commit(&path, "a.txt", "left\n", "Ours");
+    let merge = std::process::Command::new("git").args(["merge", "-q", "other"]).current_dir(&path).output();
+    assert!(!merge.unwrap().status.success(), "it does not stop");
+    let (mut ui, _) = downloaded(&place, &[&path], cx);
+    shows(&mut ui, "the conflict", |ui| ui.has("Solve"));
+    ui.click("Solve");
+    shows(&mut ui, "its lines", |ui| ui.has("main, conflict 1: Lines: 1"));
+    ui.click("main, conflict 1: Lines: 1");
+
+    install(&mut ui);
+    shows(&mut ui, "it asks", |ui| ui.has("Conflicts not saved"));
+    ui.press("escape");
+    wait(ui.cx, 300);
+    assert!(!has_quit(&mut ui));
+    install(&mut ui);
+    shows(&mut ui, "it asks again", |ui| ui.has("Conflicts not saved"));
+    ui.click("Close and lose it");
+    shows(&mut ui, "it is installed", has_quit);
 }
 
 #[gpui_kit::test]

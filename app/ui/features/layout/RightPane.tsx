@@ -49,6 +49,7 @@ function Conflicts({ path, repo }: { path: string; repo: RepoState }) {
   return <ConflictResolver files={repo.conflicts}
     onResolve={(file, strategy, content) => app.commands.resolveConflict(path, file, strategy, content)}
     onOpenTool={file => void app.commands.openInMergeTool(path, file)}
+    onUnsaved={app.commands.setUnsaved}
     labels={{
       conflicts: label('conflicts'), conflictsHint: label(repo.stopped?.kind === 'rebase' ? 'conflictsHintRebase' : 'conflictsHint'),
       kind: xy => KINDS.includes(xy) ? label('conflictKinds.' + xy) : xy,

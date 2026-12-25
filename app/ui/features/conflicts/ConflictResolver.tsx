@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ConflictFile } from '../../app/types';
 import { Modal } from '../../shared/Modal';
 import './conflicts.css';
@@ -30,12 +30,21 @@ export type ConflictResolverProps = {
   /** Resolves false when the conflict could not be resolved. */
   onResolve: (file: ConflictFile, strategy: string, content?: string) => Promise<boolean>;
   onOpenTool: (file: ConflictFile) => void;
+  /** The file with a text that is nowhere but here, or null. */
+  onUnsaved?: (path: string | null) => void;
 };
 
 export function ConflictResolver(props: ConflictResolverProps) {
   const [editing, setEditing] = useState<ConflictFile | null>(null);
   const [content, setContent] = useState('');
   const [saving, setSaving] = useState(false);
+  const { onUnsaved } = props;
+  const unsaved = editing && content !== (editing.worktree ?? '') ? editing.path : null;
+  useEffect(() => {
+    onUnsaved?.(unsaved);
+    return () => onUnsaved?.(null);
+  }, [onUnsaved, unsaved]);
+
   function openEdit(file: ConflictFile) {
     setEditing(file);
     setContent(file.worktree ?? '');

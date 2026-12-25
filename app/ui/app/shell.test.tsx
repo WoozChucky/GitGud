@@ -2730,6 +2730,31 @@ describe('updating', () => {
     expect([fake.calls('download_update').length, fake.calls('install_update').length]).toEqual([1, 1]);
   });
 
+  it('asks before it loses what was typed into a file in conflict', async () => {
+    available();
+    fake.handlers.download_update = () => '0.2.0';
+    fake.handlers.install_update = () => null;
+    fake.state.conflicts = [{ xy: 'UU', path: 'x.ts', worktree: 'x', binary: false, has_markers: true, has_base: true, has_ours: true, has_theirs: true }];
+    await boot();
+    await open('/src/alpha');
+    await act(() => app.checkForUpdates(false));
+    await click([...document.querySelectorAll('.conflict-actions button')].find(node => node.textContent === 'Edit')!);
+    await type($<HTMLTextAreaElement>('#conflict-edit-input'), 'solved');
+    const press = async (label: string) => { await click([...document.querySelectorAll('.gg-modal-card button')].find(item => item.textContent === label)!); await settle(); };
+    // The download was started before.
+    await act(async () => { void app.installUpdate(); });
+    await settle();
+    await press('Install and restart');
+    expect($('.gg-modal-card').textContent).toContain('Conflicts not saved');
+    await press('Cancel');
+    expect(fake.calls('install_update')).toEqual([]);
+    await act(async () => { void app.installUpdate(); });
+    await settle();
+    await press('Install and restart');
+    await press('Close and lose it');
+    expect(fake.calls('install_update')).toHaveLength(1);
+  });
+
   it('says in the language of the page what the backend still waits for', async () => {
     available();
     fake.handlers.download_update = () => '0.2.0';
@@ -3512,6 +3537,32 @@ describe('the native interface', () => {
     await click($('.gg-modal-card .btn-primary'));
     await settle();
     expect(fake.calls('switch_interface')).toEqual([{ to: 'native' }]);
+  });
+
+  it('asks before it loses what was typed into a file in conflict', async () => {
+    await wait();
+    fake.state.conflicts = [{ xy: 'UU', path: 'x.ts', worktree: 'x', binary: false, has_markers: true, has_base: true, has_ours: true, has_theirs: true }];
+    fake.handlers.switch_interface = () => { throw 'busy: git'; };
+    await open('/src/alpha');
+    await click([...document.querySelectorAll('.conflict-actions button')].find(node => node.textContent === 'Edit')!);
+    const field = $<HTMLTextAreaElement>('#conflict-edit-input');
+    const answer = async (name: string) => { await click([...document.querySelectorAll('.gg-modal-card button')].find(node => node.textContent === name)!); await settle(); };
+    await type(field, 'solved');
+    await click(button('Try it'));
+    await settle();
+    expect($('.gg-modal-card').textContent).toContain('x.ts');
+    await answer('Cancel');
+    expect(fake.calls('switch_interface')).toEqual([]);
+    await click(button('Try it'));
+    await settle();
+    await answer('Close and lose it');
+    expect(fake.calls('switch_interface')).toEqual([{ to: 'native' }]);
+    expect($<HTMLTextAreaElement>('#conflict-edit-input').value, 'it did not change after all').toBe('solved');
+    // As it was read there is nothing to lose.
+    await type(field, 'x');
+    await click(button('Try it'));
+    await settle();
+    expect(fake.calls('switch_interface')).toHaveLength(2);
   });
 
   it('takes no key from the moment it is tried until it is refused', async () => {

@@ -52,6 +52,15 @@ export class Commands {
   private get workspace() { return this.context.workspace; }
   private get notify() { return this.context.notify; }
   confirm = (options: ConfirmOptions) => confirmDialog(options, this.context.t());
+
+  /** The file in conflict whose text is being typed, and in no file yet. */
+  private unsaved: string | null = null;
+  setUnsaved = (file: string | null): void => { this.unsaved = file; };
+  hasUnsaved = (): boolean => this.unsaved !== null;
+  /** Before GitGud ends: whether that text may be lost. */
+  mayLose = async (): Promise<boolean> => this.unsaved === null || this.confirm({
+    title: this.t('merge.endTitle'), message: this.t('merge.endHint', { files: this.unsaved }), confirmLabel: this.t('merge.endAll'), danger: true,
+  });
   private repo = (path: string) => this.workspace.repo(path);
   private fail = (error: unknown) => this.notify(String(error), true);
 

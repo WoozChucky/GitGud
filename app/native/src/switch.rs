@@ -2,7 +2,7 @@
 
 use futures::channel::{mpsc, oneshot};
 use futures::StreamExt as _;
-use gpui::{App, AsyncApp, Entity, Task};
+use gpui::{App, AsyncApp, Entity, Task, Window};
 use gud_app::lifecycle::handover::{self, Leaving};
 use gud_app::lifecycle::interface::Interface;
 use gud_ui_core::interfaces;
@@ -45,8 +45,21 @@ impl Leaving for Steps {
     }
 }
 
-/// The same for the user, who hears why when it does not happen.
-pub fn ask_for_web(cx: &mut App) -> Task<()> {
+/// The same for the user, who hears why when it does not happen, and is asked
+/// about work that the other interface would not have.
+pub fn ask_for_web(window: &mut Window, cx: &mut App) -> Task<()> {
+    let may_end = crate::merge::may_end(window, cx);
+    cx.spawn(async move |cx| {
+        if let Some(may_end) = may_end {
+            if !may_end.await {
+                return;
+            }
+        }
+        cx.update(try_web).await;
+    })
+}
+
+fn try_web(cx: &mut App) -> Task<()> {
     let model = AppModel::get(cx);
     // The core knows what of Git runs right now, but not of what follows it.
     if model.read(cx).is_at_work(cx) {

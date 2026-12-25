@@ -17,6 +17,9 @@ use gpui_kit::{
     TestAppContext, Window,
 };
 use gud_merge::{Merge, Side, State, Step, MARKER};
+use gud_store::ProfileDraft;
+use gud_ui_core::history::SettingsTab;
+use gud_ui_core::notices::Facts;
 use gud_ui_core::repo::Scope;
 
 // ---- the field with the result ----
@@ -631,6 +634,77 @@ fn closing_with_unsaved_work_asks(cx: &mut TestAppContext) {
     shows(&mut ui, "it is closed", |ui| !ui.has("Lines of both sides"));
     assert!(may_end(&mut ui));
     assert!(read(&path, "a.txt").contains("<<<<<<<"));
+}
+
+/// The other interface knows nothing of it either.
+#[gpui_kit::test]
+fn changing_the_interface_with_unsaved_work_asks(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = conflicted(&place, "a", "a.txt", "\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    solve(&mut ui);
+    ui.click("main, conflict 1: Lines: 2");
+    let half = field(&mut ui, "a.txt");
+    let choose_web = |ui: &mut Ui| {
+        ui.with(|_, cx| gitgud_native::settings::open(SettingsTab::General, cx));
+        sees(ui, "Interface");
+        ui.click("Interface");
+        ui.click("Standard");
+        ui.click("Restart");
+        sees(ui, "Conflicts not saved");
+    };
+    // Here is no program that could change, which is said when it is tried.
+    let has_tried = |ui: &mut Ui| {
+        ui.with(|_, cx| {
+            app::notices(cx).read(cx).items().iter().any(
+                |notice| matches!(&notice.facts, Facts::Error { text } if text == "there is no window yet"),
+            )
+        })
+    };
+
+    choose_web(&mut ui);
+    ui.press("escape");
+    ui.wait(100);
+    assert!(!has_tried(&mut ui));
+    assert_eq!(ui.find("Interface").value(), Some("Native (preview)"));
+
+    choose_web(&mut ui);
+    ui.click("Close and lose it");
+    shows(&mut ui, "it does not change", has_tried);
+
+    // It came to nothing, so nothing is lost.
+    ui.click("Exit settings");
+    is_read(&mut ui, &model);
+    assert_eq!(field(&mut ui, "a.txt"), half);
+}
+
+#[gpui_kit::test]
+fn another_profile_keeps_unsaved_work(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = conflicted(&place, "a", "a.txt", "\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    solve(&mut ui);
+    ui.click("main, conflict 1: Lines: 2");
+    let half = field(&mut ui, "a.txt");
+    let first = model.read_with(ui.cx, |model, _| model.profile().unwrap().id.clone());
+    let is_there =
+        |model: &AppModel, id: &str| !model.is_switching() && model.profile().is_some_and(|one| one.id == id);
+
+    let draft = ProfileDraft { name: "Work".into(), ..ProfileDraft::default() };
+    model.update(ui.cx, |model, cx| model.create_profile(draft, cx).detach());
+    until(ui.cx, "the other profile", |cx| {
+        model.read_with(cx, |model, _| !is_there(model, &first) && !model.is_switching())
+    });
+    // GitGud can end from there too.
+    ui.with(|window, cx| assert!(merge::may_end(window, cx).is_some()));
+    sees(&mut ui, "Conflicts not saved");
+    ui.press("escape");
+
+    model.update(ui.cx, |model, cx| model.switch_profile(&first, cx));
+    until(ui.cx, "the first profile", |cx| model.read_with(cx, |model, _| is_there(model, &first)));
+    is_read(&mut ui, &model);
+    sees(&mut ui, "Not saved");
+    assert_eq!(field(&mut ui, "a.txt"), half);
 }
 
 /// CRLF, a file with both, and one without an end at its last line.
