@@ -17,6 +17,7 @@ mod placed;
 mod press;
 mod select;
 mod splitter;
+mod tab_list;
 mod type_ahead;
 
 use gpui::{
@@ -46,6 +47,7 @@ pub use press::{
 };
 pub use select::{Select, SelectEvent, SelectOption};
 pub use splitter::{PaneSize, PaneSizeEvent, Side, Splitter};
+pub use tab_list::{tab_list, TabRows};
 pub use type_ahead::{letter, TypeAhead};
 
 use crate::theme::{tokens, LINE, LINE_MONO};

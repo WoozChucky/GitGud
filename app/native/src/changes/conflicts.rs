@@ -4,8 +4,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui::{
-    div, list, prelude::*, px, size, AnyElement, App, AvailableSpace, Context, Entity, Focusable as _,
-    FontWeight, ListAlignment, ListState, Role, SharedString, Subscription, Window,
+    div, prelude::*, px, size, AnyElement, App, AvailableSpace, Context, Entity, Focusable as _, FontWeight,
+    ListAlignment, ListState, Role, SharedString, Subscription, Window,
 };
 use gpui_base::{Scrollbar, TestSupportExt as _};
 use gud_git::ops::conflicts::ConflictFile;
@@ -17,7 +17,9 @@ use crate::app::{flow, RepoState};
 use crate::overlay::{self, close_modal, open_modal, Modal, ModalId};
 use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
-use crate::ui::{badge, in_sight, mono, room_for_bar, tooltip, Button, FieldEvent, TextArea, SCROLLBAR};
+use crate::ui::{
+    badge, in_sight, mono, room_for_bar, tab_list, tooltip, Button, FieldEvent, TabRows, TextArea, SCROLLBAR,
+};
 
 /// More than this fill the room there is for them in any window, and only
 /// those in view are drawn.
@@ -31,7 +33,7 @@ pub struct ConflictsView {
     is_rebase: bool,
     /// The files that something is done to.
     busy: HashSet<String>,
-    list: ListState,
+    list: TabRows,
     scroll: gpui::ScrollHandle,
     /// Whether these have a scrollbar, for which there has to be room.
     has_bar: bool,
@@ -45,7 +47,7 @@ impl ConflictsView {
             files: Arc::default(),
             is_rebase: false,
             busy: HashSet::new(),
-            list: ListState::new(0, ListAlignment::Top, px(100.)),
+            list: TabRows::new(ListState::new(0, ListAlignment::Top, px(100.))),
             scroll: gpui::ScrollHandle::new(),
             has_bar: false,
             _changes: cx.observe(repo, |this, _, cx| this.follow(cx)),
@@ -62,9 +64,10 @@ impl ConflictsView {
         }
         self.files = data.conflicts.clone();
         self.is_rebase = is_rebase;
-        let top = self.list.logical_scroll_top();
-        self.list.reset(self.files.len());
-        self.list.scroll_to(top);
+        let list = &self.list.list;
+        let top = list.logical_scroll_top();
+        list.reset(self.files.len());
+        list.scroll_to(top);
         cx.notify();
     }
 
@@ -238,10 +241,12 @@ impl Render for ConflictsView {
                 let row = this.row(at, cx);
                 div().w_full().pr(SCROLLBAR).children(row).into_any_element()
             });
-            files
-                .h(most)
-                .child(list(self.list.clone(), row).size_full())
-                .child(Scrollbar::vertical(&self.list))
+            let of = cx.weak_entity();
+            let key = move |at: usize, cx: &App| {
+                let of = of.upgrade()?;
+                of.read(cx).files.get(at).map(|file| SharedString::from(file.path.clone()))
+            };
+            files.h(most).child(tab_list(&self.list, key, row)).child(Scrollbar::vertical(&self.list.list))
         } else {
             let bar = self.has_bar;
             let now = self.scroll.clone();

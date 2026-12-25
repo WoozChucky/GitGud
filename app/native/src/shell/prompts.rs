@@ -5,7 +5,7 @@
 use std::collections::{HashSet, VecDeque};
 
 use gpui::{
-    div, list, prelude::*, px, AnyElement, App, Context, Entity, FocusHandle, Focusable as _, ListAlignment,
+    div, prelude::*, px, AnyElement, App, Context, Entity, FocusHandle, Focusable as _, ListAlignment,
     ListState, Pixels, SharedString, Subscription, WeakEntity, Window,
 };
 use gpui_base::Scrollbar;
@@ -21,8 +21,8 @@ use crate::overlay::{self, actions, title, Modal, ModalId};
 use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
 use crate::ui::{
-    mono, Button, Checkbox, FieldEvent, Press, Select, SelectEvent, SelectOption, TextArea, TextField,
-    SCROLLBAR,
+    mono, tab_list, Button, Checkbox, FieldEvent, Press, Select, SelectEvent, SelectOption, TabRows,
+    TextArea, TextField, SCROLLBAR,
 };
 
 /// The kinds, by what covers what.
@@ -583,7 +583,7 @@ impl Line {
 struct Todo {
     asker: Asker,
     lines: Vec<Line>,
-    list: ListState,
+    list: TabRows,
     cancel: FocusHandle,
     _chosen: Vec<Subscription>,
 }
@@ -604,7 +604,7 @@ impl Todo {
         let lines: Vec<_> = lines.collect();
         Self {
             asker: Asker::new(prompts, 0, cx),
-            list: ListState::new(lines.len(), ListAlignment::Top, px(200.)),
+            list: TabRows::new(ListState::new(lines.len(), ListAlignment::Top, px(200.))),
             lines,
             cancel: cx.focus_handle(),
             _chosen: chosen,
@@ -649,7 +649,7 @@ impl Todo {
             press.on_click = Some(Box::new(cx.listener(move |this: &mut Self, _, _, cx| {
                 if let Some(to) = to {
                     this.lines.swap(at, to);
-                    this.list.remeasure_items(at.min(to)..at.max(to) + 1);
+                    this.list.list.remeasure_items(at.min(to)..at.max(to) + 1);
                     cx.notify();
                 }
             })));
@@ -711,7 +711,13 @@ impl Render for Todo {
         let apart = px(APART * self.lines.len().saturating_sub(1) as f32);
         let all = self.lines.iter().map(Line::height).sum::<Pixels>() + apart;
         let (height, is_long) = (all.min(room), all > room);
-        let rows = list(self.list.clone(), cx.processor(move |this, at, _, cx| this.row(at, is_long, cx)));
+        let of = cx.weak_entity();
+        let key = move |at: usize, cx: &App| {
+            let of = of.upgrade()?;
+            let line = of.read(cx).lines.get(at).filter(|line| line.action.is_some())?;
+            Some(SharedString::from(line.index.to_string()))
+        };
+        let rows = tab_list(&self.list, key, cx.processor(move |this, at, _, cx| this.row(at, is_long, cx)));
         div()
             .flex()
             .flex_col()
@@ -723,8 +729,8 @@ impl Render for Todo {
                     .relative()
                     .h(height)
                     .overflow_hidden()
-                    .child(rows.size_full())
-                    .child(Scrollbar::vertical(&self.list)),
+                    .child(rows)
+                    .child(Scrollbar::vertical(&self.list.list)),
             )
             .child(actions().child(self.asker.cancel(cx).track_focus(&self.cancel)).child(apply))
     }

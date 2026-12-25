@@ -3,8 +3,8 @@
 use std::collections::HashSet;
 
 use gpui::{
-    actions, div, list, prelude::*, px, App, Context, Entity, FocusHandle, Focusable, KeyBinding,
-    ListAlignment, ListState, SharedString, Subscription, Window,
+    actions, div, prelude::*, px, App, Context, Entity, FocusHandle, Focusable, KeyBinding, ListAlignment,
+    ListState, SharedString, Subscription, Window,
 };
 use gpui_base::{Scrollbar, TestSupportExt as _};
 use gud_ui_core::tabs::repo_name;
@@ -14,8 +14,8 @@ use crate::app::{actions as act, AppModel};
 use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
 use crate::ui::{
-    caps, tooltip, Button, ButtonKind, EmptyState, FieldEvent, Icon, IconName, Press, Spinner, TextField,
-    SCROLLBAR,
+    caps, tab_list, tooltip, Button, ButtonKind, EmptyState, FieldEvent, Icon, IconName, Press, Spinner,
+    TabRows, TextField, SCROLLBAR,
 };
 
 actions!(finder, [Next, Previous, Clear]);
@@ -146,7 +146,7 @@ pub struct Finder {
     model: Entity<AppModel>,
     query: Entity<TextField>,
     rows: Vec<Row>,
-    list: ListState,
+    list: TabRows,
     /// Which of those that can be opened Enter opens.
     cursor: usize,
     _changes: [Subscription; 2],
@@ -175,7 +175,7 @@ impl Finder {
         ];
         // The known ones say where to look, so it is done every time.
         cx.defer(|cx| AppModel::get(cx).update(cx, |model, cx| model.find_repos(cx)));
-        let list = ListState::new(0, ListAlignment::Top, px(200.));
+        let list = TabRows::new(ListState::new(0, ListAlignment::Top, px(200.)));
         let mut this = Self { model, query, rows: Vec::new(), list, cursor: 0, _changes: changes };
         this.fill(cx);
         this
@@ -190,7 +190,7 @@ impl Finder {
         }
         // Only what changed is measured again, and the place stays.
         let same = self.rows.iter().zip(&rows).take_while(|(old, new)| old == new).count();
-        self.list.splice(same..self.rows.len(), rows.len() - same);
+        self.list.list.splice(same..self.rows.len(), rows.len() - same);
         self.rows = rows;
         cx.notify();
     }
@@ -216,7 +216,7 @@ impl Finder {
         let now = self.cursor.min(last);
         self.cursor = if forward { (now + 1).min(last) } else { now.saturating_sub(1) };
         if let Some(at) = self.selected_at() {
-            self.list.scroll_to_reveal_item(at);
+            self.list.list.scroll_to_reveal_item(at);
         }
         cx.notify();
     }
@@ -446,14 +446,20 @@ impl Render for Finder {
                     .top(px(9.))
                     .child(Icon::new(IconName::Search).size(px(14.)).colour(tokens.fg_dim)),
             );
-        let room = self.list.viewport_bounds().size.height;
+        let room = self.list.list.viewport_bounds().size.height;
         if room == px(0.) {
             // Only the second picture knows whether everything fits.
             cx.on_next_frame(window, |_, _, cx| cx.notify());
         }
         let is_long = room > px(0.) && self.height() > room;
-        let rows = list(
-            self.list.clone(),
+        let of = cx.weak_entity();
+        let key = move |at: usize, cx: &App| {
+            let of = of.upgrade()?;
+            of.read(cx).rows.get(at).and_then(Row::path).map(|path| SharedString::from(path.to_owned()))
+        };
+        let rows = tab_list(
+            &self.list,
+            key,
             cx.processor(move |this, at, _, cx| {
                 let row = this.row(at, cx);
                 div().w_full().when(is_long, |this| this.pr(SCROLLBAR)).child(row).into_any_element()
@@ -466,8 +472,8 @@ impl Render for Finder {
                 .relative()
                 .flex_1()
                 .min_h_0()
-                .child(rows.size_full())
-                .child(Scrollbar::vertical(&self.list)),
+                .child(rows)
+                .child(Scrollbar::vertical(&self.list.list)),
         )
     }
 }

@@ -2372,6 +2372,30 @@ fn the_keyboard_brings_a_conflict_into_view(cx: &mut TestAppContext) {
     assert!(!ui.elements().iter().find(|one| is_there(one)).unwrap().visible());
 }
 
+/// Only those in view are drawn then.
+#[gpui_kit::test]
+fn the_keyboard_goes_through_very_many_conflicts(cx: &mut TestAppContext) {
+    const FILES: usize = 60;
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    conflicts_in(&path, FILES);
+    let (mut ui, _) = start(&place, &[&path], cx);
+    let ways = ["Open in tool", "Ours", "Theirs", "Edit", "Delete"];
+    ui.tab_to(ways[0]);
+    let first = ui.on().bounds();
+    for at in 0..FILES * ways.len() {
+        assert_eq!(ui.on().label(), Some(ways[at % ways.len()]), "{at}");
+        ui.press("tab");
+    }
+    ui.press("shift-tab");
+    assert_eq!(ui.on().label(), Some("Delete"), "of the last");
+
+    ui.wheel(first.center(), 50000.);
+    assert_eq!(ui.focused(), ["Delete"], "it is not lost out of view");
+    ui.press("shift-tab");
+    assert_eq!(ui.on().label(), Some("Edit"));
+}
+
 /// Git swaps the sides in a rebase, and only the hint says so.
 #[gpui_kit::test]
 fn a_rebase_says_that_theirs_is_the_own_commit(cx: &mut TestAppContext) {

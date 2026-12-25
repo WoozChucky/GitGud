@@ -113,6 +113,60 @@ fn the_keyboard_opens_the_repository_that_it_is_on(cx: &mut TestAppContext) {
     assert_eq!(active(&mut ui, &model).as_ref(), listed.get(1));
 }
 
+/// A star is only seen under the mouse otherwise. Its row goes to the top when
+/// it is pressed, which is not drawn while the end of a long list is in view.
+#[gpui_kit::test]
+fn the_keyboard_stays_on_a_repository_that_it_stars(cx: &mut TestAppContext) {
+    const MANY: usize = 40;
+    let [starred, not_yet] = ["Remove from favorites", "Add to favorites"];
+    let place = Place::new(cx);
+    let paths: Vec<_> = (0..MANY).map(|at| place.empty_repo(&format!("repo{at:02}"))).collect();
+    let (mut ui, model) = start(&place, &[], cx);
+    let has_starred = |ui: &mut Ui, count: usize| {
+        until(ui.cx, "the favourites are saved", |cx| {
+            model.read_with(cx, |model, _| model.library().favorites.len() == count)
+        });
+    };
+    ui.with(|_, cx| model.update(cx, |model, cx| model.set_favorite(&paths[0], true, cx)));
+    has_starred(&mut ui, 1);
+    ui.with(|_, cx| model.update(cx, |model, cx| model.find_repos(cx)));
+    until(ui.cx, "the others are found", |cx| {
+        model.read_with(cx, |model, _| model.library().discovered.iter().flatten().count() >= MANY - 1)
+    });
+
+    ui.tab_to("Search repositories");
+    for path in &paths {
+        ui.press("tab");
+        assert_eq!(ui.on().label(), path.rsplit(['/', '\\']).next());
+        ui.press("tab");
+    }
+    assert_eq!(ui.on().label(), Some(not_yet), "of the last, and it can be seen");
+    ui.press("enter");
+    has_starred(&mut ui, 2);
+    assert_eq!(ui.on().label(), Some(starred));
+    ui.press("shift-tab");
+    assert_eq!(ui.on().label(), Some("repo39"));
+
+    // One that is starred no longer and not known otherwise is gone.
+    let gone = paths[MANY - 1].clone();
+    ui.with(|_, cx| {
+        model.update(cx, |model, cx| model.set_favorite(&paths[0], false, cx));
+    });
+    has_starred(&mut ui, 1);
+    std::fs::remove_dir_all(&gone).unwrap();
+    ui.with(|_, cx| model.update(cx, |model, cx| model.find_repos(cx)));
+    until(ui.cx, "it is not found any longer", |cx| {
+        model.read_with(cx, |model, _| {
+            model.library().discovered.iter().flatten().all(|repo| repo.name != "repo39")
+        })
+    });
+    ui.press("tab");
+    ui.press("enter");
+    has_starred(&mut ui, 0);
+    ui.press("tab");
+    assert_eq!(ui.on().label(), Some("repo00"), "and the keyboard is where it was");
+}
+
 #[gpui_kit::test]
 fn tabs_open_and_close(cx: &mut TestAppContext) {
     let place = Place::new(cx);
@@ -587,10 +641,15 @@ fn the_keyboard_moves_the_step_that_it_is_on(cx: &mut TestAppContext) {
     let asked = edit(&mut ui, &model, DOMAIN_SEQ_EDITOR, "1", &file);
     ui.tab_to("Move down"); // of the first
     ui.press("enter");
+    // Another step stands there now, and the second press is not for that.
+    ui.press("enter");
+    ui.press("enter"); // it cannot go on
+    ui.press("tab");
+    assert_eq!(ui.focused(), ["Move up"]);
     ui.click("Apply");
     assert_eq!(answered(asked).exit_code, Some(0));
     let written = std::fs::read_to_string(&file).unwrap();
-    assert_eq!(written, "pick bbbbbbb Two\npick aaaaaaa One\npick ccccccc Three\n");
+    assert_eq!(written, "pick bbbbbbb Two\npick ccccccc Three\npick aaaaaaa One\n");
     shows(&mut ui, "it closes", |ui| !ui.is_open());
 }
 
@@ -609,6 +668,60 @@ fn the_keyboard_brings_a_button_of_a_dialog_into_view(cx: &mut TestAppContext) {
     assert_eq!(ui.on().label(), Some("Cancel"));
     ui.press("enter");
     assert_ne!(answered(asked).exit_code, Some(0));
+}
+
+/// The lines are in the order of the web page also where they are not drawn yet.
+#[gpui_kit::test]
+fn every_step_of_a_long_rebase_is_reached(cx: &mut TestAppContext) {
+    const STEPS: usize = 80;
+    let place = Place::new(cx);
+    let (path, file) = (place.repo("a"), place.path("git-rebase-todo"));
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let step = |at: usize| format!("pick {:07x} Step {at}\n", at + 1);
+    std::fs::write(&file, (0..STEPS).map(step).collect::<String>()).unwrap();
+    let asked = edit(&mut ui, &model, DOMAIN_SEQ_EDITOR, "1", &file);
+
+    // Of the first step to those of the last: up, down and what to do.
+    let mut way = vec!["Move down".to_owned(), "Step 0".to_owned()];
+    for at in 1..STEPS {
+        way.extend(["Move up".to_owned(), "Move down".to_owned(), format!("Step {at}")]);
+    }
+    way.remove(way.len() - 2); // there is nothing below the last
+    for stop in &way {
+        assert_eq!(ui.on().label(), Some(stop.as_str()));
+        ui.press("tab");
+    }
+    assert_eq!(ui.on().label(), Some("Cancel"));
+    for stop in way.iter().rev() {
+        ui.press("shift-tab");
+        assert_eq!(ui.on().label(), Some(stop.as_str()));
+    }
+
+    // It goes all the way with the step, and stays with it when it is there.
+    for _ in 0..STEPS - 1 {
+        assert_eq!(ui.on().label(), Some("Move down"));
+        ui.press("enter");
+    }
+    ui.press("enter");
+    ui.press("tab");
+    assert_eq!(ui.on().label(), Some("Move up"));
+    ui.press("enter");
+    ui.press("tab");
+    ui.press("tab");
+    assert_eq!(ui.on().label(), Some("Step 0"));
+
+    // Whoever has turned the wheel meanwhile goes on where the keyboard is.
+    let at = ui.on().bounds().center();
+    ui.wheel(at, 5000.);
+    assert!(ui.find("Step 1").visible());
+    ui.press("shift-tab");
+    assert_eq!(ui.on().label(), Some("Move down"));
+
+    ui.click("Apply");
+    assert_eq!(answered(asked).exit_code, Some(0));
+    let order: Vec<_> = (1..STEPS - 1).chain([0, STEPS - 1]).map(step).collect();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), order.concat());
+    shows(&mut ui, "it closes", |ui| !ui.is_open());
 }
 
 #[gpui_kit::test]
