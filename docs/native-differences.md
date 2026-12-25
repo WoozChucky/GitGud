@@ -141,7 +141,9 @@ when cloning, and checking the spelling of a commit message.
 
 - **A pull request that is jumped to** scrolls into view, and so does everything in the sections for servers that the keyboard reaches.
 - **An open pull request stays open** when the list cannot be read again. What is read in the background and fails leaves what was there.
-- **After a merge** GitGud fetches quietly, so that the graph has it. Not when looking for new commits is switched off.
+- **The open pull request keeps its place** when others come above it.
+- **A pull request without a title** is called "No title". A screen reader hears its state, its author and when it changed too.
+- **After a merge** GitGud fetches quietly, so that the graph has it, also when another fetch was running. Not when looking for new commits is switched off.
 - **When the question about a merge is closed**, the keyboard is back on its button.
 - **In the form for a new pull request** a branch cannot be merged into itself.
 - **Focus** keeps what it had between two visits and looks again quietly. A repository that cannot be read this time keeps its pull requests, and one whose tab is closed loses them at once. Moving tabs asks nothing again. A repository whose folder is gone is not asked.
