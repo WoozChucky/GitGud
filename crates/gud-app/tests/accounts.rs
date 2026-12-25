@@ -354,7 +354,7 @@ async fn nothing_is_merged_without_a_commit_that_was_seen() {
     let id = add_profile(&core, "Merging");
     core.switch_profile(id.clone()).unwrap();
     core.hosting_set_server(active(&core), "github".into(), address.clone()).unwrap();
-    core.store_token(&Vault::new(&id), "github", "the-token").unwrap();
+    Vault::new(&id).set_token("github", "the-token").unwrap();
     let repo = repo_at(&address);
     let host = core.integrations_status(active(&core), text(repo.path())).await.unwrap().host.unwrap();
     for unknown in [None, Some(String::new())] {
@@ -373,7 +373,7 @@ async fn new_commits_are_told_in_their_own_words() {
     let id = add_profile(&core, "Merging");
     core.switch_profile(id.clone()).unwrap();
     core.hosting_set_server(active(&core), "github".into(), address.clone()).unwrap();
-    core.store_token(&Vault::new(&id), "github", "the-token").unwrap();
+    Vault::new(&id).set_token("github", "the-token").unwrap();
     let repo = repo_at(&address);
     let status = core.integrations_status(active(&core), text(repo.path())).await.unwrap();
     let merge = core.repo_pr_merge(status.host.unwrap(), 7, "merge".into(), Some("abc".into()));

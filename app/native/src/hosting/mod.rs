@@ -13,7 +13,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 
-use gpui::{div, prelude::*, px, AnyElement, App, Context, ElementId, Entity, Role, SharedString, Window};
+use gpui::{div, prelude::*, px, AnyElement, App, Context, ElementId, Entity, Role, Window};
 use gpui_base::TestSupportExt as _;
 use gud_app::hosting::{Host, IntegrationsStatus};
 use gud_app::Core;
@@ -234,10 +234,4 @@ pub(crate) fn list_row(
 pub fn loading(cx: &App) -> AnyElement {
     let text = div().px(px(14.)).py(px(8.)).text_color(tokens(cx).fg_dim);
     text.child(cx.t("common.loading")).into_any_element()
-}
-
-/// Until what belongs here is written.
-pub(crate) fn not_yet(icon: IconName) -> AnyElement {
-    let text = SharedString::from("Not in the native interface yet");
-    div().w_full().child(EmptyState::new(icon, text).compact()).into_any_element()
 }
