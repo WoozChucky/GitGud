@@ -87,10 +87,9 @@ are left out as long as three others are there.
   history and 50 of a file in both.
 - `Fast and far` goes past the 500 commits web reads at first. There it stands
   still until Git has read more, which is waiting and not drawing.
-- The long file is TypeScript. Web's editor checks that in a process part of its own
-  (a worker with 270 MB after everything else is cleaned up), which it does for
-  TypeScript, JavaScript, JSON, CSS and HTML only. Without that check web took 430 MB in one run
-  instead of 830, half a minute after opening. Native has no such check.
+- The long file is TypeScript, which Web's editor checked for errors nobody could do
+  anything about. It does not any more: half a minute after opening, web took 919 to
+  926 MB with the check, and 670, 673 and 918 MB without. It varies, so look at each run.
 - Pictures Windows has merged for the tool count as shown, for both programs.
 - The work for a frame has no share of the graphics processor. If that is late it
   shows in the time between pictures.

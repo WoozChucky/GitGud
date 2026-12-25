@@ -370,16 +370,7 @@ impl Gate {
         sleep(1000);
 
         // A click on each of twelve commits until its details are there.
-        let watch = Watch::start(on_screen(&program, DETAILS))?;
-        sleep(100);
-        let mut asked = Vec::new();
-        for index in 2..14 {
-            let (x, y) = row(index);
-            asked.push(program.click(x, y));
-            sleep(520);
-        }
-        let end = now();
-        value["click"] = asked_for(&watch.end()?, &asked, end);
+        value["click"] = clicks(&program, 12)?;
         self.keep(&program, "details")?;
 
         // The changes of a file with 50,000 lines.
@@ -729,6 +720,21 @@ pub fn keys_and_when(program: &Program, area: [i32; 4]) -> Done<(Value, Vec<i64>
     }
     let end = now();
     Ok((asked_for(&watch.end()?, &asked, end), asked))
+}
+
+/// Clicks on so many commits one after the other, from the third, and how long
+/// until their details are there.
+pub fn clicks(program: &Program, count: i32) -> Result<Value, String> {
+    let watch = Watch::start(on_screen(program, DETAILS))?;
+    sleep(100);
+    let mut asked = Vec::new();
+    for index in 2..2 + count {
+        let (x, y) = row(index);
+        asked.push(program.click(x, y));
+        sleep(520);
+    }
+    let end = now();
+    Ok(asked_for(&watch.end()?, &asked, end))
 }
 
 fn asked_for(shown: &[crate::screen::Shown], asked: &[i64], end: i64) -> Value {

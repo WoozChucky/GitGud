@@ -96,7 +96,8 @@ fn run(args: &[String]) -> Result<(), String> {
 /// `wait:500`, `click:x,y`, `move:x,y`, `wheel:x,y,delta,times`, `key:65`,
 /// `scroll:x,y,speed,ms,left,top,right,bottom` (watches that region),
 /// `keys:left,top,right,bottom` (forty letters, how long until each is seen),
-/// `minimise`, `threads:seconds` (what each thread of the program does),
+/// `clicks:12` (on so many commits of the history, how long until the details of
+/// each are there), `minimise`, `threads:seconds` (what each thread of the program does),
 /// `samples:seconds` (where the main thread is when it is not waiting),
 /// `text:abc`, `shot:name`, `memory`, `windows`, `flood:1`.
 fn attempt(args: &[String]) -> Result<(), String> {
@@ -153,6 +154,7 @@ fn attempt(args: &[String]) -> Result<(), String> {
                     way(&std::fs::read_to_string(marks).unwrap_or_default(), &asked, &seen);
                 }
             }
+            "clicks" => println!("clicks {}", parts::clicks(&program, numbers[0])?),
             "minimise" => parts::minimise(&program),
             "samples" => {
                 let id = program.processes()[0];
@@ -197,9 +199,10 @@ fn way(marks: &str, asked: &[i64], seen: &serde_json::Value) {
 /// What the threads of the program itself do while nothing happens.
 fn threads(program: &program::Program, seconds: u64) {
     let id = program.processes()[0];
-    let (before, started) = (load::threads(id), program.processor().1);
+    let (before, (all_before, started)) = (load::threads(id), program.processor());
     std::thread::sleep(Duration::from_secs(seconds));
     let time = seconds as f64;
+    let (all_after, ended) = program.processor();
     let mut all = Vec::new();
     for (thread, now) in load::threads(id) {
         let old = before.get(&thread).copied().unwrap_or(load::Thread { used: 0., woken: 0 });
@@ -207,9 +210,10 @@ fn threads(program: &program::Program, seconds: u64) {
     }
     let sum: f64 = all.iter().map(|one| one.0).sum();
     println!(
-        "threads: {:.3} % of a core, {} processes started",
+        "threads: {:.3} % of a core, with all other processes {:.1} %, {} processes started",
         sum / time / 10.,
-        program.processor().1 - started
+        (all_after - all_before) / time / 10.,
+        ended - started
     );
     all.sort_by_key(|one| std::cmp::Reverse(one.1));
     for (used, woken, name) in all.iter().filter(|one| one.1 > 0) {
