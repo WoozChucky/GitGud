@@ -339,6 +339,7 @@ Tests are in `changes.rs`.
 | `commit.parents` | A merge has all of its parents | `a_merge_leads_to_both_of_its_parents` |
 | `commit.copy` | The message can be selected and copied | `the_message_of_a_commit_can_be_copied` |
 | `conflicts.look` | The panel and the editor | by eye, next to the web interface |
+| `conflicts.room` | All buttons of a file are in one line where they are on the web page, and go on in the next one where there is less room | `the_buttons_of_a_conflict_stay_within_reach`; pair: `conflicts-many`, `conflicts-small` |
 | `conflicts.side` | Ours, theirs, resolved and deleted, each only where it is possible | `only_a_side_that_is_there_can_be_chosen`, `a_side_is_chosen_for_a_conflict`, `a_conflict_is_solved_in_each_way` |
 | `conflicts.rebase` | The hint says which side is which, and that a rebase swaps them; theirs is then the own commit. In a revert, theirs is what was before that commit | `a_rebase_says_that_theirs_is_the_own_commit`, `a_revert_says_that_theirs_is_what_was_before`; `merge.rs`: `a_revert_says_that_theirs_is_from_before` |
 | `conflicts.busy` | A row waits while its conflict is being solved, and can be used again when Git refused | `a_conflict_waits_while_it_is_being_solved`, `a_conflict_can_be_solved_after_git_refused` |

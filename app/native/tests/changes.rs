@@ -2735,6 +2735,38 @@ fn a_revert_says_that_theirs_is_what_was_before(cx: &mut TestAppContext) {
     assert_eq!(std::fs::read_to_string(format!("{path}/a.txt")).unwrap(), "base\n");
 }
 
+/// They are in one line, and where there is no room for that they go on in the next.
+#[gpui_kit::test]
+fn the_buttons_of_a_conflict_stay_within_reach(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    conflicts_in(&path, 2);
+    let (mut ui, _) = start(&place, &[&path], cx);
+    let buttons = |ui: &mut Ui| {
+        ["Solve", "Open in tool", "Mark resolved", "Ours", "Theirs", "Delete"]
+            .map(|label| ui.with(|window, _| window.find_all_by_label(label)[0].bounds()))
+    };
+    ui.resize(1500., 900.);
+    ui.tab_to("Resize the right panel");
+    let mut lines = Vec::new();
+    for _ in 0..60 {
+        let pane = ui.with(|window, _| window.find("right-pane").bounds());
+        let all = buttons(&mut ui);
+        let tops: std::collections::BTreeSet<_> = all.iter().map(|one| f32::from(one.top()) as i32).collect();
+        lines.push(tops.len());
+        for (at, one) in all.iter().enumerate() {
+            assert!(one.left() >= pane.left() && one.right() <= pane.right(), "{at}: {one:?} in {pane:?}");
+            assert!(all[..at].iter().all(|other| !other.intersects(one)), "{at} lies on another");
+        }
+        if tops.len() == 1 {
+            let mut gaps = all.windows(2).map(|two| f32::from(two[1].left() - two[0].right()));
+            assert!(gaps.all(|gap| (gap - 4.).abs() < 0.6), "{all:?}");
+        }
+        ui.press(if lines.len() < 30 { "left" } else { "right" });
+    }
+    assert!(lines.contains(&1) && lines.iter().any(|&count| count > 1), "{lines:?}");
+}
+
 #[gpui_kit::test]
 fn a_conflict_waits_while_it_is_being_solved(cx: &mut TestAppContext) {
     let place = Place::new(cx);

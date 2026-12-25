@@ -24,6 +24,11 @@ use crate::ui::{badge, in_sight, mono, room_for_bar, tab_list, tooltip, TabRows,
 /// those in view are drawn.
 const MANY: usize = 40;
 
+/// Left at the sides of the text of a button, and above and below. A little less
+/// than on the web page, as "Solve" is longer than its "Edit": so all buttons of
+/// a file are in one line where they are there.
+const ROOM: (f32, f32) = (6., 4.);
+
 /// The files that are in conflict, above the rest of the pane. It is there as
 /// long as there are any.
 pub struct ConflictsView {
@@ -124,7 +129,7 @@ impl ConflictsView {
         let is_unsaved = !is_shown && merge::is_unsaved(self.repo.read(cx), &file.path, cx);
         let resolve = |id, label, hint, can: bool, strategy| {
             let (path, seen) = (file.path.clone(), file.worktree.clone());
-            Compact::new(id, label, (8., 4.)).tooltip(hint).disabled(!can || busy).on_click(cx.listener(
+            Compact::new(id, label, ROOM).tooltip(hint).disabled(!can || busy).on_click(cx.listener(
                 move |this, _, window, cx| this.resolve(path.clone(), seen.clone(), strategy, window, cx),
             ))
         };
@@ -135,13 +140,13 @@ impl ConflictsView {
             .items_center()
             .gap(px(4.))
             .child(
-                Compact::new("solve", cx.t("merge.open"), (8., 4.))
+                Compact::new("solve", cx.t("merge.open"), ROOM)
                     .tooltip(cx.t("merge.openTitle"))
                     .disabled(busy)
                     .on_click(cx.listener(move |this, _, _, cx| merge::open(&this.repo, &solved, cx))),
             )
             .child(
-                Compact::new("tool", cx.t("tabs.changes.openInTool"), (8., 4.))
+                Compact::new("tool", cx.t("tabs.changes.openInTool"), ROOM)
                     .tooltip(cx.t("tabs.changes.openInToolTitle"))
                     .disabled(busy)
                     .on_click(
