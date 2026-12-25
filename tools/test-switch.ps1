@@ -52,8 +52,9 @@ public static class Windows {
 }
 '@
 
-# Only those of this test: other copies of GitGud may run.
-function Get-Ours { @(Get-Process gitgud, gitgud-native -ErrorAction Ignore | Where-Object { $_.Path -and (Split-Path $_.Path) -eq $script:From }) }
+# Only those of this test: other copies of GitGud may run. One that ends
+# meanwhile has a path at first and none a moment later.
+function Get-Ours { @(Get-Process gitgud, gitgud-native -ErrorAction Ignore | Where-Object { ($path = $_.Path) -and (Split-Path $path) -eq $script:From }) }
 function Wait-For([string]$What, [scriptblock]$Look, [int]$Seconds = 60) {
     $end = (Get-Date).AddSeconds($Seconds)
     while ((Get-Date) -lt $end) {
