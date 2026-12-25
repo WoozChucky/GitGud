@@ -361,6 +361,10 @@ fn the_mouse_opens_stages_and_asks(cx: &mut TestAppContext) {
     assert_eq!(shown(&mut ui, &repo), None, "the menu selects nothing");
     ui.move_to(point(px(5.), px(600.)));
     assert_eq!(buttons(&mut ui), 2, "the file stays marked while its menu is open");
+    ui.press("escape");
+    ui.click("Commit summary");
+    assert_eq!(buttons(&mut ui), 0, "and not any longer");
+    right_click(&mut ui, "M a.txt");
     ui.press("up"); // to the last one
     ui.press("enter");
     ui.click("Discard");
