@@ -1442,6 +1442,10 @@ describe('commits and shortcuts', () => {
     expect($('.conflict-path').textContent).toBe('x.ts');
     expect($('.conflict-row .badge').textContent).toBe('Both changed');
     expect($('#conflicts-head .hint').textContent).toContain('rebasing onto');
+    fake.parts.stopped = () => ({ kind: 'revert', oid: '1', theirs: { oid: '1' }, message: '' });
+    await act(() => app.workspace.refresh('/src/alpha'));
+    expect($('#conflicts-head .hint').textContent).toContain('before the commit you are reverting');
+    fake.parts.stopped = () => ({ kind: 'rebase', oid: '1', theirs: { branch: 'main' }, message: '' });
     expect($<HTMLButtonElement>('#operation-banner .btn-primary').disabled).toBe(true);
     fake.state.conflicts = [];
     await act(() => app.workspace.refresh('/src/alpha'));

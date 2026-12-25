@@ -339,7 +339,7 @@ Tests are in `changes.rs`.
 | `commit.copy` | The message can be selected and copied | `the_message_of_a_commit_can_be_copied` |
 | `conflicts.look` | The panel and the editor | by eye, next to the web interface |
 | `conflicts.side` | Ours, theirs, resolved and deleted, each only where it is possible | `only_a_side_that_is_there_can_be_chosen`, `a_side_is_chosen_for_a_conflict`, `a_conflict_is_solved_in_each_way` |
-| `conflicts.rebase` | The hint says which side is which, and that a rebase swaps them; theirs is then the own commit | `a_rebase_says_that_theirs_is_the_own_commit` |
+| `conflicts.rebase` | The hint says which side is which, and that a rebase swaps them; theirs is then the own commit. In a revert, theirs is what was before that commit | `a_rebase_says_that_theirs_is_the_own_commit`, `a_revert_says_that_theirs_is_what_was_before`; `merge.rs`: `a_revert_says_that_theirs_is_from_before` |
 | `conflicts.busy` | A row waits while its conflict is being solved, and can be used again when Git refused | `a_conflict_waits_while_it_is_being_solved`, `a_conflict_can_be_solved_after_git_refused` |
 | `conflicts.tool` | A message says that the merge tool was started | `a_merge_tool_is_started` |
 | `conflicts.edit` | A conflict is solved in GitGud, with the keyboard too; half of it can be saved, and the text stays when that fails | `merge.rs`: `a_conflict_is_solved_block_by_block`, `single_lines_of_both_sides_are_taken`, `half_done_work_is_saved_and_goes_on_later`, `the_text_stays_when_saving_fails`, `the_keyboard_reaches_everything` |

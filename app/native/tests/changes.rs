@@ -2678,6 +2678,22 @@ fn a_rebase_says_that_theirs_is_the_own_commit(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_revert_says_that_theirs_is_what_was_before(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    for text in ["base\n", "added\n", "after\n"] {
+        commit(&path, "a.txt", text, text.trim());
+    }
+    stops(&path, &["revert", "--no-edit", "HEAD~1"]);
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    assert!(ui.has("Ours is the current branch, theirs is the file as it was before the commit you are reverting. Resolve every file to continue."));
+    ui.click("Theirs");
+    is_solved(&mut ui, &repo);
+    assert_eq!(std::fs::read_to_string(format!("{path}/a.txt")).unwrap(), "base\n");
+}
+
+#[gpui_kit::test]
 fn a_conflict_waits_while_it_is_being_solved(cx: &mut TestAppContext) {
     let place = Place::new(cx);
     let path = conflicted(&place, "a", "base\n");

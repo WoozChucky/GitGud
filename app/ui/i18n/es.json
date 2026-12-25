@@ -272,6 +272,7 @@
     "goneHint": "El conflicto de {path} se resolvió o terminó en otro sitio, así que no se ha escrito nada. Tu texto sigue aquí.",
     "nextConflict": "Este archivo tiene ahora otro conflicto. Lo que hiciste para el anterior sigue abajo. «Empezar de nuevo» muestra el nuevo.",
     "nextHint": "{path} tiene ahora otro conflicto, así que no se escribió nada. Tu texto sigue aquí. «Empezar de nuevo» muestra el conflicto nuevo.",
+    "before": "antes de {name}",
     "changed": "El archivo ha cambiado fuera de GitGud. Al guardar se pregunta antes de reemplazarlo.",
     "fromVersions": "El archivo de la carpeta no tiene el conflicto como lo escribió Git, así que Git ha vuelto a separar ambas versiones.",
     "closeTitle": "¿Cerrar sin guardar?",
@@ -712,6 +713,7 @@
       "resizeLists": "Cambiar la altura de los archivos sin preparar y preparados",
       "unstagedSection": "Sin preparar",
       "conflictsHintRebase": "Ours es la rama sobre la que haces rebase y theirs tu propio commit. Resuelve todos los archivos para continuar.",
+      "conflictsHintRevert": "Ours es la rama actual y theirs el archivo como estaba antes del commit que reviertes. Resuelve todos los archivos para continuar.",
       "stageResolved": "Marcar resuelto",
       "conflictKinds": {
         "UU": "Ambos cambiaron",

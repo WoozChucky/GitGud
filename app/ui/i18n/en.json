@@ -81,6 +81,7 @@
     "goneHint": "The conflict in {path} was solved or ended elsewhere, so nothing was written. Your text is still here.",
     "nextConflict": "This file is in another conflict now. What you did for the one before is still below. \"Start again\" shows the new one.",
     "nextHint": "{path} is in another conflict now, so nothing was written. Your text is still here. \"Start again\" shows the new conflict.",
+    "before": "before {name}",
     "changed": "The file has changed outside GitGud. Saving asks before it replaces that.",
     "fromVersions": "The file in the folder does not have the conflict as Git wrote it, so Git has divided both versions again.",
     "closeTitle": "Close without saving?",
@@ -688,6 +689,7 @@
       "resizeLists": "Resize the unstaged and staged files",
       "unstagedSection": "Unstaged",
       "conflictsHintRebase": "Ours is the branch you are rebasing onto, theirs is your own commit. Resolve every file to continue.",
+      "conflictsHintRevert": "Ours is the current branch, theirs is the file as it was before the commit you are reverting. Resolve every file to continue.",
       "stageResolved": "Mark resolved",
       "conflictKinds": {
         "UU": "Both changed",

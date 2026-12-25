@@ -41,6 +41,8 @@ function OperationBanner({ path, repo }: { path: string; repo: RepoState }) {
   </div>;
 }
 
+/** Whose the sides are, where that is not as in a merge. */
+const HINTS: Record<string, string> = { rebase: 'conflictsHintRebase', revert: 'conflictsHintRevert' };
 const KINDS = ['UU', 'AA', 'DD', 'DU', 'UD', 'AU', 'UA'];
 
 function Conflicts({ path, repo }: { path: string; repo: RepoState }) {
@@ -51,7 +53,7 @@ function Conflicts({ path, repo }: { path: string; repo: RepoState }) {
     onOpenTool={file => void app.commands.openInMergeTool(path, file)}
     onUnsaved={app.commands.setUnsaved}
     labels={{
-      conflicts: label('conflicts'), conflictsHint: label(repo.stopped?.kind === 'rebase' ? 'conflictsHintRebase' : 'conflictsHint'),
+      conflicts: label('conflicts'), conflictsHint: label(HINTS[repo.stopped?.kind ?? ''] ?? 'conflictsHint'),
       kind: xy => KINDS.includes(xy) ? label('conflictKinds.' + xy) : xy,
       openInTool: label('openInTool'), openInToolTitle: label('openInToolTitle'), stage: label('stageResolved'), stageResolvedTitle: label('stageResolvedTitle'),
       ours: label('ours'), oursTitle: label('oursTitle'), theirs: label('theirs'), theirsTitle: label('theirsTitle'),

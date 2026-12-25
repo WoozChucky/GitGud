@@ -167,6 +167,7 @@ impl MergeView {
                         sheet,
                         from: text.from,
                         names,
+                        kind: text.kind,
                         stages: text.stages,
                         is_wanted: again,
                     })

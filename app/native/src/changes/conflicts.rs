@@ -249,6 +249,7 @@ impl Render for ConflictsView {
         let most = window.viewport_size().height * 0.38;
         let hint = match self.stopped {
             Some(StoppedKind::Rebase) => cx.t("tabs.changes.conflictsHintRebase"),
+            Some(StoppedKind::Revert) => cx.t("tabs.changes.conflictsHintRevert"),
             _ => cx.t("tabs.changes.conflictsHint"),
         };
         let files = div().id("files").role(Role::List).aria_label(cx.t("tabs.changes.conflicts")).relative();

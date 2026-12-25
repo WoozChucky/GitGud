@@ -81,6 +81,7 @@
     "goneHint": "O conflito em {path} foi resolvido ou terminou noutro sítio, por isso nada foi escrito. O seu texto continua aqui.",
     "nextConflict": "Este ficheiro tem agora outro conflito. O que fez para o anterior continua abaixo. \"Recomeçar\" mostra o novo.",
     "nextHint": "{path} tem agora outro conflito, por isso nada foi escrito. O seu texto continua aqui. \"Recomeçar\" mostra o conflito novo.",
+    "before": "antes de {name}",
     "changed": "O ficheiro mudou fora do GitGud. Ao guardar, pergunta antes de o substituir.",
     "fromVersions": "O ficheiro na pasta não tem o conflito como o Git o escreveu, por isso o Git voltou a separar as duas versões.",
     "closeTitle": "Fechar sem guardar?",
@@ -688,6 +689,7 @@
       "resizeLists": "Redimensionar as listas de ficheiros por preparar e preparados",
       "unstagedSection": "Por preparar",
       "conflictsHintRebase": "Nossa é a branch sobre a qual faz rebase, deles é o seu próprio commit. Resolva todos os ficheiros para continuar.",
+      "conflictsHintRevert": "Nossa é a branch atual, deles é o ficheiro como estava antes do commit que está a reverter. Resolva todos os ficheiros para continuar.",
       "stageResolved": "Marcar como resolvido",
       "conflictKinds": {
         "UU": "Alterado dos dois lados",

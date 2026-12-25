@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use gpui::{prelude::*, App, Entity, Global, SharedString, Window};
-use gud_git::ops::{Named, ReadFrom, Stages};
+use gud_git::ops::{Named, ReadFrom, Stages, StoppedKind};
 use gud_merge::Merge;
 use gud_ui_core::t;
 
@@ -40,6 +40,7 @@ pub(super) struct Read {
     pub sheet: Sheet,
     pub from: ReadFrom,
     pub names: Both<Named>,
+    pub kind: Option<StoppedKind>,
     pub stages: Stages,
     /// The user wanted to begin anew, whatever is in the folder.
     pub is_wanted: bool,
@@ -89,7 +90,7 @@ fn name(of: &Named, instead: SharedString) -> (SharedString, SharedString) {
 
 impl Session {
     pub(super) fn new(path: &str, read: Read, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let Read { merge, sheet, from, names, stages, is_wanted } = read;
+        let Read { merge, sheet, from, names, kind, stages, is_wanted } = read;
         let (seen, known, is_from_versions) = match from {
             ReadFrom::Folder => {
                 let file = Some(merge.file());
@@ -101,10 +102,15 @@ impl Session {
                 (file, known, !is_wanted)
             }
         };
-        let names = Both {
+        let mut names = Both {
             ours: name(&names.ours, cx.t("tabs.changes.ours")),
             theirs: name(&names.theirs, cx.t("tabs.changes.theirs")),
         };
+        if kind == Some(StoppedKind::Revert) {
+            // It brings back what was there before that commit.
+            let theirs = &mut names.theirs.0;
+            *theirs = t("merge.before").with("name", &*theirs).text(&texts(cx)).into();
+        }
         let titles = Both { ours: names.ours.0.clone(), theirs: names.theirs.0.clone() };
         let label = t("merge.result").with("path", path).text(&texts(cx));
         let language = language(path, merge.result());

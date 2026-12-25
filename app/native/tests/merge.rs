@@ -608,6 +608,22 @@ fn a_change_from_outside_does_not_replace_what_is_done_meanwhile(cx: &mut TestAp
     }
 }
 
+/// A revert brings back what was before the commit, not what is in it.
+#[gpui_kit::test]
+fn a_revert_says_that_theirs_is_from_before(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    for (text, subject) in [("base\n", "Base"), ("added\n", "Add"), ("after\n", "After")] {
+        commit(&path, "a.txt", text, subject);
+    }
+    stops(&path, &["revert", "--no-edit", "HEAD~1"]);
+    let short = git(&path, &["rev-parse", "--short=7", "HEAD~1"]);
+    let (mut ui, _) = start(&place, &[&path], cx);
+    solve(&mut ui);
+    assert!(ui.has(&format!("Theirs: before {short} Add")));
+    assert!(ui.has(&format!("before {short}, line 1: base")));
+}
+
 /// A rebase that stops at two of the own commits, both times with `a.txt`.
 fn twice(place: &Place) -> String {
     let path = place.repo("a");
