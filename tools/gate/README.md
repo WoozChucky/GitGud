@@ -13,8 +13,8 @@ Before that, build what ships, each by itself:
     cargo build --release -p gitgud-native
 
 The first run clones two public repositories into `-World` (0.6 GB, a few
-minutes); nothing else reaches the network. Five runs take about an hour, `-Runs 3`
-about 35 minutes: half of that is waiting until a program is idle. `-Parts` runs
+minutes); nothing else reaches the network. Five runs take a bit more than an hour, `-Runs 3`
+about 40 minutes: half of that is waiting until a program is idle. `-Parts` runs
 only some, `-Check` tests the yardstick itself. `-IdleSeconds` has to stay a
 multiple of 60, because GitGud looks for new commits once a minute.
 
@@ -70,6 +70,11 @@ WebView2, console hosts, Git. What runs in the terminal is listed but not counte
 as memory. Private bytes are what a program has asked for, the private working set
 what of it is in memory now.
 
+Idle, what runs all the time is counted in cycles of the processor. Windows' own
+processor time looks 64 times a second who is running: a program that wakes for some
+microseconds in step with the screen is met far too often or never. The Git that
+comes and goes once a minute is too short-lived for the cycles and stays in ticks.
+
 **Disturbances.** Before and during each run the tool notes what other programs
 do. Above 5 % of the computer on average, or 15 % in one second, or when somebody
 uses the mouse, or something lies above the window, the run is marked. Marked runs
@@ -82,6 +87,10 @@ are left out as long as three others are there.
   history and 50 of a file in both.
 - `Fast and far` goes past the 500 commits web reads at first. There it stands
   still until Git has read more, which is waiting and not drawing.
+- The long file is TypeScript. Web's editor checks that in a process part of its own
+  (a worker with 270 MB after everything else is cleaned up), which it does for
+  TypeScript, JavaScript, JSON, CSS and HTML only. Without that check web took 430 MB in one run
+  instead of 830, half a minute after opening. Native has no such check.
 - Pictures Windows has merged for the tool count as shown, for both programs.
 - The work for a frame has no share of the graphics processor. If that is late it
   shows in the time between pictures.
@@ -90,3 +99,6 @@ are left out as long as three others are there.
   repository is fetched from a folder once a minute, as by default.
 - `try` starts one program and takes pictures, to find the places of clicks again
   when the layout changes: `gate try WORLD target/release OUT web big rust wait:9000 shot:a`.
+  It can also say what each thread of the program does (`threads:30`), where the main
+  thread is when it does not wait (`samples:30`), and with `GATE_MARKS` set to a file,
+  where the time from a key to its picture goes in native (`keys:...`).

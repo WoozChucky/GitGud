@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::measure::{at, fell_behind};
 
 /// What is taken from the runs: name, part, where it is in the data, unit.
-const ROWS: [(&str, &str, &str, &str); 53] = [
+const ROWS: [(&str, &str, &str, &str); 55] = [
     ("Start, small repository: window seen", "start", "/window_ms", "ms"),
     ("Start, small repository: commits on the screen", "start", "/complete_ms", "ms"),
     ("Start, 350,000 commits: commits on the screen", "big", "/start/complete_ms", "ms"),
@@ -17,8 +17,15 @@ const ROWS: [(&str, &str, &str, &str); 53] = [
     ("Memory, private working set, the same", "idle", "/memory/private_ws_mb", "MB"),
     ("Memory, private, 350,000 commits after 30 s", "big", "/memory/private_mb", "MB"),
     ("Memory, private working set, the same", "big", "/memory/private_ws_mb", "MB"),
-    ("Memory, private, with the changes of a file of 50,000 lines", "big", "/memory_file/private_mb", "MB"),
+    (
+        "Memory, private, with the changes of a file of 50,000 lines, after 6 s",
+        "big",
+        "/memory_file/private_mb",
+        "MB",
+    ),
     ("Memory, private working set, the same", "big", "/memory_file/private_ws_mb", "MB"),
+    ("Memory, private, with that file, after 30 s", "big", "/memory_file_later/private_mb", "MB"),
+    ("Memory, private working set, the same", "big", "/memory_file_later/private_ws_mb", "MB"),
     ("Memory, private, that file closed again", "big", "/memory_closed/private_mb", "MB"),
     ("Memory, private working set, the same", "big", "/memory_closed/private_ws_mb", "MB"),
     (
@@ -282,6 +289,7 @@ fn page(runs: &Runs, computer: &Value) -> String {
         ("idle", "/memory"),
         ("big", "/memory"),
         ("big", "/memory_file"),
+        ("big", "/memory_file_later"),
         ("big", "/memory_terminal"),
         ("big", "/memory_closed"),
         ("use", "/memory_three"),

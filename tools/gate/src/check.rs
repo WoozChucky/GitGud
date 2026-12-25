@@ -88,10 +88,10 @@ pub fn check(out: &Path) -> Result<(), String> {
         wrong += usize::from(none > 0 || shortest < answer as f64 || shortest > answer as f64 + 3. * refresh);
     }
     if wrong > 0 {
-        Err(format!("{wrong} of 6 do not fit"))
-    } else {
-        Ok(println!("everything fits"))
+        return Err(format!("{wrong} of 6 do not fit"));
     }
+    println!("everything fits");
+    Ok(())
 }
 
 fn program_start(truth: &Value) -> i64 {

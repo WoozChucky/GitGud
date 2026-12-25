@@ -7,6 +7,7 @@ mod load;
 mod measure;
 mod parts;
 mod program;
+mod samples;
 mod scene;
 mod screen;
 mod shell;
@@ -94,7 +95,10 @@ fn run(args: &[String]) -> Result<(), String> {
 /// does what the steps say, to see what the places of a scene are:
 /// `wait:500`, `click:x,y`, `move:x,y`, `wheel:x,y,delta,times`, `key:65`,
 /// `scroll:x,y,speed,ms,left,top,right,bottom` (watches that region),
-/// `keys:left,top,right,bottom` (forty letters, how long until each is seen), `text:abc`, `shot:name`, `memory`, `windows`, `flood:1`.
+/// `keys:left,top,right,bottom` (forty letters, how long until each is seen),
+/// `minimise`, `threads:seconds` (what each thread of the program does),
+/// `samples:seconds` (where the main thread is when it is not waiting),
+/// `text:abc`, `shot:name`, `memory`, `windows`, `flood:1`.
 fn attempt(args: &[String]) -> Result<(), String> {
     let [world, target, out, kind, name, repos, steps @ ..] = args else {
         return Err("too few arguments".into());
@@ -102,7 +106,9 @@ fn attempt(args: &[String]) -> Result<(), String> {
     let place = place(world, target, out);
     let kind = if kind == "web" { Kind::Web } else { Kind::Native };
     let repos: Vec<&str> = repos.split(',').collect();
-    let scene = Scene { place: &place, kind, name, repos: &repos, marks: false, vars: Vec::new() };
+    // With the marks of GPUI, `keys` also says where the time goes.
+    let marks = std::env::var("GATE_MARKS").ok().filter(|_| kind == Kind::Native);
+    let scene = Scene { place: &place, kind, name, repos: &repos, marks: marks.is_some(), vars: Vec::new() };
     let program = scene.open()?;
     println!("window {:?} client {:?}", program.window, program.client());
     for step in steps {
@@ -139,9 +145,21 @@ fn attempt(args: &[String]) -> Result<(), String> {
                 println!("seen {seen}");
             }
             "keys" => {
-                let seen = parts::keys(&program, [numbers[0], numbers[1], numbers[2], numbers[3]])?;
-                println!("keys {}", seen["all_first_ms"]);
+                let (seen, asked) =
+                    parts::keys_and_when(&program, [numbers[0], numbers[1], numbers[2], numbers[3]])?;
+                println!("keys {} median {}", seen["all_first_ms"], seen["first_ms"]["p50"]);
+                if let Some(marks) = &marks {
+                    std::thread::sleep(Duration::from_millis(700));
+                    way(&std::fs::read_to_string(marks).unwrap_or_default(), &asked, &seen);
+                }
             }
+            "minimise" => parts::minimise(&program),
+            "samples" => {
+                let id = program.processes()[0];
+                let of = load::threads(id).into_keys().find(|thread| load::thread_name(*thread) == "main");
+                samples::take(id, of.unwrap_or(0), numbers[0] as u64);
+            }
+            "threads" => threads(&program, numbers[0] as u64),
             "flood" => drop(std::fs::write(scene.shell().join("flood"), "")),
             _ => return Err(format!("no step {what}")),
         }
@@ -149,4 +167,52 @@ fn attempt(args: &[String]) -> Result<(), String> {
     let left = program.close()?;
     println!("ended, {left} had to be stopped");
     Ok(())
+}
+
+/// Where the time from a key to its picture goes, with the marks of GPUI: until
+/// drawing begins, until the picture is handed over, until it is shown.
+fn way(marks: &str, asked: &[i64], seen: &serde_json::Value) {
+    let line = |what: &str| -> Vec<(i64, f64)> {
+        let of = marks.lines().filter_map(|line| line.strip_prefix(what)?.trim().split_once(' '));
+        of.filter_map(|(at, took)| Some((at.parse().ok()?, took.parse().ok()?))).collect()
+    };
+    let (draws, presents) = (line("draw"), line("present"));
+    let shown = seen["all_first_ms"].as_array().cloned().unwrap_or_default();
+    let mut parts = [Vec::new(), Vec::new(), Vec::new()];
+    for (index, at) in asked.iter().enumerate() {
+        let Some((draw, _)) = draws.iter().find(|(draw, _)| draw > at) else { continue };
+        let Some((present, took)) = presents.iter().find(|(present, _)| present >= draw) else { continue };
+        let done = screen::ms(*at, *present) + took;
+        parts[0].push(screen::ms(*at, *draw));
+        parts[1].push(done - screen::ms(*at, *draw));
+        parts[2].push(shown.get(index).and_then(serde_json::Value::as_f64).unwrap_or(0.) - done);
+    }
+    for (name, times) in
+        ["key until drawing", "drawing and handing over", "until it is shown"].iter().zip(&parts)
+    {
+        println!("{name}: {}", measure::spread(times));
+    }
+}
+
+/// What the threads of the program itself do while nothing happens.
+fn threads(program: &program::Program, seconds: u64) {
+    let id = program.processes()[0];
+    let (before, started) = (load::threads(id), program.processor().1);
+    std::thread::sleep(Duration::from_secs(seconds));
+    let time = seconds as f64;
+    let mut all = Vec::new();
+    for (thread, now) in load::threads(id) {
+        let old = before.get(&thread).copied().unwrap_or(load::Thread { used: 0., woken: 0 });
+        all.push((now.used - old.used, now.woken.wrapping_sub(old.woken), load::thread_name(thread)));
+    }
+    let sum: f64 = all.iter().map(|one| one.0).sum();
+    println!(
+        "threads: {:.3} % of a core, {} processes started",
+        sum / time / 10.,
+        program.processor().1 - started
+    );
+    all.sort_by_key(|one| std::cmp::Reverse(one.1));
+    for (used, woken, name) in all.iter().filter(|one| one.1 > 0) {
+        println!("  {:>7.3} %  {:>7.1} times a second  {name}", used / time / 10., f64::from(*woken) / time);
+    }
 }

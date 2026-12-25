@@ -297,13 +297,17 @@ impl Gate {
             sleep(idle);
             for (index, program) in programs.iter().enumerate() {
                 let (used, started) = program.processor();
-                let percent = (used - from[index].1 .0) / ms(from[index].0, now()) * 100.;
+                let time = ms(from[index].0, now());
                 // What goes on all the time, without the Git that looks for new
-                // commits once a minute and all it starts.
+                // commits once a minute and all it starts. That is gone again,
+                // so that only the ticks of all together tell of it.
                 let each = program.processor_each();
-                let own: f64 =
-                    from[index].2.iter().filter_map(|(id, before)| Some(each.get(id)? - before)).sum();
-                let own = own / ms(from[index].0, now()) * 100.;
+                let own = |by: usize| -> f64 {
+                    from[index].2.iter().filter_map(|(id, before)| Some(each.get(id)?[by] - before[by])).sum()
+                };
+                let git = (used - from[index].1 .0 - own(0)).max(0.);
+                let percent = (own(1) + git) / time * 100.;
+                let own = own(1) / time * 100.;
                 let name = match (state, index) {
                     ("minimised", _) => "minimised",
                     ("one", 1) | ("other", 0) => "front",
@@ -389,6 +393,9 @@ impl Gate {
         value["open_file"] = asked_for(&watch.end()?, &[opened], now());
         value["memory_file"] = program.memory();
         self.keep(&program, "file")?;
+        // Opening leaves much behind that web only throws away a while later.
+        sleep(24_000);
+        value["memory_file_later"] = program.memory();
         value["file"] = self.scrolled(&program, DIFF, EMPTY_DIFF, || {
             let (from, _) = scroll(&program, IN_DIFF, 2000, 3000);
             (from, scroll(&program, IN_DIFF, 8000, 3000).1)
@@ -467,7 +474,6 @@ impl Gate {
         Ok(value)
     }
 
-    /// Forty letters at uneven times, each until it can be seen.
     // ---- 2,000 letters while the history is read ----
 
     fn typing(&mut self, _: usize, kind: Kind) -> Done<Value> {
@@ -703,11 +709,16 @@ fn work_of(marks: &str, from: i64, to: i64) -> (Vec<f64>, Vec<f64>) {
 fn is_filled((width, _, pixels): &(u32, u32, Vec<u8>)) -> bool {
     let lines = pixels.chunks_exact(*width as usize * 4);
     let all = lines.len();
-    lines.filter(|line| line.chunks_exact(4).any(|pixel| pixel != &line[..4])).count() > all / 4
+    lines.filter(|line| line.as_chunks::<4>().0.iter().any(|pixel| pixel != &line[..4])).count() > all / 4
 }
 
-/// Forty letters, and how long until each is seen.
+/// Forty letters at uneven times, each until it can be seen.
 pub fn keys(program: &Program, area: [i32; 4]) -> Done<Value> {
+    Ok(keys_and_when(program, area)?.0)
+}
+
+/// Also when each was sent.
+pub fn keys_and_when(program: &Program, area: [i32; 4]) -> Done<(Value, Vec<i64>)> {
     let watch = Watch::start(on_screen(program, area))?;
     sleep(100);
     let mut asked = Vec::new();
@@ -717,7 +728,7 @@ pub fn keys(program: &Program, area: [i32; 4]) -> Done<Value> {
         sleep(130 + index * 37 % 79);
     }
     let end = now();
-    Ok(asked_for(&watch.end()?, &asked, end))
+    Ok((asked_for(&watch.end()?, &asked, end), asked))
 }
 
 fn asked_for(shown: &[crate::screen::Shown], asked: &[i64], end: i64) -> Value {
@@ -728,7 +739,7 @@ fn asked_for(shown: &[crate::screen::Shown], asked: &[i64], end: i64) -> Value {
         "median_ms": round(at(&complete, 0.5)) })
 }
 
-fn minimise(program: &Program) {
+pub fn minimise(program: &Program) {
     use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWMINNOACTIVE};
     unsafe {
         let _ = ShowWindow(program.window, SW_SHOWMINNOACTIVE);

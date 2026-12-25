@@ -194,7 +194,7 @@ pub fn expected([left, top, right, bottom]: [i32; 4]) -> RECT {
 
 pub fn save(file: &Path, width: u32, height: u32, bgra: &[u8]) -> Result<(), String> {
     let mut rgb = Vec::with_capacity(bgra.len() / 4 * 3);
-    for pixel in bgra.chunks_exact(4) {
+    for pixel in bgra.as_chunks::<4>().0 {
         rgb.extend([pixel[2], pixel[1], pixel[0]]);
     }
     let out = std::fs::File::create(file).map_err(|e| e.to_string())?;

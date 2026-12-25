@@ -17,9 +17,11 @@ use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::JobObjects::*;
 use windows::Win32::System::ProcessStatus::*;
 use windows::Win32::System::Threading::*;
+use windows::Win32::System::WindowsProgramming::QueryProcessCycleTime;
 use windows::Win32::UI::Input::KeyboardAndMouse::{MapVirtualKeyW, MAPVK_VK_TO_VSC};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::load;
 use crate::screen::now;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -190,19 +192,24 @@ impl Program {
         ((info.TotalUserTime + info.TotalKernelTime) as f64 / 1e4, info.TotalProcesses)
     }
 
-    /// The processor time of each process that runs now.
-    pub fn processor_each(&self) -> BTreeMap<u32, f64> {
+    /// The processor time of each process that runs now: as Windows counts it
+    /// in ticks of the clock, 64 a second, and by the processor's own cycles.
+    /// Whoever wakes for some microseconds, in step with the screen, is met by
+    /// a tick far too often or never. Cycles are exact.
+    pub fn processor_each(&self) -> BTreeMap<u32, [f64; 2]> {
         let one = |id: u32| unsafe {
             let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id).ok()?;
             let mut times = [FILETIME::default(); 4];
             let [created, ended, kernel, user] = &mut times;
-            let done = GetProcessTimes(process, created, ended, kernel, user);
+            let mut cycles = 0;
+            let done = GetProcessTimes(process, created, ended, kernel, user)
+                .and_then(|()| QueryProcessCycleTime(process, &mut cycles));
             let _ = CloseHandle(process);
             done.ok()?;
             let number = |time: &FILETIME| {
                 ((u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)) as f64 / 1e4
             };
-            Some((id, number(&times[2]) + number(&times[3])))
+            Some((id, [number(&times[2]) + number(&times[3]), cycles as f64 / load::cycles_per_ms()]))
         };
         self.processes().into_iter().filter_map(one).collect()
     }
@@ -411,7 +418,7 @@ fn memory_of(id: u32) -> Option<(f64, f64)> {
         let _ = CloseHandle(process);
         done.ok()?;
         let mb = |bytes: usize| bytes as f64 / 1048576.;
-        Some((mb(counters.PrivateUsage), mb(counters.PrivateWorkingSetSize as usize)))
+        Some((mb(counters.PrivateUsage), mb(counters.PrivateWorkingSetSize)))
     }
 }
 

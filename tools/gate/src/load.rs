@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemProcessInformation};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Threading::{GetActiveProcessorCount, ALL_PROCESSOR_GROUPS};
+use windows::Win32::System::WindowsProgramming::QueryThreadCycleTime;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 
 use crate::program::round;
@@ -30,9 +31,9 @@ struct One {
     used: f64,
 }
 
-/// Every process with its processor time. This needs no rights, unlike asking
-/// each process.
-fn everything() -> BTreeMap<u32, One> {
+/// What Windows knows of all processes. This needs no rights, unlike asking each
+/// process.
+fn table() -> Option<Vec<u64>> {
     let mut room = vec![0u64; 1 << 17];
     let mut needed = 0;
     unsafe {
@@ -45,13 +46,90 @@ fn everything() -> BTreeMap<u32, One> {
                 &mut needed,
             );
             if status.is_ok() {
-                break;
+                return Some(room);
             }
             if room.len() > 1 << 24 {
-                return BTreeMap::new();
+                return None;
             }
             room.resize(room.len() * 2, 0);
         }
+    }
+}
+
+/// A thread of a process: its processor time in milliseconds, and how often it
+/// was given a processor, which is how often something woke it.
+#[derive(Clone, Copy)]
+pub struct Thread {
+    pub used: f64,
+    pub woken: u32,
+}
+
+/// How fast the counter runs in which Windows counts the cycles of a program. It
+/// does not depend on how fast the processor is at the moment.
+pub fn cycles_per_ms() -> f64 {
+    static RATE: OnceLock<f64> = OnceLock::new();
+    *RATE.get_or_init(|| {
+        let read = || (unsafe { std::arch::x86_64::_rdtsc() }, now());
+        let from = read();
+        std::thread::sleep(Duration::from_millis(300));
+        let to = read();
+        (to.0 - from.0) as f64 / ms(from.1, to.1)
+    })
+}
+
+pub fn threads(process: u32) -> BTreeMap<u32, Thread> {
+    let Some(room) = table() else { return BTreeMap::new() };
+    let mut at = room.as_ptr().cast::<u8>();
+    unsafe {
+        while at.add(80).cast::<u64>().read() as u32 != process {
+            match at.cast::<u32>().read() {
+                0 => return BTreeMap::new(),
+                next => at = at.add(next as usize),
+            }
+        }
+        let count = at.add(4).cast::<u32>().read() as usize;
+        let one = |index: usize| {
+            let at = at.add(256 + index * 80);
+            let id = at.add(48).cast::<u64>().read() as u32;
+            (id, Thread { used: thread_ms(id), woken: at.add(64).cast::<u32>().read() })
+        };
+        (0..count).map(one).collect()
+    }
+}
+
+/// By cycles, as in [`crate::program::Program::processor_each`].
+fn thread_ms(id: u32) -> f64 {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenThread, THREAD_QUERY_LIMITED_INFORMATION};
+    let mut cycles = 0;
+    unsafe {
+        let Ok(thread) = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, id) else { return 0. };
+        let _ = QueryThreadCycleTime(thread, &mut cycles);
+        let _ = CloseHandle(thread);
+    }
+    cycles as f64 / cycles_per_ms()
+}
+
+/// The name a program has given to one of its threads.
+pub fn thread_name(id: u32) -> String {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        GetThreadDescription, OpenThread, THREAD_QUERY_LIMITED_INFORMATION,
+    };
+    unsafe {
+        let Ok(thread) = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, id) else {
+            return String::new();
+        };
+        let name = GetThreadDescription(thread).ok().and_then(|name| name.to_string().ok());
+        let _ = CloseHandle(thread);
+        name.unwrap_or_default()
+    }
+}
+
+/// Every process with its processor time.
+fn everything() -> BTreeMap<u32, One> {
+    let Some(room) = table() else { return BTreeMap::new() };
+    unsafe {
         let mut all = BTreeMap::new();
         let mut at = room.as_ptr().cast::<u8>();
         loop {
