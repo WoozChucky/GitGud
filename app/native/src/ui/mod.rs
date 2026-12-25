@@ -55,7 +55,7 @@ pub use hover_card::HoverCard;
 pub(crate) use icon::Logo;
 pub use icon::{Assets, Icon, IconName};
 pub(crate) use in_sight::part_in_sight;
-pub use in_sight::{in_sight, to_top};
+pub use in_sight::{in_sight, to_top, Stay};
 pub use live::Live;
 pub use markdown::{one_line, visible, Markdown};
 pub use order::Order;

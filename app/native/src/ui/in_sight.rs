@@ -1,7 +1,8 @@
 //! What gets the keyboard is brought into view, as in a browser. GPUI only
 //! draws the ring where it is, even when that is not to be seen.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
@@ -22,6 +23,8 @@ struct Sight {
     above: Pixels,
     /// Where something is that belongs at the top.
     top: Option<Bounds<Pixels>>,
+    /// Where something is that has to stay, and how far it has moved.
+    moved: Option<(Bounds<Pixels>, Pixels)>,
 }
 
 impl Global for Sight {}
@@ -35,7 +38,7 @@ pub(super) fn begin() -> impl IntoElement {
     let begin = |_, _: &mut Window, cx: &mut App| {
         let sight = cx.default_global::<Sight>();
         sight.is_after_key = std::mem::take(&mut sight.is_pressed);
-        (sight.ring, sight.above, sight.top) = (None, px(0.), None);
+        (sight.ring, sight.above, sight.top, sight.moved) = (None, px(0.), None, None);
     };
     let listen = |_, (), window: &mut Window, _: &mut App| {
         window.on_mouse_event(|_: &ScrollEvent, phase, _, cx| {
@@ -84,6 +87,55 @@ pub fn to_top(is_led: &Rc<Cell<bool>>) -> impl IntoElement {
     canvas(mark, |_, _, _, _| ()).absolute().inset_0()
 }
 
+/// Where the lines of a list were in the last picture, by which one of them can
+/// stay there when others come or go above it.
+#[derive(Default)]
+pub struct Stay {
+    /// Below the edge of what scrolls.
+    tops: RefCell<HashMap<u64, Pixels>>,
+    held: Cell<Option<(u64, Pixels)>>,
+}
+
+impl Stay {
+    /// Before the lines are made, which can happen several times for a picture.
+    pub fn begin(&self) {
+        self.tops.borrow_mut().clear();
+    }
+
+    /// Belongs behind the lines. What has not come by then does not come.
+    pub fn end(self: &Rc<Self>) -> impl IntoElement {
+        let this = self.clone();
+        canvas(move |_, _, _| this.held.set(None), |_, _, _, _| ()).absolute().size_0()
+    }
+
+    /// Before the lines change: the first of these that is `below` the edge will
+    /// be where it is now.
+    pub fn hold(&self, lines: impl IntoIterator<Item = u64>, below: Pixels) {
+        let tops = self.tops.borrow();
+        let mut known = lines.into_iter().filter_map(|line| Some((line, *tops.get(&line)?)));
+        self.held.set(known.find(|(_, top)| *top >= below));
+    }
+
+    /// Whether a line begins so far below the edge.
+    pub fn is_below(&self, line: u64, below: Pixels) -> bool {
+        self.tops.borrow().get(&line).is_some_and(|top| *top >= below)
+    }
+
+    /// Belongs into each of the lines.
+    pub fn line(self: &Rc<Self>, line: u64) -> impl IntoElement {
+        let this = self.clone();
+        let mark = move |place: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+            let top = place.top() - window.content_mask().bounds.top();
+            this.tops.borrow_mut().insert(line, top);
+            if let Some((_, was)) = this.held.get().filter(|(held, _)| *held == line) {
+                this.held.set(None);
+                cx.default_global::<Sight>().moved = Some((place, top - was));
+            }
+        };
+        canvas(mark, |_, _, _, _| ()).absolute().inset_0()
+    }
+}
+
 const AIR: Pixels = px(4.);
 
 /// Belongs into a part of something that scrolls, as its last child. Does what
@@ -97,8 +149,10 @@ pub(crate) fn part_in_sight(scroll: &ScrollHandle, covered: Pixels) -> impl Into
         let (ring, top) = (sight.ring.filter(is_in), sight.top.filter(is_in));
         let view = scroll.bounds();
         let edge = view.top() + covered + sight.above;
+        let moved = sight.moved.filter(|(place, _)| is_in(place)).map(|(_, by)| by);
         let by = match (top, ring) {
             (Some(top), _) => view.top() + covered - top.top(),
+            (None, None) if moved.is_some() => -moved.unwrap_or_default(),
             (None, Some(ring)) if ring.top() < edge => edge - ring.top() + AIR,
             (None, Some(ring)) if ring.bottom() > view.bottom() => view.bottom() - ring.bottom() - AIR,
             _ => return,

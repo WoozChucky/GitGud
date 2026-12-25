@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    div, prelude::*, px, AnyElement, App, Context, Entity, FocusHandle, Hsla, Role, SharedString,
+    div, prelude::*, px, AnyElement, App, Context, Entity, FocusHandle, Hsla, Pixels, Role, SharedString,
     Subscription, Window,
 };
 use gpui_base::TestSupportExt as _;
@@ -21,7 +21,8 @@ use crate::texts::{texts, Translate as _};
 use crate::theme::{tokens, Tokens};
 use crate::ui::{
     day_and_time_ago, is_ringed, label_chips, one_line, row_ring, to_top, with_focus, Chip, ChipKind,
-    DetailCard, EmptyState, FieldEvent, HoverCard, Icon, IconButton, IconName, Sticky, TextField, ToggleRow,
+    DetailCard, EmptyState, FieldEvent, HoverCard, Icon, IconButton, IconName, Stay, Sticky, TextField,
+    ToggleRow,
 };
 
 /// How many the host is asked for.
@@ -140,8 +141,8 @@ pub struct PullsPanel {
     open: Option<Open>,
     /// Somebody was led to the open one, which has to come into view.
     is_led: Rc<Cell<bool>>,
-    /// The same once the list is there: it moves the row.
-    is_led_later: bool,
+    /// Where the lines are.
+    stay: Rc<Stay>,
     /// Nobody waits for the list that is on its way.
     is_quiet: bool,
     /// Around everything. The keyboard comes here when what had it is gone.
@@ -185,7 +186,7 @@ impl PullsPanel {
             ids: LineIds::default(),
             open: None,
             is_led: Rc::default(),
-            is_led_later: false,
+            stay: Rc::default(),
             is_quiet: false,
             focus: cx.focus_handle(),
             gone: None,
@@ -207,7 +208,6 @@ impl PullsPanel {
 
     fn show(&mut self, host: Host, pull: PullRequest, window: &mut Window, cx: &mut Context<Self>) {
         self.is_led.set(true);
-        self.is_led_later = self.pulls.read(cx).list().items().is_none();
         let is_it = |open: &Open| open.row.pull.number == pull.number && open.host.is_same_place(&host);
         if !self.open.as_ref().is_some_and(is_it) {
             self.select(Some((host, pull)), window, cx);
@@ -321,11 +321,11 @@ impl PullsPanel {
             self.revision = list.revision();
             let (items, has_come) = (list.items().unwrap_or_default(), list.items().is_some());
             let ids = self.ids.of(items.iter().map(|pull| pull.number));
+            if has_come {
+                self.stay_with(&ids);
+            }
             self.rows =
                 ids.into_iter().zip(items).map(|(id, pull)| Rc::new(Row::new(id, pull.clone()))).collect();
-            if has_come && std::mem::take(&mut self.is_led_later) {
-                self.is_led.set(true);
-            }
             if let Some(open) = self.open.as_mut().filter(|_| has_come) {
                 // Its state or its title may be another one.
                 if let Some(row) = self.rows.iter().find(|row| row.pull.number == open.row.pull.number) {
@@ -344,6 +344,20 @@ impl PullsPanel {
             }
         }
         cx.notify();
+    }
+
+    /// Who reads one of these when the list comes again finds it where it was:
+    /// the open one, or the first in view. Who is at the top sees what is new.
+    fn stay_with(&self, ids: &[u64]) {
+        let edge = px(HEADING);
+        let is_scrolled = self.rows.first().is_some_and(|first| !self.stay.is_below(first.id, edge));
+        match &self.open {
+            Some(open) => self.stay.hold([open.row.id], Pixels::MIN),
+            None if is_scrolled => {
+                self.stay.hold(self.rows.iter().map(|row| row.id).filter(|id| ids.contains(id)), edge);
+            }
+            None => {}
+        }
     }
 
     fn head(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -397,7 +411,6 @@ impl PullsPanel {
             .border_b_1()
             .border_color(tokens.border)
             .cursor_pointer()
-            // It covers what is scrolled below it.
             .when(is_open, |this| this.bg(tokens.bg_alt.blend(tokens.wash_active)))
             .when(!is_open, |this| this.hover(|style| style.bg(tokens.wash_row)))
             .on_click(press)
@@ -410,7 +423,8 @@ impl PullsPanel {
                     .child(row.number.clone()),
             )
             .child(div().flex_1().min_w_0().truncate().child(row.title.clone()))
-            .children(is_led.map(|is_led| to_top(&is_led)));
+            .children(is_led.map(|is_led| to_top(&is_led)))
+            .when(!is_open, |this| this.child(self.stay.line(row.id)));
         let row = row.clone();
         with_focus(id.clone(), move |focus, window, cx| {
             let line = line
@@ -467,6 +481,7 @@ impl Render for PullsPanel {
                 }
             });
         }
+        self.stay.begin();
         let query = self.search.read(cx).text(cx);
         let list = self.pulls.read(cx).list();
         let (count, is_loading) = (list.count(), list.is_loading());
@@ -502,7 +517,8 @@ impl Render for PullsPanel {
             };
             let detail = open.detail.as_ref().map(|detail| detail.view.clone());
             let card = Sticky::new(line, div().w_full().children(detail)).top(px(HEADING));
-            div().w_full().track_focus(&open.focus).child(card).into_any_element()
+            let card = div().relative().w_full().track_focus(&open.focus).child(card);
+            card.child(self.stay.line(row.id)).into_any_element()
         });
         let rows: Vec<_> = rows.collect();
         let search = div().pt(px(6.)).pb(px(2.)).px(px(14.)).child(self.search.clone());
@@ -519,5 +535,6 @@ impl Render for PullsPanel {
             .when(is_loading, |this| this.child(loading(cx)))
             .children(rows)
             .children(has_no_match)
+            .child(self.stay.end())
     }
 }

@@ -965,3 +965,91 @@ fn an_answer_can_have_the_same_twice(cx: &mut TestAppContext) {
     until(ui.cx, "it is read again", |_| host.count("GET", COMMENTS) > read);
     assert!(is_one_open(&mut ui));
 }
+
+/// As they are below each other.
+#[gpui_kit::test]
+fn tab_goes_from_a_line_into_its_card(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let list = json!([pull(1, "One"), pull(2, "Two"), pull(3, "Three")]);
+    let (mut ui, ..) = listed(&place, &host, list, cx);
+    ui.resize(1400., 1600.);
+    ui.click("#2 Two");
+    shows(&mut ui, "its card", |ui| ui.has("Merge strategy"));
+    let on = |ui: &mut Ui| ui.focused().last().cloned().unwrap_or_default();
+    assert_eq!(on(&mut ui), "#2 Two");
+    ui.press("tab");
+    assert_eq!(on(&mut ui), "Merge strategy");
+    ui.press("shift-tab");
+    ui.press("shift-tab");
+    assert_eq!(on(&mut ui), "#1 One");
+    for _ in 0..20 {
+        ui.press("tab");
+        if on(&mut ui) == "#3 Three" {
+            return;
+        }
+        assert_ne!(on(&mut ui), "#1 One");
+    }
+    panic!("the next line is not reached");
+}
+
+/// New ones come above, and nobody has asked for them.
+#[gpui_kit::test]
+fn a_quiet_look_moves_nothing_away_from_who_reads(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let list = |numbers: std::ops::RangeInclusive<u64>| {
+        json!(numbers.rev().map(|number| pull(number, "One of many")).collect::<Vec<_>>())
+    };
+    let (mut ui, model, _) = listed(&place, &host, list(1..=30), cx);
+    ui.resize(1400., 700.);
+    let look = |ui: &mut Ui, answer: Value| {
+        let (asked, number) = (host.count("GET", PULLS), answer.as_array().unwrap().len().to_string());
+        host.answers("GET", PULLS, 200, answer);
+        ui.with(|_, cx| model.update(cx, |model, cx| model.look_for_news(cx)));
+        until(ui.cx, "it is asked", |_| host.count("GET", PULLS) > asked);
+        shows(ui, "the new list", |ui| count(ui, "pulls") == Some(number.clone()));
+        wait(ui.cx, 100);
+    };
+    let y = |ui: &mut Ui, name: &str| ui.find(name).bounds().top();
+
+    // The open one, although the list begins above it.
+    let name = "#28 One of many";
+    ui.click(name);
+    shows(&mut ui, "its card", |ui| ui.has("Merge strategy"));
+    wait(ui.cx, 200);
+    let before = y(&mut ui, "Merge strategy");
+    look(&mut ui, list(1..=33));
+    assert_eq!(y(&mut ui, "Merge strategy"), before);
+    ui.click(name);
+
+    // The first one in view.
+    let at = ui.find("#28 One of many").bounds().center();
+    ui.wheel(at, -300.);
+    let name = "#10 One of many";
+    let before = y(&mut ui, name);
+    look(&mut ui, list(1..=35));
+    assert_eq!(y(&mut ui, name), before);
+}
+
+/// Also in the narrowest place, with the longest words, on a screen where
+/// everything is larger.
+#[gpui_kit::test]
+fn the_filters_are_never_cut_off(cx: &mut TestAppContext) {
+    for (language, closed) in [("en", "Closed"), ("es", "Cerrados"), ("pt-PT", "Fechados")] {
+        let (place, host) = (Place::new(cx), Host::start());
+        let path = place.repo_at(&host, "github");
+        host.answers("GET", PULLS, 200, json!([pull(1, "One")]));
+        let mut settings = Settings::load().unwrap();
+        settings.ui.locale = Some(language.into());
+        settings.save().unwrap();
+        let (mut ui, _) = start(&place, &[&path], cx);
+        ui.scale(1.25);
+        let edge = ui.with(|window, _| window.find("resize-left").bounds().center());
+        ui.click_at(edge);
+        (0..20).for_each(|_| ui.press("left"));
+        fold(&mut ui, "pulls", true);
+        shows(&mut ui, "the list", |ui| ui.has("#1 One"));
+        let row = ui.find("#1 One").bounds();
+        let button = ui.find(closed).bounds();
+        assert!(button.right() <= row.right(), "{language}: {button:?} {row:?}");
+    }
+}
