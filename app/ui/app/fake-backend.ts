@@ -87,7 +87,7 @@ export function fakeBackend() {
     integrations_status: () => ({ provider: null, repo: null, has_token: false, host: null }),
     clone_dir: () => '/src', cancel_clone: () => null, add_favorite: () => null, remove_favorite: () => null, remove_recent: () => null,
     prompt_pending: () => [], rebase_todo_pending: () => [], editor_pending: () => [],
-    set_ui_settings: () => null, pick_folder: () => null,
+    set_ui_settings: ({ ui }) => ui, pick_folder: () => null,
   };
   const invoke = vi.fn(async (command: string, args: Args = {}) => {
     if (!handlers[command]) { state.unexpected.push(command); throw 'unexpected command ' + command; }

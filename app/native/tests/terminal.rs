@@ -52,7 +52,8 @@ fn start_with<'a>(place: &Place, open: &[&str], shell: &str, cx: &'a mut TestApp
     core.set_session(session, core.list_profiles().unwrap().active).unwrap();
     let ui = core.get_settings().unwrap().ui;
     let profile = core.list_profiles().unwrap().active;
-    core.set_ui_settings(profile.into(), UiSettings { terminal_shell: Some(shell.into()), ..ui }).unwrap();
+    let new = UiSettings { terminal_shell: Some(shell.into()), ..ui.clone() };
+    core.set_ui_settings(profile.into(), ui, new).unwrap();
     let views = Rc::<RefCell<Vec<_>>>::default();
     let made = views.clone();
     cx.update(|cx| {

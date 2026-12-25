@@ -206,6 +206,7 @@ export class App {
       if (payload?.path) void this.workspace.changed(payload.path, payload.only_files, payload.ago);
     });
     void listen<{ path: string }>('cli://open-repo', payload => { if (payload?.path) void this.openAsked([payload.path]); });
+    void listen('gud://settings-damaged', () => void this.tellDamaged());
     void invoke<AppState['about']>('about').then(about => this.store.set({ about }), () => {});
     await this.load();
     this.store.set({ ready: true });
@@ -297,7 +298,7 @@ export class App {
     if (tabs.length < session.tabs.length) this.notify(this.t('toasts.tabsMissing', { n: session.tabs.length - tabs.length }), true);
   }
 
-  /** Settings that are back to their defaults without anybody having asked. */
+  /** Settings that are gone without anybody having asked. */
   private async tellDamaged(): Promise<void> {
     const files = await this.backend.invoke<{ file: string; copy: string }[]>('take_damaged_settings').catch(() => []);
     for (const { file, copy } of files) this.warn(this.t('toasts.settingsDamaged', { file, copy }));
@@ -365,7 +366,9 @@ export class App {
     change(ui);
     this.applyUi(ui);
     try {
-      await this.backend.invoke('set_ui_settings', { profile, ui });
+      // Only what differs is saved; another window may have changed the rest.
+      const saved = await this.backend.invoke<UiSettings>('set_ui_settings', { profile, before, ui });
+      if (this.store.get().ui === ui) this.applyUi(saved);
     } catch (error) {
       if (this.store.get().ui === ui) this.applyUi(before);
       this.fail(error);

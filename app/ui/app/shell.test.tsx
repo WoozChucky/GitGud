@@ -7,7 +7,7 @@ import { $, click, createHost, deferred, press, settle, texts, type } from '../t
 import { App } from './app';
 import { splitChanges } from './changes';
 import { AppProvider } from './context';
-import { OTHER_ACCOUNT } from '../shared/refusals';
+import { KEY_FOR_OTHER_SERVER, OTHER_ACCOUNT } from '../shared/refusals';
 import { done, fakeBackend, hostOf, oid } from './fake-backend';
 import { Shell } from './Shell';
 import { uiState } from './ui-state';
@@ -351,7 +351,7 @@ describe('a damaged settings file', () => {
   it('is told about at the start and when the profile is switched, also after the toast is gone', async () => {
     fake.handlers.take_damaged_settings = () => [damaged('settings')];
     await boot();
-    const text = 'GitGud could not read /conf/settings.toml and started from defaults instead. Its old content is in /conf/settings.toml.broken.';
+    const text = 'GitGud could not read /conf/settings.toml and goes on without what was in it. A copy is in /conf/settings.toml.broken.';
     expect($('#toast.error').textContent).toBe(text);
     expect(told()).toEqual([[text, false]]);
 
@@ -362,6 +362,145 @@ describe('a damaged settings file', () => {
       [expect.stringContaining('/conf/play.toml.broken'), false],
       [expect.stringContaining('/conf/work.toml.broken'), false],
     ]);
+  });
+
+  it('is told about at once when it was damaged while GitGud runs', async () => {
+    await boot();
+    fake.handlers.take_damaged_settings = () => [damaged('settings')];
+    act(() => fake.emit('gud://settings-damaged', {}));
+    await settle();
+    expect($('#toast.error').textContent).toContain('/conf/settings.toml.broken');
+    expect(told()).toHaveLength(1);
+  });
+});
+
+describe('preferences', () => {
+  it('are saved as what was changed, and show what others changed meanwhile', async () => {
+    await boot();
+    const before = structuredClone(app.store.get().ui)!;
+    fake.handlers.set_ui_settings = ({ ui }) => ({ ...ui, locale: 'es' });
+    await act(() => app.updateUi(ui => { ui.sync.minutes = 30; }));
+    expect(fake.calls('set_ui_settings')).toMatchObject([{ profile: 'default', before: { sync: before.sync }, ui: { sync: { minutes: 30 } } }]);
+    expect(app.store.get().ui).toMatchObject({ locale: 'es', sync: { minutes: 30 } });
+    expect(document.documentElement.lang).toBe('es');
+    await act(() => app.updateUi(ui => { ui.locale = 'en'; }));
+  });
+
+  it('keep a change that was made before the answer to the one before', async () => {
+    await boot();
+    const answers: (() => void)[] = [];
+    fake.handlers.set_ui_settings = ({ ui }) => new Promise(done => answers.push(() => done(ui)));
+    const both = [app.updateUi(ui => { ui.sync.minutes = 30; }), app.updateUi(ui => { ui.sync.minutes = 5; })];
+    await settle();
+    act(() => answers[0]());
+    await settle();
+    expect(app.store.get().ui?.sync.minutes).toBe(5);
+    answers[1]();
+    await act(() => Promise.all(both));
+    expect(app.store.get().ui?.sync.minutes).toBe(5);
+  });
+});
+
+describe('servers and keys', () => {
+  const button = (card: string, text: string) => {
+    const node = [...document.querySelectorAll('.set-card')].find(one => one.querySelector('strong')?.textContent === card)!;
+    return [...node.querySelectorAll('button')].find(one => (one.textContent || one.title) === text);
+  };
+  const dialog = () => $('.gg-modal-card');
+  const at = async (tab: 'integrations' | 'ai') => {
+    await boot();
+    act(() => app.store.set({ settingsTab: tab }));
+    await settle();
+  };
+  let servers: { github: string | null; gitlab: string | null };
+  let connected: boolean;
+  beforeEach(() => {
+    servers = { github: 'https://old.example', gitlab: null };
+    connected = true;
+    fake.handlers.github_token_status = () => connected;
+    fake.handlers.bitbucket_token_status = fake.handlers.azure_token_status = () => false;
+    fake.handlers.hosting_servers = () => servers;
+    fake.handlers.oauth_client_ids = () => ({ github: null, gitlab: null });
+    fake.handlers.jira_status = () => ({ site_url: null, email: null });
+    fake.handlers.trello_status = () => ({ api_key: null });
+    fake.handlers.hosting_set_server = ({ url }) => { servers.github = url; connected = false; };
+  });
+  const setServer = async (url: string) => {
+    await click(button('GitHub', 'Server…')!);
+    await type($<HTMLInputElement>('.gg-modal-card input'), url);
+    await click($('.gg-modal-card .btn-primary'));
+    await settle();
+  };
+
+  it('asks before the server of a connected host is changed, as the token goes', async () => {
+    await at('integrations');
+    await setServer('https://new.example');
+    expect(dialog().textContent).toContain('Change the server of GitHub?');
+    expect(fake.calls('hosting_set_server')).toEqual([]);
+    await click($('.gg-modal-card .btn-danger'));
+    await settle();
+    expect(fake.calls('hosting_set_server')).toEqual([{ profile: 'default', provider: 'github', url: 'https://new.example' }]);
+    expect(button('GitHub', 'Connect')).toBeDefined();
+  });
+
+  it('does nothing for the same server written in another way', async () => {
+    await at('integrations');
+    await setServer('HTTPS://OLD.example:443/');
+    expect(document.querySelector('.gg-modal-card')).toBeNull();
+    expect(fake.calls('hosting_set_server')).toEqual([]);
+  });
+
+  it('shows what is true after a failure', async () => {
+    await at('integrations');
+    fake.handlers.hosting_set_server = () => { connected = false; throw 'no room on the disk'; };
+    await setServer('https://new.example');
+    await click($('.gg-modal-card .btn-danger'));
+    await settle();
+    expect($('#toast.error').textContent).toBe('no room on the disk');
+    expect(button('GitHub', 'Connect')).toBeDefined();
+  });
+
+  it('signs in with the browser only where that counts', async () => {
+    connected = false;
+    await at('integrations');
+    expect(button('GitHub', 'Sign in with browser')).toBeUndefined();
+    expect(button('GitLab', 'Sign in with browser')).toBeDefined();
+  });
+
+  const provider = (name: string, shares: string | null) => ({ name, base_url: 'https://ai.example/v1', models: [], default_model: null, has_key: true, shares_key_with: shares });
+  const config = (...providers: ReturnType<typeof provider>[]) => ({ providers, active: null, commit_message_model: null, explain_model: null, user_instructions: '' });
+
+  it('says which AI providers share a key, also before one is removed', async () => {
+    fake.handlers.ai_get_config = () => config(provider('OpenAI', 'openai'), provider('openai', 'OpenAI'));
+    await at('ai');
+    const cards = [...document.querySelectorAll('.set-card')].map(card => card.textContent);
+    expect(cards[0]).toContain('Shares one key with openai');
+    expect(cards[1]).toContain('Shares one key with OpenAI');
+    await click(button('OpenAI', 'Remove')!);
+    expect(dialog().textContent).toContain('openai has the same one');
+    await press(dialog(), 'Escape');
+  });
+
+  it('keeps the form when a key or a name is refused, and says why', async () => {
+    fake.handlers.ai_get_config = () => config(provider('one', null));
+    fake.handlers.ai_save_provider = () => { throw KEY_FOR_OTHER_SERVER; };
+    await at('ai');
+    await click(button('one', 'Edit')!);
+    await type($<HTMLInputElement>('[role="dialog"] input[name="url"]'), 'https://new.example/v1');
+    await click($('[role="dialog"] [type="submit"]'));
+    await settle();
+    expect($('[role="dialog"] [role="alert"]').textContent).toContain('Type the key for the new server.');
+    expect($<HTMLInputElement>('[role="dialog"] input[name="url"]').value).toBe('https://new.example/v1');
+    await press(dialog(), 'Escape');
+
+    await click([...document.querySelectorAll('button')].find(node => node.textContent === 'Add provider')!);
+    await type($<HTMLInputElement>('[role="dialog"] input[name="name"]'), 'one');
+    await type($<HTMLInputElement>('[role="dialog"] input[name="url"]'), 'https://new.example/v1');
+    await click($('[role="dialog"] [type="submit"]'));
+    await settle();
+    expect($('[role="dialog"] [role="alert"]').textContent).toContain('There is a provider named one already.');
+    expect(fake.calls('ai_save_provider')).toHaveLength(1);
+    await press(dialog(), 'Escape');
   });
 });
 

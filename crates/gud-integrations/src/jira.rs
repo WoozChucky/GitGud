@@ -26,6 +26,7 @@
 
 use std::time::Duration;
 
+use gud_http::{has_login, ADDRESS_WITH_LOGIN};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -164,6 +165,9 @@ impl JiraAdapter {
         let site = site.trim().trim_end_matches('/').to_string();
         if site.is_empty() {
             return Err(IntegrationsError::Config("Jira site URL is empty".into()));
+        }
+        if has_login(&site) {
+            return Err(IntegrationsError::Config(ADDRESS_WITH_LOGIN.into()));
         }
         let rest = site
             .split_once("://")

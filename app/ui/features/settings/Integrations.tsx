@@ -30,6 +30,15 @@ const TRACKERS: Service[] = [
 ];
 type Pair = { github: string | null; gitlab: string | null };
 
+/** Whether two addresses are one server: the case of the host, the usual port
+ * and a slash at the end do not matter. */
+function sameServer(one: string, other: string): boolean {
+  const plain = (address: string) => {
+    try { return new URL(address.trim()).href.replace(/\/+$/, ''); } catch { return address.trim(); }
+  };
+  return plain(one) === plain(other);
+}
+
 /** Accounts of the active profile. Tokens go to the OS credential store. */
 export function Integrations() {
   const { app, t } = useApp();
@@ -47,7 +56,11 @@ export function Integrations() {
     return { connected: Object.fromEntries(connected) as Record<Service['id'], boolean>, servers, clients, jira, trello };
   }, [revision]);
   if (!data) return <p className="hint">{t('common.loading')}</p>;
-  const changed = () => { setRevision(current => current + 1); app.accountsChanged(); };
+  const changed = () => {
+    if (app.store.get().switching) return; // the page of the other profile loads anew
+    setRevision(current => current + 1);
+    app.accountsChanged();
+  };
 
   /** The Azure DevOps organization used last, or that of the open repository. */
   async function organization(): Promise<string> {
@@ -81,7 +94,8 @@ export function Integrations() {
   }
   async function disconnect(service: Service) {
     if (!await confirmDialog({ title: t('settings.integrations.disconnectTitle', { name: service.name }), message: t('settings.integrations.disconnectHint'), confirmLabel: t('settings.integrations.disconnect'), danger: true }, t)) return;
-    await invoke(service.id + '_disconnect', { profile }).then(changed, app.fail);
+    await invoke(service.id + '_disconnect', { profile }).catch(app.fail);
+    changed();
   }
   async function signIn(service: Service, id: string | null, change = false) {
     if (!id || change) {
@@ -98,11 +112,13 @@ export function Integrations() {
   }
   async function setServer(service: Service, current: string | null) {
     const url = await promptDialog({ title: t('settings.integrations.serverLabel'), message: t('settings.integrations.serverHint'), value: current ?? '', placeholder: 'https://git.corp.example' }, t);
-    if (url === null || url.trim() === (current ?? '')) return;
-    await invoke('hosting_set_server', { profile, provider: service.id, url: url.trim() }).then(() => {
-      app.notify(t(url.trim() ? 'settings.integrations.serverSaved' : 'settings.integrations.serverCleared'));
-      changed();
-    }, app.fail);
+    if (url === null || sameServer(url, current ?? '')) return;
+    if (data!.connected[service.id] && !await confirmDialog({
+      title: t('settings.integrations.serverChange', { name: service.name }), message: t('settings.integrations.serverChangeHint'), confirmLabel: t('common.continue'), danger: true,
+    }, t)) return;
+    await invoke('hosting_set_server', { profile, provider: service.id, url: url.trim() })
+      .then(() => app.notify(t(url.trim() ? 'settings.integrations.serverSaved' : 'settings.integrations.serverCleared')), app.fail);
+    changed(); // also after a failure: the token may be gone
   }
 
   const card = (service: Service) => {
@@ -115,7 +131,8 @@ export function Integrations() {
       <div className="set-card-main"><strong>{service.name}</strong>
         <span className={connected ? 'connected' : 'hint'}>{t(connected ? 'settings.integrations.connected' : 'settings.integrations.notConnected')}{detail && <span className="hint"> · {detail}</span>}</span></div>
       {oauth && <button className="btn-ghost" onClick={() => void setServer(service, oauth.server)}>{t('settings.integrations.server')}</button>}
-      {!connected && oauth && <button onClick={() => void signIn(service, oauth.client)}>{t('settings.integrations.browser')}</button>}
+      {/* The browser signs in at the public server only. */}
+      {!connected && oauth && !oauth.server && <button onClick={() => void signIn(service, oauth.client)}>{t('settings.integrations.browser')}</button>}
       {connected && host && <button onClick={() => { setCloneSource(service.id as HostId); app.store.set({ repoDialog: 'clone' }); }}>{t('repoDialog.cloneButton')}</button>}
       {connected ? <button className="btn-danger" onClick={() => void disconnect(service)}>{t('settings.integrations.disconnect')}</button>
         : <button className="btn-primary" onClick={() => void connect(service)}>{t('settings.integrations.connect')}</button>}

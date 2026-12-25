@@ -2,6 +2,7 @@
 //! the whole process.
 
 use gud_store::credentials::{set_stuck, use_memory, Vault, SERVICE};
+use gud_store::{Login, Settings};
 use keyring::v1::Entry;
 
 #[test]
@@ -31,6 +32,38 @@ fn secrets_in_memory_never_reach_windows() {
     assert_eq!(home.ai_key("openai").as_deref(), Some("key"));
     home.set_ai_key("OpenAI", &"k".repeat(1281)).unwrap_err();
     assert_eq!(home.ai_key("OpenAI").as_deref(), Some("key"));
+
+    // Not even while the settings are being saved, which is when GitGud could
+    // crash, is there a token beside a server it was not made for.
+    let folder = tempfile::tempdir().unwrap();
+    std::env::set_var("GUD_CONFIG_DIR", folder.path());
+    let mut settings = Settings { profile: "work".into(), ..Settings::default() };
+    settings.change(|s| s.hosting.github_base_url = Some("https://old.invalid".into())).unwrap();
+    work.set_token("github", "of old").unwrap();
+    let change = |settings: &mut Settings, token, crashes: bool| {
+        let new = |url: &mut Option<String>| *url = Some("https://new.invalid".into());
+        settings.change_login(
+            Login::Integration("github"),
+            token,
+            |s| &mut s.hosting.github_base_url,
+            new,
+            |settings, change| {
+                assert_eq!(work.token("github"), None, "before it is saved");
+                settings.change(change).unwrap();
+                assert_eq!(work.token("github"), None, "as soon as it is saved");
+                assert!(!crashes, "a crash");
+                Ok(())
+            },
+        )
+    };
+    let crash = std::panic::AssertUnwindSafe(|| change(&mut settings.clone(), Some("of new"), true));
+    assert!(std::panic::catch_unwind(crash).is_err());
+    let saved = Settings::load_profile("work").unwrap().hosting.github_base_url;
+    assert_eq!((saved.as_deref(), work.token("github")), (Some("https://new.invalid"), None));
+    change(&mut settings, Some("of new"), false).unwrap();
+    assert_eq!(work.token("github").as_deref(), Some("of new"));
+    work.delete_token("github").unwrap();
+    std::env::remove_var("GUD_CONFIG_DIR");
 
     set_stuck("default", true);
     home.set_ai_key("OpenAI", "new").unwrap_err();

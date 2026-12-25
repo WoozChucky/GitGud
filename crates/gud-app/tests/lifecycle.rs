@@ -60,7 +60,7 @@ impl Program {
         let shell = if cfg!(windows) { "cmd.exe" } else { "/bin/sh" };
         let ui = UiSettings { terminal_shell: Some(shell.into()), ..UiSettings::default() };
         let profile = self.core.list_profiles().unwrap().active;
-        self.core.set_ui_settings(profile.into(), ui).unwrap();
+        self.core.set_ui_settings(profile.into(), UiSettings::default(), ui).unwrap();
         let (sender, said) = channel();
         let options = TerminalOptions { path: Some(text(folder)), repo: None, cols: 80, rows: 24 };
         let id = self.core.terminal_open(options, move |id, event| {

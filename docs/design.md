@@ -23,6 +23,12 @@ hosting servers, Jira, Trello and every stored secret.
   takes a lock (`settings.lock`), reads the file again, applies the change to
   that, and keeps fields it does not know. Programs up to 0.1.4 do none of this
   and drop unknown fields, so new fields are better kept in another file.
+- An interface sends the preferences as it had them and as they are now. Only what
+  differs is written, so two windows, or a person with an editor, do not undo each
+  other. Comments and the order of the file stay (`toml_edit`), except inside a
+  list whose entries changed, such as the AI providers.
+- A file that cannot be understood is copied to `.broken` before anything takes
+  its place. The event `gud://settings-damaged` has the interface say so.
 
 **Secrets** stay in the OS credential store. Credential functions take the
 profile id. `default` keeps today's entry names (`int:github`); others are
@@ -30,6 +36,14 @@ prefixed (`<id>/int:github`). No fallback between profiles: a work token must
 never be used from the personal profile. Remembered git credentials follow the
 same rule. With `GUD_CONFIG_DIR` set, `test-<start of the folder's SHA-256>/`
 comes before the name, so a test copy never sees or changes a saved login.
+
+A secret and what it is for, such as the server of a token or the address of an AI
+provider, change together (`Settings::change_login`): the old secret goes first,
+then the settings are saved, then the new secret comes. When a step fails, all is
+put back. So an old token never stands beside a new server, not even after a crash
+between two steps; the worst is that one connects again. Windows does not tell
+capital letters apart in names of secrets, so two AI providers whose names differ
+only in those are refused.
 
 **Git identity**: when set, it is passed to git as command-level `user.name` /
 `user.email` config. Empty means git's own configuration applies.

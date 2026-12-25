@@ -43,8 +43,8 @@ pub const PROVIDERS: [&str; 7] =
 /// Kinds outside the askpass wire codes (`u`/`pw`/`p`): API keys of AI
 /// providers (target = provider name) and integration tokens (target =
 /// provider id). Neither ever touches a settings file.
-const AI: &str = "ai";
-const INTEGRATION: &str = "int";
+pub(crate) const AI: &str = "ai";
+pub(crate) const INTEGRATION: &str = "int";
 
 /// Whether two names may lead to the same entry. Yes for a few that Windows does
 /// tell apart, such as `ß` and `ẞ`, which nobody should rely on.
@@ -245,6 +245,10 @@ impl Vault {
 
     pub fn delete_token(&self, provider: &str) -> KeyringResult<()> {
         self.delete(INTEGRATION, provider)
+    }
+
+    pub fn forget_token(&self, provider: &str) -> KeyringResult<()> {
+        self.forget(INTEGRATION, provider)
     }
 }
 

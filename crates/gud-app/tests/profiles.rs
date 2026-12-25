@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::task::Poll;
 
-use common::{init_repo, text, Events};
+use common::{init_repo, text, until, Events};
 use gud_app::{Core, Event};
 use gud_ipc::protocol::{AskPassRequest, PromptKind, DOMAIN_ASK_PASS};
 use gud_ipc::DomainHandler;
@@ -349,7 +349,7 @@ async fn settings_that_cannot_be_opened_stay_as_they_are() {
         core.delete_profile(play.clone()).unwrap_err();
         core.switch_profile(home.clone()).unwrap_err();
         core.jira_status(home.as_str().into()).map(drop).unwrap_err();
-        core.store_token(&Vault::new(&home), "github", "token").unwrap_err();
+        core.github_disconnect(home.as_str().into()).unwrap_err();
         core.shutdown();
         assert_eq!(std::fs::read_to_string(common::config().join("profiles.toml")).unwrap(), list);
         assert_eq!((favorites(&home), tabs(&home)), (vec!["C:/home".into()], one()));
@@ -601,6 +601,66 @@ async fn a_damaged_file_without_a_copy_is_not_replaced() {
     core.set_session(session("C:/work"), work).unwrap();
     assert_eq!(std::fs::read_to_string(&copy).unwrap(), "oops");
     assert_eq!(core.take_damaged_settings(), [DamagedFile { file, copy }]);
+}
+
+/// Somebody edits a file by hand, and slips, while GitGud is open. What GitGud
+/// saves next replaces it, so the user has to know where the copy is.
+#[tokio::test]
+async fn a_file_damaged_while_it_is_in_use_is_told_about_at_once() {
+    let _turn = turn().await;
+    let (core, events) = common::core();
+    let told = |file: &str| {
+        let (core, events) = (core.clone(), events.clone());
+        let file = common::config().join(file);
+        async move {
+            until("nobody was told", || {
+                std::mem::take(&mut *events.0.lock().unwrap())
+                    .iter()
+                    .any(|event| matches!(event, Event::SettingsDamaged))
+            })
+            .await;
+            let [damaged] = &core.take_damaged_settings()[..] else { panic!("not told about {file:?}") };
+            assert_eq!(
+                (&damaged.file, std::fs::read_to_string(&damaged.copy).unwrap()),
+                (&file, "oops".into())
+            );
+        }
+    };
+    core.add_favorite("C:/kept".into()).unwrap();
+    for favorite in ["C:/a", "C:/b"] {
+        std::fs::write(common::config().join("settings.toml"), "oops").unwrap();
+        core.add_favorite(favorite.into()).unwrap();
+        told("settings.toml").await;
+    }
+    assert_eq!(core.get_settings().unwrap().favorite_repos.len(), 3);
+
+    add_profile(&core, "Kept");
+    std::fs::write(common::config().join("profiles.toml"), "oops").unwrap();
+    let profiles = core.create_profile(ProfileDraft { name: "Next".into(), ..Default::default() }).unwrap();
+    assert_eq!(profiles.profiles.len(), 3);
+    told("profiles.toml").await;
+}
+
+/// An interface saves what it changed, and hears what others did.
+#[tokio::test]
+async fn the_preferences_of_two_windows_do_not_undo_each_other() {
+    let _turn = turn().await;
+    let (core, _) = common::core();
+    let profile = core.list_profiles().unwrap().active;
+    let before = core.get_settings().unwrap().ui;
+    Settings::load_profile(&profile)
+        .unwrap()
+        .change(|s| {
+            s.ui.sync.minutes = 30;
+            s.ui.locale = Some("en".into()); // what the user presses next wins
+        })
+        .unwrap();
+    let mut after = before.clone();
+    after.locale = Some("es".into());
+    let now = core.set_ui_settings(profile.as_str().into(), before, after).unwrap();
+    assert_eq!((now.locale.as_deref(), now.sync.minutes), (Some("es"), 30));
+    let saved = Settings::load_profile(&profile).unwrap().ui;
+    assert_eq!((saved.locale.as_deref(), saved.sync.minutes), (Some("es"), 30));
 }
 
 /// Saved in between, it is not the damage that was told about.

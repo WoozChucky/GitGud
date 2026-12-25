@@ -16,6 +16,7 @@ use gud_integrations::{
     PrState,
 };
 use gud_ipc::{SocketClient, DOMAIN_CLI};
+use gud_store::{Login, Settings};
 
 #[tokio::main]
 async fn main() {
@@ -34,10 +35,22 @@ async fn main() {
 /// The settings of the active profile. Ends `gud` when they are there but
 /// cannot be read: nothing is known without them, and a change would replace
 /// them.
-fn load_settings() -> gud_store::Settings {
-    gud_store::Settings::load().unwrap_or_else(|e| {
+fn load_settings() -> Settings {
+    Settings::load().unwrap_or_else(|e| {
         eprintln!("gud: {e}");
         std::process::exit(1)
+    })
+}
+
+/// Changes settings and the secret that goes with them: both or neither.
+fn change_login<P: Clone>(
+    login: Login,
+    secret: Option<&str>,
+    part: fn(&mut Settings) -> &mut P,
+    change: impl FnOnce(&mut P),
+) -> Result<(), String> {
+    load_settings().change_login(login, secret, part, change, |settings, change| {
+        settings.change(change).map(drop).map_err(|e| e.to_string())
     })
 }
 
@@ -187,7 +200,7 @@ async fn cmd_setup(parsed: &args::ParsedArgs) -> i32 {
         "app_version": env!("CARGO_PKG_VERSION"),
         "helpers": helpers,
         "app_running": gud_ipc::portfile::read().is_some(),
-        "settings_path": gud_store::Settings::path().display().to_string(),
+        "settings_path": Settings::path().display().to_string(),
         "default_shell": gud_terminal::default_shell(),
         "shells": gud_terminal::shell_candidates(),
     });
@@ -656,15 +669,21 @@ async fn cmd_hosting(parsed: &args::ParsedArgs, provider: HostProvider) -> i32 {
             if let Some(url) = parsed.server_url.clone() {
                 match gud_integrations::normalize_server_root(&url) {
                     Ok(Some(normalized)) => {
-                        let saved = load_settings().change(|settings| match provider {
-                            HostProvider::Github => settings.hosting.github_base_url = Some(normalized),
-                            HostProvider::Gitlab => settings.hosting.gitlab_base_url = Some(normalized),
-                            // args.rs rejects `--server-url` for
-                            // `bitbucket`/`azure` (cloud-only) — nothing to
-                            // persist; defensive
-                            // no-op.
-                            HostProvider::Bitbucket | HostProvider::Azure | HostProvider::Codeberg => {}
-                        });
+                        let part: fn(&mut Settings) -> &mut Option<String> = match provider {
+                            HostProvider::Gitlab => |s| &mut s.hosting.gitlab_base_url,
+                            // args.rs rejects `--server-url` for the others.
+                            _ => |s| &mut s.hosting.github_base_url,
+                        };
+                        let known = provider.server_root();
+                        // The stored token is for the server before.
+                        let saved = if known
+                            .is_some_and(|known| gud_integrations::is_same_address(&known, &normalized))
+                        {
+                            Ok(())
+                        } else {
+                            let login = Login::Integration(key);
+                            change_login(login, None, part, |url| *url = Some(normalized))
+                        };
                         if let Err(e) = saved {
                             eprintln!("gud: cannot save the server URL: {e}");
                             return 1;
@@ -705,6 +724,7 @@ async fn cmd_hosting(parsed: &args::ParsedArgs, provider: HostProvider) -> i32 {
             // UI/CLI never keeps a dead token. With a
             // self-hosted server configured, validation hits
             // that server.
+            let server = provider.server_root();
             let adapter = match connect_adapter(provider, &token, parsed.org.as_deref()) {
                 Ok(a) => a,
                 Err(e) => {
@@ -719,18 +739,23 @@ async fn cmd_hosting(parsed: &args::ParsedArgs, provider: HostProvider) -> i32 {
                     return 1;
                 }
             };
-            let mut settings = load_settings();
-            if let Err(e) = settings.vault().set_token(key, &token) {
-                eprintln!("gud: {e}");
+            if provider.server_root() != server {
+                eprintln!("gud: the server was changed meanwhile, so the token was not stored");
                 return 1;
             }
-            // The app lists the organization's repositories with it.
-            if let (HostProvider::Azure, Some(organization)) = (provider, &parsed.org) {
-                let organization = Some(organization.clone());
-                if let Err(e) = settings.change(|s| s.hosting.azure_organization = organization) {
-                    eprintln!("gud: {e}");
-                    return 1;
-                }
+            let stored = match (provider, &parsed.org) {
+                // The app lists the organization's repositories with it.
+                (HostProvider::Azure, Some(organization)) => change_login(
+                    Login::Integration(key),
+                    Some(&token),
+                    |s| &mut s.hosting.azure_organization,
+                    |stored| *stored = Some(organization.clone()),
+                ),
+                _ => load_settings().vault().set_token(key, &token).map_err(|e| e.to_string()),
+            };
+            if let Err(e) = stored {
+                eprintln!("gud: {e}");
+                return 1;
             }
             if parsed.json {
                 return emit_json(&serde_json::json!({ "login": login }));
@@ -760,8 +785,9 @@ async fn cmd_hosting(parsed: &args::ParsedArgs, provider: HostProvider) -> i32 {
             }
             if let Some(url) = provider.server_root() {
                 eprintln!(
-                    "gud: note: OAuth sign-in targets the cloud provider; the configured self-hosted server ({url}) applies to PATs only"
+                    "gud: the browser signs in at the cloud provider, and its token is not for the configured server {url} — use `gud {cmd} connect <token|->`"
                 );
+                return 1;
             }
             let client_id = match parsed.client_id.clone() {
                 Some(id) => {
@@ -856,7 +882,7 @@ async fn cmd_hosting(parsed: &args::ParsedArgs, provider: HostProvider) -> i32 {
         }
         _ => {
             // "disconnect" (validated in args.rs)
-            if let Err(e) = load_settings().vault().delete_token(key) {
+            if let Err(e) = load_settings().vault().forget_token(key) {
                 eprintln!("gud: {e}");
                 return 1;
             }
@@ -966,16 +992,17 @@ async fn cmd_jira(parsed: &args::ParsedArgs) -> i32 {
             // keyring holds the token.
             let site = site.trim().trim_end_matches('/').to_string();
             let email = email.map(|e| e.trim().to_string()).filter(|e| !e.is_empty());
-            let saved = load_settings().change(|settings| {
-                settings.jira.site_url = Some(site.clone());
-                settings.jira.email = email;
-            });
+            let saved = change_login(
+                Login::Integration("jira"),
+                Some(&token),
+                |s| &mut s.jira,
+                |jira| {
+                    jira.site_url = Some(site.clone());
+                    jira.email = email;
+                },
+            );
             if let Err(e) = saved {
                 eprintln!("gud: cannot save settings: {e}");
-                return 1;
-            }
-            if let Err(e) = load_settings().vault().set_token("jira", &token) {
-                eprintln!("gud: {e}");
                 return 1;
             }
             if parsed.json {
@@ -985,11 +1012,8 @@ async fn cmd_jira(parsed: &args::ParsedArgs) -> i32 {
             0
         }
         "disconnect" => {
-            // Best effort: a missing keyring entry is not a failure —
-            // disconnect always clears the stored config. (Unlike the
-            // hosting disconnects, Jira also owns non-secret settings.)
-            let _ = load_settings().vault().delete_token("jira");
-            if let Err(e) = load_settings().change(|s| s.jira = Default::default()) {
+            let login = Login::Integration("jira");
+            if let Err(e) = change_login(login, None, |s| &mut s.jira, |jira| *jira = Default::default()) {
                 eprintln!("gud: {e}");
                 return 1;
             }
@@ -1267,13 +1291,10 @@ async fn cmd_trello(parsed: &args::ParsedArgs) -> i32 {
                     return 1;
                 }
             };
-            let saved = load_settings().change(|s| s.trello.api_key = Some(api_key.clone()));
-            if let Err(e) = saved {
+            let trello = Login::Integration("trello");
+            let part: fn(&mut Settings) -> &mut Option<String> = |s| &mut s.trello.api_key;
+            if let Err(e) = change_login(trello, Some(&token), part, |key| *key = Some(api_key)) {
                 eprintln!("gud: cannot save settings: {e}");
-                return 1;
-            }
-            if let Err(e) = load_settings().vault().set_token("trello", &token) {
-                eprintln!("gud: {e}");
                 return 1;
             }
             if parsed.json {
@@ -1283,11 +1304,8 @@ async fn cmd_trello(parsed: &args::ParsedArgs) -> i32 {
             0
         }
         "disconnect" => {
-            // Best effort: a missing keyring entry is not a failure —
-            // disconnect always clears the stored config (Trello also
-            // owns the non-secret API key).
-            let _ = load_settings().vault().delete_token("trello");
-            if let Err(e) = load_settings().change(|s| s.trello.api_key = None) {
+            let part: fn(&mut Settings) -> &mut Option<String> = |s| &mut s.trello.api_key;
+            if let Err(e) = change_login(Login::Integration("trello"), None, part, |key| *key = None) {
                 eprintln!("gud: cannot save settings: {e}");
                 return 1;
             }

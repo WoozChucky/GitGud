@@ -35,14 +35,12 @@ async fn settings_and_tokens_go_to_the_profile_they_are_for() {
     assert_eq!((saved.oauth.github_client_id.as_deref(), saved.favorite_repos.len()), (Some("id"), 1));
     assert_eq!(core.oauth_client_ids(home.as_str().into()).unwrap().github.as_deref(), Some("id"));
 
-    core.store_token(&Vault::new(&work), "github", "work-token").unwrap();
+    Vault::new(&work).set_token("github", "work-token").unwrap();
     assert_eq!(Vault::new(&home).token("github"), None);
     assert_eq!(Vault::new(&work).token("github").as_deref(), Some("work-token"));
 
     let gone = Err("this profile no longer exists".to_string());
     assert_eq!(core.update_settings("gone", |_| panic!("changed the settings of nobody")), gone);
-    assert_eq!(core.store_token(&Vault::new("gone"), "github", "token"), gone);
-    assert_eq!(Vault::new("gone").token("github"), None);
 }
 
 #[tokio::test]

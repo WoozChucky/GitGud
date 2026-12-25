@@ -12,14 +12,19 @@ use std::task::Poll;
 use std::time::Duration;
 
 use common::{git, text, until, Events};
-use gud_app::account::{NEW_COMMITS, OTHER_ACCOUNT, OTHER_PROFILE, UNKNOWN_COMMITS};
+use gud_app::account::{
+    AI_NAME_TAKEN, AI_SHARED_KEY, KEY_FOR_OTHER_SERVER, NEW_COMMITS, OTHER_ACCOUNT, OTHER_PROFILE,
+    UNKNOWN_COMMITS,
+};
 use gud_app::addresses::{set_addresses, Addresses};
+use gud_app::ai::AiConfigView;
 use gud_app::remotes::RemoteOpOutput;
 use gud_app::sign_in::{GitHubAddresses, GitLabAddresses};
-use gud_app::{Core, Event, ProfileId};
+use gud_app::{Core, Event, ProfileId, ADDRESS_WITH_LOGIN};
 use gud_integrations::oauth::{OAUTH_CALLBACK_PATH, OAUTH_CALLBACK_PORT};
 use gud_integrations::RepoRef;
-use gud_store::credentials::PROVIDERS;
+use gud_store::ai::ProviderConfig;
+use gud_store::credentials::{set_stuck, PROVIDERS};
 use gud_store::{ProfileDraft, Settings, UiSettings, Vault};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -327,7 +332,7 @@ async fn a_merge_is_sent_although_nobody_waits_any_more() {
     let id = add_profile(&core, "Merging");
     core.switch_profile(id.clone()).unwrap();
     core.hosting_set_server(active(&core), "github".into(), address.clone()).unwrap();
-    core.store_token(&Vault::new(&id), "github", "the-token").unwrap();
+    Vault::new(&id).set_token("github", "the-token").unwrap();
     let repo = repo_at(&address);
     let status = core.integrations_status(active(&core), text(repo.path())).await.unwrap();
     let host = status.host.unwrap();
@@ -539,7 +544,7 @@ async fn writes(core: &Core, profile: &ProfileId, repo: &str, server: &str) -> V
 fn connected_to_all(core: &Core, profile: &ProfileId, address: &str) {
     let vault = Vault::new(profile.as_str());
     for provider in ["github", "jira", "trello"] {
-        core.store_token(&vault, provider, &format!("token-of-{}", profile.as_str())).unwrap();
+        vault.set_token(provider, &format!("token-of-{}", profile.as_str())).unwrap();
     }
     core.update_settings(profile.as_str(), |settings| {
         settings.hosting.github_base_url = Some(address.into());
@@ -588,6 +593,10 @@ async fn what_is_sent_goes_out_with_the_account_the_user_saw() {
     for (name, begins, run) in writes(&core, &seen, &text(repo.path()), &address).await {
         // Another profile is chosen as soon as the button was pressed.
         core.switch_profile(seen.as_str().into()).unwrap();
+        if name == "oauth_login" {
+            // It is only for github.com.
+            core.update_settings(seen.as_str(), |s| s.hosting.github_base_url = None).unwrap();
+        }
         let mut sent = run(core.clone());
         begun(&mut sent).await;
         core.switch_profile(other.as_str().into()).unwrap();
@@ -627,7 +636,10 @@ async fn nothing_is_sent_once_another_profile_is_active() {
                 .map(drop),
         ),
         ("forget_credential", core.forget_credential(of(), "pw".into(), address.clone())),
-        ("set_ui_settings", core.set_ui_settings(of(), UiSettings::default())),
+        (
+            "set_ui_settings",
+            core.set_ui_settings(of(), UiSettings::default(), UiSettings::default()).map(drop),
+        ),
     ] {
         assert_eq!(done, Err(OTHER_PROFILE.into()), "{name}");
     }
@@ -1182,4 +1194,331 @@ async fn no_test_reaches_another_address() {
     is_stopped("jira", soon(jira).await.map(drop));
     core.oauth_set_client_id(active(&core), "github".into(), "client".into()).unwrap();
     is_stopped("sign-in", soon(core.oauth_login(active(&core), "github".into())).await.map(drop));
+}
+
+// ---- a secret and the settings that go with it ----
+
+/// Makes the settings file impossible to replace, as a program does that has it
+/// open, until this is dropped.
+#[cfg(windows)]
+fn locked_settings() -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    let file = common::config().join("settings.toml");
+    std::fs::OpenOptions::new().read(true).share_mode(1).open(file).unwrap()
+}
+
+/// The secrets of a profile cannot be changed until this is dropped.
+struct Stuck(String);
+
+impl Stuck {
+    fn new(profile: &ProfileId) -> Self {
+        set_stuck(profile.as_str(), true);
+        Self(profile.as_str().into())
+    }
+}
+
+impl Drop for Stuck {
+    fn drop(&mut self) {
+        set_stuck(&self.0, false);
+    }
+}
+
+fn server_of(core: &Core) -> Option<String> {
+    core.hosting_servers(active(core)).unwrap().github
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_token_never_meets_a_server_it_was_not_made_for() {
+    let (_turn, core, _) = fresh().await;
+    let profile = active(&core);
+    let vault = Vault::new(profile.as_str());
+    let set = |url: &str| core.hosting_set_server(profile.clone(), "github".into(), url.into());
+    set("https://old.invalid").unwrap();
+    vault.set_token("github", "the-token").unwrap();
+
+    // The settings cannot be saved: both stay.
+    let locked = locked_settings();
+    set("https://new.invalid").unwrap_err();
+    drop(locked);
+    assert_eq!(server_of(&core).as_deref(), Some("https://old.invalid"));
+    assert_eq!(vault.token("github").as_deref(), Some("the-token"));
+
+    // The token cannot be deleted: both stay.
+    let stuck = Stuck::new(&profile);
+    set("https://new.invalid").unwrap_err();
+    drop(stuck);
+    assert_eq!(server_of(&core).as_deref(), Some("https://old.invalid"));
+    assert_eq!(vault.token("github").as_deref(), Some("the-token"));
+
+    // The same server in other words is no change.
+    for same in ["https://old.invalid/", "HTTPS://OLD.invalid", "https://old.invalid:443//"] {
+        set(same).unwrap();
+        assert_eq!(vault.token("github").as_deref(), Some("the-token"), "{same}");
+        assert_eq!(server_of(&core).as_deref(), Some("https://old.invalid"), "{same}");
+    }
+
+    for other in ["https://old.invalid/git", "http://old.invalid", "https://old.invalid:444", ""] {
+        vault.set_token("github", "the-token").unwrap();
+        set(other).unwrap();
+        assert_eq!(vault.token("github"), None, "{other}");
+        set("https://old.invalid").unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_token_is_not_stored_when_its_server_was_changed_meanwhile() {
+    let (_turn, core, _) = fresh().await;
+    let (server, address) = listen().await;
+    let profile = active(&core);
+    core.hosting_set_server(profile.clone(), "github".into(), address).unwrap();
+    let connect = tokio::spawn({
+        let (core, profile) = (core.clone(), profile.clone());
+        async move { core.github_connect(profile, "the-token".into()).await }
+    });
+    let (_, connection) = request(&server).await;
+    core.hosting_set_server(profile.clone(), "github".into(), "https://new.invalid".into()).unwrap();
+    answer(connection, r#"{ "login": "octocat" }"#).await;
+    done(connect).await.unwrap_err();
+    assert!(!core.github_token_status(profile));
+}
+
+/// The browser signs in at github.com only.
+#[tokio::test]
+async fn a_sign_in_does_not_count_for_a_server_of_ones_own() {
+    let (_turn, core, _) = fresh().await;
+    let server = github().await;
+    let profile = active(&core);
+    core.oauth_set_client_id(profile.clone(), "github".into(), "client".into()).unwrap();
+    let sign_in = tokio::spawn({
+        let (core, profile) = (core.clone(), profile.clone());
+        async move { core.oauth_login(profile, "github".into()).await }
+    });
+    let (_, connection) = request(&server).await;
+    answer(connection, r#"{ "device_code": "secret", "user_code": "A", "verification_uri": "https://github.invalid", "expires_in": 60, "interval": 0 }"#).await;
+    let (_, connection) = request(&server).await;
+    core.hosting_set_server(profile.clone(), "github".into(), "https://new.invalid".into()).unwrap();
+    answer(connection, r#"{ "access_token": "the-token" }"#).await;
+    let (_, connection) = request(&server).await;
+    answer(connection, r#"{ "login": "octocat" }"#).await;
+    done(sign_in).await.unwrap_err();
+    assert!(!core.github_token_status(profile.clone()));
+    // And none begins.
+    soon(core.oauth_login(profile, "github".into())).await.unwrap_err();
+}
+
+#[tokio::test]
+async fn disconnecting_says_what_is_true() {
+    let (_turn, core, _) = fresh().await;
+    let profile = active(&core);
+    let vault = Vault::new(profile.as_str());
+    let all = || {
+        [
+            core.github_disconnect(profile.clone()),
+            core.gitlab_disconnect(profile.clone()),
+            core.bitbucket_disconnect(profile.clone()),
+            core.azure_disconnect(profile.clone()),
+            core.codeberg_disconnect(profile.clone()),
+            core.jira_disconnect(profile.clone()),
+            core.trello_disconnect(profile.clone()),
+        ]
+    };
+    // They are gone already, which is what was wanted.
+    assert!(all().iter().all(|one| one.is_ok()), "{:?}", all());
+
+    for provider in PROVIDERS {
+        vault.set_token(provider, "the-token").unwrap();
+    }
+    core.update_settings(profile.as_str(), |s| {
+        s.jira.site_url = Some("https://jira.invalid".into());
+        s.trello.api_key = Some("key".into());
+    })
+    .unwrap();
+    let stuck = Stuck::new(&profile);
+    assert!(all().iter().all(|one| one.is_err()), "{:?}", all());
+    drop(stuck);
+    assert!(core.jira_status(profile.clone()).unwrap().account.is_some());
+    assert!(core.trello_status(profile.clone()).unwrap().account.is_some());
+    assert!(all().iter().all(|one| one.is_ok()));
+    assert!(PROVIDERS.iter().all(|provider| vault.token(provider).is_none()));
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_new_login_at_jira_is_stored_with_its_site_or_not_at_all() {
+    let (_turn, core, _) = fresh().await;
+    let (server, address) = listen().await;
+    let profile = active(&core);
+    let vault = Vault::new(profile.as_str());
+    vault.set_token("jira", "old-token").unwrap();
+    core.update_settings(profile.as_str(), |s| s.jira.site_url = Some("https://old.invalid".into())).unwrap();
+    let connect = |token: String| {
+        let (core, profile, address) = (core.clone(), profile.clone(), address.clone());
+        tokio::spawn(async move { core.jira_connect(profile, address, "".into(), token).await })
+    };
+    let is_as_before = || {
+        assert_eq!(vault.token("jira").as_deref(), Some("old-token"));
+        let site = core.jira_status(profile.clone()).unwrap().site_url;
+        assert_eq!(site.as_deref(), Some("https://old.invalid"));
+    };
+
+    let task = connect("new-token".into());
+    let (_, connection) = request(&server).await;
+    let locked = locked_settings();
+    answer(connection, r#"{ "name": "me" }"#).await;
+    done(task).await.unwrap_err();
+    drop(locked);
+    is_as_before();
+
+    // Windows does not take one as long as this.
+    let task = connect("n".repeat(1300));
+    let (_, connection) = request(&server).await;
+    answer(connection, r#"{ "name": "me" }"#).await;
+    done(task).await.unwrap_err();
+    is_as_before();
+}
+
+const ALPHA: &str = "https://alpha.invalid/v1";
+const BETA: &str = "https://beta.invalid/v1";
+
+/// Saves a provider with one model. `key` as `ai_save_provider` has it.
+fn save_ai(core: &Core, name: &str, url: &str, key: Option<&str>) -> Result<(), String> {
+    let (url, key) = (url.to_string(), key.map(String::from));
+    core.ai_save_provider(active(core), name.into(), url, vec!["m".into()], None, key).map(drop)
+}
+
+fn delete_ai(core: &Core, name: &str) -> Result<AiConfigView, String> {
+    core.ai_delete_provider(active(core), name.into())
+}
+
+fn ai_url(core: &Core, name: &str) -> Option<String> {
+    let config = core.ai_get_config(active(core)).unwrap();
+    config.providers.into_iter().find(|one| one.name == name).map(|one| one.base_url)
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn an_ai_provider_is_saved_with_its_key_or_not_at_all() {
+    let (_turn, core, _) = fresh().await;
+    let profile = active(&core);
+    let vault = Vault::new(profile.as_str());
+    let is_as_before = |what: &str| {
+        assert_eq!(ai_url(&core, "one").as_deref(), Some(ALPHA), "{what}");
+        assert_eq!(vault.ai_key("one").as_deref(), Some("alpha-key"), "{what}");
+    };
+    save_ai(&core, "one", ALPHA, Some("alpha-key")).unwrap();
+
+    let locked = locked_settings();
+    for key in [Some("beta-key"), Some("")] {
+        save_ai(&core, "one", BETA, key).unwrap_err();
+        is_as_before("the settings cannot be saved");
+    }
+    assert!(delete_ai(&core, "one").is_err());
+    is_as_before("the settings cannot be saved");
+    drop(locked);
+
+    let stuck = Stuck::new(&profile);
+    for key in [Some("beta-key"), Some("")] {
+        save_ai(&core, "one", BETA, key).unwrap_err();
+        is_as_before("the key cannot be changed");
+    }
+    assert!(delete_ai(&core, "one").is_err());
+    is_as_before("the key cannot be changed");
+    drop(stuck);
+
+    // Windows takes the old one away, and refuses the new one.
+    save_ai(&core, "one", BETA, Some(&"k".repeat(1300))).unwrap_err();
+    is_as_before("the key is too long");
+
+    delete_ai(&core, "one").unwrap();
+    assert_eq!((ai_url(&core, "one"), vault.ai_key("one")), (None, None));
+}
+
+#[tokio::test]
+async fn the_key_of_an_ai_provider_stays_with_its_server() {
+    let (_turn, core, _) = fresh().await;
+    let vault = Vault::new(active(&core).as_str());
+    let key = || vault.ai_key("one");
+    save_ai(&core, "one", ALPHA, Some("alpha-key")).unwrap();
+    // Another place at the same server.
+    save_ai(&core, "one", "https://ALPHA.invalid:443/v2/", None).unwrap();
+    assert_eq!(key().as_deref(), Some("alpha-key"));
+
+    for other in [BETA, "http://alpha.invalid/v1", "https://alpha.invalid:8443/v1"] {
+        assert_eq!(
+            save_ai(&core, "one", other, None).err().as_deref(),
+            Some(KEY_FOR_OTHER_SERVER),
+            "{other}"
+        );
+        assert_eq!(key().as_deref(), Some("alpha-key"));
+    }
+    save_ai(&core, "one", BETA, Some("beta-key")).unwrap();
+    assert_eq!(key().as_deref(), Some("beta-key"));
+    save_ai(&core, "one", ALPHA, Some("")).unwrap();
+    assert_eq!(key(), None);
+    save_ai(&core, "one", BETA, None).unwrap();
+
+    // What was left behind by a provider that is gone is not for a new one.
+    vault.set_ai_key("two", "of another two").unwrap();
+    save_ai(&core, "two", BETA, None).unwrap();
+    assert_eq!(vault.ai_key("two"), None);
+}
+
+/// Windows keeps one key for both.
+#[tokio::test]
+async fn names_of_ai_providers_differ_in_more_than_their_case() {
+    let (_turn, core, _) = fresh().await;
+    let profile = active(&core);
+    let vault = Vault::new(profile.as_str());
+    save_ai(&core, "OpenAI", ALPHA, Some("alpha-key")).unwrap();
+    for twin in ["openai", "OPENAI", " openAI "] {
+        for key in [None, Some("beta-key"), Some("")] {
+            assert_eq!(save_ai(&core, twin, BETA, key).err().as_deref(), Some(AI_NAME_TAKEN), "{twin}");
+        }
+    }
+    assert_eq!(vault.ai_key("OpenAI").as_deref(), Some("alpha-key"));
+
+    // Two that are there already, from before this was refused.
+    core.update_settings(profile.as_str(), |s| {
+        let twin =
+            ProviderConfig { name: "openai".into(), base_url: BETA.into(), ..s.ai.providers[0].clone() };
+        s.ai.providers.push(twin);
+    })
+    .unwrap();
+    let config = core.ai_set_active(profile.clone(), Some("openai".into())).unwrap();
+    let shares: Vec<_> = config.providers.iter().map(|one| one.shares_key_with.as_deref()).collect();
+    assert_eq!(shares, [Some("openai"), Some("OpenAI")]);
+    // Nobody knows whose key it is, so it goes to neither.
+    let tmp = TempDir::new().unwrap();
+    let repo = common::init_repo(&tmp);
+    std::fs::write(repo.join("src/a.txt"), "changed").unwrap();
+    let write = core.ai_generate_commit_message(profile.clone(), text(&repo), "all".into(), "".into());
+    assert_eq!(soon(write).await, Err(AI_SHARED_KEY.into()));
+
+    // One of them goes, and the key with it: it may have been the key of that one.
+    let config = delete_ai(&core, "openai").unwrap();
+    assert_eq!(config.providers.len(), 1);
+    assert!(!config.providers[0].has_key && config.providers[0].shares_key_with.is_none());
+    save_ai(&core, "OpenAI", ALPHA, Some("alpha-key")).unwrap();
+}
+
+#[tokio::test]
+async fn an_address_with_a_password_is_refused() {
+    let (_turn, core, _) = fresh().await;
+    let profile = active(&core);
+    for address in
+        ["https://me:secret@git.invalid", "https://secret@git.invalid/x", "http://:secret@git.invalid"]
+    {
+        for provider in ["github", "gitlab"] {
+            let refused = core.hosting_set_server(profile.clone(), provider.into(), address.into());
+            assert_eq!(refused, Err(ADDRESS_WITH_LOGIN.into()), "{address}");
+        }
+        let refused = save_ai(&core, "one", address, Some("key")).err();
+        assert_eq!(refused.as_deref(), Some(ADDRESS_WITH_LOGIN), "{address}");
+        let connect = core.jira_connect(profile.clone(), address.into(), "me".into(), "token".into());
+        assert_eq!(soon(connect).await, Err(ADDRESS_WITH_LOGIN.into()), "{address}");
+    }
+    let saved = std::fs::read_to_string(common::config().join("settings.toml")).unwrap_or_default();
+    assert!(!saved.contains("secret"), "{saved}");
+    assert_eq!(server_of(&core), None);
 }

@@ -36,6 +36,9 @@ pub enum Event {
     TerminalOutput { id: String, data: Vec<u8> },
     /// A shell ended; nothing follows for this `id`.
     TerminalExit { id: String },
+    /// A settings file was damaged. `take_damaged_settings` says which, and
+    /// where its copy is.
+    SettingsDamaged,
     /// Bytes of an update.
     UpdateProgress { received: u64, total: Option<u64> },
 }
@@ -61,6 +64,7 @@ impl Event {
             Self::SignIn { .. } => "gud://sign-in",
             Self::TerminalOutput { .. } => "gud://terminal-output",
             Self::TerminalExit { .. } => "gud://terminal-exit",
+            Self::SettingsDamaged => "gud://settings-damaged",
             Self::UpdateProgress { .. } => "update-progress",
         }
     }
@@ -86,6 +90,7 @@ impl Event {
             }
             Self::TerminalOutput { id, data } => json!({ "id": id, "data": STANDARD.encode(data) }),
             Self::TerminalExit { id } => json!({ "id": id }),
+            Self::SettingsDamaged => json!({}),
             Self::UpdateProgress { received, total } => json!({ "received": received, "total": total }),
         }
     }
@@ -108,9 +113,9 @@ impl Event {
 /// 1. `send` may be called from any thread, returns at once and never fails.
 /// 2. `Prompt`, `RebaseTodo`, `EditorMessage`, `PromptGone`, `OpenRepo`,
 ///    `TerminalOutput` and `TerminalExit` are never dropped or merged. Of
-///    `CloneProgress` with the same id and of `UpdateProgress`, the latest is
-///    enough. Two `FsChanged` with the same path are one with the later `last`,
-///    and `only_files` if both are.
+///    `CloneProgress` with the same id, of `UpdateProgress` and of
+///    `SettingsDamaged`, the latest is enough. Two `FsChanged` with the same
+///    path are one with the later `last`, and `only_files` if both are.
 /// 3. The prompts of one git command share their session id. A second one with
 ///    a known id is a new question, not a repetition.
 pub trait EventSink: Send + Sync + 'static {

@@ -1372,11 +1372,12 @@
     },
     "set_ui_settings": {
       "args": {
+        "before": "UiSettings",
         "profile": "ProfileId",
         "ui": "UiSettings"
       },
       "kind": "sync",
-      "returns": "Result<(), String>"
+      "returns": "Result<UiSettings, String>"
     },
     "set_upstream": {
       "args": {
@@ -1639,6 +1640,7 @@
       "lines": "Vec<TodoLine>",
       "session_id": "String"
     },
+    "gud://settings-damaged": {},
     "gud://sign-in": {
       "code": "Option<String>",
       "provider": "String",
@@ -1687,7 +1689,8 @@
         "default_model": "Option<String>",
         "has_key": "bool",
         "models": "Vec<String>",
-        "name": "String"
+        "name": "String",
+        "shares_key_with": "Option<String>"
       }
     },
     "AiSettings": {

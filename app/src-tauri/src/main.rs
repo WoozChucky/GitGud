@@ -157,8 +157,13 @@ fn get_settings(state: State<'_, Core>) -> Result<Settings, String> {
 }
 
 #[tauri::command]
-fn set_ui_settings(state: State<'_, Core>, profile: ProfileId, ui: UiSettings) -> Result<(), String> {
-    state.set_ui_settings(profile, ui)
+fn set_ui_settings(
+    state: State<'_, Core>,
+    profile: ProfileId,
+    before: UiSettings,
+    ui: UiSettings,
+) -> Result<UiSettings, String> {
+    state.set_ui_settings(profile, before, ui)
 }
 
 #[tauri::command]

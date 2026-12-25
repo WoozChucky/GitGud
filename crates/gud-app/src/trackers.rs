@@ -1,6 +1,7 @@
 //! Jira and Trello.
 
 use gud_integrations::{IssueState, IssueTrackerAdapter};
+use gud_store::{Login, Settings};
 use serde::{Deserialize, Serialize};
 
 use crate::account::{mark, Account, OTHER_ACCOUNT};
@@ -134,14 +135,22 @@ impl Core {
         let token = token.trim().to_string();
         let adapter = gud_integrations::JiraAdapter::new(site.clone(), email.clone(), token.clone())
             .map_err(|e| e.to_string())?;
-        let vault = self.account(&profile)?.vault();
+        self.account(&profile)?;
         let core = self.clone();
         self.to_the_end(async move {
             let user = adapter.whoami().await.map_err(|e| e.to_string())?;
-            core.store_token(&vault, "jira", &token)?;
-            core.update_settings(vault.profile(), |s| {
-                s.jira.site_url = Some(site);
-                s.jira.email = email;
+            core.settings_in(profile.as_str(), |settings| {
+                let login = Login::Integration("jira");
+                core.change_login(
+                    settings,
+                    login,
+                    Some(&token),
+                    |s| &mut s.jira,
+                    |jira| {
+                        jira.site_url = Some(site);
+                        jira.email = email;
+                    },
+                )
             })?;
             Ok(user.login)
         })
@@ -149,12 +158,9 @@ impl Core {
     }
 
     pub fn jira_disconnect(&self, profile: ProfileId) -> Result<(), String> {
-        // Best-effort keyring removal: a missing entry is not a failure —
-        // disconnect must always clear the stored config (unlike the
-        // hosting disconnects, Jira also owns non-secret settings).
         let mut s = self.settings_of(&profile)?;
-        let _ = Account::of(&s).vault().delete_token("jira");
-        self.change_settings(&mut s, |s| s.jira = Default::default())
+        let login = Login::Integration("jira");
+        self.change_login(&mut s, login, None, |s| &mut s.jira, |jira| *jira = Default::default())
     }
 
     /// Local-only: whether a Jira token is stored.
@@ -296,13 +302,14 @@ impl Core {
             token.clone(),
         )
         .map_err(|e| e.to_string())?;
-        let vault = self.account(&profile)?.vault();
+        self.account(&profile)?;
         let core = self.clone();
         self.to_the_end(async move {
             let user = adapter.whoami().await.map_err(|e| e.to_string())?;
-            core.store_token(&vault, "trello", &token)?;
-            core.update_settings(vault.profile(), |s| {
-                s.trello.api_key = Some(api_key);
+            core.settings_in(profile.as_str(), |settings| {
+                let login = Login::Integration("trello");
+                let part: fn(&mut Settings) -> &mut _ = |s| &mut s.trello.api_key;
+                core.change_login(settings, login, Some(&token), part, |key| *key = Some(api_key))
             })?;
             Ok(user.login)
         })
@@ -310,12 +317,9 @@ impl Core {
     }
 
     pub fn trello_disconnect(&self, profile: ProfileId) -> Result<(), String> {
-        // Best-effort keyring removal: a missing entry is not a failure —
-        // disconnect must always clear the stored config (Trello also
-        // owns the non-secret API key).
         let mut s = self.settings_of(&profile)?;
-        let _ = Account::of(&s).vault().delete_token("trello");
-        self.change_settings(&mut s, |s| s.trello.api_key = None)
+        let part: fn(&mut Settings) -> &mut _ = |s| &mut s.trello.api_key;
+        self.change_login(&mut s, Login::Integration("trello"), None, part, |key| *key = None)
     }
 
     /// Local-only: whether a Trello token is stored.

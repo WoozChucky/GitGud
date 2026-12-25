@@ -19,13 +19,14 @@ impl Core {
         let mut profiles = self.profiles().lock().map_err(|e| e.to_string())?;
         self.loaded()?;
         let current = self.settings().lock().map_err(|e| e.to_string())?.clone();
-        let id = profiles
+        let (id, damaged) = profiles
             .change(|list| {
                 let id = list.create(&Settings::dir(), draft)?;
                 current.for_new_profile(&id).save()?;
                 Ok(id)
             })
             .map_err(|e| e.to_string())?;
+        self.note_damaged(damaged);
         let list = profiles.clone();
         drop(profiles);
         self.forget_profile(&id);
@@ -35,7 +36,8 @@ impl Core {
     pub fn update_profile(&self, id: String, draft: ProfileDraft) -> Result<Profiles, String> {
         let mut profiles = self.profiles().lock().map_err(|e| e.to_string())?;
         self.loaded()?;
-        profiles.change(|list| list.update(&id, draft)).map_err(|e| e.to_string())?;
+        let ((), damaged) = profiles.change(|list| list.update(&id, draft)).map_err(|e| e.to_string())?;
+        self.note_damaged(damaged);
         self.set_scope(&profiles);
         Ok(profiles.clone())
     }
@@ -45,12 +47,14 @@ impl Core {
     pub fn delete_profile(&self, id: String) -> Result<Profiles, String> {
         let mut profiles = self.profiles().lock().map_err(|e| e.to_string())?;
         self.loaded()?;
-        let settings = profiles.change(|list| {
+        let deleted = profiles.change(|list| {
             list.remove(&id)?;
             Settings::load_profile(&id)
         });
+        let (settings, damaged) = deleted.map_err(|e| e.to_string())?;
+        self.note_damaged(damaged);
         // Before anybody can make a new profile with this id.
-        let erased = settings.map_err(|e| e.to_string())?.erase();
+        let erased = settings.erase();
         let list = profiles.clone();
         drop(profiles);
         self.forget_profile(&id);
@@ -72,8 +76,8 @@ impl Core {
                 list.activate(&id)?;
                 Settings::read_from(&Settings::dir(), &id, PATIENCE)
             });
-            let (loaded, damaged) = loaded.map_err(|e| e.to_string())?;
-            self.note_damaged(damaged);
+            let ((loaded, damaged), damaged_list) = loaded.map_err(|e| e.to_string())?;
+            self.note_damaged(damaged_list.into_iter().chain(damaged));
             self.replace_settings(&mut settings, loaded);
             // The open repositories were those of the other profile. Still
             // under the lock, so that none is of the new one yet.

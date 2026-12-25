@@ -1,9 +1,14 @@
 import type { Translate } from './shell';
 
-/** What the backend says when a command was meant for a profile or an account
- * that is no longer the one in use. As in crates/gud-app/src/account.rs. */
+/** What the backend says when it refused something the user can put right. As in
+ * crates/gud-app/src/account.rs and crates/gud-http/src/address.rs. */
 export const OTHER_PROFILE = 'nothing was done: another profile is active now';
 export const OTHER_ACCOUNT = 'nothing was done: this account is not connected any more';
+export const OTHER_SERVER = 'nothing was saved: this token is for another server than the one in the settings';
+export const KEY_FOR_OTHER_SERVER = 'nothing was saved: the stored key is for the server this provider had before';
+export const AI_NAME_TAKEN = 'nothing was saved: another AI provider has this name, apart from capital letters';
+export const AI_SHARED_KEY = 'nothing was sent: two AI providers have the same name apart from capital letters, and share one key';
+export const ADDRESS_WITH_LOGIN = 'nothing was saved: this address has a login in it (what stands before the @)';
 
 /** Commands that use the name, the logins or the lists of a profile without
  * saying which one in their own arguments. `App` tells them which one shows, and
@@ -25,7 +30,8 @@ export const UNKNOWN_COMMITS = 'nothing was merged: the host does not say which 
 
 const WORDS: Record<string, string> = {
   [OTHER_PROFILE]: 'toasts.otherProfile', [OTHER_ACCOUNT]: 'toasts.otherAccount', [NEW_COMMITS]: 'toasts.newCommits',
-  [UNKNOWN_COMMITS]: 'toasts.unknownCommits',
+  [UNKNOWN_COMMITS]: 'toasts.unknownCommits', [OTHER_SERVER]: 'toasts.otherServer', [ADDRESS_WITH_LOGIN]: 'toasts.addressWithLogin',
+  [KEY_FOR_OTHER_SERVER]: 'settings.aiForm.keyOtherServer', [AI_NAME_TAKEN]: 'settings.aiForm.nameCase', [AI_SHARED_KEY]: 'settings.aiForm.sharedKey',
 };
 
 /** The same in the user's language; every other error as it is. */

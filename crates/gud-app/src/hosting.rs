@@ -2,9 +2,10 @@
 
 use gud_git::ops;
 use gud_integrations::{GitHubAdapter, HostingAdapter, Provider, RepoRef, ResolvedHosting};
+use gud_store::{Login, Settings};
 use serde::{Deserialize, Serialize};
 
-use crate::account::{mark, Account, OTHER_ACCOUNT};
+use crate::account::{mark, Account, OTHER_ACCOUNT, OTHER_SERVER};
 use crate::addresses::addresses;
 use crate::{Core, ProfileId};
 
@@ -213,20 +214,38 @@ impl Core {
     /// one the repo commands will use.
     async fn connect(&self, profile: ProfileId, provider: Provider, token: String) -> Result<String, String> {
         let token = token.trim().to_string();
-        let account = self.account(&profile)?;
-        let adapter = build_hosting_adapter(provider, account.api_base(provider)?, token.clone())?;
-        let (core, vault) = (self.clone(), account.vault());
+        let checked_at = self.account(&profile)?.api_base(provider)?;
+        let adapter = build_hosting_adapter(provider, checked_at.clone(), token.clone())?;
+        let core = self.clone();
         self.to_the_end(async move {
             let user = adapter.whoami().await.map_err(|e| e.to_string())?;
-            core.store_token(&vault, provider_key(provider), &token)?;
+            core.store_hosting_token(&profile, provider, checked_at, &token)?;
             Ok(user.login)
         })
         .await
     }
 
+    /// Stores a token that was `checked_at` this server. In the meantime the
+    /// profile can have got another one, which must not see it.
+    pub(crate) fn store_hosting_token(
+        &self,
+        profile: &ProfileId,
+        provider: Provider,
+        checked_at: Option<String>,
+        token: &str,
+    ) -> Result<(), String> {
+        self.store_token(profile, provider_key(provider), token, |account| {
+            if account.api_base(provider)? != checked_at {
+                return Err(OTHER_SERVER.into());
+            }
+            Ok(())
+        })
+    }
+
+    /// That there is no token any more is what the user wants.
     pub(crate) fn disconnect(&self, profile: &ProfileId, provider: Provider) -> Result<(), String> {
         let vault = self.account(profile)?.vault();
-        vault.delete_token(provider_key(provider)).map_err(|e| e.to_string())
+        vault.forget_token(provider_key(provider)).map_err(|e| e.to_string())
     }
 
     /// Local-only: whether a token is stored. No for a profile that is not the
@@ -283,25 +302,20 @@ impl Core {
         token: String,
     ) -> Result<String, String> {
         let token = token.trim().to_string();
-        let vault = self.account(&profile)?.vault();
+        self.account(&profile)?;
         let adapter = azure_adapter(&organization, &token)?;
         let core = self.clone();
         self.to_the_end(async move {
             let user = adapter.whoami().await.map_err(|e| e.to_string())?;
-            core.store_token(&vault, "azure-devops", &token)?;
-            core.remember_azure_organization(&vault, &adapter)?;
+            let organization = adapter.organization().map(String::from);
+            core.settings_in(profile.as_str(), |settings| {
+                let login = Login::Integration("azure-devops");
+                let part: fn(&mut Settings) -> &mut _ = |s| &mut s.hosting.azure_organization;
+                core.change_login(settings, login, Some(&token), part, |stored| *stored = organization)
+            })?;
             Ok(user.login)
         })
         .await
-    }
-
-    fn remember_azure_organization(
-        &self,
-        vault: &gud_store::Vault,
-        adapter: &gud_integrations::AzureDevOpsAdapter,
-    ) -> Result<(), String> {
-        let organization = adapter.organization().map(String::from);
-        self.update_settings(vault.profile(), |s| s.hosting.azure_organization = organization)
     }
 
     /// The organization the stored token belongs to. Unknown when it was
@@ -316,13 +330,14 @@ impl Core {
         profile: ProfileId,
         organization: String,
     ) -> Result<(), String> {
-        let vault = self.account(&profile)?.vault();
-        let token = vault.token("azure-devops").ok_or("Azure DevOps is not connected")?;
+        let token = self.account(&profile)?.vault().token("azure-devops");
+        let token = token.ok_or("Azure DevOps is not connected")?;
         let adapter = azure_adapter(&organization, &token)?;
         let core = self.clone();
         self.to_the_end(async move {
             adapter.whoami().await.map_err(|e| e.to_string())?;
-            core.remember_azure_organization(&vault, &adapter)
+            let organization = adapter.organization().map(String::from);
+            core.update_settings(profile.as_str(), |s| s.hosting.azure_organization = organization)
         })
         .await
     }

@@ -1021,7 +1021,7 @@ fn a_damaged_file_is_told_about(cx: &mut TestAppContext) {
     model.update(ui.cx, |model, cx| model.start(cx));
     let told = told(&mut ui);
     assert_eq!(told.len(), 1);
-    assert!(told[0].contains("started from defaults") && told[0].contains("settings.toml"), "{told:?}");
+    assert!(told[0].contains("could not read") && told[0].contains("settings.toml.broken"), "{told:?}");
     assert_eq!(ui.with(|_, cx| app::notices(cx).read(cx).unread()), 1);
 }
 

@@ -124,10 +124,11 @@ impl Profiles {
 
     /// Changes the list and saves it, unless `change` refuses. Profiles other
     /// programs made since it was loaded stay, and are known here afterwards.
+    /// Like [`Settings::change`], it says when the file was damaged.
     pub fn change<T>(
         &mut self,
         change: impl FnOnce(&mut Self) -> Result<T, StoreError>,
-    ) -> Result<T, StoreError> {
+    ) -> Result<(T, Option<DamagedFile>), StoreError> {
         self.change_in(&Settings::dir(), change)
     }
 
@@ -135,7 +136,7 @@ impl Profiles {
         &mut self,
         dir: &Path,
         change: impl FnOnce(&mut Self) -> Result<T, StoreError>,
-    ) -> Result<T, StoreError> {
+    ) -> Result<(T, Option<DamagedFile>), StoreError> {
         let active = self.active.clone();
         shared::change(dir, &dir.join("profiles.toml"), self, |list| {
             list.active = active; // nobody else decides which one this program shows

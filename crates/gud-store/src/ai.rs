@@ -7,6 +7,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::credentials::is_same_name;
+
 /// A configured provider. `base_url` is the API root WITHOUT a trailing
 /// slash (client appends `/chat/completions`), e.g.
 /// `https://api.openai.com/v1` or `http://localhost:11434/v1`.
@@ -37,6 +39,12 @@ pub struct AiSettings {
 impl AiSettings {
     pub fn provider(&self, name: &str) -> Option<&ProviderConfig> {
         self.providers.iter().find(|p| p.name == name)
+    }
+
+    /// Another provider whose key is the same entry in Windows, because the names
+    /// differ only in capital letters.
+    pub fn twin(&self, name: &str) -> Option<&ProviderConfig> {
+        self.providers.iter().find(|p| p.name != name && is_same_name(&p.name, name))
     }
 
     /// Upsert a provider by name (replaces on collision).

@@ -13,14 +13,14 @@ use std::time::Duration;
 
 use gud_git::{GitExecutor, GitScope};
 use gud_ipc::SocketService;
-use gud_store::{DamagedFile, Profiles, Settings, Vault, PATIENCE};
+use gud_store::{DamagedFile, Login, Profiles, Settings, PATIENCE};
 use gud_terminal::PtySession;
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
-use crate::account::{ProfileId, OTHER_PROFILE};
+use crate::account::{Account, ProfileId, OTHER_PROFILE};
 use crate::editor::EditorHub;
-use crate::events::EventSink;
+use crate::events::{Event, EventSink};
 use crate::lifecycle::interface::Interface;
 use crate::prompts::{GitWatcher, PromptHub};
 use crate::rebase::RebaseHub;
@@ -65,6 +65,28 @@ struct Asker {
 
 type Change = Box<dyn Fn(&mut Settings) + Send>;
 
+pub(crate) struct Damaged {
+    pub file: DamagedFile,
+    /// The interface knows.
+    pub is_told: bool,
+    /// Something was saved in its place, so it can be damaged anew.
+    pub is_replaced: bool,
+}
+
+impl Damaged {
+    fn new(file: DamagedFile) -> Self {
+        Self { file, is_told: false, is_replaced: false }
+    }
+}
+
+/// A change of the active profile that could not be saved yet.
+struct Unsaved {
+    profile: String,
+    /// What it is about: a later change of the same takes its place.
+    about: String,
+    change: Change,
+}
+
 /// The core for what the core itself keeps, which would otherwise keep the
 /// core.
 pub(crate) struct WeakCore(Weak<Inner>);
@@ -86,11 +108,11 @@ struct Inner {
     /// Settings of the active profile. Defaults while they could not be read,
     /// but always under the id of that profile, which is empty when unknown.
     settings: Mutex<Settings>,
-    /// What could not be saved of them yet, by what it is about.
-    unsaved: Mutex<Vec<(String, Change)>>,
-    /// Settings files that were found damaged and not saved since, and whether
-    /// the interface has been told.
-    damaged: Mutex<Vec<(DamagedFile, bool)>>,
+    /// What could not be saved of them yet.
+    unsaved: Mutex<Vec<Unsaved>>,
+    /// Settings files that were found damaged, until the interface was told and
+    /// they were saved.
+    damaged: Mutex<Vec<Damaged>>,
     /// Why profiles or settings could not be loaded at the start. Until both
     /// are, GitGud saves neither, or it would replace them.
     not_loaded: Mutex<Option<String>>,
@@ -170,11 +192,11 @@ impl Core {
         &self.0.settings
     }
 
-    fn unsaved(&self) -> MutexGuard<'_, Vec<(String, Change)>> {
+    fn unsaved(&self) -> MutexGuard<'_, Vec<Unsaved>> {
         self.0.unsaved.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(crate) fn damaged(&self) -> MutexGuard<'_, Vec<(DamagedFile, bool)>> {
+    pub(crate) fn damaged(&self) -> MutexGuard<'_, Vec<Damaged>> {
         self.0.damaged.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -318,7 +340,7 @@ impl Core {
             interface: options.interface,
             settings: Mutex::new(settings),
             unsaved: Mutex::default(),
-            damaged: Mutex::new(damaged.into_iter().map(|file| (file, false)).collect()),
+            damaged: Mutex::new(damaged.into_iter().map(Damaged::new).collect()),
             not_loaded: Mutex::new(not_loaded),
             profiles: Mutex::new(profiles),
             clones: Mutex::new(HashMap::new()),
@@ -397,10 +419,16 @@ impl Core {
     /// Each is told about once, however often it is read.
     pub(crate) fn note_damaged(&self, files: impl IntoIterator<Item = DamagedFile>) {
         let mut known = self.damaged();
+        let before = known.len();
         for file in files {
-            if known.iter().all(|(other, _)| *other != file) {
-                known.push((file, false));
+            if known.iter().all(|other| other.file != file) {
+                known.push(Damaged::new(file));
             }
+        }
+        if known.len() > before {
+            // Whoever calls this has locks, and the interface may ask at once.
+            let events = self.events().clone();
+            self.runtime().spawn(async move { events.send(Event::SettingsDamaged) });
         }
     }
 
@@ -408,15 +436,29 @@ impl Core {
     /// held before is gone then, so it can be damaged anew.
     fn save_change(&self, settings: &mut Settings, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
         self.loaded()?;
-        settings.change(change).map_err(|e| e.to_string())?;
+        let damaged = settings.change(change).map_err(|e| e.to_string())?;
+        // It may be known since it was loaded, or have been damaged meanwhile.
+        self.note_damaged(damaged);
         let file = settings.file();
-        self.damaged().retain(|(damaged, told)| !told || damaged.file != file);
+        let mut known = self.damaged();
+        known.iter_mut().filter(|one| one.file.file == file).for_each(|one| one.is_replaced = true);
+        known.retain(|one| !(one.is_told && one.is_replaced));
         Ok(())
     }
 
     /// Changes and saves the settings of `profile`, active or not. After an
     /// error nothing has changed.
     pub fn update_settings(&self, profile: &str, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
+        self.settings_in(profile, |settings| self.change_settings(settings, change))
+    }
+
+    /// Works on the settings of `profile`, active or not. An error when there is
+    /// no such profile any more.
+    pub(crate) fn settings_in<T>(
+        &self,
+        profile: &str,
+        work: impl FnOnce(&mut Settings) -> Result<T, String>,
+    ) -> Result<T, String> {
         let profiles = self.profiles().lock().map_err(|e| e.to_string())?;
         self.loaded()?;
         if profiles.get(profile).is_none() {
@@ -424,9 +466,24 @@ impl Core {
         }
         let mut active = self.settings().lock().map_err(|e| e.to_string())?;
         if active.profile == profile {
-            return self.change_settings(&mut active, change);
+            return work(&mut active);
         }
-        self.save_change(&mut self.load_settings(profile)?, change)
+        work(&mut self.load_settings(profile)?)
+    }
+
+    /// Changes a part of `settings`, saves them, and gives the secret that goes
+    /// with them another value, or none. See [`Settings::change_login`].
+    pub(crate) fn change_login<P: Clone>(
+        &self,
+        settings: &mut Settings,
+        login: Login,
+        secret: Option<&str>,
+        part: fn(&mut Settings) -> &mut P,
+        change: impl FnOnce(&mut P),
+    ) -> Result<(), String> {
+        settings.change_login(login, secret, part, change, |settings, change| {
+            self.change_settings(settings, change)
+        })
     }
 
     /// The same for what GitGud notes by itself, such as the open tabs, and
@@ -461,26 +518,31 @@ impl Core {
         if active.profile != profile {
             return self.save_change(&mut self.load_settings(profile)?, change);
         }
-        self.unsaved().retain(|(other, _)| *other != about);
+        self.unsaved().retain(|other| other.about != about);
         self.change_settings(&mut active, &change).inspect_err(|_| {
             change(&mut active);
-            self.unsaved().push((about, Box::new(change)));
+            let profile = profile.to_string();
+            self.unsaved().push(Unsaved { profile, about, change: Box::new(change) });
         })
     }
 
-    /// Changes and saves the settings of the active profile, and also what
-    /// could not be saved before. After an error nothing has changed.
+    /// Changes settings and saves them, and also what could not be saved in
+    /// their profile before. After an error nothing has changed.
     pub(crate) fn change_settings(
         &self,
-        active: &mut Settings,
+        settings: &mut Settings,
         change: impl FnOnce(&mut Settings),
     ) -> Result<(), String> {
         let mut unsaved = self.unsaved();
-        self.save_change(active, |settings| {
-            unsaved.iter().for_each(|(_, earlier)| earlier(settings));
+        self.save_change(settings, |settings| {
+            for earlier in unsaved.iter() {
+                if earlier.profile == settings.profile {
+                    (earlier.change)(settings);
+                }
+            }
             change(settings);
         })?;
-        unsaved.clear();
+        unsaved.retain(|earlier| earlier.profile != settings.profile);
         Ok(())
     }
 
@@ -502,14 +564,19 @@ impl Core {
     }
 
     /// Stores a token, unless its profile was deleted while the provider
-    /// was answering.
-    pub fn store_token(&self, vault: &Vault, provider: &str, token: &str) -> Result<(), String> {
-        let profiles = self.profiles().lock().map_err(|e| e.to_string())?;
-        self.loaded()?;
-        if profiles.get(vault.profile()).is_none() {
-            return Err("this profile no longer exists".into());
-        }
-        vault.set_token(provider, token).map_err(|e| e.to_string())
+    /// was answering, or `is_right` says that it is not for these settings.
+    pub(crate) fn store_token(
+        &self,
+        profile: &ProfileId,
+        provider: &str,
+        token: &str,
+        is_right: impl FnOnce(&Account) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.settings_in(profile.as_str(), |settings| {
+            let account = Account::of(settings);
+            is_right(&account)?;
+            account.vault().set_token(provider, token).map_err(|e| e.to_string())
+        })
     }
 
     /// Who talks to the repository's remotes, for a command that would rather

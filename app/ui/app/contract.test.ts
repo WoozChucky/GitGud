@@ -112,7 +112,8 @@ test('every command of the pretended backend exists', () => {
 });
 
 test('the interface knows what the backend says when it refuses', () => {
-  const said = Object.values(import.meta.glob<string>('../../../crates/gud-app/src/account.rs', { query: '?raw', import: 'default', eager: true })).join();
+  const files = import.meta.glob<string>(['../../../crates/gud-app/src/account.rs', '../../../crates/gud-http/src/address.rs'], { query: '?raw', import: 'default', eager: true });
+  const said = Object.values(files).join('\n').replaceAll(/=\s+"/g, '= "');
   for (const [name, text] of Object.entries(refusals)) if (typeof text === 'string') expect(said).toContain(`pub const ${name}: &str = "${text}";`);
   expect([...said.matchAll(/^pub const \w+: &str/gm)]).toHaveLength(Object.values(refusals).filter(value => typeof value === 'string').length);
 });
@@ -152,6 +153,6 @@ test('every event the interface listens to is sent', () => {
     ...calls.flatMap(({ called, args }) => called === 'listen' ? [text(args[0])] : called === 'useSessionQueue' ? [text(args[1])] : []),
     ...literals.map(({ value }) => value).filter(value => /^(gud|cli):\/\//.test(value)),
   ].filter(name => name !== null);
-  expect(new Set(heard).size).toBe(11);
+  expect(new Set(heard).size).toBe(12);
   expect(heard.filter(name => !Object.hasOwn(events, name))).toEqual([]);
 });

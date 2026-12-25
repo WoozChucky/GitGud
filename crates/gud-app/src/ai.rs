@@ -1,10 +1,11 @@
 //! AI providers, and what they are asked to write or explain.
 
 use gud_git::ops;
-use gud_store::Settings;
+use gud_http::{has_login, is_same_server, ADDRESS_WITH_LOGIN};
+use gud_store::{Login, Settings};
 use serde::Serialize;
 
-use crate::account::Account;
+use crate::account::{Account, AI_NAME_TAKEN, AI_SHARED_KEY, KEY_FOR_OTHER_SERVER};
 use crate::{Core, ProfileId};
 
 // ---- AI subsystem (Phase 3 part 5) ----
@@ -12,7 +13,7 @@ use crate::{Core, ProfileId};
 // BYOK: config in settings.toml (gud-store), API keys in the OS credential
 // store, prompts + HTTP in gud-ai. No account login, no telemetry.
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct AiProviderView {
     pub name: String,
     pub base_url: String,
@@ -20,6 +21,10 @@ pub struct AiProviderView {
     pub default_model: Option<String>,
     /// The key itself is NEVER returned — only whether one is stored.
     pub has_key: bool,
+    /// Another provider whose name differs only in capital letters, from before
+    /// that was refused. Windows keeps one key for both, so removing one takes
+    /// the key of the other as well.
+    pub shares_key_with: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -41,6 +46,7 @@ fn ai_config_view(settings: &Settings) -> AiConfigView {
             .iter()
             .map(|p| AiProviderView {
                 has_key: vault.ai_key(&p.name).is_some(),
+                shares_key_with: settings.ai.twin(&p.name).map(|twin| twin.name.clone()),
                 name: p.name.clone(),
                 base_url: p.base_url.clone(),
                 models: p.models.clone(),
@@ -60,6 +66,8 @@ impl Core {
         Ok(ai_config_view(&*self.settings_of(&profile)?))
     }
 
+    /// Saves a provider with its key, or neither. A new key comes with a new
+    /// server: the old one would go to it.
     pub fn ai_save_provider(
         &self,
         profile: ProfileId,
@@ -75,24 +83,41 @@ impl Core {
         if name.is_empty() || !(base_url.starts_with("http://") || base_url.starts_with("https://")) {
             return Err("provider needs a name and an http(s) base URL".into());
         }
-        let mut s = self.settings_of(&profile)?;
-        let vault = Account::of(&s).vault();
-        match api_key {
-            Some(k) if k.is_empty() => {
-                let _ = vault.delete_ai_key(&name); // best effort
-            }
-            Some(k) => vault.set_ai_key(&name, &k).map_err(|e| e.to_string())?,
-            None => {}
+        if has_login(&base_url) {
+            return Err(ADDRESS_WITH_LOGIN.into());
         }
-        let provider = gud_store::ai::ProviderConfig { name, base_url, models, default_model };
-        self.change_settings(&mut s, |s| s.ai.upsert_provider(provider))?;
+        let mut s = self.settings_of(&profile)?;
+        if s.ai.twin(&name).is_some() {
+            return Err(AI_NAME_TAKEN.into());
+        }
+        let known = s.ai.provider(&name);
+        let has_same_server = known.is_some_and(|known| is_same_server(&known.base_url, &base_url));
+        if api_key.is_none() && known.is_some() && !has_same_server {
+            let key = Account::of(&s).vault().ai_key(&name);
+            if key.is_some() {
+                return Err(KEY_FOR_OTHER_SERVER.into());
+            }
+        }
+        let provider = gud_store::ai::ProviderConfig { name: name.clone(), base_url, models, default_model };
+        if api_key.is_none() && has_same_server {
+            self.change_settings(&mut s, |s| s.ai.upsert_provider(provider))?;
+        } else {
+            // A new provider also gets rid of a key that was left behind.
+            let key = api_key.as_deref().map(str::trim).filter(|key| !key.is_empty());
+            self.change_login(
+                &mut s,
+                Login::Ai(&name),
+                key,
+                |s| &mut s.ai,
+                |ai| ai.upsert_provider(provider),
+            )?;
+        }
         Ok(ai_config_view(&s))
     }
 
     pub fn ai_delete_provider(&self, profile: ProfileId, name: String) -> Result<AiConfigView, String> {
         let mut s = self.settings_of(&profile)?;
-        let _ = Account::of(&s).vault().delete_ai_key(&name); // best effort
-        self.change_settings(&mut s, |s| s.ai.remove_provider(&name))?;
+        self.change_login(&mut s, Login::Ai(&name), None, |s| &mut s.ai, |ai| ai.remove_provider(&name))?;
         Ok(ai_config_view(&s))
     }
 
@@ -154,9 +179,15 @@ impl Account {
             .or_else(|| provider.default_model.clone())
             .or_else(|| provider.models.first().cloned())
             .ok_or_else(|| format!("provider '{name}' has no model configured"))?;
+        let api_key = self.vault().ai_key(name);
+        // It could be the key of the other one.
+        let is_shared = ai.twin(name).is_some_and(|twin| !is_same_server(&twin.base_url, &provider.base_url));
+        if api_key.is_some() && is_shared {
+            return Err(AI_SHARED_KEY.into());
+        }
         Ok(ResolvedAi {
             base_url: provider.base_url.clone(),
-            api_key: self.vault().ai_key(name),
+            api_key,
             model,
             user_instructions: ai.user_instructions.clone(),
         })

@@ -228,6 +228,29 @@ fn settings_that_cannot_be_read_end_the_command() {
     }
 }
 
+/// The token of the browser is for github.com, and would go to that server.
+#[test]
+fn nothing_goes_to_a_server_it_was_not_made_for() {
+    let config = TempDir::new().unwrap();
+    let file = config.path().join("settings.toml");
+    let settings = "[hosting]\ngithub_base_url = \"http://127.0.0.1:9\" # ours\n";
+    std::fs::write(&file, settings).unwrap();
+    for (args, reason) in [
+        (&["github", "login", "--client-id", "x"][..], "is not for the configured server"),
+        (&["github", "connect", "t", "--server-url", "http://me:secret@127.0.0.1:9"], "has a login in it"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_gud"))
+            .args(args)
+            .env("GUD_CONFIG_DIR", config.path())
+            .output()
+            .expect("spawn gud");
+        let error = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.code(), Some(1), "{error}");
+        assert!(error.contains(reason) && !error.contains("secret"), "{error}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), settings);
+    }
+}
+
 #[test]
 fn github_connect_without_token_is_usage_error() {
     let out = gud(&["github", "connect"]);

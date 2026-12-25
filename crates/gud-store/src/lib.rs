@@ -6,10 +6,12 @@
 
 pub mod ai;
 pub mod credentials;
+mod logins;
 pub mod profiles;
 mod shared;
 
 pub use credentials::Vault;
+pub use logins::Login;
 pub use profiles::{is_valid_id, Profile, ProfileDraft, Profiles, DEFAULT_PROFILE};
 
 use std::io::{ErrorKind, Write};
@@ -283,6 +285,14 @@ impl Default for Settings {
     }
 }
 
+impl UiSettings {
+    /// These with what an interface changed from `before` to `after`. Others
+    /// change them too: another GitGud, or somebody in the file.
+    pub fn with_changes(&self, before: &Self, after: &Self) -> Result<Self, StoreError> {
+        shared::merged(self, before, after)
+    }
+}
+
 impl Settings {
     /// Config directory: `GUD_CONFIG_DIR` when set to a non-empty value, else
     /// the platform config dir + `GitGud`. The variable is only for tests and
@@ -345,12 +355,18 @@ impl Settings {
 
     /// Changes the settings and saves them. What other programs changed since
     /// they were loaded stays, and is known here afterwards; so do fields only
-    /// a newer version knows. After an error nothing has changed.
-    pub fn change(&mut self, change: impl FnOnce(&mut Self)) -> Result<(), StoreError> {
+    /// a newer version knows, and comments. After an error nothing has changed.
+    /// The file may have been damaged since: then what was known here is saved,
+    /// and the user has to be told where the copy is.
+    pub fn change(&mut self, change: impl FnOnce(&mut Self)) -> Result<Option<DamagedFile>, StoreError> {
         self.change_in(&Self::dir(), change)
     }
 
-    pub fn change_in(&mut self, dir: &Path, change: impl FnOnce(&mut Self)) -> Result<(), StoreError> {
+    pub fn change_in(
+        &mut self,
+        dir: &Path,
+        change: impl FnOnce(&mut Self),
+    ) -> Result<Option<DamagedFile>, StoreError> {
         let profile = self.profile.clone();
         let file = profiles::settings_file(dir, &profile);
         shared::change(dir, &file, self, |settings| {
@@ -358,6 +374,7 @@ impl Settings {
             change(settings);
             Ok(())
         })
+        .map(|((), damaged)| damaged)
     }
 
     /// The secrets that go with these settings.

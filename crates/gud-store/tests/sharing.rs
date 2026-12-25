@@ -8,7 +8,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use gud_store::ai::ProviderConfig;
-use gud_store::{ProfileDraft, Profiles, Settings, DEFAULT_PROFILE, PATIENCE};
+use gud_store::{DamagedFile, EditorProfile, ProfileDraft, Profiles, Settings, DEFAULT_PROFILE, PATIENCE};
 use tempfile::tempdir;
 use toml::{toml, Table};
 
@@ -133,7 +133,7 @@ fn profiles_are_shared_the_same_way() {
     let draft = |name: &str| ProfileDraft { name: name.into(), ..ProfileDraft::default() };
     let (mut one, mut two) = (profiles(dir.path()), profiles(dir.path()));
     one.change_in(dir.path(), |list| list.create(dir.path(), draft("One"))).unwrap();
-    let id = two.change_in(dir.path(), |list| list.create(dir.path(), draft("Two"))).unwrap();
+    let (id, _) = two.change_in(dir.path(), |list| list.create(dir.path(), draft("Two"))).unwrap();
     two.change_in(dir.path(), |list| list.activate(&id)).unwrap();
     let ids = |list: &Profiles| list.profiles.iter().map(|p| p.id.clone()).collect::<Vec<_>>();
     assert_eq!(ids(&profiles(dir.path())), ["default", "one", "two"]);
@@ -158,6 +158,103 @@ fn profiles_are_shared_the_same_way() {
     assert_eq!(fs::read(dir.path().join("profiles.toml")).unwrap(), before);
 }
 
+/// Somebody explains to themselves what is set, and why.
+#[test]
+fn comments_stay_in_the_file() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("settings.toml");
+    let text = r#"# Everything of mine
+discover_depth = 7 # deep enough
+
+# Not too often
+[ui.sync]
+minutes = 5     # was 1
+
+[ui]
+locale = "es" # not auto
+future = { deep = true }
+
+[ui.confirm]
+# never again
+amend = false
+
+[jira]
+site_url = "https://x.invalid"
+"#;
+    fs::write(&file, text).unwrap();
+    let mut settings = load(dir.path());
+    settings
+        .change_in(dir.path(), |s| {
+            s.ui.sync.minutes = 30;
+            s.ui.locale = None;
+            s.ui.display.graph_avatars = false;
+            s.jira.site_url = None;
+            s.jira.email = Some("me@x.invalid".into());
+        })
+        .unwrap();
+    let after = fs::read_to_string(&file).unwrap();
+    for kept in [
+        "# Everything of mine\ndiscover_depth = 7 # deep enough\n",
+        "# Not too often\n[ui.sync]\nminutes = 30     # was 1\n",
+        "future = { deep = true }\n",
+        "# never again\namend = false\n",
+        "email = \"me@x.invalid\"\n",
+    ] {
+        assert!(after.contains(kept), "{kept} is not in {after}");
+    }
+    assert!(!after.contains("locale") && !after.contains("site_url"), "{after}");
+    // All of it is read as it was meant, and a change of nothing changes nothing.
+    let now = load(dir.path());
+    assert_eq!((now.ui.sync.minutes, now.ui.display.graph_avatars), (30, false));
+    settings.change_in(dir.path(), |_| ()).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), after);
+
+    // An older GitGud finds what it knows, and writes all of it anew.
+    as_before(dir.path(), |s| {
+        assert_eq!((s.ui.sync.minutes, s.discover_depth), (30, 7));
+        s.ui.sync.minutes = 5;
+    });
+    settings.change_in(dir.path(), |s| s.discover_depth = 8).unwrap();
+    assert_eq!((settings.ui.sync.minutes, load(dir.path()).ui.sync.minutes), (5, 5));
+    fs::write(&file, &after).unwrap();
+
+    // Lists of tables, too.
+    let provider = |name: &str| ProviderConfig {
+        name: name.into(),
+        base_url: "http://x".into(),
+        models: vec!["m".into()],
+        default_model: None,
+    };
+    for name in ["one", "two"] {
+        settings.change_in(dir.path(), |s| s.ai.upsert_provider(provider(name))).unwrap();
+    }
+    settings.change_in(dir.path(), |s| s.ai.remove_provider("one")).unwrap();
+    assert_eq!(load(dir.path()).ai.providers, [provider("two")]);
+    assert!(fs::read_to_string(&file).unwrap().contains("# never again\n"));
+}
+
+/// An interface knows what the preferences were when it was opened.
+#[test]
+fn only_what_an_interface_changed_is_changed() {
+    let before = load(tempdir().unwrap().path()).ui;
+    let (mut disk, mut after) = (before.clone(), before.clone());
+    disk.locale = Some("es".into());
+    disk.sync.minutes = 30;
+    disk.confirm.amend = false;
+    disk.terminal_shell = Some("theirs".into());
+    after.confirm.default_branch_commit = true;
+    after.terminal_shell = Some("ours".into());
+    after.editor_profiles = vec![EditorProfile { name: "Vim".into(), program: "vim".into() }];
+    let now = disk.with_changes(&before, &after).unwrap();
+    assert_eq!((now.locale.as_deref(), now.sync.minutes), (Some("es"), 30));
+    assert!(!now.confirm.amend && now.confirm.default_branch_commit);
+    assert_eq!(now.terminal_shell.as_deref(), Some("ours"), "the last one counts");
+    assert_eq!(now.editor_profiles.len(), 1);
+    // Also what is taken away.
+    let gone = now.with_changes(&now, &before).unwrap();
+    assert_eq!((gone.locale, gone.editor_profiles.len()), (None, 0));
+}
+
 /// Somebody edits the file by hand while GitGud runs.
 #[test]
 fn a_file_damaged_meanwhile_does_not_reset_a_running_program() {
@@ -168,9 +265,12 @@ fn a_file_damaged_meanwhile_does_not_reset_a_running_program() {
     let damaged = [("/b", &b"favorite_repos = [oops"[..], ".broken"), ("/c", b"# \xE9\n", ".broken-2")];
     for (n, (favorite, content, copy)) in damaged.into_iter().enumerate() {
         fs::write(dir.path().join("settings.toml"), content).unwrap();
-        running.change_in(dir.path(), |s| s.add_favorite(favorite.into())).unwrap();
+        let told = running.change_in(dir.path(), |s| s.add_favorite(favorite.into())).unwrap();
         assert_eq!(load(dir.path()).favorite_repos.len(), n + 2);
-        assert_eq!(fs::read(dir.path().join(format!("settings.toml{copy}"))).unwrap(), content);
+        let copy = dir.path().join(format!("settings.toml{copy}"));
+        assert_eq!(fs::read(&copy).unwrap(), content);
+        // Whoever changed it has to know, too.
+        assert_eq!(told, Some(DamagedFile { file: dir.path().join("settings.toml"), copy }));
     }
     assert_eq!(load(dir.path()).favorite_repos, ["/c", "/b", "/a"].map(PathBuf::from));
 

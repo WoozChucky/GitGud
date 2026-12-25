@@ -13,6 +13,8 @@
 //! matched against the origin's host, and the API base is derived
 //! (`{root}/api/v3` / `{root}/api/v4`) for `with_base_url`.
 
+use gud_http::{has_login, ADDRESS_WITH_LOGIN};
+
 use crate::error::IntegrationsError;
 use crate::models::RepoRef;
 use crate::oauth::percent_decode;
@@ -428,7 +430,10 @@ pub fn normalize_server_root(input: &str) -> Result<Option<String>, Integrations
     if trimmed.contains('?') || trimmed.contains('#') {
         return Err(IntegrationsError::Config("server URL cannot contain a query string or fragment".into()));
     }
-    let host = strip_user_info(after_scheme).split('/').next().unwrap_or("");
+    if has_login(trimmed) {
+        return Err(IntegrationsError::Config(ADDRESS_WITH_LOGIN.into()));
+    }
+    let host = after_scheme.split('/').next().unwrap_or("");
     if host.is_empty() {
         return Err(IntegrationsError::Config("server URL has no host".into()));
     }
@@ -683,13 +688,14 @@ mod tests {
     #[test]
     fn normalize_server_root_rejects_bad_shapes() {
         for bad in [
-            "git.corp.example",              // no scheme
-            "ftp://git.corp.example",        // wrong scheme
-            "https://",                      // no host
-            "https:///path",                 // no host
-            "https://git.corp.example/a b",  // whitespace
-            "https://git.corp.example?x=1",  // query
-            "https://git.corp.example#frag", // fragment
+            "git.corp.example",               // no scheme
+            "ftp://git.corp.example",         // wrong scheme
+            "https://",                       // no host
+            "https:///path",                  // no host
+            "https://git.corp.example/a b",   // whitespace
+            "https://git.corp.example?x=1",   // query
+            "https://git.corp.example#frag",  // fragment
+            "https://me:pw@git.corp.example", // a password in a file and on the screen
         ] {
             let err = normalize_server_root(bad).unwrap_err();
             assert!(matches!(err, IntegrationsError::Config(_)), "{bad}: {err:?}");

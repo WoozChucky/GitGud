@@ -285,6 +285,7 @@
       "byokHint": "Traga a sua própria chave: qualquer endpoint compatível com a OpenAI (OpenAI, Azure, Ollama, LM Studio, OpenRouter, vLLM…). As chaves de API ficam no gestor de credenciais do sistema, nunca em ficheiros de definições. Não é preciso criar conta.",
       "explainTitle": "Explicação da IA",
       "keyStored": "chave guardada",
+      "sharesKey": "Partilha uma chave com {name}, porque o Windows não distingue os dois nomes. Remova um deles e volte a escrever a chave do outro.",
       "providers": "Fornecedores",
       "usage": "Utilização"
     },
@@ -372,6 +373,10 @@
       "modelsHint": "Separados por vírgulas.",
       "name": "Nome",
       "nameTaken": "Já existe um fornecedor chamado {name}. Edite esse ou escolha outro nome.",
+      "nameCase": "Outro fornecedor tem este nome, exceto nas maiúsculas, e o Windows guardaria uma só chave para os dois. Escolha outro nome ou remova primeiro o outro.",
+      "keyOtherServer": "A chave guardada é para o servidor que este fornecedor tem agora e não é enviada a outro. Escreva a chave do novo servidor. Se não precisar de nenhuma, remova este fornecedor e adicione-o de novo.",
+      "sharedKey": "Nada foi enviado, porque dois fornecedores de IA partilham uma chave: os nomes só diferem nas maiúsculas. Remova um deles nas definições e volte a escrever a chave do outro.",
+      "removeShared": "A chave de API guardada também é eliminada. {name} tem a mesma, por isso volte a escrevê-la lá.",
       "removeHint": "A chave de API guardada também é eliminada.",
       "removeTitle": "Remover {name}?",
       "url": "URL base"
@@ -381,7 +386,7 @@
       "commitModel": "Modelo para mensagens de commit",
       "explainModel": "Modelo para explicações",
       "instructions": "Instruções (acrescentadas a todos os pedidos)",
-      "instructionsPlaceholder": "p. ex. referir sempre o ID da issue; títulos com menos de 50 caracteres"
+      "instructionsPlaceholder": "p. ex. indicar sempre o ID da issue; títulos até 50 caracteres"
     },
     "closeTitle": "Fechar (Esc)",
     "edit": {
@@ -853,6 +858,8 @@
     "newCommits": "Nada foi integrado, porque há commits novos desde que isto foi carregado. Veja-os e tente novamente.",
     "unknownCommits": "Nada foi integrado, porque o servidor não diz que commits contém neste momento. Tente novamente daqui a pouco.",
     "otherAccount": "Nada foi enviado nem alterado, porque a conta já não é aquela com que isto foi carregado. Atualize e tente novamente.",
+    "otherServer": "Nada foi guardado, porque este token é para outro servidor que não o das definições.",
+    "addressWithLogin": "Nada foi guardado: o endereço contém um nome de utilizador ou uma palavra-passe, e é guardado e mostrado tal como está. Retire o que está antes do @.",
     "commitEmpty": "A mensagem do commit está vazia.",
     "amendOutdated": "Entretanto apareceu um commit mais recente, por isso nada foi emendado.",
     "notCommitted": "Nenhum commit foi feito, porque o passo anterior falhou: {reason}",
@@ -891,7 +898,7 @@
     "rebased": "Rebase sobre {base} concluído.",
     "resetTo": "Reset para {oid} concluído.",
     "reverted": "{oid} revertido.",
-    "settingsDamaged": "O GitGud não conseguiu ler {file} e começou com as predefinições. O conteúdo anterior está em {copy}.",
+    "settingsDamaged": "O GitGud não conseguiu ler {file} e continua sem o que lá estava. Há uma cópia em {copy}.",
     "settingsUnread": "O GitGud não conseguiu carregar as suas definições e separadores. Continua a tentar e, até conseguir, não guarda definições. {error}",
     "stashApplied": "Stash aplicado.",
     "stashConflicts": "O stash foi aplicado com conflitos e mantido. Resolva-os e depois elimine-o.",

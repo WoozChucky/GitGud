@@ -41,6 +41,6 @@ pub use crate::account::ProfileId;
 pub use crate::addresses::Addresses;
 pub use crate::core::{Core, CoreOptions};
 pub use events::{Event, EventSink};
-pub use gud_http::without;
+pub use gud_http::{is_same_address, is_same_server, without, ADDRESS_WITH_LOGIN};
 pub use run::{CoreTask, Running, RunningKind};
 pub use terminals::{TerminalEvent, TerminalOptions};

@@ -28,6 +28,24 @@ pub const NEW_COMMITS: &str = "nothing was merged: there are new commits";
 /// Or when nobody can say whether it is.
 pub const UNKNOWN_COMMITS: &str = "nothing was merged: the host does not say which commits are in it";
 
+/// The error when the server was changed while a token for the one before was
+/// being checked, and when a token could not be for the server at all.
+pub const OTHER_SERVER: &str =
+    "nothing was saved: this token is for another server than the one in the settings";
+
+/// An AI provider got another server, and its key is for the old one. It has to
+/// be typed again, or saved as none.
+pub const KEY_FOR_OTHER_SERVER: &str =
+    "nothing was saved: the stored key is for the server this provider had before";
+
+/// Windows would keep one key for both names.
+pub const AI_NAME_TAKEN: &str =
+    "nothing was saved: another AI provider has this name, apart from capital letters";
+
+/// Two such providers are there already, at two servers.
+pub const AI_SHARED_KEY: &str =
+    "nothing was sent: two AI providers have the same name apart from capital letters, and share one key";
+
 /// The profile an interface shows. That it is the active one is only certain
 /// after [`Core::account`].
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]

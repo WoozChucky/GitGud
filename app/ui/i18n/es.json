@@ -67,6 +67,7 @@
       "providerDefault": "(predeterminado del proveedor)",
       "thinking": "pensando…",
       "keyStored": "clave guardada",
+      "sharesKey": "Comparte una clave con {name}, porque Windows no distingue los dos nombres. Quita uno de ellos y vuelve a escribir la clave del otro.",
       "providers": "Proveedores",
       "usage": "Uso"
     },
@@ -82,6 +83,10 @@
       "modelsHint": "Separados por comas.",
       "name": "Nombre",
       "nameTaken": "Ya hay un proveedor llamado {name}. Edítalo o elige otro nombre.",
+      "nameCase": "Otro proveedor tiene este nombre salvo por las mayúsculas, y Windows guardaría una sola clave para los dos. Elige otro nombre o quita antes el otro.",
+      "keyOtherServer": "La clave guardada es para el servidor que este proveedor tiene ahora y no se envía a otro. Escribe la clave del servidor nuevo. Si no necesita ninguna, quita este proveedor y añádelo de nuevo.",
+      "sharedKey": "No se envió nada, porque dos proveedores de IA comparten una clave: sus nombres solo se diferencian en las mayúsculas. Quita uno de ellos en los ajustes y vuelve a escribir la clave del otro.",
+      "removeShared": "También se elimina su clave de API guardada. {name} tiene la misma, así que vuelve a escribirla allí.",
       "removeHint": "También se elimina su clave de API guardada.",
       "removeTitle": "¿Quitar {name}?",
       "url": "URL base"
@@ -91,7 +96,7 @@
       "commitModel": "Anulación del modelo para mensajes de commit",
       "explainModel": "Anulación del modelo para la explicación",
       "instructions": "Instrucciones (se añaden a cada prompt)",
-      "instructionsPlaceholder": "p. ej. referencia siempre el id del issue; mantén los asuntos bajo 50 caracteres"
+      "instructionsPlaceholder": "p. ej. indica siempre el id del issue; asuntos hasta 50 caracteres"
     },
     "closeTitle": "Cerrar (Esc)",
     "edit": {
@@ -877,6 +882,8 @@
     "newCommits": "No se fusionó nada, porque hay commits nuevos desde que se cargó esto. Revísalos e inténtalo de nuevo.",
     "unknownCommits": "No se fusionó nada, porque el servidor no dice qué commits contiene ahora mismo. Inténtalo de nuevo en un momento.",
     "otherAccount": "No se envió ni se cambió nada, porque la cuenta ya no es la misma con la que se cargó esto. Actualiza e inténtalo de nuevo.",
+    "otherServer": "No se guardó nada, porque este token es para otro servidor que el de los ajustes.",
+    "addressWithLogin": "No se guardó nada: la dirección contiene un nombre de usuario o una contraseña, y se guarda y se muestra tal cual. Quita lo que está antes de la @.",
     "commitEmpty": "El mensaje del commit está vacío.",
     "amendOutdated": "Mientras tanto ha llegado un commit más nuevo, así que no se ha enmendado nada.",
     "notCommitted": "No se ha creado ningún commit, porque falló el paso anterior: {reason}",
@@ -915,7 +922,7 @@
     "rebased": "Rebase sobre {base} hecho.",
     "resetTo": "Reset a {oid} hecho.",
     "reverted": "{oid} revertido.",
-    "settingsDamaged": "GitGud no pudo leer {file} y empezó con los valores predeterminados. El contenido anterior está en {copy}.",
+    "settingsDamaged": "GitGud no pudo leer {file} y continúa sin lo que contenía. Hay una copia en {copy}.",
     "settingsUnread": "GitGud no pudo cargar tus ajustes y pestañas. Lo sigue intentando, y no guarda ajustes hasta conseguirlo. {error}",
     "stashApplied": "Stash aplicado.",
     "stashConflicts": "El stash se aplicó con conflictos y se conserva. Resuélvelos y luego elimínalo.",

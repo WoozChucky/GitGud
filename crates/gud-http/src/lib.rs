@@ -2,6 +2,7 @@
 //! when one fails. A secret belongs to the server it was made for: it does not go
 //! on to another one, and it is in no error.
 
+mod address;
 mod secrets;
 
 use std::error::Error;
@@ -12,6 +13,7 @@ use std::time::Duration;
 use reqwest::redirect::{Attempt, Policy};
 use reqwest::{Client, Url};
 
+pub use address::{has_login, is_same_address, is_same_server, ADDRESS_WITH_LOGIN};
 pub use secrets::without;
 
 const MOST_REDIRECTS: usize = 10;

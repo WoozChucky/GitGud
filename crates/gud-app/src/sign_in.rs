@@ -2,10 +2,11 @@
 
 use std::time::Duration;
 
-use gud_integrations::{oauth, GitHubAdapter, HostingAdapter, Provider};
-use gud_store::Vault;
+use gud_integrations::{is_same_address, oauth, GitHubAdapter, HostingAdapter, Provider};
+use gud_store::{Login, Settings};
 use serde::Serialize;
 
+use crate::account::OTHER_SERVER;
 use crate::addresses::{addresses, Addresses};
 use crate::external::open_in_browser;
 use crate::hosting::{provider_key, provider_name};
@@ -97,6 +98,12 @@ impl Core {
         let account = self.account(&profile)?;
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         *self.sign_in_stop().lock().map_err(|e| e.to_string())? = Some(stop);
+        if [Provider::GitHub, Provider::GitLab]
+            .into_iter()
+            .any(|p| provider_key(p) == provider && account.server(p).is_some())
+        {
+            return Err(OTHER_SERVER.into());
+        }
         let oauth = &account.settings().oauth;
         let (p, client_id) = match provider.as_str() {
             "github" => (Provider::GitHub, oauth.github_client_id.clone()),
@@ -106,11 +113,11 @@ impl Core {
         let client_id = client_id
             .filter(|id| !id.trim().is_empty())
             .ok_or_else(|| format!("no OAuth client ID configured for {}", provider_name(p)))?;
-        let (core, vault) = (self.clone(), account.vault());
+        let core = self.clone();
         self.to_the_end(async move {
             let _running = core.running().add(RunningKind::SignIn, None);
             tokio::select! {
-                result = core.sign_in(&provider, p, client_id, vault) => result.map(Some),
+                result = core.sign_in(&provider, p, client_id, &profile) => result.map(Some),
                 _ = stopped => Ok(None),
             }
         })
@@ -127,7 +134,7 @@ impl Core {
         provider: &str,
         p: Provider,
         client_id: String,
-        vault: Vault,
+        profile: &ProfileId,
     ) -> Result<String, String> {
         let tell = |url: &str, code: Option<&str>| {
             let code = code.map(Into::into);
@@ -166,7 +173,7 @@ impl Core {
         };
         // Validate, then store, like the pasted tokens.
         let account = adapter.whoami().await.map_err(|e| e.to_string())?;
-        self.store_token(&vault, provider_key(p), &token)?;
+        self.store_hosting_token(profile, p, None, &token)?;
         Ok(account.login)
     }
 }
@@ -197,8 +204,9 @@ impl Core {
 
     /// Store (or clear, with an empty string) a provider's self-hosted
     /// server root URL. Normalized via `gud_integrations::normalize_server_root`
-    /// (scheme required, trailing `/` stripped); the URL is config, not a
-    /// credential, so tokens are untouched.
+    /// (scheme required, trailing `/` stripped). The token was made for the
+    /// server before, so it goes; the same address written in another way is no
+    /// change. Either both happen or neither.
     pub fn hosting_set_server(
         &self,
         profile: ProfileId,
@@ -207,10 +215,18 @@ impl Core {
     ) -> Result<(), String> {
         let normalized = gud_integrations::normalize_server_root(&url).map_err(|e| e.to_string())?;
         let mut s = self.settings_of(&profile)?;
-        match provider.as_str() {
-            "github" => self.change_settings(&mut s, |s| s.hosting.github_base_url = normalized),
-            "gitlab" => self.change_settings(&mut s, |s| s.hosting.gitlab_base_url = normalized),
-            other => Err(format!("unknown provider: {other} (expected github or gitlab)")),
+        let part: fn(&mut Settings) -> &mut Option<String> = match provider.as_str() {
+            "github" => |s| &mut s.hosting.github_base_url,
+            "gitlab" => |s| &mut s.hosting.gitlab_base_url,
+            other => return Err(format!("unknown provider: {other} (expected github or gitlab)")),
+        };
+        let is_same = match (&*part(&mut s), &normalized) {
+            (Some(old), Some(new)) => is_same_address(old, new),
+            (old, new) => old == new,
+        };
+        if is_same {
+            return Ok(());
         }
+        self.change_login(&mut s, Login::Integration(&provider), None, part, |url| *url = normalized)
     }
 }

@@ -30,6 +30,7 @@ pub mod time;
 pub mod trello;
 
 use gud_http as http;
+pub use gud_http::{is_same_address, ADDRESS_WITH_LOGIN};
 
 pub use adapter::{HostingAdapter, IssueTrackerAdapter};
 pub use azure::AzureDevOpsAdapter;
