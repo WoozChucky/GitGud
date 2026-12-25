@@ -11,7 +11,7 @@ use gpui_base::TestSupportExt as _;
 use gud_app::hosting::Host;
 use gud_app::Core;
 use gud_integrations::{PrState, PullRequest};
-use gud_ui_core::hosting::{matches, Problem, Why};
+use gud_ui_core::hosting::{matches, LineIds, Problem, Why};
 use gud_ui_core::repo::Scope;
 
 use super::pull_detail::{PullDetail, Wanted};
@@ -72,14 +72,15 @@ fn glyph(pull: &PullRequest, tokens: &Tokens) -> (IconName, Hsla) {
 
 /// A line of the list, with its texts as they are shown.
 struct Row {
+    id: u64,
     pull: PullRequest,
     number: SharedString,
     title: SharedString,
 }
 
 impl Row {
-    fn new(pull: PullRequest) -> Self {
-        Self { number: format!("#{}", pull.number).into(), title: one_line(&pull.title), pull }
+    fn new(id: u64, pull: PullRequest) -> Self {
+        Self { id, number: format!("#{}", pull.number).into(), title: one_line(&pull.title), pull }
     }
 
     fn is(&self, query: &str) -> bool {
@@ -135,6 +136,7 @@ pub struct PullsPanel {
     /// Of the list that `rows` are from.
     revision: u64,
     rows: Vec<Rc<Row>>,
+    ids: LineIds<u64>,
     open: Option<Open>,
     /// Somebody was led to the open one, which has to come into view.
     is_led: Rc<Cell<bool>>,
@@ -180,6 +182,7 @@ impl PullsPanel {
             search,
             revision: 0,
             rows: Vec::new(),
+            ids: LineIds::default(),
             open: None,
             is_led: Rc::default(),
             is_led_later: false,
@@ -216,8 +219,9 @@ impl PullsPanel {
         self.open.as_ref().map(|open| &open.row.pull)
     }
 
-    fn is_open(&self, number: u64) -> bool {
-        self.shown().is_some_and(|pull| pull.number == number)
+    /// Whether the open one belongs to this line.
+    fn is_open(&self, row: &Rc<Row>) -> bool {
+        self.open.as_ref().is_some_and(|open| Rc::ptr_eq(&open.row, row))
     }
 
     fn select(&mut self, pull: Option<(Host, PullRequest)>, window: &mut Window, cx: &mut Context<Self>) {
@@ -225,7 +229,10 @@ impl PullsPanel {
         self.open = pull.map(|(host, pull)| {
             let is_there = listed.is_some_and(|listed| listed.is_same_place(&host));
             let known = self.rows.iter().find(|row| is_there && row.pull.number == pull.number);
-            let row = known.cloned().unwrap_or_else(|| Rc::new(Row::new(pull)));
+            let row = known.cloned().unwrap_or_else(|| {
+                let id = self.ids.of([pull.number]).pop().unwrap_or_default();
+                Rc::new(Row::new(id, pull))
+            });
             Open { row, host, focus: cx.focus_handle(), detail: None }
         });
         self.show_detail(window, cx);
@@ -288,7 +295,8 @@ impl PullsPanel {
     }
 
     fn merged(&mut self, host: &Host, number: u64, cx: &mut Context<Self>) {
-        if self.open.as_ref().is_some_and(|open| open.host.is_same_place(host)) && self.is_open(number) {
+        let is_it = |open: &Open| open.row.pull.number == number && open.host.is_same_place(host);
+        if self.open.as_ref().is_some_and(is_it) {
             self.close(cx);
         }
         self.ask(Why::Refresh, true, cx);
@@ -312,7 +320,9 @@ impl PullsPanel {
         if self.revision != list.revision() {
             self.revision = list.revision();
             let (items, has_come) = (list.items().unwrap_or_default(), list.items().is_some());
-            self.rows = items.iter().map(|pull| Rc::new(Row::new(pull.clone()))).collect();
+            let ids = self.ids.of(items.iter().map(|pull| pull.number));
+            self.rows =
+                ids.into_iter().zip(items).map(|(id, pull)| Rc::new(Row::new(id, pull.clone()))).collect();
             if has_come && std::mem::take(&mut self.is_led_later) {
                 self.is_led.set(true);
             }
@@ -359,18 +369,18 @@ impl PullsPanel {
 
     fn row(&self, row: &Rc<Row>, cx: &mut Context<Self>) -> AnyElement {
         let tokens = tokens(cx);
-        let is_open = self.is_open(row.pull.number);
+        let is_open = self.is_open(row);
         let is_led = is_open.then(|| self.is_led.clone());
         let press = {
             let row = row.clone();
             cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
                 let host = this.pulls.read(cx).host().cloned();
-                let pull = host.filter(|_| !this.is_open(row.pull.number)).zip(Some(row.pull.clone()));
+                let pull = host.filter(|_| !this.is_open(&row)).zip(Some(row.pull.clone()));
                 this.select(pull, window, cx);
             })
         };
         let (icon, colour) = glyph(&row.pull, &tokens);
-        let id = SharedString::from(format!("pull:{}", row.pull.number));
+        let id = SharedString::from(format!("pull:{}", row.id));
         let line = div()
             .id(id.clone())
             .test_support()
@@ -482,12 +492,12 @@ impl Render for PullsPanel {
         let is_listed = |open: &Rc<Row>| self.rows.iter().any(|row| Rc::ptr_eq(row, open));
         let first = open.iter().filter(|open| !is_listed(open));
         let seen: Vec<_> = first
-            .chain(self.rows.iter().filter(|row| self.is_open(row.pull.number) || row.is(&query)))
+            .chain(self.rows.iter().filter(|row| self.is_open(row) || row.is(&query)))
             .cloned()
             .collect();
         let rows = seen.iter().map(|row| {
             let line = self.row(row, cx);
-            let Some(open) = self.open.as_ref().filter(|_| self.is_open(row.pull.number)) else {
+            let Some(open) = self.open.as_ref().filter(|_| self.is_open(row)) else {
                 return line;
             };
             let detail = open.detail.as_ref().map(|detail| detail.view.clone());

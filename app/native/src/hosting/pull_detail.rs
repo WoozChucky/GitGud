@@ -425,9 +425,9 @@ impl PullDetail {
         row.child(open.on_click(move |_, _, cx| open_web(Some(url.clone()), cx)))
     }
 
-    fn stack_row(&self, group: &str, pull: &PullRequest, cx: &mut Context<Self>) -> AnyElement {
+    fn stack_row(&self, group: &str, at: usize, pull: &PullRequest, cx: &mut Context<Self>) -> AnyElement {
         let tokens = tokens(cx);
-        let id = SharedString::from(format!("{group}:{}", pull.number));
+        let id = SharedString::from(format!("{group}:{at}"));
         let title = one_line(&pull.title);
         let row = div()
             .id(id.clone())
@@ -468,7 +468,8 @@ impl PullDetail {
             ("tabs.pulls.stackTop", stack.children.as_slice()),
         ];
         for (label, pulls) in groups.into_iter().filter(|(_, pulls)| !pulls.is_empty()) {
-            let rows: Vec<_> = pulls.iter().map(|pull| self.stack_row(label, pull, cx)).collect();
+            let rows: Vec<_> =
+                pulls.iter().enumerate().map(|(at, pull)| self.stack_row(label, at, pull, cx)).collect();
             let rows = div().flex().flex_col().gap(px(4.)).children(rows);
             section = section.child(hint(cx.t(label), cx)).child(rows);
         }

@@ -940,3 +940,28 @@ fn a_jump_shows_what_was_meant_or_nothing(cx: &mut TestAppContext) {
     assert!(!ui.has("Merge") && !ui.has("#1 One") && ui.has("#1 Another one"));
     shows(&mut ui, "the list as it was", |ui| rows(ui) == ["#1 Another one", "#2 Two"]);
 }
+
+/// Also in a stack. Each is a line of its own.
+#[gpui_kit::test]
+fn an_answer_can_have_the_same_twice(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let list = json!([pull(1, "One"), pull(2, "Two"), pull(1, "One")]);
+    let (mut ui, model, _) = listed(&place, &host, list, cx);
+    ui.resize(1400., 1600.);
+    answers_parts(&host);
+    host.answers("GET", ON_TOP, 200, json!([pull(5, "On top"), pull(5, "On top")]));
+    assert_eq!(rows(&mut ui), ["#1 One", "#2 Two", "#1 One"]);
+    ui.click("#2 Two");
+    let first = ui.elements().into_iter().find(|one| one.label() == Some("#1 One")).unwrap();
+    ui.click_at(first.bounds().center());
+    shows(&mut ui, "its stack", |ui| names(ui).iter().filter(|name| *name == "#5 On top").count() == 2);
+    let is_one_open = |ui: &mut Ui| {
+        let open = ui.elements().into_iter().filter(|one| one.expanded() == Some(true));
+        open.filter(|one| one.label() == Some("#1 One")).count() == 1
+    };
+    assert!(is_one_open(&mut ui));
+    let read = host.count("GET", COMMENTS);
+    ui.with(|_, cx| model.update(cx, |model, cx| model.look_for_news(cx)));
+    until(ui.cx, "it is read again", |_| host.count("GET", COMMENTS) > read);
+    assert!(is_one_open(&mut ui));
+}
