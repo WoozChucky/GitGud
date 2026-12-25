@@ -197,6 +197,26 @@ async fn without_a_copy_nothing_is_ended() {
     abort_all(repo, Merge).await;
 }
 
+/// A copy with a commit missing would be believed to have all of them.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_commit_that_cannot_be_read_ends_nothing() {
+    let world = World::new();
+    let repo = &world.repo;
+    world.topic();
+    world.rebase_with("edit topic~2\npick topic~1\npick topic\n");
+    let own = commit(repo, &[("extra.txt", "own\n")], "An own one");
+    let losses = loses(&exec(), repo, Rebase, How::Abort).await.unwrap();
+    let odd = repo.with_file_name("git.cmd");
+    let script =
+        "@echo %*| findstr /e /c:\"cat-file --batch\" >nul && (echo x missing& exit /b 0)\r\n@git %*\r\n";
+    std::fs::write(&odd, script).unwrap();
+    let error = abort(&GitExecutor::with_bin(odd), repo, Rebase, Some(&losses.seen)).await.unwrap_err();
+    assert!(error.to_string().contains("could not be read for the copy"), "{error}");
+    assert_eq!((git(repo, &["rev-parse", "HEAD"]), kept(&exec(), repo).await.unwrap()), (own, vec![]));
+    assert!(gud_git::stopped(&exec(), repo).await.unwrap().is_some());
+}
+
 /// They could change what is kept, or do anything else.
 #[tokio::test]
 async fn no_hook_runs_and_no_filter_changes_the_copy() {

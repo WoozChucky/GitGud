@@ -356,6 +356,41 @@ async fn an_older_git_divides_too() {
     assert_eq!((solving.open(), solving.conflicts()[0].base.as_ref().unwrap().len()), (1, 1));
 }
 
+/// Before 2.34, Git does not know the option for files outside of a sparse
+/// checkout, and answers 129.
+#[cfg(windows)]
+#[tokio::test]
+async fn an_older_git_stages_what_was_solved_too() {
+    let old = |repo: &Repo| {
+        let old = repo.path.with_file_name("git.cmd");
+        let script = "@echo %* | findstr /c:\"--sparse\" >nul && exit /b 129\r\n@git %*\r\n";
+        std::fs::write(&old, script).unwrap();
+        GitExecutor::with_bin(old)
+    };
+    for strategy in [ResolveStrategy::Manual("solved\n".into()), ResolveStrategy::Delete] {
+        let repo = Repo::new("");
+        repo.merge("a.txt", Some(b"base\n"), b"ours\n", b"theirs\n");
+        let run = gud_git::resolve_conflict(&old(&repo), &repo.path, "a.txt", strategy).await.unwrap();
+        assert_eq!((run.code, git(&repo.path, &["ls-files", "-u"])), (Some(0), String::new()));
+    }
+}
+
+/// Git says that there is no conflict, and there are markers: one of both is
+/// wrong, and nobody can tell which.
+#[cfg(windows)]
+#[tokio::test]
+async fn markers_without_a_conflict_are_not_trusted() {
+    let repo = Repo::new("");
+    repo.merge("a.txt", Some(b"base\n"), b"ours\n", b"theirs\n");
+    std::fs::copy(repo.path.join("a.txt"), repo.path.with_file_name("marked")).unwrap();
+    let odd = repo.path.with_file_name("git.cmd");
+    let script =
+        "@echo %* | findstr /c:\"merge-file\" >nul && (type \"%~dp0marked\" & exit /b 0)\r\n@git %*\r\n";
+    std::fs::write(&odd, script).unwrap();
+    let error = gud_git::to_merge(&GitExecutor::with_bin(odd), &repo.path, "a.txt", true).await.unwrap_err();
+    assert!(error.to_string().contains("in a way GitGud cannot read"), "{error}");
+}
+
 #[tokio::test]
 async fn encoding_and_filter_are_not_merged_as_text() {
     let latin = |text: &str| text.chars().map(|c| c as u8).collect::<Vec<_>>();
