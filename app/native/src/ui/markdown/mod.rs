@@ -17,6 +17,7 @@ use lines::{lines as to_lines, plain, Lines};
 pub use lines::{one_line, visible};
 use sheet::{Body, Look, Sheet};
 
+use super::pace;
 use super::press::{is_backwards, is_by_keyboard};
 use crate::app::actions::open_web;
 use crate::soon::{self, After};
@@ -27,7 +28,8 @@ actions!(markdown, [NextLink, PreviousLink, OpenLink]);
 
 const CONTEXT: &str = "Markdown";
 
-/// A longer text is read beside the interface, and is there a moment later.
+/// A longer text is read beside the interface, and is there a moment later. So
+/// are short ones when there are very many.
 const SHORT: usize = 4096;
 /// Above the line that says that a text is shortened.
 const SHORTENED: Pixels = px(10.);
@@ -93,7 +95,10 @@ impl Markdown {
     /// Another size of the text, and the height of its lines in relation to it.
     pub fn sized(mut self, size: Pixels, line: f32, cx: &mut Context<Self>) -> Self {
         self.look = Look { size, line };
-        self.read(cx);
+        // What it says is the same, and one that is still being read asks then.
+        if let Some(sheet) = self.sheet.take() {
+            self.sheet = Some(Sheet::new(sheet.lines.clone(), self.look, cx.weak_entity(), cx));
+        }
         self
     }
 
@@ -151,11 +156,27 @@ impl Markdown {
 
     /// How high it is in this width. Of a long text it is a guess until all of
     /// it was in view.
-    pub(super) fn measured(this: &Entity<Self>, width: Pixels, window: &mut Window, cx: &mut App) -> Pixels {
+    pub(super) fn measured(
+        this: &Entity<Self>,
+        width: Pixels,
+        ahead: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Pixels {
         let view = this.read(cx);
         let Some(sheet) = view.sheet.clone() else { return px(0.) };
         let below = if sheet.lines.shortened { SHORTENED + view.look.size * view.look.line } else { px(0.) };
-        sheet.measure(width, window, cx) + below
+        sheet.measure(width, ahead, window, cx) + below
+    }
+
+    /// Whether nothing more of it is measured until it is in view.
+    pub(super) fn is_measured(&self) -> bool {
+        self.sheet.as_ref().is_none_or(|sheet| sheet.is_measured())
+    }
+
+    /// To lay out all of it, in microseconds. A guess.
+    pub(super) fn cost(&self) -> u32 {
+        self.sheet.as_ref().map_or(0, |sheet| sheet.lines.cost)
     }
 
     pub(super) fn has_links(&self) -> bool {
@@ -175,7 +196,7 @@ impl Markdown {
         let read = move |text: &str| -> Document {
             breaks.map_or_else(|| plain(text), |breaks| parse(text, breaks))
         };
-        if text.len() <= SHORT {
+        if text.len() <= SHORT && pace::reads(text.len(), cx) {
             self.reading = None;
             return self.has_read(to_lines(read(&text)), cx);
         }
@@ -191,7 +212,7 @@ impl Markdown {
 
     fn has_read(&mut self, lines: Lines, cx: &mut Context<Self>) {
         (self.at, self.hovered) = (None, None);
-        self.sheet = Some(Sheet::new(lines, self.look, cx.weak_entity(), cx));
+        self.sheet = Some(Sheet::new(Rc::new(lines), self.look, cx.weak_entity(), cx));
         cx.notify();
     }
 

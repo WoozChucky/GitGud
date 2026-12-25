@@ -149,7 +149,7 @@ pub(crate) fn part_in_sight(scroll: &ScrollHandle, covered: Pixels) -> impl Into
         let (ring, top) = (sight.ring.filter(is_in), sight.top.filter(is_in));
         let view = scroll.bounds();
         let edge = view.top() + covered + sight.above;
-        let moved = sight.moved.filter(|(place, _)| is_in(place)).map(|(_, by)| by);
+        let moved = sight.moved.take_if(|(place, _)| is_in(place)).map(|(_, by)| by);
         let by = match (top, ring) {
             (Some(top), _) => view.top() + covered - top.top(),
             (None, None) if moved.is_some() => -moved.unwrap_or_default(),
@@ -167,33 +167,64 @@ pub(crate) fn part_in_sight(scroll: &ScrollHandle, covered: Pixels) -> impl Into
     canvas(look, |_, _, _, _| ()).absolute().inset_0()
 }
 
+/// What is at this place and above it became so much higher. Whoever draws it
+/// has drawn it where it was, and what scrolls follows for the next picture.
+pub(super) fn stay(place: Bounds<Pixels>, by: Pixels, cx: &mut App) {
+    let sight = cx.default_global::<Sight>();
+    let before = sight.moved.map_or(px(0.), |(_, by)| by);
+    sight.moved = Some((place, before + by));
+}
+
+/// Also says by how much this has moved what has to stay.
+pub(super) fn while_drawing<T>(cx: &mut App, draw: impl FnOnce(&mut App) -> T) -> (T, Pixels) {
+    let moved = |cx: &mut App| cx.default_global::<Sight>().moved.map_or(px(0.), |(_, by)| by);
+    let before = moved(cx);
+    let drawn = draw(cx);
+    (drawn, moved(cx) - before)
+}
+
+/// Draws something that is above or below what has to stay, so that nothing
+/// scrolls for it.
+pub(super) fn aside<T>(cx: &mut App, draw: impl FnOnce(&mut App) -> T) -> T {
+    let before = cx.default_global::<Sight>().moved;
+    let drawn = draw(cx);
+    cx.default_global::<Sight>().moved = before;
+    drawn
+}
+
 /// Belongs behind something that scrolls and has controls in it, and not into
 /// it. Scrolls to the one that has got the keyboard.
 pub fn in_sight(scroll: &ScrollHandle) -> impl IntoElement {
     let scroll = scroll.clone();
     let look = move |_, window: &mut Window, cx: &mut App| {
-        let Some(ring) = cx.default_global::<Sight>().ring else { return };
+        let sight = cx.default_global::<Sight>();
         let (view, offset, most) = (scroll.bounds(), scroll.offset(), scroll.max_offset().y);
         let content = Bounds::from_corners(
             point(view.left(), view.top() + offset.y),
             point(view.right(), view.bottom() + offset.y + most),
         );
-        if most <= px(0.) || !content.contains(&ring.center()) {
+        if most <= px(0.) {
             return;
         }
-        let by = if ring.top() < view.top() {
-            view.top() - ring.top() + AIR
-        } else if ring.bottom() > view.bottom() {
-            view.bottom() - ring.bottom() - AIR
-        } else {
-            return;
+        let is_in = |place: &Bounds<Pixels>| content.contains(&place.center());
+        let ring = sight.ring.filter(is_in);
+        let by = match (ring, sight.moved.filter(|(place, _)| is_in(place))) {
+            (Some(ring), _) if ring.top() < view.top() => view.top() - ring.top() + AIR,
+            (Some(ring), _) if ring.bottom() > view.bottom() => view.bottom() - ring.bottom() - AIR,
+            (_, Some((_, moved))) => {
+                sight.moved = None;
+                -moved
+            }
+            _ => return,
         };
         let to = (offset.y + by).clamp(-most, px(0.));
         if to != offset.y {
             scroll.set_offset(point(offset.x, to));
             // What is around it scrolls to where that is then.
-            let ring = Bounds { origin: ring.origin + point(px(0.), to - offset.y), ..ring };
-            cx.default_global::<Sight>().ring = Some(ring);
+            if let Some(ring) = ring {
+                let ring = Bounds { origin: ring.origin + point(px(0.), to - offset.y), ..ring };
+                cx.default_global::<Sight>().ring = Some(ring);
+            }
             window.defer(cx, |window, _| window.refresh());
         }
     };

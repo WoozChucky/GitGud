@@ -120,6 +120,14 @@ impl<'a> Ui<'a> {
         self.cx.run_until_parked();
     }
 
+    /// How long the window's own thread takes for something and for the picture
+    /// after it. Nothing that waits is done before or after that.
+    pub fn time(&mut self, act: impl FnOnce(&mut Window, &mut App)) -> Duration {
+        let start = std::time::Instant::now();
+        self.cx.update_window(self.window, |_, window, cx| act(window, cx)).unwrap();
+        start.elapsed()
+    }
+
     /// Brings the window to a screen where a pixel is this many.
     pub fn scale(&mut self, scale: f32) {
         self.cx.simulate_window_scale_factor_change(self.window, scale);
@@ -129,6 +137,14 @@ impl<'a> Ui<'a> {
     pub fn resize(&mut self, width: f32, height: f32) {
         VisualTestContext::from_window(self.window, self.cx).simulate_resize(size(px(width), px(height)));
         self.settle();
+    }
+
+    /// How long the picture after another width takes.
+    pub fn time_width(&mut self, width: f32) -> Duration {
+        let test = VisualTestContext::from_window(self.window, self.cx);
+        let start = std::time::Instant::now();
+        test.simulate_resize(size(px(width), px(700.)));
+        start.elapsed()
     }
 
     /// Where something is after that, in the pictures that the window has drawn

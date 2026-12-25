@@ -83,6 +83,7 @@ impl Frame {
 
 impl Render for Frame {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::ui::pace::begin(cx);
         let covered = self.overlay.read(cx).is_open();
         if !covered {
             // GPUI only tells of a focus that was drawn before. Something can

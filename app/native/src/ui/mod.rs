@@ -19,9 +19,11 @@ mod in_sight;
 mod live;
 mod markdown;
 mod order;
+pub(crate) mod pace;
 pub mod pictures;
 mod placed;
 mod press;
+mod rows;
 mod scroll_keys;
 mod select;
 mod setting;
@@ -65,6 +67,7 @@ pub use press::{
     is_by_keyboard, is_ringed, lit_when, outline, ring, row_ring, steady, tooltip, with_focus, Paint, Press,
     Pressed, Shown,
 };
+pub use rows::{Rows, RowsState};
 pub use scroll_keys::scroll_by_key;
 pub use select::{Select, SelectEvent, SelectOption};
 pub use setting::{paragraph, tell_failure, Saved, SettingRow, SettingSection, SettingText};

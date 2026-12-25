@@ -1,5 +1,6 @@
 //! Comments at a host or a tracker, and the field for another one.
 
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use gpui::{
@@ -82,7 +83,8 @@ impl DraftArea {
         self.unsent.read(cx).is_sending(&self.key)
     }
 
-    /// See [`Unsent::send`].
+    /// See [`Unsent::send`]. An empty text is sent too, for an approval needs none:
+    /// whoever wants one asks [`is_empty`](Self::is_empty).
     pub fn send<T: 'static>(
         &self,
         send: impl FnOnce(String, &mut App) -> Task<Result<T, String>>,
@@ -199,9 +201,13 @@ impl Comments {
         self.asked = Some(asked);
         self.has_more = has_more;
         self.error = None;
-        let mut before = self.comments.take().unwrap_or_default();
-        before.extend(self.sent.iter().map(|(_, comment, text)| (comment.clone(), text.clone())));
-        let mut before = before.into_iter();
+        // The first ones may be gone, such as when only the newest are given. The
+        // server may give several the same id.
+        let mut before: HashMap<String, VecDeque<_>> = HashMap::new();
+        let sent = self.sent.iter().map(|(_, comment, text)| (comment.clone(), text.clone()));
+        for (comment, text) in self.comments.take().unwrap_or_default().into_iter().chain(sent) {
+            before.entry(comment.id).or_default().push_back((comment.body, text));
+        }
         let draft = self.draft.read(cx);
         let (unsent, key) = (draft.unsent.clone(), draft.key.clone());
         unsent.update(cx, |unsent, _| {
@@ -209,8 +215,9 @@ impl Comments {
             self.sent.retain(|(at, sent, _)| !unsent.is_told_by(asked, &comments, *at, sent));
         });
         let shown = comments.into_iter().map(|comment| {
-            let text = before.next().filter(|(old, _)| old.id == comment.id && old.body == comment.body);
-            let text = text.map(|(_, text)| text).unwrap_or_else(|| self.read(&comment, cx));
+            let same = before.get_mut(&comment.id).and_then(VecDeque::pop_front);
+            let text = same.filter(|(body, _)| *body == comment.body).map(|(_, text)| text);
+            let text = text.unwrap_or_else(|| self.read(&comment, cx));
             (comment, text)
         });
         self.comments = Some(shown.collect());
@@ -279,12 +286,16 @@ fn hint(id: &'static str, text: SharedString, cx: &App) -> gpui::Div {
     div().text_color(tokens(cx).fg_dim).child(line.child(text))
 }
 
-/// Known by its place, for the server may give several the same id.
-fn row(at: usize, (comment, text): (&Comment, &Entity<Markdown>), cx: &App) -> AnyElement {
+/// Known by its place, for the server may give several the same id. A screen
+/// reader only knows of those that are drawn, so it is told which one this is.
+fn row(at: usize, count: usize, (comment, text): (&Comment, &Entity<Markdown>), cx: &App) -> AnyElement {
     let tokens = tokens(cx);
     let head = format!("{} · {}", one_line(&comment.author.login), time_ago(&comment.created_at, cx));
     div()
         .id(("comment", at))
+        .role(Role::ListItem)
+        .aria_position_in_set(at + 1)
+        .aria_size_of_set(count)
         .px(px(10.))
         .py(px(6.))
         .border_1()
@@ -302,11 +313,14 @@ impl Render for Comments {
         let bodies: Vec<_> = self.shown().map(|(_, text)| text.clone()).collect();
         let this = cx.weak_entity();
         let comments = (!bodies.is_empty()).then(|| {
-            CommentRows::new(bodies, self.frames.clone(), move |at, cx| {
+            let count = bodies.len();
+            let rows = CommentRows::new(bodies, self.frames.clone(), move |at, cx| {
                 let this = this.upgrade();
-                let row = this.and_then(|this| this.read(cx).shown().nth(at).map(|one| row(at, one, cx)));
+                let row =
+                    this.and_then(|this| this.read(cx).shown().nth(at).map(|one| row(at, count, one, cx)));
                 row.unwrap_or_else(|| gpui::Empty.into_any_element())
-            })
+            });
+            div().id("list").role(Role::List).child(rows)
         });
         let count = self.comments.as_ref().filter(|_| self.has_more).map(Vec::len);
         let more = count.map(|count| {

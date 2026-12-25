@@ -17,14 +17,19 @@ use gpui_base::{
     Scrollbar, TestSupportExt as _, TextSelectionHandle, TextSelectionRegistration, TextSelectionRun,
 };
 
-use super::lines::{said, Line, Lines, Marker, Part, Words};
+use super::lines::{Line, Lines, Marker, Part, Words};
 use super::Markdown;
 use crate::theme::{tokens, Tokens};
 use crate::ui::press::tip_beside;
 use crate::ui::{in_sight, pace, ring, tooltip, SCROLLBAR};
 
-/// Texts with more letters than this are measured only once they are in view.
-const MEASURED_AT_ONCE: usize = 20_000;
+/// So much of a text is measured before it is in view, in microseconds: see
+/// [`Words::cost`]. That goes on for some pictures.
+const MEASURED_AHEAD: u32 = 20_000;
+/// For the widths of all columns of a table, or of a block of code.
+const MEASURED_FOR_WIDTH: u32 = 4_000;
+/// For so many widths the heights are kept. One picture may ask for several.
+const WIDTHS: usize = 3;
 /// More links than this in one picture are no links that anybody could hit.
 const MOST_LINKS: usize = 300;
 /// Above and below the text of a cell, and at its sides.
@@ -54,13 +59,44 @@ struct Seen {
     selected: Option<Range<usize>>,
 }
 
-#[derive(Default)]
 struct Heights {
     width: Pixels,
     scale: f32,
     /// Of each line, and whether it was measured.
     lines: Vec<(Pixels, bool)>,
     total: Pixels,
+    /// The first line that may have to be measured, and what those before it
+    /// cost.
+    next: usize,
+    spent: u32,
+}
+
+impl Heights {
+    fn learn(&mut self, at: usize, height: Pixels) {
+        if let Some(known) = self.lines.get_mut(at) {
+            self.total += height - known.0;
+            *known = (height, true);
+        }
+    }
+
+    fn above(&self, line: usize) -> Pixels {
+        self.lines.iter().take(line).fold(px(0.), |sum, (height, _)| sum + *height)
+    }
+
+    fn is_finished(&self) -> bool {
+        self.next >= self.lines.len() || self.spent >= MEASURED_AHEAD
+    }
+}
+
+/// What the last picture had.
+#[derive(Default)]
+struct Before {
+    picture: u64,
+    width: Pixels,
+    /// These cost almost nothing in the next one.
+    lines: Vec<usize>,
+    /// The first line in view, and how high all above it was.
+    first: Option<(usize, Pixels)>,
 }
 
 /// What is selected, from the top of the text.
@@ -71,10 +107,12 @@ struct Selected {
 }
 
 pub(super) struct Sheet {
-    pub lines: Lines,
+    pub lines: Rc<Lines>,
     pub look: Look,
     pub selection: TextSelectionHandle,
-    heights: RefCell<Heights>,
+    /// The last ones that were asked for come first.
+    heights: RefCell<Vec<Heights>>,
+    before: RefCell<Before>,
     /// How wide the columns of each table are when there is room for all.
     columns: RefCell<HashMap<usize, Rc<Vec<Pixels>>>>,
     codes: RefCell<HashMap<usize, Pixels>>,
@@ -86,7 +124,7 @@ pub(super) struct Sheet {
 }
 
 impl Sheet {
-    pub fn new(lines: Lines, look: Look, view: WeakEntity<Markdown>, cx: &mut App) -> Rc<Self> {
+    pub fn new(lines: Rc<Lines>, look: Look, view: WeakEntity<Markdown>, cx: &mut App) -> Rc<Self> {
         let selection = TextSelectionHandle::new("", cx);
         // A drag changes the selection without a picture of its own.
         let changed = move |_: &_, cx: &mut App| drop(view.update(cx, |_, cx| cx.notify()));
@@ -96,6 +134,7 @@ impl Sheet {
             look,
             selection: selection.clone(),
             heights: RefCell::default(),
+            before: RefCell::default(),
             columns: RefCell::default(),
             codes: RefCell::default(),
             scrolls: RefCell::default(),
@@ -109,19 +148,25 @@ impl Sheet {
     }
 
     pub fn height(&self) -> Pixels {
-        self.heights.borrow().total
+        self.heights.borrow().first().map_or(px(0.), |heights| heights.total)
+    }
+
+    /// Whether more of it will be measured in the next picture.
+    pub fn is_measured(&self) -> bool {
+        self.heights.borrow().first().is_none_or(Heights::is_finished)
     }
 
     pub fn said(&self, longest: usize) -> SharedString {
         let mut said = String::new();
         let mut left = longest;
-        for text in self.lines.lines.iter().flat_map(Line::texts).filter(|text| !text.trim().is_empty()) {
+        for text in self.lines.lines.iter().flat_map(Line::texts).filter(|text| !text.text.trim().is_empty())
+        {
             if !said.is_empty() {
                 said.push('\n');
                 left = left.saturating_sub(1);
             }
             let from = said.len();
-            said.extend(text.chars().take(left));
+            said.extend(text.all_said().chars().take(left));
             left -= said[from..].chars().count();
             if left == 0 {
                 said.push('…');
@@ -140,7 +185,9 @@ impl Sheet {
     /// Also of what is not in view.
     pub fn selected(&self) -> String {
         let (selected, heights) = (self.selected.borrow(), self.heights.borrow());
-        let Some(Selected { from, to, known }) = &*selected else { return String::new() };
+        let (Some(Selected { from, to, known }), Some(heights)) = (&*selected, heights.first()) else {
+            return String::new();
+        };
         let mut copied = String::new();
         let mut top = px(0.);
         let mut before: Option<&Line> = None;
@@ -188,35 +235,87 @@ impl Sheet {
 
     // ---- sizes ----
 
-    /// The height of all lines for this width. Of a long text only the first
-    /// ones are measured; about the others it is a guess until they are in view.
-    pub fn measure(&self, width: Pixels, window: &mut Window, cx: &mut App) -> Pixels {
-        let is_same = {
-            let heights = self.heights.borrow();
-            heights.width == width && heights.scale == window.scale_factor()
-        };
-        if !is_same {
-            let mut letters = 0;
-            let mut lines = Vec::with_capacity(self.lines.lines.len());
-            for line in &self.lines.lines {
-                letters += line.texts().iter().map(|text| text.len()).sum::<usize>();
-                let is_measured = letters <= MEASURED_AT_ONCE;
-                lines.push((self.line_height(line, width, is_measured, window, cx), is_measured));
+    /// The height of all lines for this width. About those that were not in view
+    /// it is a guess at first. `ahead` says whether some of them are measured
+    /// now, as many as there is time for.
+    pub fn measure(&self, width: Pixels, ahead: bool, window: &mut Window, cx: &mut App) -> Pixels {
+        let scale = window.scale_factor();
+        {
+            let mut all = self.heights.borrow_mut();
+            let known = all.iter().position(|known| known.width == width && known.scale == scale);
+            if known != Some(0) {
+                let heights = known.map(|at| all.remove(at)).unwrap_or_else(|| {
+                    let guess = |line| (self.guess(line, width, window), false);
+                    let lines: Vec<_> = self.lines.lines.iter().map(guess).collect();
+                    let total = lines.iter().fold(px(0.), |sum, (height, _)| sum + *height);
+                    Heights { width, scale, lines, total, next: 0, spent: 0 }
+                });
+                all.insert(0, heights);
+                all.truncate(WIDTHS);
             }
-            let total = lines.iter().fold(px(0.), |sum, (height, _)| sum + *height);
-            *self.heights.borrow_mut() = Heights { width, scale: window.scale_factor(), lines, total };
+        }
+        while let Some((at, line)) = self.next().filter(|_| ahead) {
+            if line.cost <= pace::AHEAD {
+                if !pace::ahead(line.cost, cx) {
+                    break;
+                }
+                let height = self.line_height(line, width, window, cx);
+                if let Some(heights) = self.heights.borrow_mut().first_mut() {
+                    heights.learn(at, height);
+                }
+            }
+            if let Some(heights) = self.heights.borrow_mut().first_mut() {
+                heights.next = at + 1;
+                heights.spent += line.cost;
+            }
         }
         self.height()
     }
 
-    fn line_height(
-        &self,
-        line: &Line,
-        width: Pixels,
-        exact: bool,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Pixels {
+    /// The next line to measure ahead.
+    fn next(&self) -> Option<(usize, &Line)> {
+        let mut heights = self.heights.borrow_mut();
+        let heights = heights.first_mut()?;
+        while !heights.is_finished() {
+            let (at, line) = (heights.next, self.lines.lines.get(heights.next)?);
+            if heights.lines.get(at).is_some_and(|(_, is_measured)| !is_measured) {
+                return Some((at, line));
+            }
+            heights.next += 1;
+            heights.spent += line.cost;
+        }
+        None
+    }
+
+    /// About how high a line is, without asking how wide its letters are.
+    fn guess(&self, line: &Line, width: Pixels, window: &Window) -> Pixels {
+        let room = width - px(line.inset);
+        let lines = |halves: u32, breaks: u32, room: Pixels| {
+            let filled = self.look.size * 0.5 * halves as f32 / room.max(px(20.));
+            filled.ceil().max(1.) + breaks.saturating_sub(1) as f32
+        };
+        let text = |words: &Words, kind| {
+            self.look.of(kind).line_height(window) * lines(words.halves, words.breaks, room)
+        };
+        px(line.above)
+            + match &line.part {
+                Part::Rule => px(1.),
+                Part::Code { is_first, is_last, .. } => {
+                    self.code_line(window) + px(CODE.0) * f32::from(u8::from(*is_first) + u8::from(*is_last))
+                }
+                Part::Text(words) => text(words, Kind::Text),
+                Part::Heading(words) => text(words, Kind::Heading),
+                Part::Row { cells, row, .. } => {
+                    // The columns share the room by what is in them.
+                    let halves = cells.iter().map(|cell| cell.halves).fold(0, u32::saturating_add);
+                    let room = room - px(CELL.1 * 2.) * cells.len() as f32;
+                    self.look.line_height(window) * lines(halves, 1, room)
+                        + px(CELL.0 * 2. + if *row == 0 { 2. } else { 1. })
+                }
+            }
+    }
+
+    fn line_height(&self, line: &Line, width: Pixels, window: &mut Window, cx: &mut App) -> Pixels {
         let above = px(line.above);
         above
             + match &line.part {
@@ -229,13 +328,13 @@ impl Sheet {
                 }
                 Part::Text(words) | Part::Heading(words) => {
                     let kind = if matches!(line.part, Part::Heading(_)) { Kind::Heading } else { Kind::Text };
-                    self.text_height(words, kind, width - px(line.inset), exact, window, cx)
+                    self.text_height(words, kind, width - px(line.inset), window, cx)
                 }
                 Part::Row { cells, table, row } => {
                     let columns = self.widths(*table, width - px(line.inset), window, cx);
                     let kind = if *row == 0 { Kind::Header } else { Kind::Text };
                     let heights = cells.iter().zip(&columns).map(|(cell, column)| {
-                        self.text_height(cell, kind, *column - px(CELL.1 * 2. + 1.), exact, window, cx)
+                        self.text_height(cell, kind, *column - px(CELL.1 * 2. + 1.), window, cx)
                     });
                     let tallest = heights.fold(px(0.), Pixels::max).max(self.look.line_height(window));
                     let needed = columns.iter().fold(px(1.), |sum, width| sum + *width);
@@ -251,16 +350,11 @@ impl Sheet {
         words: &Words,
         kind: Kind,
         width: Pixels,
-        exact: bool,
         window: &mut Window,
         cx: &mut App,
     ) -> Pixels {
         let look = self.look.of(kind);
         let (width, line) = (width.max(px(20.)), look.line_height(window));
-        if !exact {
-            let letters = words.text.chars().count() as f32;
-            return line * (look.size * 0.5 * letters / width).ceil().max(1.);
-        }
         let runs = runs(words, kind, Hsla::default(), None, &tokens(cx));
         let shaped = window.text_system().shape_text(words.text.clone(), look.size, &runs, Some(width), None);
         let lines = shaped.unwrap_or_default();
@@ -272,24 +366,32 @@ impl Sheet {
         self.look.of(Kind::Code).line_height(window)
     }
 
-    /// Of the text alone, on one line.
-    fn natural(&self, words: &Words, kind: Kind, window: &mut Window, cx: &mut App) -> Pixels {
+    /// Of the text alone, on one line. What costs more than `most` is measured in
+    /// part, and the rest is taken to be like that.
+    fn natural(&self, words: &Words, kind: Kind, most: u32, window: &mut Window, cx: &mut App) -> Pixels {
         let look = self.look.of(kind);
-        let runs = runs(words, kind, Hsla::default(), None, &tokens(cx));
-        let shaped = window.text_system().shape_text(words.text.clone(), look.size, &runs, None, None);
-        shaped.unwrap_or_default().iter().fold(px(0.), |most, line| most.max(line.size(px(1.)).width)).ceil()
+        let beginning = (words.cost > most).then(|| words.beginning(most));
+        let measured = beginning.as_ref().unwrap_or(words);
+        let runs = runs(measured, kind, Hsla::default(), None, &tokens(cx));
+        let shaped = window.text_system().shape_text(measured.text.clone(), look.size, &runs, None, None);
+        let lines = shaped.unwrap_or_default();
+        let widest = lines.iter().fold(px(0.), |most, line| most.max(line.size(px(1.)).width));
+        (widest * (words.halves as f32 / measured.halves.max(1) as f32).max(1.)).ceil()
     }
 
     /// How wide the columns of a table are, with their edges.
     fn widths(&self, table: usize, room: Pixels, window: &mut Window, cx: &mut App) -> Vec<Pixels> {
         let known = self.columns.borrow().get(&table).cloned();
         let natural = known.unwrap_or_else(|| {
-            let candidates = self.lines.tables.get(table).into_iter().flatten().enumerate();
+            let columns = self.lines.tables.get(table);
+            let candidates = columns.into_iter().flatten().enumerate();
+            let count = columns.into_iter().flatten().map(Vec::len).sum::<usize>();
+            let most = MEASURED_FOR_WIDTH / u32::try_from(count).unwrap_or(u32::MAX).max(1);
             let widths = candidates.map(|(column, lines)| {
                 let widths = lines.iter().filter_map(|line| match &self.lines.lines.get(*line)?.part {
                     Part::Row { cells, row, .. } => {
                         let kind = if *row == 0 { Kind::Header } else { Kind::Text };
-                        Some(self.natural(cells.get(column)?, kind, window, cx))
+                        Some(self.natural(cells.get(column)?, kind, most, window, cx))
                     }
                     _ => None,
                 });
@@ -318,9 +420,10 @@ impl Sheet {
             return *known;
         }
         let longest = self.lines.codes.get(block).and_then(|line| self.lines.lines.get(*line));
-        let text = longest.and_then(|line| line.texts().first().map(|text| (*text).clone()));
-        let words = Words { text: text.unwrap_or_default(), marks: Vec::new() };
-        let width = self.natural(&words, Kind::Code, window, cx) + px(CODE.1 * 2.);
+        let words = longest.and_then(|line| line.texts().first());
+        let text =
+            words.map_or(px(0.), |words| self.natural(words, Kind::Code, MEASURED_FOR_WIDTH, window, cx));
+        let width = text + px(CODE.1 * 2.);
         self.codes.borrow_mut().insert(block, width);
         width
     }
@@ -335,9 +438,9 @@ fn selected_in(
     known: &HashMap<Place, Option<Range<usize>>>,
     ends: (bool, bool),
 ) -> Vec<String> {
-    let texts = line.texts().into_iter().map(SharedString::as_str);
+    let texts = line.texts().iter();
     if ends == (false, false) {
-        return texts.map(said).filter(|text| !text.is_empty()).collect();
+        return texts.map(Words::all_said).filter(|text| !text.is_empty()).collect();
     }
     let known: Vec<_> =
         texts.enumerate().map(|(cell, text)| (text, known.get(&(at, cell)).cloned().flatten())).collect();
@@ -346,12 +449,12 @@ fn selected_in(
     let (Some(first), Some(last)) = (first, last) else { return Vec::new() };
     let cells = known.into_iter().enumerate().filter_map(|(cell, (text, part))| {
         let part = match ends {
-            (true, false) if cell >= first => part.map_or(0, |part| part.start)..text.len(),
-            (false, true) if cell <= last => 0..part.map_or(text.len(), |part| part.end),
+            (true, false) if cell >= first => part.map_or(0, |part| part.start)..text.text.len(),
+            (false, true) if cell <= last => 0..part.map_or(text.text.len(), |part| part.end),
             (true, true) => part?,
             _ => return None,
         };
-        text.get(part).map(said).filter(|text| !text.is_empty())
+        Some(text.said(part)).filter(|text| !text.is_empty())
     });
     cells.collect()
 }
@@ -460,6 +563,9 @@ fn runs(words: &Words, kind: Kind, colour: Hsla, hovered: Option<usize>, tokens:
         }
         if mark.symbol {
             run.font.family = "Segoe UI Symbol".into();
+        }
+        if let Some(face) = mark.face {
+            run.font.family = face.font().into();
         }
         if let Some(link) = mark.link {
             run.color = tokens.accent;
@@ -638,9 +744,8 @@ impl Body {
                 self.words(words, (at, 0), kind, colour, cx).into_any_element()
             }
             Part::Rule => div().h(px(1.)).w_full().bg(tokens.border).into_any_element(),
-            Part::Code { text, block, is_first, is_last } => {
-                let words = Words { text: text.clone(), marks: Vec::new() };
-                let piece = self.words(&words, (at, 0), kind, tokens.fg, cx);
+            Part::Code { words, block, is_first, is_last } => {
+                let piece = self.words(words, (at, 0), kind, tokens.fg, cx);
                 let needed = self.sheet.code_width(*block, window, cx);
                 let line = div()
                     .w(needed.max(room - px(2.)))
@@ -693,8 +798,7 @@ impl Body {
                 self.scrolled(cells, "table", *table, scrolls.then_some(needed), is_last.then_some(0.))
             }
         };
-        let label = line.texts().iter().map(|text| text.as_str()).collect::<Vec<_>>().join(" ");
-        let label = said(&label).replace('\n', " ");
+        let label = line.texts().iter().map(Words::all_said).collect::<Vec<_>>().join(" ").replace('\n', " ");
         let marker = line.marker.clone().map(|marker| {
             let place = div().absolute().top(px(line.above));
             match marker {
@@ -804,7 +908,8 @@ impl Body {
                         .when(is_first, |this| this.role(Role::Link).aria_label(link.label.clone()))
                         .on_hover(hover)
                         .on_click(open)
-                        .tooltip(tooltip(super::lines::one_line(link.url.as_str())))
+                        .aria_description(address.clone())
+                        .tooltip(tooltip(address.clone()))
                         .when(has_keyboard && is_first, |this| {
                             this.track_focus(&self.focus.clone().tab_stop(true))
                         })
@@ -873,7 +978,7 @@ impl Element for Body {
                 AvailableSpace::MinContent => px(0.),
                 AvailableSpace::MaxContent => px(720.),
             });
-            size(width, if width > px(0.) { sheet.measure(width, window, cx) } else { px(0.) })
+            size(width, if width > px(0.) { sheet.measure(width, true, window, cx) } else { px(0.) })
         });
         (layout, ())
     }
@@ -889,36 +994,72 @@ impl Element for Body {
     ) -> Drawn {
         let sheet = self.sheet.clone();
         let width = bounds.size.width;
-        let laid_out = sheet.measure(width, window, cx);
+        let laid_out = sheet.measure(width, false, window, cx);
         sheet.seen.borrow_mut().clear();
         let view = window.content_mask().bounds;
         let keyboard = self.at.and_then(|link| Some(sheet.lines.links.get(link)?.line));
+        let picture = pace::picture(cx);
+        let before = sheet.before.take();
+        let is_known = |at: usize| {
+            before.picture + 1 == picture && before.width == width && before.lines.binary_search(&at).is_ok()
+        };
+        // What is known better now may have changed how high it is above the view.
+        // What is in view stays where it is all the same.
+        let mut moved = before.first.map_or(px(0.), |(line, was)| {
+            sheet.heights.borrow().first().map_or(px(0.), |heights| heights.above(line) - was)
+        });
         let mut lines = Vec::new();
-        let mut top = bounds.top();
+        let (mut drawn, mut first) = (Vec::new(), None);
+        let (mut is_full, mut has_new) = (false, false);
+        let mut top = bounds.top() - moved;
         for (at, line) in sheet.lines.lines.iter().enumerate() {
-            let known = sheet.heights.borrow().lines.get(at).copied();
+            let known = sheet.heights.borrow().first().and_then(|heights| heights.lines.get(at).copied());
             let (mut height, is_measured) = known.unwrap_or_default();
             let is_seen = top + height >= view.top() && top <= view.bottom();
+            let mut is_drawn = is_seen;
+            if is_seen && !is_known(at) {
+                // The others come with the next pictures, from the top to the
+                // bottom.
+                is_full = is_full || !pace::in_view(line.cost, cx);
+                is_drawn = !is_full;
+                has_new |= is_drawn;
+            }
             // What has the keyboard is there also when it is out of view, or the
             // window would take it for gone.
-            if is_seen || keyboard == Some(at) {
+            if is_drawn || keyboard == Some(at) {
                 let mut element = self.line(at, line, width, window, cx);
                 let room = size(AvailableSpace::Definite(width), AvailableSpace::MinContent);
                 let real = element.layout_as_root(room, window, cx).height;
+                let mut place = top;
                 if !is_measured || (real - height).abs() > px(0.5) {
-                    let mut heights = sheet.heights.borrow_mut();
-                    heights.total += real - height;
-                    if let Some(known) = heights.lines.get_mut(at) {
-                        *known = (real, true);
+                    if let Some(heights) = sheet.heights.borrow_mut().first_mut() {
+                        heights.learn(at, real);
                     }
-                    height = real;
+                    if top < view.top() {
+                        // It comes in from above: its end stays.
+                        place -= real - height;
+                        moved += real - height;
+                    } else {
+                        height = real;
+                    }
                 }
-                element.prepaint_at(point(bounds.left(), top), window, cx);
+                element.prepaint_at(point(bounds.left(), place), window, cx);
                 lines.push(element);
+                drawn.push(at);
             }
             top += height;
+            if first.is_none() && top > view.top() {
+                first = Some(at);
+            }
         }
-        if (sheet.height() - laid_out).abs() > px(0.5) {
+        let first = first.unwrap_or(sheet.lines.lines.len());
+        let above = sheet.heights.borrow().first().map_or(px(0.), |heights| heights.above(first));
+        sheet.before.replace(Before { picture, width, lines: drawn, first: Some((first, above)) });
+        if moved.abs() > px(0.5) {
+            in_sight::stay(Bounds::new(point(bounds.left(), view.top()), size(px(1.), px(1.))), moved, cx);
+        }
+        let is_moved = (sheet.height() - laid_out).abs() > px(0.5);
+        if is_moved || (is_full && has_new) || !sheet.is_measured() {
             let view = self.view.clone();
             cx.defer(move |cx| drop(view.update(cx, |_, cx| cx.notify())));
         }
