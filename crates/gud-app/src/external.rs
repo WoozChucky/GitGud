@@ -33,11 +33,12 @@ pub fn list_shells() -> Result<ShellList, String> {
 /// request", links in answers and settings). http(s) only — this must never
 /// become a general program launcher.
 pub fn open_in_browser(url: String) -> Result<(), String> {
-    // A test shows nobody a page.
-    if cfg!(feature = "test-hosts") {
-        return Ok(());
-    }
-    gud_terminal::open_url(&url).map_err(|e| format!("cannot open the browser: {e}"))
+    // A test shows nobody a page, and hears what would have been refused.
+    let open = |url: &str| match cfg!(feature = "test-hosts") {
+        true => gud_terminal::web_address(url).map(|_| ()),
+        false => gud_terminal::open_url(url),
+    };
+    open(&url).map_err(|e| format!("cannot open the browser: {e}"))
 }
 
 fn spawn_external_editor(editor: &str, path: &std::path::Path) -> Result<(), String> {
@@ -327,5 +328,17 @@ mod tool_tests {
             }
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_test_hears_what_no_browser_would_get() {
+        for refused in ["javascript:alert(1)", "file:///c:/windows", "calc.exe"] {
+            assert!(open_in_browser(refused.into()).is_err(), "{refused}");
+        }
     }
 }

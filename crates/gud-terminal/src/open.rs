@@ -13,6 +13,11 @@ use std::path::Path;
 /// Open an http(s) address in the default browser. Other schemes are refused:
 /// this must never become a way to start programs.
 pub fn open_url(url: &str) -> io::Result<()> {
+    web_address(url).and_then(|url| desktop_open(OsStr::new(url)))
+}
+
+/// Refuses whatever [`open_url`] does not open.
+pub fn web_address(url: &str) -> io::Result<&str> {
     let url = url.trim();
     let web = ["https://", "http://"].iter().any(|scheme| {
         url.get(..scheme.len()).is_some_and(|start| start.eq_ignore_ascii_case(scheme))
@@ -21,7 +26,7 @@ pub fn open_url(url: &str) -> io::Result<()> {
     if !web || url.chars().any(|c| c.is_control() || c.is_whitespace() || c == '"') {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("not a web address: {url}")));
     }
-    desktop_open(OsStr::new(url))
+    Ok(url)
 }
 
 /// Show a folder in the file manager.
