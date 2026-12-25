@@ -655,6 +655,7 @@ async fn an_answer_is_all_of_one_profile() {
     // What only reads does not mix either, and says no as well.
     let refused = Err::<(), String>(OTHER_PROFILE.into());
     assert_eq!(core.repo_pulls(host.clone(), "open".into(), None).await.map(drop), refused);
+    assert_eq!(core.repo_pr(host.clone(), 7).await.map(drop), refused);
     assert_eq!(core.integrations_status(seen.clone(), path.clone()).await.map(drop), refused);
     assert_eq!(
         core.focus_prs(seen.clone(), vec![path.clone()], "open".into(), None).await.map(drop),

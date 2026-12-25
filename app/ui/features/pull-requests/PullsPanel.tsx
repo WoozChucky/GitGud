@@ -76,11 +76,26 @@ function RepoPulls(props: {
   }, [isElsewhere, selected, view.kind]);
   const shown = isElsewhere ? null : selected;
   const items = view.kind === 'items' ? view.items : [];
+  const listed = shown && items.find(pr => pr.number === shown.pr.number);
+  // How the open one was when it was last asked for by itself.
+  const [looked, setLooked] = useState<{ host: Host; pr: PullRequest } | null>(null);
+  async function look() {
+    if (!shown) return;
+    const { host, pr } = shown;
+    // Nobody waits for it: without an answer it stays as it was.
+    try { setLooked({ host, pr: await shell.invoke<PullRequest>('repo_pr', { host, number: pr.number }) }); } catch { /* the next time */ }
+  }
+  useEffect(() => {
+    if (!loaded) return;
+    // A list has it as it is now. Without it, it was closed or merged, or never was one of these.
+    if (listed) setLooked(null); else void look();
+  }, [loaded]);
   const matches = (pr: PullRequest) => matchesQuery(search, '#' + pr.number, pr.title, pr.author.login);
   // Prefer the refreshed copy; its state or title may have changed.
-  const detail = shown && (items.find(pr => pr.number === shown.pr.number) ?? shown.pr);
+  const isLooked = shown && looked && looked.pr.number === shown.pr.number && repoKey(looked.host) === repoKey(shown.host);
+  const detail = shown && (isLooked ? looked.pr : listed ?? shown.pr);
   // The open one stays, with what is being written in it, wherever it came from.
-  const rows = items.filter(pr => matches(pr) || pr === detail);
+  const rows = items.map(pr => pr === listed && detail ? detail : pr).filter(pr => matches(pr) || pr === detail);
   if (detail && !rows.includes(detail)) rows.unshift(detail);
 
   return <>
@@ -92,7 +107,7 @@ function RepoPulls(props: {
       {view.kind !== 'error' && rows.map(pr => <Fragment key={pr.number}>
         <PullRow pr={pr} selected={pr === detail} shell={shell} onClick={() => props.onSelect(pr !== detail && host ? { host, pr } : null)}/>
         {pr === detail && host && <PullDetail pr={pr} host={host} shell={shell}
-          revision={loaded} onSelect={pr => props.onSelect({ host, pr })} onMerged={() => { props.onSelect(null); props.onRetry(); }}/>}
+          revision={loaded} onSelect={pr => props.onSelect({ host, pr })} onMerged={() => { props.onSelect(null); props.onRetry(); }} onRefused={() => void look()}/>}
       </Fragment>)}
       {items.length > 0 && !items.some(matches) && <EmptyState icon="search" title={t('tabs.pulls.noMatch')} hint={t('tabs.pulls.noMatchHint')} compact/>}
     </div>

@@ -18,6 +18,7 @@ use gud_ui_core::repo::Scope;
 use serde_json::{json, Value};
 
 const PULLS: &str = "/api/v3/repos/example/shop/pulls";
+const ONE: &str = "/api/v3/repos/example/shop/pulls/1";
 const SEARCH: &str = "Search pull requests";
 
 /// As GitHub writes one.
@@ -1187,7 +1188,6 @@ fn only_comments_are_asked_for_when_it_is_closed(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_quiet_look_that_fails_takes_nothing_away(cx: &mut TestAppContext) {
-    const ONE: &str = "/api/v3/repos/example/shop/pulls/1";
     let (place, host) = (Place::new(cx), Host::start());
     let (mut ui, model, _) = listed(&place, &host, json!([pull(1, "One")]), cx);
     ui.resize(1400., 1600.);
@@ -1217,6 +1217,57 @@ fn a_quiet_look_that_fails_takes_nothing_away(cx: &mut TestAppContext) {
     });
     wait(ui.cx, 200);
     assert_eq!(names(&mut ui), before, "and nobody is told of it");
+}
+
+/// Somebody else has merged it.
+#[gpui_kit::test]
+fn who_is_refused_sees_how_it_is_now(cx: &mut TestAppContext) {
+    for button in ["Merge", "Approve"] {
+        let (place, host) = (Place::new(cx), Host::start());
+        let (mut ui, ..) = detailed(&place, &host, cx);
+        let mut now = pull(1, "One");
+        (now["state"], now["merged_at"]) = ("closed".into(), "2026-01-01T00:00:00Z".into());
+        host.answers("GET", ONE, 200, now);
+        host.answers("PUT", MERGE, 405, json!({ "message": "not mergeable" }));
+        host.answers("POST", REVIEWS, 422, json!({ "message": "it is over" }));
+        ui.click(button);
+        if button == "Merge" {
+            ui.press("enter");
+        }
+        shows(&mut ui, "that it was merged", |ui| !ui.has("Merge") && !ui.has("Approve"));
+        assert!(last_error(&mut ui).is_some(), "{button}");
+        assert!(is_open(&mut ui, "#1 One") && ui.has("Open on GitHub"), "{button}");
+        assert!(ui.described("#1 One").unwrap().starts_with("merged · "), "{button}");
+        assert_eq!(written(&host).len(), 1, "{button}");
+    }
+}
+
+/// The list of those that are open has it no longer.
+#[gpui_kit::test]
+fn an_open_one_that_leaves_the_list_is_looked_at(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let (mut ui, model, _) = detailed(&place, &host, cx);
+    ui.click(COMMENT);
+    ui.write("Half a thought");
+    host.answers("GET", PULLS, 200, json!([pull(2, "Two")]));
+    host.answers("GET", ONE, 500, json!({ "message": "not now" }));
+    let look = |ui: &mut Ui| {
+        let asked = host.count("GET", ONE);
+        ui.with(|_, cx| model.update(cx, |model, cx| model.look_for_news(cx)));
+        until(ui.cx, "it is asked for", |_| host.count("GET", ONE) > asked);
+        wait(ui.cx, 100);
+    };
+    look(&mut ui);
+    assert!(ui.has("#2 Two") && ui.has("Merge"), "nothing else is known of it");
+    assert_eq!(last_error(&mut ui), None);
+    let mut now = pull(1, "One");
+    now["state"] = "closed".into();
+    host.answers("GET", ONE, 200, now);
+    look(&mut ui);
+    shows(&mut ui, "that it is closed", |ui| !ui.has("Merge") && !ui.has("Approve"));
+    assert_eq!(rows(&mut ui), ["#1 One", "#2 Two"]);
+    ui.write(" more");
+    assert_eq!(ui.find(COMMENT).value(), Some("Half a thought more"));
 }
 
 /// The list that comes after it pushes it down.

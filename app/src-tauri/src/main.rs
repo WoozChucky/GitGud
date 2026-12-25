@@ -1398,6 +1398,15 @@ async fn repo_pulls(
 }
 
 #[tauri::command]
+async fn repo_pr(
+    state: State<'_, Core>,
+    host: hosting::Host,
+    number: u64,
+) -> Result<gud_integrations::PullRequest, String> {
+    state.repo_pr(host, number).await
+}
+
+#[tauri::command]
 async fn repo_pr_merge(
     state: State<'_, Core>,
     host: hosting::Host,
@@ -1894,6 +1903,7 @@ fn main() {
             hosting_servers,
             hosting_set_server,
             repo_pulls,
+            repo_pr,
             repo_pr_merge,
             pull_targets,
             pull_commits,

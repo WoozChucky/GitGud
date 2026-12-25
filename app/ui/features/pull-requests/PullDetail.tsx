@@ -36,10 +36,12 @@ export type PullDetailProps = {
   revision: number;
   onSelect: (pr: PullRequest) => void;
   onMerged: () => void;
+  /** The host said no to a merge or a review: somebody else may have changed it. */
+  onRefused: () => void;
 };
 
 /** Mounted per PR: drafts, choices and pending requests never carry over. */
-export function PullDetail({ shell, host, pr, revision, onSelect, onMerged }: PullDetailProps) {
+export function PullDetail({ shell, host, pr, revision, onSelect, onMerged, onRefused }: PullDetailProps) {
   const { t } = shell;
   const keys = PROVIDERS[host.provider];
   const [method, setMethod] = useState<MergeMethod>('merge');
@@ -63,6 +65,7 @@ export function PullDetail({ shell, host, pr, revision, onSelect, onMerged }: Pu
       onMerged();
     } catch (error) {
       shell.toast(String(error), true);
+      onRefused();
     } finally {
       setMerging(false);
     }
@@ -95,7 +98,7 @@ export function PullDetail({ shell, host, pr, revision, onSelect, onMerged }: Pu
     </div>
     {pr.body.trim() && <div id="pr-description"><Markdown text={pr.body} onLink={url => openUrl(shell, url)} breaks/></div>}
     {open && keys.hasStacks && <StackSection {...{ shell, host, pr, revision, onSelect }}/>}
-    {open && keys.hasReviews && <ReviewSection {...{ shell, host, pr, revision }}/>}
+    {open && keys.hasReviews && <ReviewSection {...{ shell, host, pr, revision, onRefused }}/>}
     <CommentList id="pr-comments" comments={comments} emptyText={t('tabs.pulls.noComments')} shell={shell} onLink={url => openUrl(shell, url)}/>
     <CommentBox rowId="pr-comment-row" inputId="pr-comment-input" buttonId="btn-pr-comment" about={aboutPull(host, pr.number)}
       placeholder={t('tabs.pulls.commentPlaceholder')} label={t('tabs.pulls.comment')} onSubmit={comment}/>
@@ -127,7 +130,7 @@ function StackSection({ shell, host, pr, revision, onSelect }: SectionProps & { 
   </div>;
 }
 
-function ReviewSection({ shell, host, pr, revision }: SectionProps) {
+function ReviewSection({ shell, host, pr, revision, onRefused }: SectionProps & { onRefused: () => void }) {
   const { t } = shell;
   const [submitted, setSubmitted] = useState(0);
   const { text: draft, sending, write, send } = useUnsent(aboutPull(host, pr.number) + '\0review');
@@ -140,6 +143,7 @@ function ReviewSection({ shell, host, pr, revision }: SectionProps) {
       shell.toast(t('toasts.reviewSubmitted', { state: t(REVIEW_STATES[SUBMITTED_STATE[event]].label) }));
     } catch (failure) {
       shell.toast(String(failure), true);
+      onRefused();
       return false;
     }
     return true;

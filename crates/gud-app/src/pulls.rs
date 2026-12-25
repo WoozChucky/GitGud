@@ -38,6 +38,11 @@ impl Core {
         adapter.list_prs(host.repo(), state, limit.unwrap_or(50) as usize).await.map_err(|e| e.to_string())
     }
 
+    /// How it is now, also when no list has it.
+    pub async fn repo_pr(&self, host: Host, number: u64) -> Result<PullRequest, String> {
+        self.at(&host)?.get_pr(host.repo(), number).await.map_err(|e| e.to_string())
+    }
+
     pub async fn repo_pr_merge(
         &self,
         host: Host,

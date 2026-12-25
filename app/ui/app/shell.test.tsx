@@ -2932,7 +2932,7 @@ describe('what is sent with an account', () => {
     fake.state.sessions.default = tabs; fake.state.sessions.work = structuredClone(tabs);
     const account = ({ profile }: { profile?: string }) => ({ account: { profile, tracker: 'jira', login: 'login of ' + profile } });
     Object.assign(fake.handlers, {
-      repo_pulls: () => [pull], repo_pr_comments: () => ({ comments: [], has_more: false }), repo_pr_reviews: () => [], repo_pr_stack: () => ({ parent: null, children: [] }), repo_pr_merge: () => null, repo_pr_comment: () => null, repo_pr_review: () => null,
+      repo_pulls: () => [pull], repo_pr: () => pull, repo_pr_comments: () => ({ comments: [], has_more: false }), repo_pr_reviews: () => [], repo_pr_stack: () => ({ parent: null, children: [] }), repo_pr_merge: () => null, repo_pr_comment: () => null, repo_pr_review: () => null,
       repo_issues: () => [{ ...pull, assignees: [] }], repo_issue_comments: () => ({ comments: [], has_more: false }), repo_issue_comment: () => null,
       jira_token_status: () => true, jira_status: account, jira_list: () => [ticket], jira_issue: () => ticket, jira_list_comments: () => ({ comments: [], has_more: false }), jira_add_comment: () => null, jira_transition: () => null,
       ai_get_config: () => ({ providers: [], active: null }), create_pull: () => pull,

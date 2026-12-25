@@ -137,8 +137,16 @@ impl<T> Part<T> {
 /// Another one of its stack is wanted.
 pub struct Wanted(pub PullRequest);
 
-/// Gets the number of what was merged, also when that is not shown any more.
-type OnMerged = Rc<dyn Fn(u64, &mut App)>;
+/// What a host said to a merge or a review.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Said {
+    Merged,
+    /// Somebody else may have changed it meanwhile.
+    No,
+}
+
+/// Gets the number of what it is about, also when that is not shown any more.
+type OnSaid = Rc<dyn Fn(u64, Said, &mut App)>;
 
 pub struct PullDetail {
     repo: Entity<RepoState>,
@@ -157,7 +165,7 @@ pub struct PullDetail {
     /// While it is on its way it cannot be merged again, wherever it is shown.
     merge: DraftKey,
     unsent: Entity<Unsent>,
-    on_merged: OnMerged,
+    on_said: OnSaid,
     _changes: Vec<Subscription>,
 }
 
@@ -180,7 +188,7 @@ impl PullDetail {
         provider: &'static Provider,
         host: Host,
         pull: PullRequest,
-        on_merged: impl Fn(u64, &mut App) + 'static,
+        on_said: impl Fn(u64, Said, &mut App) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -232,7 +240,7 @@ impl PullDetail {
             comment_questions: Epoch::default(),
             merge,
             unsent,
-            on_merged: Rc::new(on_merged),
+            on_said: Rc::new(on_said),
             _changes: changes,
         };
         this.load(false, cx);
@@ -350,6 +358,24 @@ impl PullDetail {
         Writes { bridge, host: self.host(), number: self.pull.number }
     }
 
+    /// The same answer. When it is no, that is told.
+    fn heard<T: 'static>(
+        &self,
+        send: impl FnOnce(String, &mut App) -> Task<Result<T, String>> + 'static,
+    ) -> impl FnOnce(String, &mut App) -> Task<Result<T, String>> + 'static {
+        let (on_said, number) = (self.on_said.clone(), self.pull.number);
+        move |text, cx| {
+            let answer = send(text, cx);
+            cx.spawn(async move |cx| {
+                let answer = answer.await;
+                if answer.is_err() {
+                    cx.update(|cx| on_said(number, Said::No, cx));
+                }
+                answer
+            })
+        }
+    }
+
     fn is_merging(&self, cx: &App) -> bool {
         self.unsent.read(cx).is_sending(&self.merge)
     }
@@ -370,7 +396,8 @@ impl PullDetail {
             .ask(window, cx);
         let (writes, key, unsent, profile) =
             (self.writes(cx), self.merge.clone(), self.unsent.clone(), ticket(cx));
-        let on_merged = self.on_merged.clone();
+        let on_said = self.on_said.clone();
+        let send = self.heard(move |_, cx: &mut App| writes.merge(method, cx));
         cx.spawn(async move |_, cx| {
             if !question.await || !profile.holds() {
                 return;
@@ -379,10 +406,9 @@ impl PullDetail {
                 let then = move |(), cx: &mut App| {
                     if profile.holds() {
                         tell(texts(cx).with("toasts.prMerged", &[("number", &number)]), cx);
-                        on_merged(number, cx);
+                        on_said(number, Said::Merged, cx);
                     }
                 };
-                let send = move |_, cx: &mut App| writes.merge(method, cx);
                 unsent.update(cx, |unsent, cx| unsent.send(&key, send, then, cx));
             });
         })
@@ -391,7 +417,7 @@ impl PullDetail {
 
     fn submit(&mut self, review: Judgement, window: &mut Window, cx: &mut Context<Self>) {
         let (writes, profile) = (self.writes(cx), ticket(cx));
-        let send = move |text: String, cx: &mut App| writes.review(review, text, cx);
+        let send = self.heard(move |text, cx: &mut App| writes.review(review, text, cx));
         let then = move |_: Review, cx: &mut App| {
             if profile.holds() {
                 let state = cx.t(review_state(review.state()).1);

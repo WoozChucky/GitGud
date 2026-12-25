@@ -14,9 +14,10 @@ use gud_integrations::{PrState, PullRequest};
 use gud_ui_core::hosting::{matches, LineIds, Problem, Why};
 use gud_ui_core::repo::Scope;
 
-use super::pull_detail::{described, title, PullDetail, Wanted};
+use super::pull_detail::{described, title, PullDetail, Said, Wanted};
 use super::{loading, notice, HostList, Panel};
 use crate::app::{settings, tell, ticket, AppModel, RepoState};
+use crate::bridge::Epoch;
 use crate::texts::{texts, Translate as _};
 use crate::theme::{tokens, Tokens};
 use crate::ui::{
@@ -138,6 +139,7 @@ pub struct PullsPanel {
     rows: Vec<Rc<Row>>,
     ids: LineIds<u64>,
     open: Option<Open>,
+    looks: Epoch,
     /// Somebody was led to the open one, which has to come into view.
     is_led: Rc<Cell<bool>>,
     /// Where the lines are.
@@ -184,6 +186,7 @@ impl PullsPanel {
             rows: Vec::new(),
             ids: LineIds::default(),
             open: None,
+            looks: Epoch::default(),
             is_led: Rc::default(),
             stay: Rc::default(),
             is_quiet: false,
@@ -207,8 +210,7 @@ impl PullsPanel {
 
     fn show(&mut self, host: Host, pull: PullRequest, window: &mut Window, cx: &mut Context<Self>) {
         self.is_led.set(true);
-        let is_it = |open: &Open| open.row.pull.number == pull.number && open.host.is_same_place(&host);
-        if !self.open.as_ref().is_some_and(is_it) {
+        if !self.is_it(&host, pull.number) {
             self.select(Some((host, pull)), window, cx);
         }
         cx.notify();
@@ -276,11 +278,15 @@ impl PullsPanel {
         }
         open.host = host.clone();
         let of = host.clone();
-        let on_merged = move |number: u64, cx: &mut App| {
-            let _ = this.update(cx, |this, cx| this.merged(&of, number, cx));
+        let on_said = move |number: u64, said: Said, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| match said {
+                Said::Merged => this.merged(&of, number, cx),
+                Said::No if this.is_it(&of, number) => this.look(cx),
+                Said::No => {}
+            });
         };
         let (repo, pull) = (self.repo.clone(), open.row.pull.clone());
-        let view = cx.new(|cx| PullDetail::new(&repo, provider, host, pull, on_merged, window, cx));
+        let view = cx.new(|cx| PullDetail::new(&repo, provider, host, pull, on_said, window, cx));
         let wanted = cx.subscribe_in(&view, window, |this, view, Wanted(pull), window, cx| {
             this.show(view.read(cx).host(), pull.clone(), window, cx);
             this.focus.focus(window, cx);
@@ -293,9 +299,49 @@ impl PullsPanel {
         cx.notify();
     }
 
-    fn merged(&mut self, host: &Host, number: u64, cx: &mut Context<Self>) {
+    /// Whether this is the open one.
+    fn is_it(&self, host: &Host, number: u64) -> bool {
         let is_it = |open: &Open| open.row.pull.number == number && open.host.is_same_place(host);
-        if self.open.as_ref().is_some_and(is_it) {
+        self.open.as_ref().is_some_and(is_it)
+    }
+
+    /// Asks how the open one is now. Nobody waits for it: without an answer it
+    /// stays as it was.
+    fn look(&mut self, cx: &mut Context<Self>) {
+        let Some(open) = &self.open else { return };
+        let (host, number, repo) = (open.host.clone(), open.row.pull.number, self.repo.read(cx));
+        let ticket = self.looks.next().and_also(repo.ticket());
+        let of = host.clone();
+        let done = move |this: &mut Self, pull: Result<PullRequest, String>, cx: &mut Context<Self>| {
+            if let Ok(pull) = pull {
+                this.follow_one(&of, pull, cx);
+            }
+        };
+        let work = move |core: Core| async move { core.repo_pr(host, number).await };
+        repo.bridge().clone().call(ticket, work, done, cx);
+    }
+
+    fn follow_one(&mut self, host: &Host, pull: PullRequest, cx: &mut Context<Self>) {
+        if !self.is_it(host, pull.number) {
+            return;
+        }
+        let Some(open) = self.open.as_mut().filter(|open| open.row.pull != pull) else { return };
+        let row = Rc::new(Row::new(open.row.id, pull, cx));
+        if let Some(listed) = self.rows.iter_mut().find(|listed| Rc::ptr_eq(listed, &open.row)) {
+            *listed = row.clone();
+        }
+        open.row = row.clone();
+        if let Some(detail) = &open.detail {
+            detail.view.update(cx, |view, cx| {
+                view.follow(row.pull.clone(), cx);
+                view.load(true, cx);
+            });
+        }
+        cx.notify();
+    }
+
+    fn merged(&mut self, host: &Host, number: u64, cx: &mut Context<Self>) {
+        if self.is_it(host, number) {
             self.close(cx);
         }
         self.ask(Why::Refresh, true, cx);
@@ -330,7 +376,9 @@ impl PullsPanel {
                 .collect();
             if let Some(open) = self.open.as_mut().filter(|_| has_come) {
                 // Its state or its title may be another one.
-                if let Some(row) = self.rows.iter().find(|row| row.pull.number == open.row.pull.number) {
+                let listed = self.rows.iter().find(|row| row.pull.number == open.row.pull.number);
+                let is_listed = listed.is_some();
+                if let Some(row) = listed {
                     open.row = row.clone();
                 }
                 if let Some(detail) = &mut open.detail {
@@ -342,6 +390,10 @@ impl PullsPanel {
                             view.load(is_quiet, cx);
                         }
                     });
+                }
+                if !is_listed {
+                    // Closed or merged by somebody else, or it never was one of these.
+                    self.look(cx);
                 }
             }
         }

@@ -1014,6 +1014,14 @@
       "kind": "async",
       "returns": "Result<Overview, String>"
     },
+    "repo_pr": {
+      "args": {
+        "host": "Host",
+        "number": "u64"
+      },
+      "kind": "async",
+      "returns": "Result<PullRequest, String>"
+    },
     "repo_pr_comment": {
       "args": {
         "body": "String",

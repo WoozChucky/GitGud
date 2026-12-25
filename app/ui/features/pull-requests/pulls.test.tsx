@@ -167,6 +167,61 @@ describe('pull request detail', () => {
     expect($('#pr-detail')).toBeNull();
     expect(calls('repo_pulls')).toHaveLength(2);
   });
+  it('shows how it is by now when a merge or a review is refused', async () => {
+    for (const button of ['#btn-pr-merge', '#btn-review-approve']) {
+      handlers.repo_pr_merge = handlers.repo_pr_review = () => { throw 'not mergeable'; };
+      handlers.repo_pr = () => { throw 'offline'; };
+      await render({ revision: props.revision + 1 });
+      if (!$('#pr-detail')) await open();
+      await click($(button));
+      await settle();
+      expect($('#btn-pr-merge')).not.toBeNull();
+      handlers.repo_pr = () => pull(1, { state: 'merged' });
+      await click($(button));
+      await settle();
+      expect(calls('repo_pr').at(-1)).toEqual({ host: at('a'), number: 1 });
+      expect([$('#btn-pr-merge'), $('#btn-review-approve'), $('#pr-detail') !== null]).toEqual([null, null, true]);
+      expect(document.querySelectorAll('.pulls-row.selected .pr-glyph.merged')).toHaveLength(1);
+      expect(shell.toast).toHaveBeenLastCalledWith('not mergeable', true);
+    }
+    // The next list knows better.
+    await render({ poll: 1 });
+    expect($('#btn-pr-merge')).not.toBeNull();
+  });
+  it('looks at the open one when the list is without it, and keeps what is written', async () => {
+    await render();
+    await open();
+    await type($<HTMLTextAreaElement>('#pr-comment-input'), 'half a thought');
+    expect(calls('repo_pr')).toEqual([]);
+    handlers.repo_pulls = () => [pull(2)];
+    handlers.repo_pr = () => { throw 'offline'; };
+    await render({ poll: 1 });
+    await settle();
+    expect(calls('repo_pr')).toHaveLength(1);
+    expect($('#btn-pr-merge')).not.toBeNull();
+    handlers.repo_pr = () => pull(1, { state: 'closed' });
+    await render({ poll: 2 });
+    await settle();
+    expect($('#btn-pr-merge')).toBeNull();
+    expect(texts('.pulls-num')).toEqual(['#1', '#2']);
+    expect($<HTMLTextAreaElement>('#pr-comment-input').value).toBe('half a thought');
+    expect(shell.toast).not.toHaveBeenCalled();
+  });
+  it('never takes what it was told of another repository for the open one', async () => {
+    handlers.repo_pr_merge = () => { throw 'not mergeable'; };
+    const late = deferred<PullRequest>();
+    handlers.repo_pr = () => late.promise;
+    await render();
+    await open();
+    await click($('#btn-pr-merge'));
+    await settle();
+    handlers.integrations_status = () => ({ provider: 'github', repo: null, has_token: true, host: at('other') });
+    await render({ poll: 1 });
+    await open();
+    await act(async () => late.resolve(pull(1, { state: 'merged', title: 'Before' })));
+    expect(calls('repo_pr')).toHaveLength(1);
+    expect([$('#pr-detail-head strong').textContent, $('#btn-pr-merge') !== null]).toEqual(['PR 1', true]);
+  });
   it('does not merge without confirmation', async () => {
     shell.confirm.mockResolvedValue(false);
     await render();
