@@ -216,12 +216,15 @@ of a repository or the id of a profile where it is about one.
   from a file with another name, the folder of another worktree that was deleted by
   hand, and a tag made in a submodule. They are read when the window gets the focus,
   and with the next change of files when everything was last read five minutes ago
-  (`FULL_AGAIN`) or something could not be read then.
+  (`FULL_AGAIN`). The same when something could not be read then, but only once:
+  what fails twice may never be there, and is left to the five minutes, the focus
+  and changes of more than files.
 - The watcher also tells when the last change was. A refresh that began after it
   and could read everything has seen it, so nothing is read again (`Refresh` in
   `gud-ui-core`, `refresh` in `workspace.ts`). That is how a command of GitGud is
   followed by one refresh and not by two. So whatever fails, or is dropped because
-  something else came first, has to say that it did not read everything.
+  something else came first, has to say that it did not read everything. Older
+  commits are asked for once: a refresh that ends meanwhile brings them itself.
 - On Windows every start of a program costs time, and the `git` in the `PATH` is
   a wrapper: a question costs three processes, the wrapper, a console and Git.
   `GitExecutor::plain` starts Git itself and without a console, but Git then

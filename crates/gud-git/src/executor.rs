@@ -356,7 +356,9 @@ impl GitExecutor {
     ///
     /// One thing can still start: in a partial clone git fetches an object that
     /// a ref names and that is not there. That may fail for want of what the
-    /// wrapper sets up, but never asks for a password.
+    /// wrapper sets up, and never asks for a password, nor GitGud for a login it
+    /// knows. Then the object stays missing, and a list with that ref is told to
+    /// be incomplete.
     pub fn plain(&self) -> Self {
         let Some(real) = self.real() else { return self.clone() };
         Self { bin: real, is_plain: true, ..self.without_prompts() }
