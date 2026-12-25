@@ -13,7 +13,7 @@ export type TrackerIssue = {
 };
 export type TrackerComment = Comment;
 /** The account at Jira or Trello that issues were loaded with. As with `Host`. */
-export type TrackerAccount = { profile: string; tracker: string; login: string };
+export type TrackerAccount = { profile: string; tracker: string; site: string | null; login: string };
 export type TrackerQuery = { mine: boolean; state: 'open' | 'closed' | 'all'; project: string; text: string };
 export type Board = { id: string; name: string };
 

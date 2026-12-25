@@ -187,7 +187,7 @@ function TrackerDetail({ account, issueKey, revision, config, shell, boardName, 
     </div>
     <h4>{t(`tabs.${id}.comments`)}</h4>
     <CommentList id={id + '-comments'} comments={comments} emptyText={t(`tabs.${id}.noComments`)} shell={shell}/>
-    <CommentBox rowId={id + '-comment-row'} inputId={id + '-comment-input'} buttonId={`btn-${id}-comment`} about={aboutTicket(account.profile, id, issueKey)}
+    <CommentBox rowId={id + '-comment-row'} inputId={id + '-comment-input'} buttonId={`btn-${id}-comment`} about={aboutTicket(account, issueKey)}
       placeholder={t(`tabs.${id}.commentPlaceholder`)} label={t(`tabs.${id}.comment`)} onSubmit={comment}/>
     <div id={id + '-detail-actions'}><button id={`btn-${id}-open`} title={t('tabs.pulls.openTitle')} onClick={() => openUrl(shell, issue.url)}>{t(config.keys.open)}</button></div>
   </div>;

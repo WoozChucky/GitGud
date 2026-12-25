@@ -1,6 +1,5 @@
 //! Loading a profile, changing it, and remembering its tabs.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -302,9 +301,8 @@ impl AppModel {
         cx.spawn(async move |this, cx| {
             let profiles = created.await?;
             let _ = this.update(cx, |this, cx| {
-                let known: HashSet<String> = this.profiles().iter().map(|one| one.id.clone()).collect();
-                let new = profiles.profiles.iter().find(|one| !known.contains(&one.id));
-                let new = new.map(|one| one.id.clone());
+                // It comes last. Its id can be one that was in the list before.
+                let new = profiles.profiles.last().map(|one| one.id.clone());
                 this.profiles.profiles = profiles.profiles;
                 cx.notify();
                 if let Some(id) = new {

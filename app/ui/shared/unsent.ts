@@ -21,11 +21,14 @@ const START = (profile: string) => profile + '\0';
  * two profiles, which have nothing to do with each other. */
 export const aboutPull = (host: Host, number: number) => START(host.profile) + ['pull', host.provider, host.server, host.repo.owner, host.repo.name, number].join('\0');
 export const aboutIssue = (host: Host, number: number) => START(host.profile) + ['issue', host.provider, host.server, host.repo.owner, host.repo.name, number].join('\0');
-export const aboutTicket = (profile: string, tracker: string, key: string) => START(profile) + [tracker, key].join('\0');
+/** Two sites of Jira can have the same key. */
+export const aboutTicket = (account: { profile: string; tracker: string; site: string | null }, key: string) =>
+  START(account.profile) + [account.tracker, account.site, key].join('\0');
 
 /** Its id is used again by another profile. */
 export function forgetUnsent(profile: string): void {
   for (const key of [...unsent.keys()]) if (key.startsWith(START(profile))) unsent.delete(key);
+  listeners.forEach(listener => listener());
 }
 
 /** Text that is typed to be sent. It outlives what it was typed in, goes once,
@@ -35,13 +38,19 @@ export function useUnsent(key: string) {
   return {
     text, sending,
     write: (next: string) => { if (!unsent.get(key)?.sending) put(key, { text: next, sending: false }); },
-    /** `send` resolves to whether it arrived, and does not fail. */
+    /** `send` resolves to whether it arrived. */
     send: async (send: (body: string) => Promise<boolean>): Promise<void> => {
       const { text, sending } = unsent.get(key) ?? NOTHING;
       if (sending) return;
-      put(key, { text, sending: true });
-      const arrived = await send(text.trim());
-      put(key, { text: arrived ? '' : text, sending: false });
+      const own = { text, sending: true };
+      put(key, own);
+      let arrived = false;
+      try {
+        arrived = await send(text.trim());
+      } finally {
+        // It is another one's when the profile is gone and its id used again.
+        if (unsent.get(key) === own) put(key, { text: arrived ? '' : text, sending: false });
+      }
     },
   };
 }

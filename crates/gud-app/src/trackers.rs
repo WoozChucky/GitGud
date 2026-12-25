@@ -15,6 +15,8 @@ pub struct TrackerAccount {
     profile: ProfileId,
     /// `jira` | `trello`
     tracker: String,
+    /// Of Jira. Another one can have the same keys.
+    site: Option<String>,
     /// Tells the login, its site included, from the one before and after it.
     login: String,
 }
@@ -26,6 +28,10 @@ impl TrackerAccount {
 
     pub fn tracker(&self) -> &str {
         &self.tracker
+    }
+
+    pub fn site(&self) -> Option<&str> {
+        self.site.as_deref()
     }
 }
 
@@ -49,8 +55,8 @@ fn trello_mark((api_key, token): &(String, String)) -> String {
     mark(&[api_key, token])
 }
 
-fn tracker_account(account: &Account, tracker: &str, login: String) -> TrackerAccount {
-    TrackerAccount { profile: account.profile(), tracker: tracker.into(), login }
+fn tracker_account(account: &Account, tracker: &str, site: Option<String>, login: String) -> TrackerAccount {
+    TrackerAccount { profile: account.profile(), tracker: tracker.into(), site, login }
 }
 
 // ---- Jira issue tracking (Phase 6 part 6j) ----
@@ -104,7 +110,8 @@ impl Core {
         let jira = &account.settings().jira;
         Ok(JiraStatus {
             connected: account.vault().token("jira").is_some(),
-            account: jira_login(&account).map(|login| tracker_account(&account, "jira", jira_mark(&login))),
+            account: jira_login(&account)
+                .map(|login| tracker_account(&account, "jira", Some(login.0.clone()), jira_mark(&login))),
             site_url: jira.site_url.clone(),
             email: jira.email.clone(),
         })
@@ -267,7 +274,7 @@ impl Core {
         Ok(TrelloStatus {
             connected: account.vault().token("trello").is_some(),
             account: trello_login(&account)
-                .map(|login| tracker_account(&account, "trello", trello_mark(&login))),
+                .map(|login| tracker_account(&account, "trello", None, trello_mark(&login))),
             api_key: account.settings().trello.api_key.clone(),
         })
     }

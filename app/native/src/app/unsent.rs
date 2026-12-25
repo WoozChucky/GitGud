@@ -33,7 +33,8 @@ impl DraftKey {
 
     /// The same for a ticket.
     pub fn on(account: &TrackerAccount, about: impl Into<String>) -> Self {
-        let place = account.tracker().to_owned();
+        // Two sites of Jira can have the same key.
+        let place = [account.tracker(), account.site().unwrap_or_default()].join("\n");
         Self { profile: account.profile().as_str().into(), place, about: about.into() }
     }
 
@@ -168,8 +169,10 @@ impl Unsent {
         }
     }
 
-    /// Its id is used again by another profile.
+    /// Its id is used again by another profile. What is on its way goes on, but
+    /// nobody is told how it ends.
     pub(super) fn forget_profile(&mut self, id: &str) {
+        self.sending.retain(|key, _| key.profile != id);
         self.arrived.retain(|key, _| key.profile != id);
         self.texts.retain(|key, _| key.profile != id);
     }

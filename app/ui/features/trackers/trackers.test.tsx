@@ -5,7 +5,7 @@ import { $, click, createHost, deferred, fakeShell, press, settle, texts, type, 
 import type { TrackerAccount, TrackerIssue } from './config';
 import { TrackerPanel, type TrackerPanelProps } from './TrackerPanel';
 
-const account = (tracker: string): TrackerAccount => ({ profile: 'default', tracker, login: 'x' });
+const account = (tracker: string): TrackerAccount => ({ profile: 'default', tracker, site: null, login: 'x' });
 const issue = (key: string, patch: Partial<TrackerIssue> = {}): TrackerIssue => ({
   key, title: 'Issue ' + key, state: 'open', status: 'To Do', status_category: 'new', issue_type: 'Bug', project_key: 'GUD', project_name: 'GitGud',
   author: { login: 'ann', avatar_url: null }, assignee: null, created_at: '', updated_at: '2026-01-01T00:00:00Z', url: 'https://x/' + key,

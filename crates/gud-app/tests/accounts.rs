@@ -610,6 +610,15 @@ async fn nothing_is_sent_with_an_account_that_is_no_longer_the_one_shown() {
             assert_eq!(soon(run(core.clone())).await, Err(OTHER_ACCOUNT.into()), "{name}, {what}");
         }
     }
+    // A login of one tracker opens no other one.
+    connected();
+    let jira = core.jira_status(seen.clone()).unwrap().account.unwrap();
+    assert_eq!(jira.site(), Some(address.as_str()));
+    let mut other = serde_json::to_value(&jira).unwrap();
+    other["tracker"] = "trello".into();
+    let other = serde_json::from_value(other).unwrap();
+    let sent = soon(core.jira_add_comment(other, "GG-7".into(), "Hello".into())).await;
+    assert_eq!(sent.err().as_deref(), Some(OTHER_ACCOUNT));
     is_silent(&server).await;
 }
 

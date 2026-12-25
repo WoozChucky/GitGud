@@ -2364,6 +2364,7 @@
       "fields": {
         "login": "String",
         "profile": "ProfileId",
+        "site": "Option<String>",
         "tracker": "String"
       }
     },

@@ -300,6 +300,88 @@ fn a_comment_is_not_sent_with_a_token_that_was_replaced(cx: &mut TestAppContext)
     assert_eq!(commented_by(&host), ["Bearer a-new-token"]);
 }
 
+fn seen(server: Option<&str>, provider: &str, owner: &str, name: &str, login: &str) -> DraftKey {
+    let host = json!({ "profile": "work", "provider": provider, "server": server,
+        "repo": { "owner": owner, "name": name }, "login": login });
+    DraftKey::at(&serde_json::from_value(host).unwrap(), "pull 1")
+}
+
+fn ticket(profile: &str, tracker: &str, site: Option<&str>, login: &str) -> DraftKey {
+    let account = json!({ "profile": profile, "tracker": tracker, "site": site, "login": login });
+    DraftKey::on(&serde_json::from_value(account).unwrap(), "GG-7")
+}
+
+/// What is typed about one thing never shows at another one that is called the
+/// same.
+#[gpui_kit::test]
+fn what_is_typed_belongs_to_one_place(_: &mut TestAppContext) {
+    let first = seen(None, "github", "example", "shop", "a");
+    assert_eq!(first, seen(None, "github", "example", "shop", "b"), "another token is no matter");
+    for other in [
+        seen(Some("https://git.test"), "github", "example", "shop", "a"),
+        seen(None, "gitlab", "example", "shop", "a"),
+        seen(None, "github", "somebody", "shop", "a"),
+        seen(None, "github", "example", "store", "a"),
+    ] {
+        assert_ne!(first, other);
+    }
+    let first = ticket("work", "jira", Some("https://one.test"), "a");
+    assert_eq!(first, ticket("work", "jira", Some("https://one.test"), "b"));
+    for other in [
+        ticket("work", "jira", Some("https://two.test"), "a"),
+        ticket("work", "trello", Some("https://one.test"), "a"),
+        ticket("home", "jira", Some("https://one.test"), "a"),
+    ] {
+        assert_ne!(first, other);
+    }
+}
+
+/// The id of a profile that was deleted is given to the next one.
+#[gpui_kit::test]
+fn a_new_profile_does_not_see_what_another_one_typed(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let mut two = Two::start(&place, &host, cx);
+    let mut seen = serde_json::to_value(two.seen()).unwrap();
+    seen["profile"] = json!(two.work);
+    let seen: Seen = serde_json::from_value(seen).unwrap();
+    let key = two.write(&seen);
+    // One is on its way, and fails when the next one is there.
+    let other = DraftKey::at(&seen, "pull 2");
+    let (fail, failed) = futures::channel::oneshot::channel::<()>();
+    let of = other.clone();
+    two.ui.with(|_, cx| {
+        unsent(cx).update(cx, |unsent, cx| {
+            unsent.write(&of, "mine too".into(), cx);
+            let send = |_: String, cx: &mut gpui_kit::App| {
+                cx.background_executor().spawn(async move {
+                    let _ = failed.await;
+                    Err::<(), _>("too late".to_owned())
+                })
+            };
+            unsent.send(&of, send, |_, _| (), cx);
+        })
+    });
+    core(&mut two.ui).delete_profile(two.work.clone()).unwrap();
+    let draft = gud_store::ProfileDraft { name: "Work".into(), ..Default::default() };
+    let model = two.model.clone();
+    two.ui.with(|_, cx| model.update(cx, |model, cx| model.create_profile(draft, cx).detach()));
+    two.is_switched();
+    let text = |two: &mut Two, key: &DraftKey| {
+        let state = |cx: &mut gpui_kit::App| {
+            let unsent = unsent(cx).read(cx);
+            (unsent.text(key).to_string(), unsent.is_sending(key))
+        };
+        two.ui.with(|_, cx| state(cx))
+    };
+    for key in [&key, &other] {
+        assert_eq!(text(&mut two, key), (String::new(), false));
+    }
+    let _ = fail.send(());
+    wait(two.ui.cx, 50);
+    assert_eq!(text(&mut two, &other), (String::new(), false));
+    assert!(!two.ui.has("too late"));
+}
+
 #[gpui_kit::test]
 fn settings_are_not_changed_while_another_profile_comes(cx: &mut TestAppContext) {
     let (place, host) = (Place::new(cx), Host::start());
