@@ -206,7 +206,7 @@ pub(crate) fn title(text: SharedString, cx: &App) -> impl IntoElement {
 }
 
 pub(crate) fn message(text: SharedString, cx: &App) -> impl IntoElement {
-    paragraph(text).text_color(tokens(cx).fg_dim)
+    paragraph(text).test_support().text_color(tokens(cx).fg_dim)
 }
 
 /// Too many for one line go on below it.
