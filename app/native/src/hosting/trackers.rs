@@ -13,7 +13,7 @@ use gud_ui_core::hosting::{Asked, LineIds, Listing, Problem, Why};
 use gud_ui_core::trackers::{Progress, Query, State, BOARD_KEY, LIMIT};
 use gud_ui_core::Save;
 
-use super::ticket::{Moved, Ticket};
+use super::ticket::{Ticket, TicketEvent};
 use super::{list_row, loading, Panel};
 use crate::app::RepoState;
 use crate::bridge::Epoch;
@@ -192,7 +192,8 @@ impl TrackerPanel {
 
     fn has_answer(&mut self, asked: Asked, found: Result<Option<Found>, String>, cx: &mut Context<Self>) {
         let (account, boards, answer) = match found {
-            Err(error) => (None, None, Err(Problem::Failed(error))),
+            // Whose list it is does not change by that.
+            Err(error) => (self.account.clone(), None, Err(Problem::Failed(error))),
             Ok(None) => {
                 let host = self.tracker.id().to_owned();
                 (None, None, Err(Problem::Disconnected { host, repo: None }))
@@ -233,6 +234,23 @@ impl TrackerPanel {
         cx.notify();
     }
 
+    /// Its line says the same as the ticket below it.
+    fn has_read(&mut self, issue: &TrackerIssue, cx: &mut Context<Self>) {
+        let Some((open, ..)) = &mut self.open else { return };
+        // The list gives no ways to go.
+        let is_new =
+            TrackerIssue { transitions: open.issue.transitions.clone(), ..issue.clone() } != open.issue;
+        if !is_new {
+            return;
+        }
+        let row = Rc::new(Row { id: open.id, title: one_line(&issue.title), issue: issue.clone() });
+        if let Some(listed) = self.rows.iter_mut().find(|listed| Rc::ptr_eq(listed, open)) {
+            *listed = row.clone();
+        }
+        *open = row;
+        cx.notify();
+    }
+
     fn is_open(&self, row: &Row) -> bool {
         self.open.as_ref().is_some_and(|(open, ..)| open.id == row.id)
     }
@@ -248,8 +266,11 @@ impl TrackerPanel {
             let ticket =
                 cx.new(|cx| Ticket::new(tracker, &repo, account, key, board.unwrap_or_default(), window, cx));
             // It may not be among those that are listed any more.
-            let moved = cx.subscribe(&ticket, |this, _, _: &Moved, cx| this.ask(Why::Refresh, true, cx));
-            self.open = Some((row.clone(), ticket, moved));
+            let changes = cx.subscribe(&ticket, |this, _, event, cx| match event {
+                TicketEvent::Moved => this.ask(Why::Refresh, true, cx),
+                TicketEvent::Read(issue) => this.has_read(issue, cx),
+            });
+            self.open = Some((row.clone(), ticket, changes));
         }
         cx.notify();
     }
@@ -430,8 +451,9 @@ impl Panel for TrackerPanel {
 impl Render for TrackerPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The open one stays, with what is being written in it, also when it is
-        // not among the others any more.
-        let open = self.open.as_ref().filter(|_| self.list.problem().is_none());
+        // not among the others any more, or they cannot be read.
+        let is_there = matches!(self.list.problem(), None | Some(Problem::Failed(_)));
+        let open = self.open.as_ref().filter(|_| is_there);
         let open = open.map(|(row, ticket, _)| (row.clone(), ticket.clone()));
         let is_listed = |open: &Rc<Row>| self.rows.iter().any(|row| Rc::ptr_eq(row, open));
         let first = open.iter().map(|(row, _)| row).filter(|row| !is_listed(row));

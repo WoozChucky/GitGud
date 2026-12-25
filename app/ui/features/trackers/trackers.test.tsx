@@ -79,6 +79,81 @@ describe('Jira', () => {
     expect(calls('jira_list')).toHaveLength(2);
     expect(calls('jira_issue')).toHaveLength(2);
   });
+  it('does not replace a choice that is gone, and moves only where somebody chose', async () => {
+    handlers.jira_transition = () => null;
+    await render();
+    await click($('.pulls-row'));
+    await settle();
+    const select = () => $<HTMLSelectElement>('#jira-transition-select');
+    const apply = () => $<HTMLButtonElement>('#btn-jira-transition');
+    expect(select().value).toBe('11');
+    await type(select(), '12');
+    const comesWith = async (transitions: TrackerIssue['transitions']) => {
+      handlers.jira_issue = ({ key }) => issue(key, { transitions });
+      await click($('#btn-jira-refresh'));
+      await settle();
+    };
+    await comesWith([{ id: '31', name: 'Stop', to_status: 'To Do' }, { id: '12', name: 'Finish', to_status: 'Done' }]);
+    expect([select().value, apply().disabled]).toEqual(['12', false]);
+    // The same number leads to somewhere else now.
+    await comesWith([{ id: '31', name: 'Stop', to_status: 'To Do' }, { id: '12', name: 'Drop', to_status: 'Rejected' }]);
+    expect([select().value, apply().disabled]).toEqual(['', true]);
+    expect($('#jira-detail').textContent).toContain('common.choiceGone');
+    await click(apply());
+    expect(calls('jira_transition')).toHaveLength(0);
+    await type(select(), '31');
+    expect($('#jira-detail').textContent).not.toContain('common.choiceGone');
+    await click(apply());
+    await settle();
+    expect(calls('jira_transition')).toMatchObject([{ transitionId: '31' }]);
+    expect([select().value, apply().disabled]).toEqual(['', true]); // nobody chose where it goes from there
+  });
+  it('keeps the choice shown first only while it is there', async () => {
+    await render();
+    await click($('.pulls-row'));
+    await settle();
+    handlers.jira_issue = ({ key }) => issue(key, { transitions: [{ id: '31', name: 'Stop', to_status: 'To Do' }] });
+    await click($('#btn-jira-refresh'));
+    await settle();
+    expect($<HTMLSelectElement>('#jira-transition-select').value).toBe('');
+  });
+  it('reads the issue again after a refused move', async () => {
+    handlers.jira_transition = () => { throw 'refused'; };
+    await render();
+    await click($('.pulls-row'));
+    await settle();
+    await click($('#btn-jira-transition'));
+    await settle();
+    expect(shell.toast).toHaveBeenCalledWith('refused', true);
+    expect(calls('jira_issue')).toHaveLength(2);
+  });
+  it('keeps the issue and the field when they cannot be read again', async () => {
+    await render();
+    await click($('.pulls-row'));
+    await settle();
+    await type($<HTMLTextAreaElement>('#jira-comment-input'), 'Mine');
+    handlers.jira_issue = () => { throw 'asleep'; };
+    await click($('#btn-jira-refresh'));
+    await settle();
+    expect($('#jira-detail').textContent).toContain('asleep');
+    expect($<HTMLTextAreaElement>('#jira-comment-input').value).toBe('Mine');
+    handlers.jira_list = () => { throw 'away'; };
+    await click($('#btn-jira-refresh'));
+    await settle();
+    expect($('#jira-notice').textContent).toContain('away');
+    expect($<HTMLTextAreaElement>('#jira-comment-input').value).toBe('Mine');
+  });
+  it('closes the issue when another account is connected, which can have the same key', async () => {
+    await render();
+    await click($('.pulls-row'));
+    await settle();
+    await render({ revision: 1 });
+    expect($('#jira-detail')).not.toBeNull();
+    handlers.jira_status = () => ({ account: { ...account('jira'), login: 'other' } });
+    await render({ revision: 2 });
+    expect($('#jira-detail')).toBeNull();
+    expect(calls('jira_issue').filter(args => (args as { account: TrackerAccount }).account.login === 'other')).toEqual([]);
+  });
   it('ignores a detail that arrives after another issue was opened', async () => {
     const slow = deferred<TrackerIssue>();
     handlers.jira_issue = ({ key }) => key === 'GUD-1' ? slow.promise : issue(key);

@@ -129,6 +129,13 @@ impl Select {
         cx.notify();
     }
 
+    /// Only with a placeholder, which it says from then on. Nobody is told.
+    pub fn choose_none(&mut self, cx: &mut Context<Self>) {
+        if self.placeholder.is_some() && self.chosen.take().is_some() {
+            cx.notify();
+        }
+    }
+
     pub fn shown(mut self, shown: Shown) -> Self {
         self.shown = shown;
         self

@@ -25,6 +25,8 @@
     "refreshTitle": "Refresh the list",
     "loadError": "Couldn't load",
     "shortened": "The rest is too long to be shown here.",
+    "choose": "Choose…",
+    "choiceGone": "What you chose is not possible any more. Choose again.",
     "retry": "Retry",
     "save": "Save",
     "actions": "More actions",

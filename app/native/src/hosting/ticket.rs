@@ -17,8 +17,8 @@ use crate::bridge::{Bridge, Epoch};
 use crate::texts::{error_text, texts, Translate as _};
 use crate::theme::tokens;
 use crate::ui::{
-    one_line, time_ago, visible, Button, Chip, ChipKind, CommentTexts, Commented, Comments, Markdown, Select,
-    SelectOption,
+    one_line, time_ago, visible, Button, Chip, ChipKind, CommentTexts, Commented, Comments, Live, Markdown,
+    Select, SelectEvent, SelectOption,
 };
 
 // ---- what is written to the tracker ----
@@ -56,8 +56,13 @@ impl Writes {
     }
 }
 
-/// It was moved, and may not belong into the list any more.
-pub(super) struct Moved;
+/// What the list has to know.
+pub(super) enum TicketEvent {
+    /// It may not belong into the list any more.
+    Moved,
+    /// How it is now, which the list need not have said.
+    Read(Box<TrackerIssue>),
+}
 
 enum Known {
     No,
@@ -71,18 +76,27 @@ pub(super) struct Ticket {
     /// The name of its board, for Trello.
     board: SharedString,
     issue: Known,
+    /// Why it could not be read again. What was there stays.
+    error: Option<SharedString>,
     /// Nobody writes Markdown there.
     description: Option<Entity<Markdown>>,
     /// Where it can go.
     targets: Entity<Select>,
+    /// What was chosen is not possible any more.
+    is_gone: bool,
     is_moving: bool,
     comments: Entity<Comments>,
     has_comments: bool,
     questions: [Epoch; 2],
-    _changes: Subscription,
+    _changes: [Subscription; 2],
 }
 
-impl EventEmitter<Moved> for Ticket {}
+/// Whether it leads to the same as before. The number alone does not say so.
+fn is_same(way: &StatusTransition, before: &StatusTransition) -> bool {
+    (&way.id, &way.name, &way.to_status) == (&before.id, &before.name, &before.to_status)
+}
+
+impl EventEmitter<TicketEvent> for Ticket {}
 
 impl Ticket {
     pub fn new(
@@ -107,16 +121,27 @@ impl Ticket {
             cx.new(|cx| Comments::new("comments", draft, texts, send, window, cx).plain())
         };
         let label = tracker.says("tabs.jira.applyTitle", "tabs.trello.applyTitle", cx);
+        let targets =
+            cx.new(|cx| Select::new(label, Vec::new(), "", cx).fill().placeholder(cx.t("common.choose")));
+        let changes = [
+            cx.subscribe(&comments, |this, _, _: &Commented, cx| this.has_commented(cx)),
+            cx.subscribe(&targets, |this, _, _: &SelectEvent, cx| {
+                this.is_gone = false;
+                cx.notify();
+            }),
+        ];
         let mut this = Self {
             repo: repo.clone(),
             board,
             issue: Known::No,
             description: None,
-            targets: cx.new(|cx| Select::new(label, Vec::new(), "", cx).fill()),
+            error: None,
+            targets,
+            is_gone: false,
             is_moving: false,
             has_comments: false,
             questions: Default::default(),
-            _changes: cx.subscribe(&comments, |this, _, _: &Commented, cx| this.has_commented(cx)),
+            _changes: changes,
             writes,
             comments,
         };
@@ -147,7 +172,13 @@ impl Ticket {
         let done = |this: &mut Self, issue: Result<TrackerIssue, String>, cx: &mut Context<Self>| {
             match issue {
                 Ok(issue) => this.show(issue, cx),
-                Err(error) => this.issue = Known::Failed(visible(&error_text(&error, cx)).into()),
+                Err(error) => {
+                    let error = SharedString::from(visible(&error_text(&error, cx)));
+                    match &this.issue {
+                        Known::Yes(_) => this.error = Some(error),
+                        _ => this.issue = Known::Failed(error),
+                    }
+                }
             }
             cx.notify();
         };
@@ -174,11 +205,23 @@ impl Ticket {
             SelectOption::new(transition.id.clone(), one_line(&label))
         });
         let options = options.collect();
-        self.targets.update(cx, |targets, cx| {
-            // What was chosen stays chosen, if it is still possible.
-            let chosen = targets.value();
-            targets.set_options(options, &chosen, cx);
-        });
+        let chosen = match &self.issue {
+            // At first the first one is, as in a browser. From then on another
+            // one never takes the place of what the user saw: it would be sent.
+            Known::Yes(before) => {
+                let value = self.targets.read(cx).value();
+                let chosen = before.transitions.iter().find(|way| *way.id == *value);
+                let same =
+                    chosen.and_then(|chosen| issue.transitions.iter().find(|way| is_same(way, chosen)));
+                self.is_gone |= chosen.is_some() && same.is_none();
+                same
+            }
+            _ => issue.transitions.first(),
+        };
+        let chosen = chosen.map_or("", |way| &way.id);
+        self.targets.update(cx, |targets, cx| targets.set_options(options, chosen, cx));
+        cx.emit(TicketEvent::Read(Box::new(issue.clone())));
+        self.error = None;
         self.issue = Known::Yes(Box::new(issue));
     }
 
@@ -235,7 +278,13 @@ impl Ticket {
             let _ = this.update(cx, |this, cx| {
                 this.is_moving = false;
                 if is_moved {
-                    cx.emit(Moved);
+                    // Nobody chose where it goes from there.
+                    this.is_gone = false;
+                    this.targets.update(cx, |targets, cx| targets.choose_none(cx));
+                    cx.emit(TicketEvent::Moved);
+                } else {
+                    // It may be somewhere else already.
+                    this.load(cx);
                 }
                 cx.notify();
             });
@@ -264,6 +313,11 @@ impl Ticket {
         parts.iter().map(SharedString::as_str).collect::<Vec<_>>().join(" · ").into()
     }
 
+    fn closed(&self, issue: &TrackerIssue, cx: &App) -> Option<SharedString> {
+        let text = || self.writes.tracker.says("tabs.jira.badgeClosed", "tabs.trello.badgeClosed", cx);
+        (issue.state == IssueState::Closed).then(text)
+    }
+
     fn shown(&self, issue: &TrackerIssue, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let tokens = tokens(cx);
         let tracker = self.writes.tracker;
@@ -276,10 +330,7 @@ impl Ticket {
                     .font_weight(FontWeight::BOLD)
                     .child(SelectableText::new("title", one_line(&issue.title))),
             )
-            .when(issue.state == IssueState::Closed, |this| {
-                let text = tracker.says("tabs.jira.badgeClosed", "tabs.trello.badgeClosed", cx);
-                this.child(Chip::state(ChipKind::Closed, &text))
-            });
+            .children(self.closed(issue, cx).map(|text| Chip::state(ChipKind::Closed, &text)));
         let meta = div().text_color(tokens.fg_dim).child(self.meta(issue, cx));
         let ways = if issue.transitions.is_empty() {
             let none = tracker.says("tabs.jira.noTransitions", "tabs.trello.noLists", cx);
@@ -288,9 +339,14 @@ impl Ticket {
             let targets = div().flex_grow(1.).flex_shrink(1.).flex_basis(px(140.)).min_w_0();
             let go = Button::new("move", tracker.says("tabs.jira.apply", "tabs.trello.apply", cx))
                 .tooltip(tracker.says("tabs.jira.applyTitle", "tabs.trello.applyTitle", cx))
-                .disabled(self.is_moving)
+                .disabled(self.is_moving || self.targets.read(cx).value().is_empty())
                 .on_click(cx.listener(|this, _, _, cx| this.go(cx)));
-            row().child(targets.child(self.targets.clone())).child(go).into_any_element()
+            let gone = self.is_gone.then(|| {
+                let text = cx.t("common.choiceGone");
+                let text = div().id("gone").role(Role::Label).aria_label(text.clone()).child(text);
+                Live::polite(text.w_full().text_color(tokens.fg_dim))
+            });
+            row().child(targets.child(self.targets.clone())).child(go).children(gone).into_any_element()
         };
         let heading = tracker.says("tabs.jira.comments", "tabs.trello.comments", cx);
         let heading = div().font_weight(FontWeight::BOLD).child(heading);
@@ -298,7 +354,12 @@ impl Ticket {
         let open = Button::new("open", tracker.says("tabs.jira.openOnJira", "tabs.trello.openOnTrello", cx))
             .tooltip(cx.t("tabs.pulls.openTitle"))
             .on_click(move |_, _, cx| open_web(Some(url.clone()), cx));
-        let mut parts = vec![head.into_any_element(), meta.into_any_element()];
+        let error = self.error.clone().map(|error| {
+            let text = div().id("error").role(Role::Label).aria_label(error.clone()).child(error);
+            Live::assertive(text.text_color(tokens.red)).into_any_element()
+        });
+        let mut parts = Vec::from_iter(error);
+        parts.extend([head.into_any_element(), meta.into_any_element()]);
         parts.extend(self.description.clone().map(IntoElement::into_any_element));
         parts.extend([ways, heading.into_any_element()]);
         parts.extend((!self.has_comments).then(|| loading(cx)));
@@ -321,7 +382,10 @@ impl Render for Ticket {
         let said = match &self.issue {
             Known::No => cx.t("common.loading"),
             Known::Failed(error) => error.clone(),
-            Known::Yes(issue) => format!("{}. {}", one_line(&issue.title), self.meta(issue, cx)).into(),
+            Known::Yes(issue) => {
+                let closed = self.closed(issue, cx).map(|text| format!(" ({text})")).unwrap_or_default();
+                format!("{}{closed}. {}", one_line(&issue.title), self.meta(issue, cx)).into()
+            }
         };
         div()
             .id("ticket")

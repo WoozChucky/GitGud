@@ -25,6 +25,8 @@
     "refreshTitle": "Atualizar a lista",
     "loadError": "Não foi possível carregar",
     "shortened": "O resto é demasiado longo para ser mostrado aqui.",
+    "choose": "Escolher…",
+    "choiceGone": "O que escolheu já não é possível. Escolha outra vez.",
     "retry": "Tentar novamente",
     "save": "Guardar",
     "actions": "Mais ações",

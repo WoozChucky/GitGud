@@ -243,6 +243,74 @@ fn a_task_is_moved(cx: &mut TestAppContext) {
     until(ui.cx, "the ticket is read again", |_| host.count("GET", &of("GUD-1", "")) == 2);
 }
 
+/// The ticket comes again with these ways to go.
+fn goes_to(host: &Host, ways: &[(&str, &str, &str)]) {
+    let mut ticket = ticket("GUD-1", "Doing", "indeterminate");
+    let way = |(id, name, to): &(&str, &str, &str)| json!({ "id": id, "name": name, "to": { "name": to } });
+    ticket["transitions"] = ways.iter().map(way).collect();
+    host.answers("GET", &of("GUD-1", ""), 200, ticket);
+}
+
+fn refreshed(ui: &mut Ui, host: &Host) {
+    let before = host.count("GET", &of("GUD-1", ""));
+    ui.with(|window, cx| window.within("jira").click("refresh", cx));
+    until(ui.cx, "the ticket is read again", |_| host.count("GET", &of("GUD-1", "")) > before);
+    wait(ui.cx, 100);
+}
+
+const GONE: &str = "What you chose is not possible any more. Choose again.";
+
+/// Else a refresh right before the press moves it to somewhere nobody chose.
+#[gpui_kit::test]
+fn a_choice_that_is_gone_is_not_replaced(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = jira(&place, &["GUD-1"]);
+    host.answers("POST", &of("GUD-1", "/transitions"), 204, Value::Null);
+    let (mut ui, _) = listed(&place, "jira", cx);
+    press_line(&mut ui, "GUD-1");
+    shows(&mut ui, "where it can go", |ui| ui.has("Apply"));
+    assert_eq!(ui.find(MOVE_ISSUE).value(), Some("Start → Doing"), "the first one, as long as nobody chose");
+    ui.click(MOVE_ISSUE);
+    ui.press("down");
+    ui.press("enter");
+    let chosen = |ui: &mut Ui| ui.find(MOVE_ISSUE).value().unwrap_or_default().to_owned();
+    // It stays, at another place of the list.
+    goes_to(&host, &[("31", "Stop", "To Do"), ("12", "Finish", "Done")]);
+    refreshed(&mut ui, &host);
+    assert_eq!(chosen(&mut ui), "Finish → Done");
+    assert!(!ui.has(GONE) && ui.find("Apply").disabled() != Some(true));
+
+    // The same number leads to somewhere else now.
+    goes_to(&host, &[("31", "Stop", "To Do"), ("12", "Drop", "Rejected")]);
+    refreshed(&mut ui, &host);
+    for _ in 0..2 {
+        assert_eq!((chosen(&mut ui).as_str(), ui.find("Apply").disabled()), ("Choose…", Some(true)));
+        assert!(tree(&mut ui).contains(GONE));
+        ui.click("Apply");
+        refreshed(&mut ui, &host);
+    }
+    assert_eq!(host.count("POST", &of("GUD-1", "/transitions")), 0);
+
+    // The keyboard begins at the first one.
+    ui.click(MOVE_ISSUE);
+    ui.press("enter");
+    assert_eq!(chosen(&mut ui), "Stop → To Do");
+    assert!(!tree(&mut ui).contains(GONE));
+    // Pressed twice, but moved once: nobody chose where it goes from there.
+    ui.click("Apply");
+    shows(&mut ui, "it is moved", |ui| tree(ui).contains("Moved GUD-1 to To Do."));
+    ui.click("Apply");
+    wait(ui.cx, 200);
+    assert_eq!((chosen(&mut ui).as_str(), ui.find("Apply").disabled()), ("Choose…", Some(true)));
+    assert!(!tree(&mut ui).contains(GONE));
+    let sent: Vec<_> = host.requests().into_iter().filter(|request| request.method == "POST").collect();
+    assert_eq!(
+        sent.iter().map(|sent| sent.json()).collect::<Vec<_>>(),
+        [json!({ "transition": { "id": "31" } })]
+    );
+}
+
+/// What the tracker has now decides, and what is being written stays.
 #[gpui_kit::test]
 fn a_move_that_fails_leaves_it_where_it_was(cx: &mut TestAppContext) {
     let place = Place::new(cx);
@@ -252,6 +320,7 @@ fn a_move_that_fails_leaves_it_where_it_was(cx: &mut TestAppContext) {
     press_line(&mut ui, "Card c1");
     shows(&mut ui, "where it can go", |ui| ui.has("Move"));
     let gate = host.holds("/trello/cards/c1");
+    let before = host.count("GET", "/trello/cards/c1");
     ui.click("Move");
     until(ui.cx, "it is tried", |_| host.count("PUT", "/trello/cards/c1") == 1);
     ui.click("Move");
@@ -259,6 +328,8 @@ fn a_move_that_fails_leaves_it_where_it_was(cx: &mut TestAppContext) {
     gate.open();
     shows(&mut ui, "it is told", |ui| errors(ui).iter().any(|text| text.contains("500")));
     assert_eq!(host.count("PUT", "/trello/cards/c1"), 1, "one press, one move");
+    until(ui.cx, "the card is read again", |_| host.count("GET", "/trello/cards/c1") > before);
+    wait(ui.cx, 100);
     assert!(line(&mut ui, "Card c1, To do").is_some());
     assert_eq!(ui.find(MOVE_CARD).value(), Some("Done it"));
     assert_eq!(host.count("GET", "/trello/boards/b1/cards"), 1);
@@ -321,6 +392,40 @@ fn a_comment_that_was_not_sent_is_there_again(cx: &mut TestAppContext) {
     shows(&mut ui, "it is sent", |ui| tree(ui).contains("Commented on GUD-1."));
     assert_eq!(ui.find(PLACEHOLDER).value().unwrap_or_default(), "");
     assert_eq!(host.count("POST", &of("GUD-1", "/comment")), 2);
+}
+
+/// A server can be away for a moment.
+#[gpui_kit::test]
+fn a_ticket_stays_when_it_cannot_be_read_again(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = jira(&place, &["GUD-1"]);
+    let (mut ui, _) = listed(&place, "jira", cx);
+    press_line(&mut ui, "GUD-1");
+    shows(&mut ui, "the field", |ui| ui.has(PLACEHOLDER));
+    ui.click(PLACEHOLDER);
+    ui.write("Mine");
+    let is_there = |ui: &mut Ui| {
+        let text = ui.has(PLACEHOLDER) && ui.find(PLACEHOLDER).value() == Some("Mine");
+        text && tree(ui).contains("h1. Not *Markdown*") && ui.has("Apply")
+    };
+    // Only the ticket is refused.
+    host.answers("GET", &of("GUD-1", ""), 500, json!({ "errorMessages": ["Asleep"], "errors": {} }));
+    refreshed(&mut ui, &host);
+    assert!(is_there(&mut ui));
+    assert!(tree(&mut ui).contains("provider error 500: Asleep"));
+    // Now the list too.
+    host.answers("GET", SEARCH, 500, json!({}));
+    ui.with(|window, cx| window.within("jira").click("refresh", cx));
+    shows(&mut ui, "the error", |ui| ui.has("Retry"));
+    assert!(is_there(&mut ui));
+    host.answers("GET", &of("GUD-1", ""), 200, ticket("GUD-1", "Done", "done"));
+    host.answers("GET", SEARCH, 200, found(&[]));
+    ui.click("Retry");
+    // It says how it is now, although it is not among the open ones any more.
+    shows(&mut ui, "it is done", |ui| line(ui, "GUD-1 Issue GUD-1, Done").is_some());
+    assert!(is_there(&mut ui));
+    let shown = tree(&mut ui);
+    assert!(shown.contains("Issue GUD-1 (closed)") && !shown.contains("Asleep"), "{shown}");
 }
 
 /// They cost requests that count against a limit.
