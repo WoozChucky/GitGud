@@ -858,6 +858,13 @@ fn a_link_opens_with_mouse_and_keyboard_and_only_web_addresses(cx: &mut TestAppC
         ui.press(key);
         assert_eq!(ui.focused(), [on]);
         assert!(ui.on().visible());
+        // Whoever has no mouse sees where it leads as well.
+        let address = match on {
+            "one" => vec!["https://one.test/a?b=c"],
+            "two" => vec!["http://two.test"],
+            _ => Vec::new(),
+        };
+        assert_eq!(ui.tooltips(), address);
     }
     ui.press("tab");
     ui.press("enter");
@@ -866,6 +873,19 @@ fn a_link_opens_with_mouse_and_keyboard_and_only_web_addresses(cx: &mut TestAppC
     ui.press("shift-tab");
     assert_eq!(ui.focused(), ["Before"]);
     log(&mut ui, &page);
+}
+
+/// Nobody can hit one of thousands, but the keyboard gets to each.
+#[gpui_kit::test]
+fn not_every_link_of_very_many_can_be_pressed(cx: &mut TestAppContext) {
+    let written: String = (0..400).map(|at| format!("[{}](https://a.test/{at}) ", at % 10)).collect();
+    let (mut ui, _) = show_text(cx, &written);
+    assert_eq!(labels(&mut ui, Role::Link).len(), 300);
+    ui.click("After");
+    ui.press("shift-tab");
+    assert_eq!(ui.focused(), ["9"]);
+    ui.press("enter");
+    assert_eq!(ui.opened(), ["https://a.test/399"]);
 }
 
 #[gpui_kit::test]

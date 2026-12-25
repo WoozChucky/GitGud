@@ -20,7 +20,8 @@ use gpui_base::{
 use super::lines::{said, Line, Lines, Marker, Part, Words};
 use super::Markdown;
 use crate::theme::{tokens, Tokens};
-use crate::ui::{in_sight, ring, tooltip, SCROLLBAR};
+use crate::ui::press::tip_beside;
+use crate::ui::{in_sight, pace, ring, tooltip, SCROLLBAR};
 
 /// Texts with more letters than this are measured only once they are in view.
 const MEASURED_AT_ONCE: usize = 20_000;
@@ -790,6 +791,9 @@ impl Body {
                     };
                     let is_first = at == 0;
                     let place = if visible.size.width > px(0.) { visible } else { part };
+                    let address = super::lines::one_line(link.url.as_str());
+                    let is_ringed = has_keyboard && crate::ui::is_ringed(&self.focus, window, cx);
+                    let is_told = is_ringed && is_first && visible.size.height > px(0.);
                     let element = div()
                         .id(("link", number * 4 + at))
                         .test_support()
@@ -804,9 +808,9 @@ impl Body {
                         .when(has_keyboard && is_first, |this| {
                             this.track_focus(&self.focus.clone().tab_stop(true))
                         })
-                        .when(has_keyboard && crate::ui::is_ringed(&self.focus, window, cx), |this| {
-                            this.child(ring(0., radius, cx))
-                        });
+                        .when(is_ringed, |this| this.child(ring(0., radius, cx)))
+                        // The mouse has its tooltip.
+                        .when(is_told, |this| this.child(tip_beside(visible, &address, cx)));
                     let mut element = element.into_any_element();
                     let room = size(place.size.width, place.size.height).map(AvailableSpace::Definite);
                     element.prepaint_as_root(place.origin, room, window, cx);

@@ -7,14 +7,16 @@ use std::rc::Weak;
 use std::time::Duration;
 
 use gpui::{
-    canvas, div, prelude::*, px, AnyElement, AnyView, App, Bounds, ClickEvent, DispatchPhase, Div, ElementId,
-    FocusHandle, Global, Hsla, Interactivity, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
-    PlatformInput, Point, Role, SharedString, Stateful, StyleRefinement, Task, Toggled, Window,
+    canvas, deferred, div, point, prelude::*, px, AnyElement, AnyView, App, Bounds, ClickEvent,
+    DispatchPhase, Div, ElementId, FocusHandle, Global, Hsla, Interactivity, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, PlatformInput, Point, Role, SharedString, Stateful, StyleRefinement, Task, Toggled,
+    Window,
 };
 use gpui_base::{A11yDisabledExt as _, ObservedElement, TestSupportExt as _};
 
+use super::placed::{self, fit, placed};
 use super::{in_sight, Anchor};
-use crate::overlay;
+use crate::overlay::{self, layer};
 use crate::soon::{self, After};
 use crate::theme::tokens;
 
@@ -486,21 +488,38 @@ impl Render for Tooltip {
         if self.of != cx.try_global::<Hush>().map(|hush| hush.count) {
             return gpui::Empty.into_any_element();
         }
-        let tokens = tokens(cx);
-        super::text(cx)
-            .id(ElementId::from((ElementId::from("tooltip"), self.text.clone())))
-            .test_support()
-            .max_w(px(480.))
-            .px(px(8.))
-            .py(px(4.))
-            .bg(tokens.bg_alt)
-            .border_1()
-            .border_color(tokens.border)
-            .rounded(tokens.radius_sm)
-            .text_size(tokens.text_md)
-            .child(self.text.clone())
-            .into_any_element()
+        tip(&self.text, cx).into_any_element()
     }
+}
+
+fn tip(text: &SharedString, cx: &App) -> impl IntoElement {
+    let tokens = tokens(cx);
+    super::text(cx)
+        .id(ElementId::from((ElementId::from("tooltip"), text.clone())))
+        .test_support()
+        .max_w(px(480.))
+        .px(px(8.))
+        .py(px(4.))
+        .bg(tokens.bg_alt)
+        .border_1()
+        .border_color(tokens.border)
+        .rounded(tokens.radius_sm)
+        .text_size(tokens.text_md)
+        .child(text.clone())
+}
+
+/// The same at once, for what has the keyboard: below `of`, or above it when
+/// there is no room.
+pub(super) fn tip_beside(of: Bounds<Pixels>, text: &SharedString, cx: &App) -> AnyElement {
+    const GAP: Pixels = px(4.);
+    let beside = move |size: gpui::Size<Pixels>, window: gpui::Size<Pixels>| {
+        let below = of.bottom() + GAP;
+        let is_below = below + size.height <= window.height - placed::MARGIN;
+        let top = if is_below { below } else { of.top() - GAP - size.height };
+        point(fit(of.left(), size.width, window.width), top.max(placed::MARGIN))
+    };
+    let tip = div().absolute().top_0().left_0().child(placed(tip(text, cx), beside));
+    deferred(tip).with_priority(overlay::front(cx) + layer::HOVER_CARD).into_any_element()
 }
 
 /// For `.tooltip(…)` of an element. It does not show after a press until the
