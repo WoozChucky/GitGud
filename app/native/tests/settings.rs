@@ -7,7 +7,7 @@ use std::fs::{File, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt as _;
 
 use common::host::Host;
-use common::place::{git, until, wait, Place};
+use common::place::{git, runtime, until, wait, Place};
 use common::whole::{shows, start};
 use common::Ui;
 use gitgud_native::app::{self, AppModel, Page};
@@ -111,6 +111,24 @@ impl Turn {
         self.1 = None;
         wait(ui.cx, 100);
     }
+}
+
+/// Switches after what `begin` asks the core for, and the window hears of both
+/// at once.
+fn switches_at_once(
+    ui: &mut Ui,
+    model: &Entity<AppModel>,
+    core: &Core,
+    to: (&str, &str),
+    begin: impl FnOnce(&mut Ui),
+) {
+    let turn = Turn::take(core);
+    begin(ui);
+    ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile(to.0, cx)));
+    let behind = core.run_ordered(|_| Ok(()));
+    drop(turn);
+    runtime().block_on(behind).unwrap();
+    is_shown(ui, model, to.1);
 }
 
 fn names(model: &Entity<AppModel>, ui: &mut Ui) -> Vec<String> {
@@ -337,20 +355,23 @@ fn a_late_answer_brings_nothing_of_another_profile(cx: &mut TestAppContext) {
     let place = Place::new(cx);
     let (mut ui, model, core) = at(&place, SettingsTab::General, cx);
     new_profile(&mut ui, &model, "Work");
+    let change = |minutes| {
+        let model = model.clone();
+        move |ui: &mut Ui| {
+            let change = move |ui: &mut UiSettings| ui.sync.minutes = minutes;
+            ui.with(|_, cx| model.update(cx, |model, cx| model.change_settings(change, cx)));
+        }
+    };
     ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile("default", cx)));
     is_shown(&mut ui, &model, "Default");
-    ui.with(|_, cx| {
-        model.update(cx, |model, cx| {
-            model.change_settings(|ui| ui.sync.minutes = 60, cx);
-            model.switch_profile("work", cx);
-        });
-    });
-    is_shown(&mut ui, &model, "Work");
-    let _lock = locked(&place, "config/profiles/work.toml");
-    ui.with(|_, cx| model.update(cx, |model, cx| model.change_settings(|ui| ui.sync.minutes = 5, cx)));
-    shows(&mut ui, "why not", |ui| errors(ui).len() == 1);
-    assert_eq!(ui.with(|_, cx| app::settings(cx).sync.minutes), 1, "what this one had");
-    drop(core);
+    switches_at_once(&mut ui, &model, &core, ("work", "Work"), change(10));
+    // What comes back when a change fails is what this one had.
+    let lock = locked(&place, "config/profiles/work.toml");
+    change(5)(&mut ui);
+    shows(&mut ui, "why not", |ui| errors(ui).iter().any(|error| error.contains("work.toml")));
+    until(ui.cx, "it is back", |cx| cx.update(|cx| app::settings(cx).sync.minutes) != 5);
+    assert_eq!(ui.with(|_, cx| app::settings(cx).sync.minutes), 1);
+    drop(lock);
 }
 
 /// The answer to the first change does not hide the second one.
@@ -1009,22 +1030,24 @@ fn two_quick_choices_both_stay(cx: &mut TestAppContext) {
 fn the_ai_of_another_profile_is_not_offered(cx: &mut TestAppContext) {
     let place = Place::new(cx);
     let (mut ui, model, core) = at_ai(&place, cx);
+    ui.click("OpenAI");
+    send(&mut ui, "Save");
+    choose(&mut ui, "Active provider", "(none — AI disabled)");
+    becomes(&mut ui, "none is used", || ai(&core).active.is_none());
     new_profile(&mut ui, &model, "Work");
     ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile("default", cx)));
     is_shown(&mut ui, &model, "Default");
+    core.ai_set_active(active(&core), None).unwrap();
+    show(&mut ui, SettingsTab::Edit);
     show(&mut ui, SettingsTab::Ai);
     shows(&mut ui, "the page", |ui| ui.has("Active provider"));
-    ui.click("OpenAI");
-    let turn = Turn::take(&core);
-    click_last(&mut ui, "Save");
-    ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile("work", cx)));
-    turn.end(&mut ui);
-    is_shown(&mut ui, &model, "Work");
+    let choose = |ui: &mut Ui| choose(ui, "Active provider", "openai");
+    switches_at_once(&mut ui, &model, &core, ("work", "Work"), choose);
     assert_eq!(model.read_with(ui.cx, |model, _| model.ai().map(str::to_owned)), None);
     shows(&mut ui, "the page of that one", |ui| ui.has("Active provider"));
     assert_eq!(value(&mut ui, "Active provider"), "(none — AI disabled)");
     core.switch_profile("default".into()).unwrap();
-    assert_eq!(providers(&core), ["openai"], "it was meant for this one");
+    assert_eq!(ai(&core).active.as_deref(), Some("openai"), "it was meant for this one");
 }
 
 #[gpui_kit::test]
@@ -2200,9 +2223,16 @@ fn a_clone_that_runs_is_left_alone_and_can_be_cancelled(cx: &mut TestAppContext)
     assert_eq!((value(&mut ui, "Folder name").as_str(), ui.find("GitHub").selected()), ("large", Some(true)));
     let progress =
         |id: &str, line: &str| Event::CloneProgress { id: id.into(), line: line.into(), percent: Some(5) };
+    // Nothing says which number it has here.
+    for number in 0..200 {
+        let of = format!("clone-{number}");
+        model.update(ui.cx, |_, cx| cx.emit(progress(&of, "Receiving\u{202e}")));
+    }
+    ui.with(|_, _| ());
+    assert!(text(&mut ui).contains("Receiving<U+202E>"));
     model.update(ui.cx, |_, cx| cx.emit(progress("clone-of-another", "Not this one")));
     ui.with(|_, _| ());
-    assert!(!text(&mut ui).contains("Not this one"));
+    assert!(text(&mut ui).contains("Receiving") && !text(&mut ui).contains("Not this one"));
 
     let cancel = |one: &ElementSnapshot| one.path().last() == Some(&ElementId::from("cancel"));
     click_the(&mut ui, "Cancel", cancel);

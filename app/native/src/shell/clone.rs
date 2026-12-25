@@ -15,7 +15,9 @@ use crate::memory;
 use crate::overlay::error_box;
 use crate::texts::{texts, words, Translate as _, Words};
 use crate::theme::tokens;
-use crate::ui::{one_line, Button, ButtonKind, FieldEvent, Icon, IconName, Press, Spinner, TextField};
+use crate::ui::{
+    one_line, paragraph, Button, ButtonKind, FieldEvent, Icon, IconName, Press, Spinner, TextField,
+};
 
 /// Where the last clone came from: "url" or the id of a host.
 const SOURCE: &str = "gg.clone.source";
@@ -294,7 +296,7 @@ impl ClonePanel {
                     .text_size(tokens.text_sm)
                     .text_color(tokens.fg_dim)
                     .children(job.percent.is_none().then(|| Spinner::new("working")))
-                    .child(div().min_w_0().truncate().child(line)),
+                    .child(paragraph(line).min_w_0().truncate()),
             ),
         )
     }
