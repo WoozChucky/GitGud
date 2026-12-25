@@ -8,7 +8,7 @@ use std::os::windows::fs::OpenOptionsExt as _;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use common::place::{commit, git, many_commits, runtime, until, wait, write, Place};
+use common::place::{commit, git, many_commits, soon, until, wait, write, Place};
 use common::{has_dictionary, Ui};
 use gitgud_native::app::{self, actions, flow, AppModel, RepoState};
 use gitgud_native::composer::Composer;
@@ -138,7 +138,7 @@ fn is_quiet(ui: &mut Ui, repo: &Entity<RepoState>) {
 /// Git is busy with the index of this repository until the answer is dropped.
 fn busy(ui: &mut Ui, repo: &Entity<RepoState>) -> OwnedMutexGuard<()> {
     let turn = repo.read_with(ui.cx, |repo, _| repo.index_turn());
-    runtime().block_on(turn)
+    soon(turn)
 }
 
 /// Something has changed the repository from outside.
@@ -1194,7 +1194,7 @@ fn nothing_begins_while_the_profile_is_being_switched(cx: &mut TestAppContext) {
     assert_eq!(git(&path, &["status", "--short"]), "?? b.txt", "nobody knows yet for whom");
     repo.read_with(ui.cx, |repo, _| assert!(repo.is_committing()));
     drop(go_on);
-    futures::executor::block_on(held).unwrap();
+    soon(held).unwrap();
     let text = "Nothing was committed in a, because the profile was switched. The message is still there.";
     until(ui.cx, "it is told", |cx| cx.update(last_error).as_deref() == Some(text));
     ui.wait(100);
@@ -1373,8 +1373,8 @@ fn nothing_is_opened_or_marked_while_another_profile_comes(cx: &mut TestAppConte
         (model.fetch_in_background(a.clone()), cloned)
     });
     let refused = gud_app::account::OTHER_PROFILE;
-    assert_eq!(futures::executor::block_on(fetched), Err(refused.into()));
-    assert_eq!(futures::executor::block_on(cloned), Err(refused.into()));
+    assert_eq!(soon(fetched), Err(refused.into()));
+    assert_eq!(soon(cloned), Err(refused.into()));
     drop(go_on);
     until(ui.cx, "the other profile", |cx| model.read_with(cx, |model, _| !model.is_switching()));
     ui.wait(300);

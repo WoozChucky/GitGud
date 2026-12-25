@@ -2,6 +2,7 @@
 //! real core that works there.
 
 use std::cell::RefCell;
+use std::future::Future;
 use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -36,6 +37,12 @@ static RUNTIME: Mutex<Option<Handle>> = Mutex::new(None);
 /// That of the [`Place`] there is.
 pub fn runtime() -> Handle {
     RUNTIME.lock().unwrap().clone().expect("there is no place")
+}
+
+/// What comes from the core. A test that waits for ever says nothing.
+pub fn soon<T>(answer: impl Future<Output = T>) -> T {
+    let limited = async { tokio::time::timeout(Duration::from_secs(60), answer).await };
+    runtime().block_on(limited).expect("an answer")
 }
 
 impl Place {

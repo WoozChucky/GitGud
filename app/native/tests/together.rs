@@ -6,7 +6,7 @@ mod common;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use common::place::{commit, git, many_commits, until, write, Place};
+use common::place::{commit, git, many_commits, soon, until, write, Place};
 use common::whole::{is_read, shows, start};
 use common::Ui;
 use gitgud_native::app::{AppModel, DraggedRef, Grip, RepoState};
@@ -515,7 +515,7 @@ fn tabs_keep_what_is_half_done(cx: &mut TestAppContext) {
     // The end of the program, and its next start.
     ui.with(|_, cx| model.update(cx, |model, _| model.save_rest()));
     let core = model.read_with(ui.cx, |model, _| model.bridge().core().clone());
-    futures::executor::block_on(core.run_ordered(|_| Ok(()))).unwrap();
+    soon(core.run_ordered(|_| Ok(()))).unwrap();
     let session = core.get_settings().unwrap().session.unwrap();
     assert_eq!(session.tabs.iter().map(|tab| tab.path.as_str()).collect::<Vec<_>>(), [&one, &two]);
     assert_eq!(session.active.as_deref(), Some(one.as_str()));

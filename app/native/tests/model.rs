@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use common::host::Host;
-use common::place::{commit, commits, git, many_commits, runtime, until, wait, write, Place};
+use common::place::{commit, commits, git, many_commits, soon, until, wait, write, Place};
 use common::Ui;
 use gitgud_native::app::{self, actions, flow, AppModel, RepoEvent, RepoState};
 use gpui_kit::{
@@ -123,7 +123,7 @@ fn the_tabs_are_remembered(cx: &mut TestAppContext) {
         model.save_rest();
     });
     let last = core.run_ordered(|_| Ok(()));
-    futures::executor::block_on(last).unwrap();
+    soon(last).unwrap();
     let session = saved();
     assert_eq!((session.tabs.len(), session.active.as_deref()), (1, Some(a.as_str())));
     assert_eq!(session.tabs[0].alias.as_deref(), Some("Other"));
@@ -1223,7 +1223,7 @@ fn nothing_is_asked_when_nobody_wants_to_know(cx: &mut TestAppContext) {
 /// What the core says about the host of that repository now.
 fn there(model: &Entity<AppModel>, path: &str, cx: &mut TestAppContext) -> gud_app::hosting::Host {
     let (core, profile) = model.read_with(cx, |model, _| (model.bridge().core().clone(), model.profile_id()));
-    runtime().block_on(core.integrations_status(profile, path.into())).unwrap().host.unwrap()
+    soon(core.integrations_status(profile, path.into())).unwrap().host.unwrap()
 }
 
 fn follow(model: &Entity<AppModel>, facts: Facts, cx: &mut TestAppContext) {

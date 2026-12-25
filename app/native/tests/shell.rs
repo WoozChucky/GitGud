@@ -5,9 +5,8 @@ mod common;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
 
-use common::place::{commit, git, runtime, until, wait, write, Place};
+use common::place::{commit, git, runtime, soon, until, wait, write, Place};
 use common::whole::{is_read, shows, start, start_with};
 use common::Ui;
 use gitgud_native::app::{self, AppModel, Page, RepoEvent};
@@ -796,8 +795,7 @@ fn wait_for(
 }
 
 fn answered(asked: tokio::task::JoinHandle<Response>) -> Response {
-    let answered = async { tokio::time::timeout(Duration::from_secs(60), asked).await };
-    runtime().block_on(answered).expect("an answer").unwrap()
+    soon(asked).unwrap()
 }
 
 fn answer(asked: tokio::task::JoinHandle<Response>) -> Option<String> {

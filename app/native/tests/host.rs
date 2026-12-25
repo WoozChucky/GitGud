@@ -4,7 +4,7 @@
 mod common;
 
 use common::host::Host;
-use common::place::{runtime, until, wait, Place};
+use common::place::{soon, until, wait, Place};
 use common::whole::{count, fold, shows, start};
 use common::Ui;
 use gitgud_native::app::{unsent, AppModel, DraftKey};
@@ -86,7 +86,7 @@ fn a_section_asks_only_when_it_is_open(cx: &mut TestAppContext) {
 fn each_server_can_be_the_test_host(cx: &mut TestAppContext) {
     let place = Place::new(cx);
     let list = json!([]);
-    for (provider, path, answer) in [
+    for (provider, path, body) in [
         ("github", PULLS, list.clone()),
         ("gitlab", "/api/v4/projects/example%2Fshop/merge_requests", list.clone()),
         ("bitbucket", "/bitbucket/repositories/example/shop/pullrequests", json!({ "values": [] })),
@@ -101,12 +101,12 @@ fn each_server_can_be_the_test_host(cx: &mut TestAppContext) {
         let origin = place.connected_to(&host, provider);
         let repo = place.empty_repo(provider);
         common::place::git(&repo, &["remote", "add", "origin", &origin]);
-        host.answers("GET", path, 200, answer);
+        host.answers("GET", path, 200, body);
         let model = place.model(cx);
         let core = model.read_with(cx, |model, _| model.bridge().core().clone());
         let profile = core.list_profiles().unwrap().active;
-        let status = runtime().block_on(core.integrations_status(profile.into(), repo)).unwrap();
-        let pulls = runtime().block_on(core.repo_pulls(status.host.unwrap(), "open".into(), None));
+        let status = soon(core.integrations_status(profile.into(), repo)).unwrap();
+        let pulls = soon(core.repo_pulls(status.host.unwrap(), "open".into(), None));
         assert_eq!(pulls.map(|pulls| pulls.len()), Ok(0), "{provider}: {:?}", host.requests());
         // The next one is not on this server.
         let mut settings = gud_store::Settings::load().unwrap();
@@ -120,8 +120,8 @@ fn no_test_reaches_another_address(cx: &mut TestAppContext) {
     let path = place.repo("shop");
     let (mut ui, _) = start(&place, &[&path], cx);
     let core = core(&mut ui);
-    let picture = runtime().block_on(core.picture("https://gitgud.invalid/a.png".into())).unwrap_err();
-    let avatar = runtime().block_on(core.avatar("somebody@gitgud.invalid".into())).unwrap_err();
+    let picture = soon(core.picture("https://gitgud.invalid/a.png".into())).unwrap_err();
+    let avatar = soon(core.avatar("somebody@gitgud.invalid".into())).unwrap_err();
     for error in [picture, avatar] {
         assert!(!error.contains("dns"), "it was looked up: {error}");
     }
