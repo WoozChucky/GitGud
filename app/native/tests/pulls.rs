@@ -986,14 +986,15 @@ fn a_jump_shows_what_was_meant_or_nothing(cx: &mut TestAppContext) {
     jump(&mut ui, other, known(1, "Another one"));
     shows(&mut ui, "the other one", |ui| ui.has("#1 Another one") && ui.has(COMMENT));
     assert!(is_open(&mut ui, "#1 Another one"));
-    assert!(ui.has("#2 Two") && !ui.has("#1 One"));
+    shows(&mut ui, "its list", |ui| rows(ui) == ["#1 Another one", "#2 Two"]);
 
     // The jump is older.
     jump(&mut ui, shop, known(1, "One"));
     let told = "PR #1 is in example/shop, but origin is another repository by now.";
     shows(&mut ui, "why nothing opens", |ui| ui.has(told));
-    assert!(!ui.has("Merge") && !ui.has("#1 One") && ui.has("#1 Another one"));
+    // The list was asked again, and may still be on its way.
     shows(&mut ui, "the list as it was", |ui| rows(ui) == ["#1 Another one", "#2 Two"]);
+    assert!(!ui.has("Merge"));
 }
 
 /// Also in a stack. Each is a line of its own.
