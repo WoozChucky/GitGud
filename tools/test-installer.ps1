@@ -179,8 +179,8 @@ $app | Stop-Process -Force
 $app.WaitForExit()
 
 Write-Host '-- native, which opens when it was chosen, and is closed by an update'
+Edit-Programs # before, because nobody can write into a program that runs
 $native = Assert-Opens 'gitgud-native' 'as chosen'
-Edit-Programs
 Invoke-Setup $Setup '/S', '/UPDATE'
 if (-not $native.WaitForExit(5000)) { throw 'gitgud-native.exe still runs' }
 Assert-Updated
