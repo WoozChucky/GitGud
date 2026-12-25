@@ -16,17 +16,16 @@ use gud_git::StatusReport;
 use gud_ui_core::changes::{split, to_stage, Change};
 use gud_ui_core::composer::{self, Files};
 use gud_ui_core::drafts::CommitDraft;
-use gud_ui_core::history::SettingsTab;
 use gud_ui_core::repo::{head, Failure, Operation};
 use gud_ui_core::t;
 
 use crate::app::flow::{self, Ended};
 use crate::app::{drafts, settings, tell_error, RepoState};
+use crate::assist::write_button;
 use crate::changes::{says, Compact};
-use crate::settings;
 use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
-use crate::ui::{mono, tooltip, Checkbox, FieldEvent, IconName, TextArea, TextField};
+use crate::ui::{mono, tooltip, Checkbox, FieldEvent, TextArea, TextField};
 
 /// Before the first window: the keys of this folder.
 pub fn init(_: &mut App) {}
@@ -376,13 +375,6 @@ impl Render for Composer {
         let height = px(17. * self.rows as f32 + 16.);
         let (texts, length) = (texts(cx), composer::length(&draft.summary));
 
-        let ai = Compact::new("set-up-ai", cx.t("tabs.changes.setUpAi"), (9., 3.))
-            .ghost()
-            .size(tokens.text_md)
-            .icon(IconName::Sparkle)
-            .tooltip(cx.t("tabs.changes.setUpAiTitle"))
-            .disabled(!settings::IS_THERE)
-            .on_click(|_, _, cx| settings::open(SettingsTab::Ai, cx));
         let caption = div()
             .flex()
             .flex_wrap()
@@ -394,7 +386,7 @@ impl Render for Composer {
             // It breaks before the button goes to another line, as long as
             // there is room for its longest word.
             .child(div().flex_1().min_w(px(60.)).child(cx.t("tabs.changes.commitMessage")))
-            .child(ai);
+            .child(write_button(&self.repo, self.files, cx));
         let counter = mono(div(), cx)
             .id("counter")
             .test_support()

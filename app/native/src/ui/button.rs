@@ -77,12 +77,19 @@ pub struct Button {
     press: Press,
     kind: ButtonKind,
     icon: Option<IconName>,
+    is_icon_lit: bool,
     busy: bool,
 }
 
 impl Button {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
-        Self { press: Press::new(id, label), kind: ButtonKind::Plain, icon: None, busy: false }
+        Self {
+            press: Press::new(id, label),
+            kind: ButtonKind::Plain,
+            icon: None,
+            is_icon_lit: false,
+            busy: false,
+        }
     }
 
     pub fn kind(mut self, kind: ButtonKind) -> Self {
@@ -93,6 +100,12 @@ impl Button {
     /// Before the text.
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// The icon has the colour of GitGud while the button can be pressed.
+    pub fn icon_lit(mut self, is_icon_lit: bool) -> Self {
+        self.is_icon_lit = is_icon_lit;
         self
     }
 
@@ -147,6 +160,7 @@ impl RenderOnce for Button {
         }
         let hovered = kind.paint(&tokens, Shown::Hovered);
         let pressed = kind.paint(&tokens, Shown::Pressed);
+        let is_icon_lit = self.is_icon_lit && !disabled;
         let spinner = self.busy.then(|| Spinner::new((self.press.id.clone(), "busy")));
         self.press
             .element(1., tokens.radius_sm)
@@ -167,7 +181,10 @@ impl RenderOnce for Button {
             }))
             .when(!disabled, |this| this.active(|style| style.bg(pressed.bg).border_color(pressed.border)))
             .children(spinner)
-            .children(self.icon.map(|icon| Icon::new(icon).size(px(15.))))
+            .children(self.icon.map(|icon| match is_icon_lit {
+                true => Icon::new(icon).size(px(14.)).colour(tokens.accent),
+                false => Icon::new(icon).size(px(15.)),
+            }))
             .child(label)
     }
 }

@@ -289,6 +289,19 @@ mod writing_with_ai {
     }
 
     #[test]
+    fn stops_everywhere_and_keeps_what_was_typed() {
+        let mut drafts = Drafts::default();
+        let _ = typed(&mut drafts, ALPHA, "Mine");
+        let asked = [ALPHA, BETA].map(|path| (path, drafts.start_writing(path)));
+        drafts.stop_all_writing();
+        for (path, request) in asked {
+            assert!(!drafts.is_writing(path));
+            assert!(matches!(drafts.finish_writing(path, request, Some("Late")), Written::Unwanted));
+        }
+        assert_eq!(text(&drafts, ALPHA), ["Mine", ""]);
+    }
+
+    #[test]
     fn keeps_the_ticks() {
         let mut drafts = Drafts::default();
         let _ = drafts.amend(ALPHA, true, Some(&oid(1)));

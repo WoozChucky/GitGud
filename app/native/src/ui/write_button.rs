@@ -33,6 +33,7 @@ pub struct WriteButton {
     id: ElementId,
     writing: Writing,
     disabled: bool,
+    is_lit: bool,
     write_title: SharedString,
     set_up: (SharedString, SharedString),
     on_press: OnPress,
@@ -52,6 +53,7 @@ impl WriteButton {
             id: id.into(),
             writing,
             disabled: false,
+            is_lit: false,
             write_title: title.into(),
             set_up: (cx.t("tabs.changes.setUpAi"), cx.t("tabs.changes.setUpAiTitle")),
             on_press: Rc::new(on_press),
@@ -61,6 +63,12 @@ impl WriteButton {
     /// There is nothing to write about.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Its icon has the colour of GitGud, as beside a commit message.
+    pub fn lit(mut self) -> Self {
+        self.is_lit = true;
         self
     }
 
@@ -79,7 +87,7 @@ impl RenderOnce for WriteButton {
         };
         let id = self.id.clone();
         // One button, whatever it does now, so that it keeps the keyboard.
-        let main = |label: SharedString| Button::new((id.clone(), "write"), label);
+        let main = |label: SharedString| Button::new((id.clone(), "write"), label).icon_lit(self.is_lit);
         let undo = matches!(self.writing, Writing::Ready { can_undo: true }).then(|| {
             let undo = Button::new((id.clone(), "undo"), cx.t("tabs.changes.undoWriting"));
             let undo = undo.kind(ButtonKind::Ghost).tooltip(cx.t("tabs.changes.undoWritingTitle"));

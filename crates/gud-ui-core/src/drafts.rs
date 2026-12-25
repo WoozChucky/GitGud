@@ -256,6 +256,11 @@ impl Drafts {
         self.state_mut(path).writing = None;
     }
 
+    /// Another profile comes, and it was asked with the account of this one.
+    pub fn stop_all_writing(&mut self) {
+        self.repos.values_mut().for_each(|state| state.writing = None);
+    }
+
     /// The answer is there, or None when the AI had none.
     pub fn finish_writing(&mut self, path: &str, request: Request, message: Option<&str>) -> Written {
         let state = self.state_mut(path);

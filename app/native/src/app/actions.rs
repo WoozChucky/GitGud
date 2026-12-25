@@ -950,9 +950,14 @@ async fn edit_message(flow: &mut Flow, oid: String) {
     let of = oid.clone();
     let message = flow.get(|core, path| async move { core.commit_message(path, of).await }).await;
     let Some(message) = message else { return };
+    reword(flow, t("modal.editCommitMessage"), oid, message);
+}
+
+/// Asks for another message for the last commit, with this one to begin with.
+pub fn reword(flow: &mut Flow, title: Label, oid: String, message: String) {
     let fields =
         |cx: &App| vec![FormField::multiline("message", cx.t("modal.message")).value(message).required()];
-    flow.form(t("modal.editCommitMessage"), None, "modal.amend", fields, async move |flow, values| {
+    flow.form(title, None, "modal.amend", fields, async move |flow, values| {
         let (oid, message) = (oid.clone(), values.text("message").to_string());
         let work =
             |core: gud_app::Core, path| core.commit(path, message, Some(true), None, Some(true), Some(oid));

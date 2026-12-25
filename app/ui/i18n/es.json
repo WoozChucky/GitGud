@@ -1061,5 +1061,9 @@
     "elevated": "GitGud ya se está ejecutando como administrador, así que desde aquí no se puede abrir nada en él. Usa su ventana, o ciérralo y vuelve a iniciar GitGud.",
     "silent": "GitGud ya se está ejecutando, pero no responde. Ciérralo en el Administrador de tareas y vuelve a iniciarlo.",
     "silentClose": "GitGud ya se está ejecutando, pero no responde. ¿Cerrarlo y volver a iniciarlo? Sus terminales se cierran y los mensajes de commit sin usar se pierden."
+  },
+  "writing": {
+    "use": "Usar el texto de la IA",
+    "useTitle": "Escribiste mientras la IA redactaba, por eso tu texto se mantuvo. Esto pone el mensaje de la IA en su lugar."
   }
 }

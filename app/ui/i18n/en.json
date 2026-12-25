@@ -1061,5 +1061,9 @@
     "elevated": "GitGud is already running as administrator, so nothing can be opened in it from here. Use its window, or close it and start GitGud again.",
     "silent": "GitGud is already running but does not answer. Close it in Task Manager and start it again.",
     "silentClose": "GitGud is already running but does not answer. Close it and start again? Its terminals are closed, and commit messages you have not used yet are lost."
+  },
+  "writing": {
+    "use": "Use the AI's text",
+    "useTitle": "You typed while the AI was writing, so your text stayed. This puts the AI's message in its place."
   }
 }

@@ -4,7 +4,7 @@
 use gpui::{prelude::*, px, App, ClickEvent, ElementId, Hsla, Pixels, SharedString, Window};
 
 use crate::theme::tokens;
-use crate::ui::{lit_when, Icon, IconName, Press};
+use crate::ui::{lit_when, Press};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -18,7 +18,6 @@ enum Kind {
 pub struct Compact {
     press: Press,
     kind: Kind,
-    icon: Option<IconName>,
     room: (f32, f32),
     size: Option<Pixels>,
     dim: bool,
@@ -30,7 +29,7 @@ impl Compact {
     /// `room` is left at the sides, and above and below.
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>, room: (f32, f32)) -> Self {
         let press = Press::new(id, label);
-        Self { press, kind: Kind::Plain, icon: None, room, size: None, dim: false, link: false, wide: false }
+        Self { press, kind: Kind::Plain, room, size: None, dim: false, link: false, wide: false }
     }
 
     /// Without a frame.
@@ -43,11 +42,6 @@ impl Compact {
     pub fn success(mut self) -> Self {
         self.kind = Kind::Success;
         self.wide = true;
-        self
-    }
-
-    pub fn icon(mut self, icon: IconName) -> Self {
-        self.icon = Some(icon);
         self
     }
 
@@ -107,14 +101,6 @@ impl RenderOnce for Compact {
             Kind::Ghost => [tokens.fg_dim, tokens.fg],
             Kind::Plain => [if self.dim { tokens.fg_dim } else { tokens.fg }, tokens.fg],
         };
-        let icon = self.icon.map(|icon| {
-            let icon = Icon::new(icon).size(px(14.));
-            if disabled {
-                icon
-            } else {
-                icon.colour(tokens.accent)
-            }
-        });
         self.press
             .element(1., tokens.radius_sm)
             .justify_center()
@@ -132,7 +118,6 @@ impl RenderOnce for Compact {
             .when(self.kind == Kind::Success, |this| this.font_weight(tokens.medium))
             .hover(lit_when(!disabled, |style| style.bg(bg[1]).border_color(border[1]).text_color(text[1])))
             .when(!disabled, |this| this.active(|style| style.bg(bg[2])))
-            .children(icon)
             .child(label)
     }
 }
