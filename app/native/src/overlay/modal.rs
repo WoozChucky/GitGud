@@ -7,7 +7,7 @@ use gpui::{
 use gpui_base::{FocusTrapElement as _, TestSupportExt as _};
 
 use crate::theme::tokens;
-use crate::ui::in_sight;
+use crate::ui::{in_sight, paragraph};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ModalId(pub(super) u64);
@@ -206,8 +206,7 @@ pub(crate) fn title(text: SharedString, cx: &App) -> impl IntoElement {
 }
 
 pub(crate) fn message(text: SharedString, cx: &App) -> impl IntoElement {
-    let line = div().id("message").test_support().role(Role::Label).aria_label(text.clone());
-    line.text_color(tokens(cx).fg_dim).child(text)
+    paragraph(text).text_color(tokens(cx).fg_dim)
 }
 
 pub(crate) fn actions() -> gpui::Div {

@@ -2,7 +2,7 @@ use gpui::{div, prelude::*, px, App, ClickEvent, ElementId, Role, SharedString, 
 use gpui_base::TestSupportExt as _;
 
 use super::press::{OnClick, Press};
-use super::{Icon, IconName};
+use super::{paragraph, Icon, IconName};
 use crate::theme::tokens;
 
 /// Says why there is nothing, and what to do about it.
@@ -97,7 +97,7 @@ impl RenderOnce for EmptyState {
             )
             // Forty times the width of a zero.
             .children(
-                self.hint.map(|hint| div().max_w(hint_size * 0.539 * 40.).text_size(hint_size).child(hint)),
+                self.hint.map(|hint| paragraph(hint).max_w(hint_size * 0.539 * 40.).text_size(hint_size)),
             )
             .children(action)
     }

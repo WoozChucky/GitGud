@@ -75,6 +75,7 @@ impl ButtonKind {
 #[derive(IntoElement)]
 pub struct Button {
     press: Press,
+    text: Option<SharedString>,
     kind: ButtonKind,
     icon: Option<IconName>,
     is_icon_lit: bool,
@@ -85,11 +86,18 @@ impl Button {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
         Self {
             press: Press::new(id, label),
+            text: None,
             kind: ButtonKind::Plain,
             icon: None,
             is_icon_lit: false,
             busy: false,
         }
+    }
+
+    /// What it says instead of its name, where what is around it says the rest.
+    pub fn text(mut self, text: impl Into<SharedString>) -> Self {
+        self.text = Some(text.into());
+        self
     }
 
     pub fn kind(mut self, kind: ButtonKind) -> Self {
@@ -146,7 +154,8 @@ impl Button {
 impl RenderOnce for Button {
     fn render(mut self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let tokens = tokens(cx);
-        let (kind, disabled, label) = (self.kind, self.press.disabled, self.press.label.clone());
+        let (kind, disabled) = (self.kind, self.press.disabled);
+        let text = self.text.take().unwrap_or_else(|| self.press.label.clone());
         let mut now = kind.paint(&tokens, self.press.shown);
         if disabled && kind == ButtonKind::Primary {
             // The browser fades the finished button. GPUI fades each part, and
@@ -185,7 +194,7 @@ impl RenderOnce for Button {
                 true => Icon::new(icon).size(px(14.)).colour(tokens.accent),
                 false => Icon::new(icon).size(px(15.)),
             }))
-            .child(label)
+            .child(text)
     }
 }
 

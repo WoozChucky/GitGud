@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt;
 use std::rc::Rc;
 
 use futures::channel::oneshot;
@@ -10,10 +11,11 @@ use gpui_base::TestSupportExt as _;
 
 use super::modal::{actions, message, title};
 use super::{close_modal, open_modal, Answer, Modal, ModalId};
-use crate::texts::Translate as _;
+use crate::texts::{error_text, Translate as _};
 use crate::theme::tokens;
 use crate::ui::{
-    Button, ButtonKind, Checkbox, FieldEvent, Live, Select, SelectEvent, SelectOption, TextArea, TextField,
+    paragraph, visible, Button, ButtonKind, Checkbox, FieldEvent, Live, Select, SelectEvent, SelectOption,
+    TextArea, TextField,
 };
 
 type Transform = Box<dyn Fn(&str) -> String>;
@@ -22,10 +24,17 @@ type Submit = Rc<dyn Fn(FormValues, &mut Window, &mut App) -> Task<Result<(), St
 type Link = Rc<dyn Fn(FormValues, &mut Window, &mut App)>;
 
 /// What stands in a form, by the names of its fields.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct FormValues {
     texts: BTreeMap<&'static str, SharedString>,
     ticks: BTreeMap<&'static str, bool>,
+}
+
+/// One of them can be a password, which must not get into a log.
+impl fmt::Debug for FormValues {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.debug_set().entries(self.texts.keys().chain(self.ticks.keys())).finish()
+    }
 }
 
 impl FormValues {
@@ -474,12 +483,14 @@ impl FormView {
                     .child(line.label.clone()),
             )
             .child(div().flex().gap(px(6.)).child(div().flex_1().min_w_0().child(control)).children(browse))
-            .children(line.hint.clone().map(|hint| div().text_size(tokens.text_sm).child(hint)))
+            .children(line.hint.clone().map(|hint| paragraph(hint).text_size(tokens.text_sm)))
             .into_any_element()
     }
 }
 
+/// What the core or a server said went wrong.
 pub(crate) fn error_box(error: SharedString, cx: &App) -> Live<impl Element + use<>> {
+    let error = SharedString::from(visible(&error_text(&error, cx)));
     let tokens = tokens(cx);
     let text = gpui_base::SelectableText::new("text", error.clone());
     Live::assertive(
@@ -546,6 +557,12 @@ mod tests {
     use gpui_kit::TestAppContext;
 
     use super::*;
+
+    #[test]
+    fn what_is_typed_is_not_in_a_log() {
+        let texts = BTreeMap::from([("token", "the-secret".into())]);
+        assert_eq!(format!("{:?}", FormValues { texts, ..FormValues::default() }), r#"{"token"}"#);
+    }
 
     #[gpui_kit::test]
     fn an_error_is_told_to_screen_readers(cx: &mut TestAppContext) {
