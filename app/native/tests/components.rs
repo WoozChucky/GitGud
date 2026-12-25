@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -1022,6 +1022,68 @@ fn pictures_of_hosts_do_not_depend_on_the_setting_for_authors(cx: &mut TestAppCo
     assert!(pictures.read_with(ui.cx, |pictures, _| pictures.picture(&address("ada")).is_some()));
 }
 
+/// Something else is drawn again while the picture is on its way.
+#[gpui_kit::test]
+fn a_picture_shows_as_soon_as_it_is_there(cx: &mut TestAppContext) {
+    let asked = asked_pictures(cx);
+    let (mut ui, page) = open(
+        cx,
+        |_, _| (Rc::new(Cell::new(0)), Vec::new()),
+        |draws, _, _| {
+            draws.set(draws.get() + 1);
+            let of = PictureOf::Address("https://host.test/ada".into());
+            div().child(Avatar::new(of, "ada", 20.)).into_any_element()
+        },
+    );
+    for _ in 0..3 {
+        page.update(ui.cx, |_, cx| cx.notify());
+        ui.with(|_, _| ());
+    }
+    assert_eq!(asked.borrow().len(), 1);
+    let draws = page.read_with(ui.cx, |page, _| page.thing.clone());
+    let before = draws.get();
+    ui.cx.executor().advance_clock(Duration::from_millis(20));
+    ui.cx.run_until_parked();
+    assert!(draws.get() > before, "nobody draws it");
+}
+
+/// No answer is no picture for now only. That there is none is for good.
+#[gpui_kit::test]
+fn a_picture_is_asked_for_again_after_a_failure(cx: &mut TestAppContext) {
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let list = asked.clone();
+    cx.update(|cx| {
+        let load = move |of: PictureOf, _: &mut App| {
+            let name = format!("{of:?}").contains("eve");
+            list.borrow_mut().push(name);
+            gpui_kit::Task::ready(if name { pictures::Answer::None } else { pictures::Answer::Failed })
+        };
+        pictures::start(load, cx);
+    });
+    let (mut ui, page) = open(
+        cx,
+        |_, _| ((), Vec::new()),
+        |(), _, _| {
+            let of = |name: &str| PictureOf::Address(format!("https://host.test/{name}").into());
+            let avatars = ["bob", "eve"].map(|name| Avatar::new(of(name), name, 20.));
+            div().children(avatars).into_any_element()
+        },
+    );
+    let look = |ui: &mut Ui| {
+        for _ in 0..5 {
+            page.update(ui.cx, |_, cx| cx.notify());
+            ui.wait(1000);
+        }
+        std::mem::take(&mut *asked.borrow_mut())
+    };
+    let mut first = look(&mut ui);
+    first.sort_unstable();
+    assert_eq!(first, [false, true]);
+    assert!(look(&mut ui).is_empty(), "nobody is asked all the time");
+    ui.wait(5 * 60_000);
+    assert_eq!(look(&mut ui), [false]);
+}
+
 /// Hosts are asked first, and a card that is gone is forgotten in the end.
 #[gpui_kit::test]
 fn a_few_pictures_are_asked_for_at_once(cx: &mut TestAppContext) {
@@ -1173,6 +1235,30 @@ fn a_comment_is_sent_once(cx: &mut TestAppContext) {
     // The list was read again with it, before or after.
     list(&mut ui, &page, Moment::now(), vec![comment(1, "first"), comment(2, "once")]);
     assert_eq!(labels(&mut ui, Role::Paragraph), ["first", "once"]);
+}
+
+/// An approval needs no text, so an empty one is sent as well.
+#[gpui_kit::test]
+fn what_is_on_its_way_is_not_sent_again(cx: &mut TestAppContext) {
+    let (mut ui, page) = talk(cx);
+    let draft = page.read_with(ui.cx, |page, cx| {
+        page.thing.comments.as_ref().unwrap().read(cx).draft().clone()
+    });
+    let times = Rc::new(Cell::new(0));
+    let (answer, wait) = futures::channel::oneshot::channel::<Result<(), String>>();
+    let mut wait = Some(wait);
+    let mut send = |ui: &mut Ui| {
+        let (times, wait) = (times.clone(), wait.take());
+        let send = move |_, cx: &mut App| {
+            times.set(times.get() + 1);
+            cx.background_executor().spawn(async move { wait.unwrap().await.unwrap() })
+        };
+        ui.with(|_, cx| draft.update(cx, |draft, cx| draft.send(send, |_, _| (), cx)))
+    };
+    assert_eq!((send(&mut ui), send(&mut ui)), (true, false));
+    answer.send(Ok(())).unwrap();
+    ui.wait(10);
+    assert_eq!(times.get(), 1);
 }
 
 /// Not every server tells which comment it is.

@@ -39,7 +39,7 @@ impl RenderOnce for Avatar {
             if let Some(picture) = known.picture(&self.of) {
                 return Some(picture);
             }
-            if known.is_new(&self.of) {
+            if known.may_come(&self.of) {
                 let (id, of) = (SharedString::from(format!("avatar {:?}", self.of)), self.of.clone());
                 window.use_keyed_state(id, cx, move |_, cx| {
                     let wanted = of.clone();

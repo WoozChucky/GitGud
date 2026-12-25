@@ -5,6 +5,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::Cursor;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{App, AppContext as _, Context, Entity, Global, RenderImage, SharedString, Task};
 use gud_app::Core;
@@ -25,6 +26,8 @@ const LARGEST: u32 = 512;
 /// Nor may it need more bytes on the way than a few such pictures: those inside
 /// of a GIF have sizes of their own.
 const MOST_BYTES: u64 = 4 * 4 * LARGEST as u64 * LARGEST as u64;
+/// So long nobody is asked again after there was no answer.
+const AGAIN: Duration = Duration::from_secs(5 * 60);
 /// What is kept is not larger than this: twice what is shown of it.
 const KEPT: u32 = 40;
 
@@ -55,12 +58,34 @@ impl PictureOf {
     }
 }
 
-type Load = Rc<dyn Fn(PictureOf, &mut App) -> Task<Option<Arc<RenderImage>>>>;
+/// What came back.
+pub enum Answer {
+    Picture(Arc<RenderImage>),
+    /// There is none.
+    None,
+    /// Nobody could be asked, or not well.
+    Failed,
+}
+
+impl From<Option<Arc<RenderImage>>> for Answer {
+    fn from(picture: Option<Arc<RenderImage>>) -> Self {
+        picture.map_or(Self::None, Self::Picture)
+    }
+}
+
+enum State {
+    Asked,
+    There(Arc<RenderImage>),
+    None,
+    /// It is asked for again some time later, if somebody sees it then.
+    Failed,
+}
+
+type Load = Rc<dyn Fn(PictureOf, &mut App) -> Task<Answer>>;
 
 pub struct Pictures {
     load: Load,
-    /// None while it is on its way, and when there is none.
-    known: HashMap<PictureOf, Option<Arc<RenderImage>>>,
+    known: HashMap<PictureOf, State>,
     /// The authors in view, last first.
     authors: Vec<PictureOf>,
     /// What else somebody looks at, the newest first.
@@ -83,16 +108,27 @@ pub fn init(core: Core, cx: &mut App) {
                     PictureOf::Address(address) => core.picture(address.into()).await,
                 }
             });
-            // No picture is as good as an answer, and tells the user nothing new.
-            cx.background_executor().spawn(async move { decode(&bytes.await.ok()??).ok() })
+            // That there is no answer tells the user nothing new.
+            cx.background_executor().spawn(async move {
+                match bytes.await {
+                    Ok(bytes) => Answer::from(bytes.and_then(|bytes| decode(&bytes).ok())),
+                    Err(_) => Answer::Failed,
+                }
+            })
         },
         cx,
     );
 }
 
 /// `load` gets a picture.
-pub fn start(load: impl Fn(PictureOf, &mut App) -> Task<Option<Arc<RenderImage>>> + 'static, cx: &mut App) {
-    let load = Rc::new(load);
+pub fn start<T: Into<Answer> + 'static>(
+    load: impl Fn(PictureOf, &mut App) -> Task<T> + 'static,
+    cx: &mut App,
+) {
+    let load: Load = Rc::new(move |of, cx| {
+        let loaded = load(of, cx);
+        cx.spawn(async move |_| loaded.await.into())
+    });
     let pictures = cx.new(|_| Pictures {
         load,
         known: HashMap::new(),
@@ -152,7 +188,16 @@ fn decode(bytes: &[u8]) -> ImageResult<Arc<RenderImage>> {
 
 impl Pictures {
     pub fn picture(&self, of: &PictureOf) -> Option<Arc<RenderImage>> {
-        self.known.get(&of.clone().key()?)?.clone()
+        match self.known.get(&of.clone().key()?)? {
+            State::There(picture) => Some(picture.clone()),
+            State::Asked | State::None | State::Failed => None,
+        }
+    }
+
+    /// Whether there can be one soon, for whoever waits for it.
+    pub(super) fn may_come(&self, of: &PictureOf) -> bool {
+        let known = of.clone().key().map(|key| self.known.get(&key));
+        matches!(known, Some(None | Some(State::Asked)))
     }
 
     /// Whether nobody has asked for this one yet.
@@ -197,23 +242,40 @@ impl Pictures {
                 continue;
             }
             if self.known.len() >= MOST {
-                for picture in self.known.drain().filter_map(|(_, picture)| picture) {
-                    cx.drop_image(picture, None);
+                for (_, state) in self.known.drain() {
+                    if let State::There(picture) = state {
+                        cx.drop_image(picture, None);
+                    }
                 }
             }
-            self.known.insert(key.clone(), None);
+            self.known.insert(key.clone(), State::Asked);
             self.running += 1;
             let loaded = (self.load)(key.clone(), cx);
             cx.spawn(async move |this, cx| {
-                let picture = loaded.await;
+                let answer = loaded.await;
+                let has_failed = matches!(answer, Answer::Failed);
                 let _ = this.update(cx, |this, cx| {
                     this.running -= 1;
-                    if picture.is_some() {
-                        this.known.insert(key, picture);
+                    let state = match answer {
+                        Answer::Picture(picture) => State::There(picture),
+                        Answer::None => State::None,
+                        Answer::Failed => State::Failed,
+                    };
+                    let is_there = matches!(state, State::There(_));
+                    this.known.insert(key.clone(), state);
+                    if is_there {
                         cx.notify();
                     }
                     this.go_on(cx);
                 });
+                if has_failed {
+                    cx.background_executor().timer(AGAIN).await;
+                    let _ = this.update(cx, |this, _| {
+                        if matches!(this.known.get(&key), Some(State::Failed)) {
+                            this.known.remove(&key);
+                        }
+                    });
+                }
             })
             .detach();
         }
