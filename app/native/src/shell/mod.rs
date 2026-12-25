@@ -23,6 +23,7 @@ mod toolbar;
 mod top_bar;
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use gpui::{
     div, prelude::*, px, App, Context, Entity, EntityId, FocusHandle, Focusable, StyleRefinement,
@@ -89,6 +90,9 @@ impl Above {
     }
 }
 
+/// How long before its first focus the window can have begun to read.
+const COMING: Duration = Duration::from_secs(1);
+
 pub struct Shell {
     model: Entity<AppModel>,
     focus: FocusHandle,
@@ -132,12 +136,18 @@ fn pane(
 
 impl Shell {
     pub fn new(model: &Entity<AppModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut is_first = true;
         let mut changes = vec![
             cx.observe_in(model, window, |this, _, window, cx| this.update(window, cx)),
-            cx.observe_window_activation(window, |this, window, cx| {
+            cx.observe_window_activation(window, move |this, window, cx| {
                 if window.is_window_active() {
+                    // Anything can have happened, but not while the window was
+                    // just coming: then its repository is being read already.
+                    let before = if std::mem::take(&mut is_first) { COMING } else { Duration::ZERO };
+                    let now = Instant::now();
+                    let changed = now.checked_sub(before).unwrap_or(now);
                     this.model.update(cx, |model, cx| {
-                        model.refresh_active(cx);
+                        model.refresh_active_for(changed, cx);
                         model.look(cx);
                     });
                 }

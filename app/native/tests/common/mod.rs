@@ -36,6 +36,16 @@ impl<'a> Ui<'a> {
         cx: &'a mut TestAppContext,
         content: impl FnOnce(&mut Window, &mut Context<V>) -> V,
     ) -> (Self, Entity<V>) {
+        let (mut ui, view) = Self::open_behind(cx, content);
+        ui.with(|window, _| window.activate_window());
+        (ui, view)
+    }
+
+    /// The same without the focus.
+    pub fn open_behind<V: Render + Focusable>(
+        cx: &'a mut TestAppContext,
+        content: impl FnOnce(&mut Window, &mut Context<V>) -> V,
+    ) -> (Self, Entity<V>) {
         let mut view = None;
         cx.update(|cx| {
             ui::init(cx);
@@ -53,7 +63,6 @@ impl<'a> Ui<'a> {
         });
         let mut ui = Self { cx, window: window.into() };
         ui.be_heard();
-        ui.with(|window, _| window.activate_window());
         (ui, view.unwrap())
     }
 

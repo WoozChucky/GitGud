@@ -540,9 +540,13 @@ impl AppModel {
 
     /// Reads a repository again.
     pub fn refresh(&mut self, path: &str, scope: Scope, cx: &mut Context<Self>) {
+        self.refresh_for(path, Wanted::now(scope), cx);
+    }
+
+    fn refresh_for(&mut self, path: &str, wanted: Wanted, cx: &mut Context<Self>) {
         let Some(repo) = self.repo(path).cloned() else { return };
         if repo.read(cx).is_open() {
-            repo.update(cx, |repo, cx| drop(repo.refresh(scope, cx)));
+            repo.update(cx, |repo, cx| drop(repo.refresh_for(wanted, cx)));
         } else if self.tabs.is_missing(path) {
             // Perhaps its drive is there by now.
             let path = path.to_owned();
@@ -555,8 +559,13 @@ impl AppModel {
 
     /// The window has the focus again: anything can have happened.
     pub fn refresh_active(&mut self, cx: &mut Context<Self>) {
+        self.refresh_active_for(Instant::now(), cx);
+    }
+
+    /// The same, but nothing is read again that was read after it had `changed`.
+    pub fn refresh_active_for(&mut self, changed: Instant, cx: &mut Context<Self>) {
         if let Some(path) = self.tabs.active().map(str::to_owned) {
-            self.refresh(&path, Scope::All, cx);
+            self.refresh_for(&path, Wanted { scope: Scope::All, changed }, cx);
         }
     }
 

@@ -13,10 +13,12 @@ use common::Ui;
 use gitgud_native::app::{self, AppModel, Page, RepoEvent};
 use gitgud_native::overlay::ConfirmDialog;
 use gitgud_native::settings::SettingsView;
+use gitgud_native::shell::Shell;
 use gitgud_native::terminal::TerminalView;
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    point, px, ElementId, Entity, MouseButton, Pixels, Point, Role, TestAppContext, VisualTestContext,
+    point, px, AppContext as _, ElementId, Entity, MouseButton, Pixels, Point, Role, TestAppContext,
+    VisualTestContext,
 };
 use gud_app::editor::MessageInfo;
 use gud_app::Event;
@@ -1519,4 +1521,53 @@ fn the_wheel_moves_tabs_that_do_not_fit(cx: &mut TestAppContext) {
     assert_eq!(ui.find("repository-10").bounds().left(), strip.left());
     ui.wheel(strip.center(), -60.);
     assert_eq!(ui.find("repository-10").bounds().left(), strip.left() - px(60.));
+}
+
+/// The window gets the focus when it is first shown. Then its repository is
+/// being read already; later anything can have happened elsewhere.
+#[gpui_kit::test]
+fn the_first_focus_does_not_read_again_what_is_being_read(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let model = place.model(cx);
+    let core = model.read_with(cx, |model, _| model.bridge().core().clone());
+    let tabs = vec![SessionTab { path: path.clone(), alias: None, parent: None }];
+    core.set_session(Session { active: Some(path.clone()), tabs }, core.list_profiles().unwrap().active)
+        .unwrap();
+    for is_late in [false, true] {
+        let of = model.clone();
+        let (mut ui, _) = Ui::open_behind(cx, |window, cx| Shell::new(&of, window, cx));
+        let reads = Rc::new(Cell::new(0));
+        let repo = |ui: &mut Ui| model.read_with(ui.cx, |model, _| model.active().cloned());
+        if is_late {
+            wait(ui.cx, 1500);
+        } else {
+            ui.with(|_, cx| model.update(cx, |model, cx| model.start(cx)));
+            until(ui.cx, "it is being read", |cx| {
+                model.read_with(cx, |model, cx| {
+                    model.active().is_some_and(|repo| repo.read(cx).data().status.is_some())
+                })
+            });
+        }
+        let (repo, of) = (repo(&mut ui).unwrap(), reads.clone());
+        assert_eq!(repo.read_with(ui.cx, |repo, _| repo.data().graph.is_some()), is_late);
+        let _hearing = ui.cx.update(|cx| {
+            cx.subscribe(&repo, move |_, event: &RepoEvent, _| {
+                if *event == RepoEvent::Refreshed {
+                    of.set(of.get() + 1);
+                }
+            })
+        });
+        ui.with(|window, _| window.activate_window());
+        until(ui.cx, "it is read", |_| reads.get() > 0);
+        wait(ui.cx, 300); // so that the second one follows soon
+        assert_eq!(reads.take(), 1, "the first focus, late: {is_late}");
+        let window = ui.with(|window, _| window.window_handle());
+        VisualTestContext::from_window(window, ui.cx).deactivate_window();
+        ui.with(|window, _| window.activate_window());
+        until(ui.cx, "it is read again", |_| reads.get() > 0);
+        wait(ui.cx, 1000);
+        assert_eq!(reads.take(), 1, "the second focus");
+        ui.cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
+    }
 }
