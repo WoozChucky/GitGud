@@ -1241,9 +1241,8 @@ fn a_comment_is_sent_once(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn what_is_on_its_way_is_not_sent_again(cx: &mut TestAppContext) {
     let (mut ui, page) = talk(cx);
-    let draft = page.read_with(ui.cx, |page, cx| {
-        page.thing.comments.as_ref().unwrap().read(cx).draft().clone()
-    });
+    let draft =
+        page.read_with(ui.cx, |page, cx| page.thing.comments.as_ref().unwrap().read(cx).draft().clone());
     let times = Rc::new(Cell::new(0));
     let (answer, wait) = futures::channel::oneshot::channel::<Result<(), String>>();
     let mut wait = Some(wait);

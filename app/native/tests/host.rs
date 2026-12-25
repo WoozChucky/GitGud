@@ -13,7 +13,7 @@ use gpui_kit::{AppContext as _, Entity, TestAppContext, Window};
 use gud_app::hosting::Host as Seen;
 use gud_app::Core;
 use gud_integrations::PullRequest;
-use gud_ui_core::hosting::Why;
+use gud_ui_core::hosting::{Problem, Why};
 use serde_json::{json, Value};
 
 const PULLS: &str = "/api/v3/repos/example/shop/pulls";
@@ -369,6 +369,27 @@ fn a_list_forgets_the_account_that_changed(cx: &mut TestAppContext) {
     gate.open();
     wait(two.ui.cx, 300);
     assert_eq!(knows(&mut two), (false, false));
+}
+
+/// Whoever asks for the provider wants to do something there.
+#[gpui_kit::test]
+fn a_host_without_an_account_is_no_provider_yet(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let mut two = Two::start(&place, &host, cx);
+    gud_store::Settings::load().unwrap().vault().delete_token("github").unwrap();
+    let list = two.list.clone();
+    let asked = host.requests().len();
+    two.ui.with(|_, cx| list.update(cx, |list, cx| list.ask(Why::Changed, true, cx)));
+    until(two.ui.cx, "it is known", |cx| list.read_with(cx, |list, _| list.list().problem().is_some()));
+    list.read_with(two.ui.cx, |list, _| {
+        let problem = list.list().problem();
+        assert!(
+            matches!(problem, Some(Problem::Disconnected { host, .. }) if host == "github"),
+            "{problem:?}"
+        );
+        assert!(list.provider().is_none() && list.host().is_none());
+    });
+    assert_eq!(host.requests().len(), asked, "nobody is asked without an account");
 }
 
 /// Merged here while a look for news was on its way.
