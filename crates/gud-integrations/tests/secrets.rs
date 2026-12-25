@@ -195,3 +195,57 @@ async fn an_error_never_shows_a_part_of_a_secret() {
         }
     }
 }
+
+/// GitHub sends requests for a repository that was renamed on to another path:
+/// 301 for what is only read, 307 for the rest.
+#[tokio::test]
+async fn a_repository_may_have_been_renamed() {
+    for status in [301, 307, 308] {
+        let server = Server::new(move |request| {
+            let (head, body) = match request.contains(" /repositories/7/") {
+                true => (
+                    "201 OK\r\n".to_string(),
+                    r#"{"id":1,"body":"Hello","user":{"login":"me"},"created_at":"","html_url":""}"#,
+                ),
+                false => {
+                    let path = "/repositories/7/issues/7/comments";
+                    (format!("{status} Moved\r\nLocation: {path}\r\n"), "")
+                }
+            };
+            format!("HTTP/1.1 {head}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+        })
+        .await;
+        let github = GitHubAdapter::with_base_url(&server.address, TOKEN).unwrap();
+        let repo = gud_integrations::RepoRef::new("old", "name");
+        if status == 301 {
+            let _ = github.list_comments(&repo, 7).await; // what is in the answer is of no interest here
+        } else {
+            github.add_comment(&repo, 7, "Hello").await.unwrap();
+        }
+        let asked = server.asked();
+        assert!(
+            asked[0].contains(" /repos/old/name/") && asked[1].contains(" /repositories/7/"),
+            "{asked:?}"
+        );
+        let method = |request: &str| request.split(' ').next().unwrap().to_string();
+        assert_eq!(method(&asked[0]), method(&asked[1]), "{status}");
+        assert!(asked[1].contains(TOKEN), "{status}: the token stays with its server");
+        assert!(status == 301 || asked[1].contains("Hello"), "{status}: {}", asked[1]);
+    }
+}
+
+/// With a slash more, or with its own address written out.
+#[tokio::test]
+async fn a_server_may_ask_for_another_way_to_write_its_address() {
+    let server = Server::new(|request| {
+        let host = request.lines().find_map(|line| line.strip_prefix("host: ")).unwrap_or_default();
+        let path = request.split(' ').nth(1).unwrap_or_default();
+        let (head, body) = match path.ends_with('/') {
+            true => ("200 OK\r\n".to_string(), r#"{"username":"me"}"#),
+            false => (format!("308 Moved\r\nLocation: http://{host}{path}/\r\n"), ""),
+        };
+        format!("HTTP/1.1 {head}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+    })
+    .await;
+    assert_eq!(ask("GitLab", &server.address).await.unwrap(), "me");
+}

@@ -103,6 +103,8 @@ impl Updater {
         }
         // A new one each time, because GitGud runs for days and the proxy may
         // change meanwhile.
+        // Not the client of `gud-http`: GitHub sends downloads on to another
+        // server, and there is no secret in these requests.
         let client = Client::builder()
             .user_agent("GitGud") // which version is nobody's business
             .connect_timeout(FEED_TIME)
