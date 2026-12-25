@@ -5,14 +5,16 @@
 //! certain, or to start again, Git divides the three versions anew. No other
 //! program ever decides what belongs together.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use gud_merge::{is_marked, last_without_end, marker_size, Merge, MARKER};
 use serde::Serialize;
 
 use crate::executor::{GitError, GitExecutor};
-use crate::ops::conflicts::link_on_the_way;
-use crate::ops::stopped::{checked_out, stopped, Named, StoppedKind};
+use crate::ops::conflicts::{link_on_the_way, read_if_there};
+use crate::ops::ending::metadata;
+use crate::ops::kept::TempFolder;
+use crate::ops::stopped::{checked_out, sides_of_file, stopped, Named, StoppedKind};
 
 /// More than this is no text that somebody reads line by line.
 const MOST: u64 = 5 * 1024 * 1024;
@@ -36,6 +38,9 @@ pub struct ToMerge {
     /// What stopped with this conflict. `None` for a stash that did not fit, whose
     /// changes are theirs.
     pub kind: Option<StoppedKind>,
+    /// Those of the file: they differ from what [`stopped`] says when several
+    /// branches are merged at once. In a revert, theirs is what was before that
+    /// commit.
     pub ours: Named,
     pub theirs: Named,
 }
@@ -87,7 +92,7 @@ pub async fn to_merge(
             return Ok(MergeText::NotAsText(reason))
         }
     };
-    let on_disk = std::fs::metadata(repo.join(path)).map_or(0, |meta| meta.len());
+    let on_disk = metadata(repo, path.as_bytes())?.map_or(0, |metadata| metadata.len());
     if on_disk > MOST || is_too_large(exec, repo, &oids).await? {
         return Ok(MergeText::NotAsText(NotAsText::TooLarge));
     }
@@ -108,16 +113,27 @@ pub async fn to_merge(
         Some(stopped) => (stopped.ours, stopped.theirs),
         None => (checked_out(exec, repo).await?, Named::default()),
     };
+    let both = [&oids[1], &oids[2]].map(|oid| oid.as_deref().unwrap_or_default());
+    let of_file = sides_of_file(exec, repo, path, both).await?;
+    let (ours_named, theirs_named) = of_file.unwrap_or((ours_named, theirs_named));
 
     let marker = marker_size(&[&base, &ours, &theirs], usual);
-    let bytes = std::fs::read(repo.join(path)).ok();
+    let bytes = read_if_there(repo, path)?;
     let file = bytes.clone().and_then(|bytes| text(bytes).ok());
     let is_readable =
         |file: &&String| Merge::read(file, marker).is_ok_and(|merge| !merge.conflicts().is_empty());
     let (marked, from) = match file.as_ref().filter(|file| !start_again && is_readable(file)) {
         Some(file) => (file.clone(), ReadFrom::Folder),
         None => {
-            let names = [label(&ours_named, "ours"), "base".into(), label(&theirs_named, "theirs")];
+            let theirs_label = label(&theirs_named, "theirs");
+            let before = || format!("parent of {theirs_label}");
+            // As Git calls them. A revert goes back to what was before.
+            let (base_label, theirs_label) = match kind {
+                Some(StoppedKind::Revert) => (theirs_label.clone(), before()),
+                Some(StoppedKind::CherryPick) => (before(), theirs_label),
+                _ => ("base".into(), theirs_label),
+            };
+            let names = [label(&ours_named, "ours"), base_label, theirs_label];
             let marked = divide(exec, repo, [&ours, &base, &theirs], &names, marker).await?;
             let file_was_changed = !is_as_written(exec, repo, path, bytes.as_deref()).await?;
             (marked, ReadFrom::Versions { file_was_changed, file })
@@ -215,7 +231,9 @@ async fn version(
     if code != Some(0) {
         return Err(GitError::Failed { code, stderr });
     }
-    Ok(text(bytes))
+    // With `ident`, Git writes the id of each version into it, and all would
+    // differ there. It takes it out again when the file is staged.
+    Ok(text(bytes).map(|text| text.replace(&format!("$Id: {oid} $"), "$Id$")))
 }
 
 fn text(bytes: Vec<u8>) -> Result<String, NotAsText> {
@@ -253,15 +271,6 @@ fn label(named: &Named, otherwise: &str) -> String {
     }
 }
 
-/// A folder that goes when it is no longer needed.
-struct Folder(PathBuf);
-
-impl Drop for Folder {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 /// Lets Git merge ours, base and theirs, with markers of this size.
 async fn divide(
     exec: &GitExecutor,
@@ -270,13 +279,12 @@ async fn divide(
     names: &[String; 3],
     marker: usize,
 ) -> Result<String, GitError> {
-    let folder = Folder(std::env::temp_dir().join(format!("gitgud-merge-{}", uuid::Uuid::new_v4())));
-    std::fs::create_dir_all(&folder.0).map_err(GitError::Io)?;
+    let folder = TempFolder::new()?;
     let mut files = Vec::new();
     for (name, version) in ["ours", "base", "theirs"].iter().zip(versions) {
-        let file = folder.0.join(name);
+        let file = folder.file(name);
         std::fs::write(&file, version).map_err(GitError::Io)?;
-        files.push(file.to_string_lossy().into_owned());
+        files.push(file);
     }
     let size = format!("--marker-size={marker}");
     let mut said = String::new();

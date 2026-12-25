@@ -17,6 +17,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::executor::{GitError, GitExecutor, GitRun};
+use crate::ops::ending::metadata;
 use crate::ops::status::{status, StatusEntry};
 
 /// One conflicted file: which stages exist, plus the current worktree
@@ -75,6 +76,18 @@ pub(super) fn link_on_the_way(repo: &Path, path: &str) -> Option<String> {
     folders.chain([path]).find(is_link).map(String::from)
 }
 
+/// `None` when there is no file. One that cannot be read now, as another program
+/// has it open, is an error: to take it for a missing one could replace it.
+pub(super) fn read_if_there(repo: &Path, path: &str) -> Result<Option<Vec<u8>>, GitError> {
+    match metadata(repo, path.as_bytes())? {
+        Some(metadata) if !metadata.is_dir() => {
+            let named = |error: std::io::Error| std::io::Error::new(error.kind(), format!("{path}: {error}"));
+            std::fs::read(repo.join(path)).map(Some).map_err(|error| GitError::Io(named(error)))
+        }
+        _ => Ok(None),
+    }
+}
+
 /// List every unmerged file with its stage presence and worktree content.
 /// Two git calls regardless of conflict count: `status` (xy codes) +
 /// `ls-files -u -z` (stage oids).
@@ -114,14 +127,13 @@ pub async fn conflict_files(exec: &GitExecutor, repo: &Path) -> Result<Vec<Confl
     for (path, xy) in conflicted {
         let st = stages.get(&path).copied().unwrap_or([false, false, false]);
         let mut binary = false;
-        let worktree =
-            std::fs::read(repo.join(&path)).ok().and_then(|bytes| match String::from_utf8(bytes) {
-                Ok(s) => Some(s),
-                Err(_) => {
-                    binary = true;
-                    None
-                }
-            });
+        let worktree = read_if_there(repo, &path)?.and_then(|bytes| match String::from_utf8(bytes) {
+            Ok(s) => Some(s),
+            Err(_) => {
+                binary = true;
+                None
+            }
+        });
         let has_markers = worktree.as_deref().map(has_conflict_markers).unwrap_or(false);
         out.push(ConflictFile {
             path,
@@ -151,6 +163,21 @@ pub async fn resolve_conflict(
     path: &str,
     strategy: ResolveStrategy,
 ) -> Result<GitRun, GitError> {
+    let modes = modes(exec, repo, path).await?;
+    let mode = match strategy {
+        ResolveStrategy::Ours => modes[1].clone(),
+        ResolveStrategy::Theirs => modes[2].clone(),
+        ResolveStrategy::Manual(_) | ResolveStrategy::Accept => {
+            let [base, ours, theirs] = modes;
+            // Who has changed it is right.
+            if ours == base {
+                theirs
+            } else {
+                ours
+            }
+        }
+        ResolveStrategy::Delete => None,
+    };
     match strategy {
         ResolveStrategy::Ours | ResolveStrategy::Theirs => {
             let flag = if matches!(strategy, ResolveStrategy::Ours) { "--ours" } else { "--theirs" };
@@ -158,7 +185,6 @@ pub async fn resolve_conflict(
             if run.code != Some(0) {
                 return Ok(run); // missing stage: git's own error message
             }
-            exec.run(repo, &["--literal-pathspecs", "add", "-A", "--", path]).await
         }
         ResolveStrategy::Manual(content) => {
             // Writing goes through a link, to a file that is none of this repository.
@@ -170,21 +196,77 @@ pub async fn resolve_conflict(
                 std::fs::create_dir_all(folder).map_err(GitError::Io)?; // it went with its last file
             }
             std::fs::write(file, content.as_bytes()).map_err(GitError::Io)?;
-            exec.run(repo, &["--literal-pathspecs", "add", "-A", "--", path]).await
         }
-        ResolveStrategy::Accept => {
-            // Stage the worktree as-is: the external tool (or manual edit)
-            // wrote the resolution; `add -A` also stages a deletion.
-            exec.run(repo, &["--literal-pathspecs", "add", "-A", "--", path]).await
-        }
+        // The external tool (or manual edit) wrote the resolution.
+        ResolveStrategy::Accept => {}
         ResolveStrategy::Delete => {
             // Best effort: git rm handles the unmerged index entry; an
             // already-absent worktree file is fine (--ignore-unmatch).
             let _ = std::fs::remove_file(repo.join(path));
-            let args = ["--literal-pathspecs", "rm", "-f", "--quiet", "--ignore-unmatch", "--", path];
-            exec.run(repo, &args).await
+            return also_sparse(exec, repo, &["rm", "-f", "--quiet", "--ignore-unmatch"], path).await;
         }
     }
+    let run = also_sparse(exec, repo, &["add", "-A"], path).await?;
+    if run.code == Some(0) {
+        keep_mode(exec, repo, path, mode).await?;
+    }
+    Ok(run)
+}
+
+/// Git writes files in conflict into the folder even when the checkout is a
+/// sparse one without them, but then refuses to stage them.
+async fn also_sparse(
+    exec: &GitExecutor,
+    repo: &Path,
+    command: &[&str],
+    path: &str,
+) -> Result<GitRun, GitError> {
+    let with = [&["--literal-pathspecs"], command, &["--sparse", "--", path]].concat();
+    let run = exec.run(repo, &with).await?;
+    if run.code != Some(129) {
+        return Ok(run);
+    }
+    // Before 2.34, Git does not know the option.
+    exec.run(repo, &[&["--literal-pathspecs"], command, &["--", path]].concat()).await
+}
+
+/// The modes of base, ours and theirs.
+async fn modes(exec: &GitExecutor, repo: &Path, path: &str) -> Result<[Option<String>; 3], GitError> {
+    let run = exec.run_ok_lossy(repo, &["--literal-pathspecs", "ls-files", "-u", "-z", "--", path]).await?;
+    let mut modes = [None, None, None];
+    for record in run.stdout.split('\0') {
+        let Some((about, _)) = record.split_once('\t').filter(|(_, of)| *of == path) else { continue };
+        let [mode, _, stage] = about.split(' ').collect::<Vec<_>>()[..] else { continue };
+        let stage = stage.parse::<usize>().ok().and_then(|stage| modes.get_mut(stage.wrapping_sub(1)));
+        stage.into_iter().for_each(|stage| *stage = Some(mode.to_owned()));
+    }
+    Ok(modes)
+}
+
+/// On Windows a file cannot say whether it is a program, and Git would take the
+/// mode of ours.
+async fn keep_mode(
+    exec: &GitExecutor,
+    repo: &Path,
+    path: &str,
+    mode: Option<String>,
+) -> Result<(), GitError> {
+    let flag = match mode.as_deref() {
+        Some("100755") => "--chmod=+x",
+        Some("100644") => "--chmod=-x",
+        _ => return Ok(()),
+    };
+    let has_modes = exec.run(repo, &["config", "--type=bool", "core.fileMode"]).await?;
+    if has_modes.stdout.trim() != "false" {
+        return Ok(());
+    }
+    let args = ["--literal-pathspecs", "ls-files", "-s", "-z", "--", path];
+    let staged = exec.run_ok_lossy(repo, &args).await?.stdout;
+    let is_file = staged.starts_with("100755 ") || staged.starts_with("100644 ");
+    if is_file && !staged.starts_with(mode.as_deref().unwrap_or_default()) {
+        exec.run_ok(repo, &["update-index", flag, "--", path]).await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

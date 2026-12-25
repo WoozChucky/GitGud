@@ -85,6 +85,11 @@ fn exec() -> GitExecutor {
     GitExecutor::system()
 }
 
+async fn save(repo: &Path, file: &str, strategy: ResolveStrategy) {
+    let run = gud_git::resolve_conflict(&exec(), repo, file, strategy).await.unwrap();
+    assert_eq!(run.code, Some(0), "{run:?}");
+}
+
 async fn ask(repo: &Path, file: &str, start_again: bool) -> MergeText {
     gud_git::to_merge(&exec(), repo, file, start_again).await.unwrap()
 }
@@ -450,4 +455,190 @@ async fn a_file_whose_folder_is_gone_is_written_again() {
     let write = ResolveStrategy::Manual("solved\n".into());
     let run = gud_git::resolve_conflict(&exec(), &repo.path, "dir/sub/a.txt", write).await.unwrap();
     assert_eq!((run.code, repo.text("dir/sub/a.txt").as_str()), (Some(0), "solved\n"));
+}
+
+/// To take it for a file that is not there would offer to begin anew, and saving
+/// would replace what is in it.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_file_that_cannot_be_read_now_is_an_error() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let repo = Repo::new("");
+    repo.merge("a.txt", Some(b"base\n"), b"ours\n", b"theirs\n");
+    let half = format!("Half of it\n{}", repo.text("a.txt"));
+    write(&repo.path, "a.txt", &half);
+    let open = std::fs::OpenOptions::new().read(true).share_mode(0).open(repo.path.join("a.txt")).unwrap();
+    for start_again in [false, true] {
+        let error = gud_git::to_merge(&exec(), &repo.path, "a.txt", start_again).await.unwrap_err();
+        assert!(matches!(error, gud_git::GitError::Io(_)), "{error}");
+    }
+    let error = gud_git::conflict_files(&exec(), &repo.path).await.unwrap_err();
+    assert!(matches!(error, gud_git::GitError::Io(_)), "{error}");
+    drop(open);
+    assert_eq!(ask(&repo.path, "a.txt", false).await, ask(&repo.path, "a.txt", false).await);
+    assert_eq!(repo.text("a.txt"), half);
+}
+
+/// `ident` writes another id into each version, which nobody has changed.
+#[tokio::test]
+async fn an_id_that_git_writes_is_no_conflict() {
+    let repo = Repo::new("*.c ident\n");
+    let version = |own: &str| format!("// $Id$\n1\n2\n3\n4\n{own} $Id: by hand $\n5\n");
+    let [base, ours, theirs] = ["base", "ours", "theirs"].map(version);
+    repo.merge("a.c", Some(base.as_bytes()), ours.as_bytes(), theirs.as_bytes());
+    for start_again in [false, true] {
+        let MergeText::Text(text) = ask(&repo.path, "a.c", start_again).await else { panic!() };
+        let mut solving = merge(&text);
+        assert_eq!(solving.open(), 1, "{}", text.marked);
+        solving.take_all(Side::Theirs);
+        save(&repo.path, "a.c", ResolveStrategy::Manual(solving.file())).await;
+        assert_eq!(git(&repo.path, &["show", ":a.c"]), theirs.trim_end().replace(": by hand $", "$"));
+        git(&repo.path, &["merge", "--abort"]);
+        run(&repo.path, &["merge", "side"]);
+    }
+}
+
+/// A revert goes back to the version before the commit, so that is the name.
+#[tokio::test]
+async fn the_sides_of_a_revert_are_named_as_git_names_them() {
+    let repo = Repo::new("");
+    for text in ["one\n", "two\n", "three\n"] {
+        write(&repo.path, "a.txt", text);
+        git(&repo.path, &["add", "-A"]);
+        git(&repo.path, &["commit", "-q", "-m", &format!("Write {}", text.trim())]);
+    }
+    assert!(!run(&repo.path, &["revert", "--no-edit", "HEAD~1"]).0);
+    let MergeText::Text(again) = ask(&repo.path, "a.txt", true).await else { panic!() };
+    let short = git(&repo.path, &["rev-parse", "--short=7", "HEAD~1"]);
+    let last = |text: &str| text.lines().last().unwrap().to_owned();
+    assert_eq!(last(&again.marked), format!(">>>>>>> parent of {short} (Write two)"));
+    assert_eq!(last(&again.marked), last(&repo.text("a.txt")));
+    assert!(again.marked.contains(&format!("\n||||||| {short} (Write two)\n")), "{}", again.marked);
+    assert_eq!(again.kind, Some(StoppedKind::Revert));
+}
+
+/// The second branch is merged into the first one there, not into the own one.
+#[tokio::test]
+async fn the_sides_of_a_merge_of_several_are_those_of_the_file() {
+    let repo = Repo::new("");
+    write(&repo.path, "a.txt", "base\n");
+    write(&repo.path, "b.txt", "base\n");
+    commit(&repo.path);
+    for (branch, file) in [("one", "a.txt"), ("two", "a.txt"), ("three", "b.txt")] {
+        git(&repo.path, &["checkout", "-q", "-b", branch, "main"]);
+        write(&repo.path, file, format!("{branch}\n"));
+        commit(&repo.path);
+    }
+    git(&repo.path, &["checkout", "-q", "main"]);
+    write(&repo.path, "b.txt", "main\n");
+    commit(&repo.path);
+    for (branches, file, expected) in
+        [(["one", "two"], "a.txt", ["one", "two"]), (["one", "three"], "b.txt", ["main", "three"])]
+    {
+        assert!(!run(&repo.path, &["merge", branches[0], branches[1]]).0);
+        let MergeText::Text(text) = ask(&repo.path, file, true).await else { panic!() };
+        let mut names = [&text.ours, &text.theirs].map(|named| named.branch.clone().unwrap());
+        assert_eq!(names, expected);
+        for (side, name) in [(Side::Ours, &mut names[0]), (Side::Theirs, &mut expected[1].to_owned())] {
+            let mut solving = merge(&text);
+            solving.take_all(side);
+            assert_eq!(solving.file(), format!("{name}\n"));
+        }
+        git(&repo.path, &["merge", "--abort"]);
+    }
+}
+
+#[tokio::test]
+async fn a_file_outside_of_a_sparse_checkout_can_be_solved() {
+    for strategy in [
+        ResolveStrategy::Manual("solved\n".into()),
+        ResolveStrategy::Ours,
+        ResolveStrategy::Theirs,
+        ResolveStrategy::Accept,
+        ResolveStrategy::Delete,
+    ] {
+        let repo = Repo::new("");
+        write(&repo.path, "in/a.txt", "in\n");
+        repo.merge("out/a.txt", Some(b"base\n"), b"ours\n", b"theirs\n");
+        git(&repo.path, &["merge", "--abort"]);
+        git(&repo.path, &["sparse-checkout", "set", "in"]);
+        assert!(!repo.path.join("out").exists());
+        assert!(!run(&repo.path, &["merge", "side"]).0);
+        let what = format!("{strategy:?}");
+        save(&repo.path, "out/a.txt", strategy).await;
+        assert_eq!(git(&repo.path, &["ls-files", "-u"]), "", "{what}");
+    }
+}
+
+/// Windows has no such mode, so Git has to be told.
+#[tokio::test]
+async fn a_program_stays_one() {
+    for (executable, expected) in [
+        ("theirs", ["100644", "100755", "100755"]),
+        ("ours", ["100755", "100644", "100755"]),
+        ("all", ["100755"; 3]),
+    ] {
+        let repo = Repo::new("");
+        let path = &repo.path;
+        let write = |text: &str, is_executable: bool| {
+            write(path, "a [1].sh", text);
+            git(path, &["add", "-A"]);
+            let mode = if is_executable { "--chmod=+x" } else { "--chmod=-x" };
+            git(path, &["update-index", mode, "a [1].sh"]);
+            git(path, &["commit", "-q", "-m", "x"]);
+        };
+        write("base\n", executable == "all");
+        git(path, &["checkout", "-q", "-b", "side"]);
+        write("theirs\n", executable != "ours");
+        git(path, &["checkout", "-q", "main"]);
+        write("ours\n", executable != "theirs");
+        let solved = || ResolveStrategy::Manual("solved\n".into());
+        for (strategy, expected) in
+            [ResolveStrategy::Ours, ResolveStrategy::Theirs, solved()].into_iter().zip(expected)
+        {
+            assert!(!run(path, &["merge", "side"]).0);
+            let what = format!("{executable}, {strategy:?}");
+            save(path, "a [1].sh", strategy).await;
+            let staged = git(path, &["ls-files", "-s"]);
+            assert!(staged.contains(&format!("\n{expected} ")), "{what}: {staged}");
+            git(path, &["merge", "--abort"]);
+        }
+    }
+}
+
+/// Git compares files as it stores them, and the folder has them as Windows
+/// programs want them.
+#[tokio::test]
+async fn versions_are_read_as_the_folder_has_them() {
+    let repo = Repo::new("*.txt text eol=crlf\n");
+    repo.merge("a.txt", Some(b"base\r\nx\r\n"), b"ours\r\nx\r\n", b"theirs\r\nx\r\n");
+    let MergeText::Text(again) = ask(&repo.path, "a.txt", true).await else { panic!() };
+    assert_eq!(
+        again.marked.matches('\n').count(),
+        again.marked.matches("\r\n").count(),
+        "{:?}",
+        again.marked
+    );
+    let mut solving = merge(&again);
+    solving.take_all(Side::Theirs);
+    assert_eq!(solving.file(), "theirs\r\nx\r\n");
+}
+
+/// A tool can write much more than what is in the versions.
+#[tokio::test]
+async fn a_file_that_became_too_large_is_not_read() {
+    let repo = Repo::new("");
+    repo.merge("a.txt", Some(b"base\n"), b"ours\n", b"theirs\n");
+    let long = repo.text("a.txt") + &"x\n".repeat(3 * 1024 * 1024);
+    write(&repo.path, "a.txt", long);
+    refused(&repo, "a.txt", TooLarge).await;
+}
+
+/// With `*` in it, a name must not stand for others.
+#[tokio::test]
+async fn a_name_is_not_a_pattern() {
+    let repo = Repo::new("");
+    write(&repo.path, "[a].txt", "same everywhere\n");
+    repo.merge("a.txt", Some(b"base\n"), b"ours\n", b"theirs\n");
+    refused(&repo, "[a].txt", NoConflict).await;
 }
