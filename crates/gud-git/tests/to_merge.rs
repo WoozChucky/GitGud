@@ -641,4 +641,17 @@ async fn a_name_is_not_a_pattern() {
     write(&repo.path, "[a].txt", "same everywhere\n");
     repo.merge("a.txt", Some(b"base\n"), b"ours\n", b"theirs\n");
     refused(&repo, "[a].txt", NoConflict).await;
+
+    // Windows has no such names, but a commit from elsewhere can.
+    let odd = ":(top)b.txt";
+    let stages = git(&repo.path, &["ls-files", "-u", "-s", "a.txt"]).replace("a.txt", odd) + "\n";
+    write(&repo.path, "../stages", stages);
+    let stages = std::fs::File::open(repo.path.with_file_name("stages")).unwrap();
+    let mut index = Command::new("git");
+    index
+        .args(["-c", "core.protectNTFS=false", "update-index", "--index-info"])
+        .current_dir(&repo.path)
+        .stdin(stages);
+    assert!(index.status().unwrap().success());
+    assert_eq!(merge(&open(&repo.path, odd).await).open(), 1);
 }

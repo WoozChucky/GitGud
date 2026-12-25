@@ -307,6 +307,20 @@ async fn work_at_an_edit_stop_is_named() {
     }
 }
 
+/// The branch has a file of that name, so an own new one cannot stay there.
+#[tokio::test]
+async fn a_new_file_where_the_rebase_goes_back_to_another_is_named() {
+    let world = World::new();
+    let repo = &world.repo;
+    world.topic();
+    world.rebase_with("edit topic~2\npick topic~1\npick topic\n");
+    write(repo, "h.txt", "own, and new\n");
+    git(repo, &["add", "h.txt"]);
+    let losses = end(repo, Rebase, Abort, &[("own, and new", "h.txt")]).await;
+    assert_eq!(names(&losses), [("h.txt", Changed)]);
+    assert_eq!(read(repo, "h.txt").as_deref(), Some("h\n"));
+}
+
 /// The record of a solved conflict stays in the index after its commit.
 #[tokio::test]
 async fn new_work_in_a_file_that_was_in_conflict_before_is_named() {
@@ -453,6 +467,41 @@ async fn aborting_a_series_after_a_commit_by_hand_goes_back_to_its_start() {
     assert_eq!(git(repo, &["rev-parse", "HEAD"]), before);
     assert_eq!(git(repo, &["status", "--short"]), "?? own.txt");
     assert_eq!(gud_git::stopped(&exec(), repo).await.unwrap(), None);
+}
+
+/// The place to go back to is on another branch then, and this one must not go
+/// there.
+#[tokio::test]
+async fn aborting_a_series_on_another_branch_leaves_that_branch() {
+    let world = World::new();
+    let repo = &world.repo;
+    two_picks(&world);
+    write(repo, "a.txt", "by hand\n");
+    git(repo, &["add", "a.txt"]);
+    git(repo, &["commit", "-q", "-m", "By hand"]);
+    git(repo, &["checkout", "-q", "feature"]);
+    let losses = end(repo, CherryPick, Abort, &[]).await;
+    assert!(losses.is_nothing(), "{losses:?}");
+    assert_eq!(git(repo, &["rev-parse", "feature"]), world.feature);
+    assert_eq!(git(repo, &["log", "-1", "--format=%s", "main"]), "By hand");
+    assert_eq!(gud_git::stopped(&exec(), repo).await.unwrap(), None);
+}
+
+/// The next commit stops then. That is no refusal, and what is in the index is
+/// of that one.
+#[tokio::test]
+async fn skipping_to_the_next_conflict_leaves_own_files_unstaged() {
+    let world = World::new();
+    let repo = &world.repo;
+    two_picks(&world);
+    write(repo, "own.txt", "own\n");
+    git(repo, &["add", "own.txt"]);
+    let first = gud_git::stopped(&exec(), repo).await.unwrap().unwrap();
+    let ended = skip(&exec(), repo, CherryPick, None).await.unwrap();
+    assert_ne!(ended.run.code, Some(0));
+    let second = gud_git::stopped(&exec(), repo).await.unwrap().unwrap();
+    assert_ne!(first.oid, second.oid);
+    assert_eq!(git(repo, &["status", "--short"]), "UU a.txt\n?? own.txt");
 }
 
 /// `git status` says nothing about these.
