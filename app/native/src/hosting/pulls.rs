@@ -14,7 +14,7 @@ use gud_integrations::{PrState, PullRequest};
 use gud_ui_core::hosting::{matches, LineIds, Problem, Why};
 use gud_ui_core::repo::Scope;
 
-use super::pull_detail::{PullDetail, Wanted};
+use super::pull_detail::{described, title, PullDetail, Wanted};
 use super::{loading, notice, HostList, Panel};
 use crate::app::{settings, tell, ticket, AppModel, RepoState};
 use crate::texts::{texts, Translate as _};
@@ -80,8 +80,8 @@ struct Row {
 }
 
 impl Row {
-    fn new(id: u64, pull: PullRequest) -> Self {
-        Self { id, number: format!("#{}", pull.number).into(), title: one_line(&pull.title), pull }
+    fn new(id: u64, pull: PullRequest, cx: &App) -> Self {
+        Self { id, number: format!("#{}", pull.number).into(), title: title(&pull, cx), pull }
     }
 
     fn is(&self, query: &str) -> bool {
@@ -106,8 +106,7 @@ impl Row {
             (cx.t("tooltip.updated"), day_and_time_ago(&pull.updated_at, cx).into_any_element()),
         ]);
         let body = DetailCard::body(self.number.clone(), &pull.body, window, cx);
-        DetailCard { title: pull.title.clone().into(), number: self.number.clone(), facts, body }
-            .into_any_element()
+        DetailCard { title: self.title.clone(), number: self.number.clone(), facts, body }.into_any_element()
     }
 }
 
@@ -231,7 +230,7 @@ impl PullsPanel {
             let known = self.rows.iter().find(|row| is_there && row.pull.number == pull.number);
             let row = known.cloned().unwrap_or_else(|| {
                 let id = self.ids.of([pull.number]).pop().unwrap_or_default();
-                Rc::new(Row::new(id, pull))
+                Rc::new(Row::new(id, pull, cx))
             });
             Open { row, host, focus: cx.focus_handle(), detail: None }
         });
@@ -324,8 +323,11 @@ impl PullsPanel {
             if has_come {
                 self.stay_with(&ids);
             }
-            self.rows =
-                ids.into_iter().zip(items).map(|(id, pull)| Rc::new(Row::new(id, pull.clone()))).collect();
+            self.rows = ids
+                .into_iter()
+                .zip(items)
+                .map(|(id, pull)| Rc::new(Row::new(id, pull.clone(), cx)))
+                .collect();
             if let Some(open) = self.open.as_mut().filter(|_| has_come) {
                 // Its state or its title may be another one.
                 if let Some(row) = self.rows.iter().find(|row| row.pull.number == open.row.pull.number) {
@@ -400,6 +402,7 @@ impl PullsPanel {
             .test_support()
             .role(Role::Button)
             .aria_label(format!("{} {}", row.number, row.title))
+            .aria_description(described(&row.pull, cx))
             .aria_expanded(is_open)
             .relative()
             .w_full()

@@ -1053,3 +1053,23 @@ fn the_filters_are_never_cut_off(cx: &mut TestAppContext) {
         assert!(button.right() <= row.right(), "{language}: {button:?} {row:?}");
     }
 }
+
+#[gpui_kit::test]
+fn a_screen_reader_hears_what_the_look_says(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let mut draft = pull(2, "Two");
+    draft["draft"] = true.into();
+    let (mut ui, ..) = listed(&place, &host, json!([pull(1, " "), draft]), cx);
+    ui.resize(1400., 1600.);
+    let said = |ui: &mut Ui, name: &str| ui.described(name).unwrap_or_default();
+    assert!(said(&mut ui, "#1 No title").starts_with("ana · "), "{:?}", said(&mut ui, "#1 No title"));
+    assert!(said(&mut ui, "#2 Two").starts_with("draft · ana · "));
+    answers_parts(&host);
+    let mut merged = pull(4, "Below");
+    (merged["state"], merged["merged_at"]) = ("closed".into(), "2026-01-01T00:00:00Z".into());
+    host.answers("GET", BELOW, 200, json!([merged]));
+    ui.click("#1 No title");
+    shows(&mut ui, "its stack", |ui| ui.has("#4 Below"));
+    assert!(said(&mut ui, "#4 Below").starts_with("merged · ana · "));
+    assert!(ui.has("topic → main · by ana"));
+}

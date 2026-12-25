@@ -14,7 +14,7 @@ use gud_ui_core::hosting::{Jump, LineIds};
 
 use crate::app::{AppModel, Page};
 use crate::bridge::Epoch;
-use crate::hosting::pull_detail::badge;
+use crate::hosting::pull_detail::{badge, described, title};
 use crate::hosting::pulls::{state_key, state_name, state_row};
 use crate::texts::{error_text, texts, Translate as _};
 use crate::theme::tokens;
@@ -274,7 +274,7 @@ impl FocusView {
     fn row(&self, at: usize, cx: &App) -> AnyElement {
         let Some(item) = self.items.get(at).cloned() else { return gpui::Empty.into_any_element() };
         let (tokens, pull) = (tokens(cx), &item.pr);
-        let (repo, title) = (one_line(&item.repo_name), one_line(&pull.title));
+        let (repo, title) = (one_line(&item.repo_name), title(pull, cx));
         let hint = texts(cx).with("tabs.focus.jumpTitle", &[("number", &pull.number)]);
         let said = format!("{} · {}", one_line(&pull.author.login), time_ago(&pull.updated_at, cx));
         let draft = pull.draft.then(|| Chip::state(ChipKind::Draft, &cx.t("tabs.pulls.badgeDraft")));
@@ -291,6 +291,7 @@ impl FocusView {
             .test_support()
             .role(Role::Button)
             .aria_label(format!("{repo} #{} {title}", pull.number))
+            .aria_description(described(pull, cx))
             .relative()
             .w_full()
             .flex()

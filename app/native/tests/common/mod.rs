@@ -186,6 +186,15 @@ impl<'a> Ui<'a> {
         rows
     }
 
+    /// What a screen reader gets beside the name of this.
+    pub fn described(&mut self, name: &str) -> Option<String> {
+        let tree = self.with(|window, _| window.debug_a11y_tree_json()).unwrap();
+        let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+        let mut nodes = tree["nodes"].as_object().unwrap().values().map(|node| &node["aria"]);
+        let node = nodes.find(|node| node["label"] == name && node["description"].is_string())?;
+        node["description"].as_str().map(str::to_owned)
+    }
+
     /// The names of what has the focus.
     pub fn focused(&mut self) -> Vec<String> {
         let elements = self.elements().into_iter();

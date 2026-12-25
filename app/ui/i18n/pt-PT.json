@@ -720,6 +720,7 @@
       "noComments": "Ainda não há comentários.",
       "noOrigin": "Sem um remoto origin em github.com, gitlab.com, bitbucket.org, dev.azure.com ou codeberg.org — os pull requests e as issues não estão disponíveis para este repositório.",
       "noPrs": "Nenhum pull request (estado: {state}).",
+      "noTitle": "Sem título",
       "noReviews": "Ainda não há revisões.",
       "reviewApprove": "Aprovar",
       "reviewApproveTitle": "Aprovar este pull request",

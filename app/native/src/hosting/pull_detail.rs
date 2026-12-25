@@ -363,7 +363,7 @@ impl PullDetail {
         let Some((.., label)) = METHODS.iter().find(|(name, ..)| method == *name) else { return };
         let number = self.pull.number;
         let values: [(&str, &dyn std::fmt::Display); 3] =
-            [("number", &number), ("title", &one_line(&self.pull.title)), ("label", &cx.t(label))];
+            [("number", &number), ("title", &title(&self.pull, cx)), ("label", &cx.t(label))];
         let question = ConfirmDialog::new(cx.t("modal.mergePullRequest"))
             .message(texts(cx).with(self.provider.confirm_merge, &values))
             .confirm_label(cx.t("tabs.pulls.merge"))
@@ -428,12 +428,13 @@ impl PullDetail {
     fn stack_row(&self, group: &str, at: usize, pull: &PullRequest, cx: &mut Context<Self>) -> AnyElement {
         let tokens = tokens(cx);
         let id = SharedString::from(format!("{group}:{at}"));
-        let title = one_line(&pull.title);
+        let title = title(pull, cx);
         let row = div()
             .id(id.clone())
             .test_support()
             .role(Role::Button)
             .aria_label(format!("#{} {title}", pull.number))
+            .aria_description(described(pull, cx))
             .relative()
             .flex()
             .items_center()
@@ -561,6 +562,29 @@ pub fn badge(pull: &PullRequest, cx: &App) -> Option<Chip> {
     Some(Chip::state(kind, &cx.t(key)))
 }
 
+/// Its title as it is shown. A host takes one without anything to see.
+pub fn title(pull: &PullRequest, cx: &App) -> SharedString {
+    let title = one_line(&pull.title);
+    if title.trim().is_empty() {
+        cx.t("tabs.pulls.noTitle")
+    } else {
+        title
+    }
+}
+
+/// What the look of a line says beside its name, for a screen reader.
+pub fn described(pull: &PullRequest, cx: &App) -> String {
+    let state = match pull.state {
+        PrState::Open if pull.draft => Some("tabs.pulls.badgeDraft"),
+        PrState::Open => None,
+        PrState::Merged => Some("tabs.pulls.badgeMerged"),
+        PrState::Closed => Some("tabs.pulls.badgeClosed"),
+    };
+    let author = Some(one_line(&pull.author.login)).filter(|author| !author.is_empty());
+    let parts = [state.map(|key| cx.t(key)), author, Some(time_ago(&pull.updated_at, cx))];
+    parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
+}
+
 fn hint(text: SharedString, cx: &App) -> AnyElement {
     div()
         .id(text.clone())
@@ -600,8 +624,18 @@ impl Render for PullDetail {
             .items_center()
             .gap(px(8.))
             .child(Chip::state(ChipKind::Plain, &format!("#{}", pull.number)))
-            .child(div().min_w_0().max_w_full().font_weight(tokens.semibold).child(one_line(&pull.title)))
-            .child(div().min_w_0().max_w_full().text_color(tokens.fg_dim).child(route));
+            .child(div().min_w_0().max_w_full().font_weight(tokens.semibold).child(title(pull, cx)))
+            .child(
+                div()
+                    .id("route")
+                    .test_support()
+                    .role(Role::Label)
+                    .aria_label(route.clone())
+                    .min_w_0()
+                    .max_w_full()
+                    .text_color(tokens.fg_dim)
+                    .child(route),
+            );
         let is_open = self.is_open();
         let has_stack = is_open && self.provider.has_stacks;
         let has_reviews = is_open && self.provider.has_reviews;
