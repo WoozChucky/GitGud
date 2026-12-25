@@ -35,10 +35,9 @@ differs is a mistake.
 - **Ctrl+Tab in Focus** goes to the repository that was in front.
 - **When another program keeps the clipboard**, GitGud says that nothing was copied. The web interface says nothing.
 
-Not there yet, so disabled or left out: the focus feed, the settings, the reflog,
-repositories of an account when cloning, what is in the sidebar's sections
-for servers (it says so in English until then), everything of the AI, and checking
-the spelling of a commit message.
+Not there yet, so disabled or left out: the focus feed, the settings,
+repositories of an account when cloning, pull requests in the sidebar (it says so in
+English until then), and checking the spelling of a commit message.
 
 ## What servers and the AI write
 
@@ -50,6 +49,15 @@ the spelling of a commit message.
 - **A comment that was sent** shows before the list is read again, and also when that fails.
 - **A text in the settings** is saved also when the settings are closed while it is typed.
 - **Pictures of users** are asked for once, at most six at once, and kept in the size they are shown in.
+
+## Issues, tickets, news, the reflog and the AI
+
+- **A ticket or card opens below its line**, which stays in view, instead of at the end of the list.
+- **The reflog** goes on with the arrows, Home, End and the page keys, has the menu of a commit for each line, and gets the branches that are read later or are new. Its dates are written as Windows writes them, in the time zone of the computer.
+- **The fields for project and text** of a tracker are as wide as the sidebar.
+- **An explanation that is closed** ends the request at the provider too.
+- **A message of the AI** never takes the place of what was typed while it was written: then it is offered, and one press uses it.
+- **A look for news** ends as soon as the window cannot be seen any more.
 
 ## Graph
 
