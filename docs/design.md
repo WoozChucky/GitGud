@@ -197,7 +197,7 @@ of a repository or the id of a profile where it is about one.
   hung up) is closed by `gud://prompt-gone` with a notice.
 - Of the Git folder the file watcher counts what says something that is shown:
   HEAD, index, refs, config, stashes, `shallow`, the files about ignored and
-  left out paths, marks of a merge, rebase or cherry-pick, and the place and
+  left out paths, marks of a merge, rebase, revert or cherry-pick, and the place and
   HEAD of other worktrees (`is_state` in `gud-watch`). So commits made in a
   terminal appear. That only works because every git command sets
   `GIT_OPTIONAL_LOCKS=0`; otherwise each refresh would trigger the next.
@@ -237,6 +237,22 @@ of a repository or the id of a profile where it is about one.
   next time: which files an answer comes from is Git's business. Remote branches,
   tags and stashes are one question; when that fails, because of one broken ref,
   each is asked for by itself.
+- To solve a conflict in GitGud, only Git divides the file. `ops::to_merge` starts
+  from the file in the folder with Git's markers, so what was solved before is
+  text. It counts as readable only when no version has such lines itself.
+  Otherwise, and to start again, `git merge-file` divides the three versions, with
+  longer markers if needed. `gud-merge` reads that and changes no byte outside of
+  what is chosen. What is no text on both sides (binary, another encoding, LFS,
+  links, submodules, deleted, over 5 MB) is refused with a reason, and only whole
+  sides and the merge tool are left.
+- Ending a merge, revert or cherry-pick with `--abort` or `--skip` is a `git reset
+  --merge`: Git throws away everything that is staged without a word, also
+  changes from before and new files that were staged since. After a rebase it is
+  a `git reset --hard`, and all changes of tracked files go. So GitGud first takes
+  own files out of the index where that saves them (`ops::stopped`). It names what
+  would still go (`repo_stopped_loses`), and does nothing when that is more than
+  the user agreed to. What `--autostash` put away comes back or stays in the list
+  of stashes. How conflicts were solved is always lost.
 - Settings, integrations included, belong to the profile, never to a repository.
   No tab is highlighted while they are open; choosing one leaves settings.
 - "Write with AI" describes what the commit button would commit: the staged

@@ -1192,6 +1192,47 @@
       "kind": "async",
       "returns": "Result<StatusReport, String>"
     },
+    "repo_stopped": {
+      "args": {
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<Option<Stopped>, String>"
+    },
+    "repo_stopped_abort": {
+      "args": {
+        "agreed": "Vec<String>",
+        "kind": "StoppedKind",
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<RemoteOpOutput, String>"
+    },
+    "repo_stopped_continue": {
+      "args": {
+        "kind": "StoppedKind",
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<RemoteOpOutput, String>"
+    },
+    "repo_stopped_loses": {
+      "args": {
+        "kind": "StoppedKind",
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<Vec<String>, String>"
+    },
+    "repo_stopped_skip": {
+      "args": {
+        "agreed": "Vec<String>",
+        "kind": "StoppedKind",
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<RemoteOpOutput, String>"
+    },
     "repo_submodule_update": {
       "args": {
         "force": "bool",
@@ -1230,6 +1271,15 @@
       },
       "kind": "async",
       "returns": "Result<RemoteOpOutput, String>"
+    },
+    "repo_to_merge": {
+      "args": {
+        "file": "String",
+        "path": "String",
+        "startAgain": "bool"
+      },
+      "kind": "async",
+      "returns": "Result<MergeText, String>"
     },
     "repo_worktree_add": {
       "args": {
@@ -1894,12 +1944,49 @@
         "name": "String"
       }
     },
+    "MergeText": {
+      "variants": {
+        "NotAsText": {
+          "tuple": [
+            "NotAsText"
+          ]
+        },
+        "Text": {
+          "tuple": [
+            "ToMerge"
+          ]
+        }
+      }
+    },
     "MessageInfo": {
       "fields": {
         "command_id": "Option<String>",
         "content": "String",
         "file_path": "String",
         "session_id": "String"
+      }
+    },
+    "Named": {
+      "fields": {
+        "branch": "Option<String>",
+        "oid": "Option<String>",
+        "subject": "Option<String>"
+      }
+    },
+    "NotAsText": {
+      "variants": {
+        "Binary": {},
+        "Encoding": {},
+        "Filter": {
+          "tuple": [
+            "String"
+          ]
+        },
+        "Link": {},
+        "NoConflict": {},
+        "NotBoth": {},
+        "Submodule": {},
+        "TooLarge": {}
       }
     },
     "NotifySettings": {
@@ -2082,6 +2169,17 @@
         "host": "Host",
         "provider": "String",
         "targets": "Vec<PullTarget>"
+      }
+    },
+    "ReadFrom": {
+      "variants": {
+        "Folder": {},
+        "Versions": {
+          "fields": {
+            "file": "Option<String>",
+            "file_was_changed": "bool"
+          }
+        }
       }
     },
     "RebaseStatus": {
@@ -2304,6 +2402,27 @@
         "to_status": "String"
       }
     },
+    "Stopped": {
+      "fields": {
+        "is_empty": "bool",
+        "kind": "StoppedKind",
+        "message": "String",
+        "oid": "Option<String>",
+        "ours": "Named",
+        "theirs": "Named"
+      }
+    },
+    "StoppedKind": {
+      "serde": [
+        "rename_all = \"snake_case\""
+      ],
+      "variants": {
+        "CherryPick": {},
+        "Merge": {},
+        "Rebase": {},
+        "Revert": {}
+      }
+    },
     "SubmoduleInfo": {
       "fields": {
         "describe": "Option<String>",
@@ -2338,6 +2457,18 @@
         "name": "String",
         "oid": "String",
         "subject": "String"
+      }
+    },
+    "ToMerge": {
+      "fields": {
+        "from": "ReadFrom",
+        "kind": "Option<StoppedKind>",
+        "marked": "String",
+        "marker": "usize",
+        "ours": "Named",
+        "ours_last": "Option<String>",
+        "theirs": "Named",
+        "theirs_last": "Option<String>"
       }
     },
     "TodoAction": {

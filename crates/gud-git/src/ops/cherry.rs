@@ -10,11 +10,12 @@
 //! NOT open an editor** (the commit reuses the preserved message), so the
 //! editor hub is deliberately not wired here.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::Serialize;
 
 use crate::executor::{GitError, GitExecutor, GitRun};
+use crate::ops::stopped::{self, StoppedKind};
 
 /// Cherry-pick in-progress state, read from the git dir (resolved via
 /// `git rev-parse --absolute-git-dir`, so linked worktrees work — the
@@ -43,21 +44,16 @@ pub async fn cherry_pick_continue(exec: &GitExecutor, repo: &Path) -> Result<Git
     exec.run(repo, &["cherry-pick", "--continue"]).await
 }
 
-/// Abort: restores the pre-pick state and clears cherry-pick state.
+/// Abort: restores the pre-pick state and clears cherry-pick state. Own files
+/// that were staged meanwhile stay, see [`stopped`].
 pub async fn cherry_pick_abort(exec: &GitExecutor, repo: &Path) -> Result<GitRun, GitError> {
+    stopped::save_own(exec, repo, StoppedKind::CherryPick).await?;
     exec.run(repo, &["cherry-pick", "--abort"]).await
 }
 
-/// Cherry-pick state from `.git/CHERRY_PICK_HEAD`.
+/// Cherry-pick state from `CHERRY_PICK_HEAD`.
 pub async fn cherry_pick_status(exec: &GitExecutor, repo: &Path) -> Result<CherryPickStatus, GitError> {
-    let run = exec.run_ok(repo, &["rev-parse", "--absolute-git-dir"]).await?;
-    let git_dir = PathBuf::from(run.stdout.trim());
-    let head = git_dir.join("CHERRY_PICK_HEAD");
-    if let Ok(content) = std::fs::read_to_string(&head) {
-        let oid = content.trim().to_string();
-        if !oid.is_empty() {
-            return Ok(CherryPickStatus { in_progress: true, picked_oid: Some(oid) });
-        }
-    }
-    Ok(CherryPickStatus { in_progress: false, picked_oid: None })
+    let git_dir = stopped::git_dir(exec, repo).await?;
+    let picked_oid = stopped::marked_commit(exec, repo, &git_dir, "CHERRY_PICK_HEAD").await?;
+    Ok(CherryPickStatus { in_progress: picked_oid.is_some(), picked_oid })
 }

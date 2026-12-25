@@ -1,6 +1,6 @@
 //! Rebase, cherry-pick, reset, revert and merge.
 
-use gud_git::ops;
+use gud_git::ops::{self, StoppedKind};
 
 use crate::remotes::{remote_out, RemoteOpOutput};
 use crate::run::RunningKind;
@@ -118,5 +118,60 @@ impl Core {
         .await
         .map_err(|e| e.to_string())?;
         Ok(remote_out(run))
+    }
+
+    // A merge, revert, cherry-pick or rebase that waits: what it is, and how it
+    // goes on or ends. `kind` is what the user saw. When something else waits by
+    // now, nothing is done.
+
+    pub async fn repo_stopped(&self, path: String) -> Result<Option<ops::Stopped>, String> {
+        let exec = self.executor().for_reading();
+        ops::stopped(&exec, std::path::Path::new(&path)).await.map_err(|e| e.to_string())
+    }
+
+    /// Commits with the message that Git has prepared. Without an editor, except
+    /// in a rebase.
+    pub async fn repo_stopped_continue(
+        &self,
+        path: String,
+        kind: StoppedKind,
+    ) -> Result<RemoteOpOutput, String> {
+        let _running = self.runs(RunningKind::Change, &path);
+        let run = ops::stopped::go_on(self.author()?, std::path::Path::new(&path), kind).await;
+        Ok(remote_out(run.map_err(|e| e.to_string())?))
+    }
+
+    /// The files whose changes would go with aborting or skipping, to be named in
+    /// the question. How conflicts were solved goes in any case.
+    pub async fn repo_stopped_loses(&self, path: String, kind: StoppedKind) -> Result<Vec<String>, String> {
+        let exec = self.executor().for_reading();
+        ops::stopped::loses(&exec, std::path::Path::new(&path), kind).await.map_err(|e| e.to_string())
+    }
+
+    /// Leaves out a revert or cherry-pick, such as one that became empty.
+    /// `agreed` is what the user was told that goes: if it is more by now, that
+    /// is an error and nothing is done.
+    pub async fn repo_stopped_skip(
+        &self,
+        path: String,
+        kind: StoppedKind,
+        agreed: Vec<String>,
+    ) -> Result<RemoteOpOutput, String> {
+        let _running = self.runs(RunningKind::Change, &path);
+        let run = ops::stopped::skip(self.author()?, std::path::Path::new(&path), kind, &agreed).await;
+        Ok(remote_out(run.map_err(|e| e.to_string())?))
+    }
+
+    /// Goes back to before it began. `agreed` as in
+    /// [`repo_stopped_skip`](Self::repo_stopped_skip).
+    pub async fn repo_stopped_abort(
+        &self,
+        path: String,
+        kind: StoppedKind,
+        agreed: Vec<String>,
+    ) -> Result<RemoteOpOutput, String> {
+        let _running = self.runs(RunningKind::Change, &path);
+        let run = ops::stopped::abort(self.executor(), std::path::Path::new(&path), kind, &agreed).await;
+        Ok(remote_out(run.map_err(|e| e.to_string())?))
     }
 }

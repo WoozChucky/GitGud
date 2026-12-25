@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::executor::{GitError, GitExecutor, GitRun};
+use crate::ops::stopped::{self, StoppedKind};
 
 // ---- todo list ----
 
@@ -190,8 +191,7 @@ fn read_trimmed(path: PathBuf) -> Option<String> {
 /// resolved through `git rev-parse --absolute-git-dir`, so linked
 /// worktrees work too).
 pub async fn rebase_status(exec: &GitExecutor, repo: &Path) -> Result<RebaseStatus, GitError> {
-    let run = exec.run_ok(repo, &["rev-parse", "--absolute-git-dir"]).await?;
-    let git_dir = PathBuf::from(run.stdout.trim());
+    let git_dir = stopped::git_dir(exec, repo).await?;
     for (dir_name, backend) in [("rebase-merge", "merge"), ("rebase-apply", "apply")] {
         let dir = git_dir.join(dir_name);
         if dir.is_dir() {
@@ -230,8 +230,10 @@ pub async fn rebase_continue(exec: &GitExecutor, repo: &Path) -> Result<GitRun, 
     exec.run(repo, &["rebase", "--continue"]).await
 }
 
-/// Abort: restores the original branch and clears rebase state.
+/// Abort: restores the original branch and clears rebase state. New files that
+/// were staged meanwhile stay, see [`stopped`].
 pub async fn rebase_abort(exec: &GitExecutor, repo: &Path) -> Result<GitRun, GitError> {
+    stopped::save_own(exec, repo, StoppedKind::Rebase).await?;
     exec.run(repo, &["rebase", "--abort"]).await
 }
 

@@ -12,6 +12,19 @@ impl Core {
         ops::conflict_files(self.executor(), std::path::Path::new(&path)).await.map_err(|e| e.to_string())
     }
 
+    /// One of these files as text to be solved, with the names of its sides, or
+    /// why there are only whole sides to take. With `start_again`, Git divides it
+    /// anew whatever is in the folder. Changes nothing.
+    pub async fn repo_to_merge(
+        &self,
+        path: String,
+        file: String,
+        start_again: bool,
+    ) -> Result<ops::MergeText, String> {
+        let exec = self.executor().for_reading();
+        ops::to_merge(&exec, std::path::Path::new(&path), &file, start_again).await.map_err(|e| e.to_string())
+    }
+
     /// Apply a conflict resolution to one file and stage it, clearing the
     /// unmerged state. `strategy`: ours | theirs | manual (with `content`) |
     /// delete | accept (stage the worktree content as-is — the merge tool

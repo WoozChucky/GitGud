@@ -19,8 +19,10 @@ pub mod reflog;
 pub mod staging;
 pub mod stash;
 pub mod status;
+pub mod stopped;
 pub mod submodule;
 pub mod tag;
+pub mod to_merge;
 pub mod tools;
 pub mod worktree;
 
@@ -57,8 +59,10 @@ pub use reflog::{reflog, ReflogEntry};
 pub use staging::{apply_patch_file, commit, stage, stage_hunk, unstage, unstage_hunk, CommitOptions};
 pub use stash::{stash_apply, stash_drop, stash_list, stash_pop, stash_push, StashEntry};
 pub use status::{parse_porcelain_v2, status, StatusEntry, StatusReport};
+pub use stopped::{stopped, Named, Stopped, StoppedKind};
 pub use submodule::{submodule_update, submodules, SubmoduleInfo, SubmoduleState};
 pub use tag::{create_tag, delete_tag, push_tags, tags, TagInfo};
+pub use to_merge::{to_merge, MergeText, NotAsText, ReadFrom, ToMerge};
 pub use tools::{
     config_get, diff_tool_launch, expand_placeholders, looks_like_program, merge_tool_launch,
     parse_cmd_template, DiffMode, LaunchPlan, ToolKind,

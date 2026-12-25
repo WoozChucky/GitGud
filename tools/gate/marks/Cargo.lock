@@ -1705,6 +1705,7 @@ version = "0.1.4"
 dependencies = [
  "async-trait",
  "gud-graph",
+ "gud-merge",
  "serde",
  "thiserror 2.0.21",
  "tokio",
@@ -1759,6 +1760,10 @@ dependencies = [
  "serde_json",
  "tokio",
 ]
+
+[[package]]
+name = "gud-merge"
+version = "0.1.4"
 
 [[package]]
 name = "gud-repos"

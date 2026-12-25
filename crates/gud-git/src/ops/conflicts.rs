@@ -66,6 +66,15 @@ pub enum ResolveStrategy {
     Delete,
 }
 
+/// The file itself or a folder it is in, when that is a link. On Windows,
+/// junctions count.
+pub(super) fn link_on_the_way(repo: &Path, path: &str) -> Option<String> {
+    let folders = path.match_indices('/').map(|(at, _)| &path[..at]);
+    let is_link =
+        |part: &&str| std::fs::symlink_metadata(repo.join(part)).is_ok_and(|meta| meta.is_symlink());
+    folders.chain([path]).find(is_link).map(String::from)
+}
+
 /// List every unmerged file with its stage presence and worktree content.
 /// Two git calls regardless of conflict count: `status` (xy codes) +
 /// `ls-files -u -z` (stage oids).
@@ -152,7 +161,15 @@ pub async fn resolve_conflict(
             exec.run(repo, &["--literal-pathspecs", "add", "-A", "--", path]).await
         }
         ResolveStrategy::Manual(content) => {
-            std::fs::write(repo.join(path), content.as_bytes()).map_err(GitError::Io)?;
+            // Writing goes through a link, to a file that is none of this repository.
+            if let Some(link) = link_on_the_way(repo, path) {
+                return Err(GitError::InvalidArg(format!("{link} is a link: nothing was written")));
+            }
+            let file = repo.join(path);
+            if let Some(folder) = file.parent() {
+                std::fs::create_dir_all(folder).map_err(GitError::Io)?; // it went with its last file
+            }
+            std::fs::write(file, content.as_bytes()).map_err(GitError::Io)?;
             exec.run(repo, &["--literal-pathspecs", "add", "-A", "--", path]).await
         }
         ResolveStrategy::Accept => {

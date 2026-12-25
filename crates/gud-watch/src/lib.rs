@@ -397,6 +397,9 @@ fn is_state(rest: &Path) -> bool {
                 | "shallow"
                 | "MERGE_HEAD"
                 | "CHERRY_PICK_HEAD"
+                | "REVERT_HEAD"
+                | "MERGE_MSG"
+                | "sequencer"
                 | "rebase-merge"
                 | "rebase-apply",
             ..
@@ -470,6 +473,8 @@ mod tests {
             "refs/heads/main.lock",
             "FETCH_HEAD",
             "COMMIT_EDITMSG",
+            "MERGE_MSG.lock",
+            "AUTO_MERGE",
             "config.lock",
             "logs/refs/heads/main",
             "worktrees/other/index",
@@ -489,6 +494,11 @@ mod tests {
             "refs/stash",
             "logs/refs/stash",
             "rebase-merge/done",
+            "MERGE_HEAD",
+            "MERGE_MSG",
+            "REVERT_HEAD",
+            "CHERRY_PICK_HEAD",
+            "sequencer/todo",
             "config",
             "config.worktree",
             "shallow",

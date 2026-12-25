@@ -4093,6 +4093,7 @@ version = "0.1.4"
 dependencies = [
  "async-trait",
  "gud-graph",
+ "gud-merge",
  "serde",
  "serde_json",
  "tempfile",

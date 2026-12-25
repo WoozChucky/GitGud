@@ -704,6 +704,61 @@ async fn repo_resolve_conflict(
     state.of(profile.as_ref())?.repo_resolve_conflict(path, file, strategy, content).await
 }
 
+// ---- solving conflicts, and what waits for that ----
+
+#[tauri::command]
+async fn repo_to_merge(
+    state: State<'_, Core>,
+    path: String,
+    file: String,
+    start_again: bool,
+) -> Result<ops::MergeText, String> {
+    state.repo_to_merge(path, file, start_again).await
+}
+
+#[tauri::command]
+async fn repo_stopped(state: State<'_, Core>, path: String) -> Result<Option<ops::Stopped>, String> {
+    state.repo_stopped(path).await
+}
+
+#[tauri::command]
+async fn repo_stopped_continue(
+    state: State<'_, Core>,
+    path: String,
+    kind: ops::StoppedKind,
+) -> Result<RemoteOpOutput, String> {
+    state.repo_stopped_continue(path, kind).await
+}
+
+#[tauri::command]
+async fn repo_stopped_loses(
+    state: State<'_, Core>,
+    path: String,
+    kind: ops::StoppedKind,
+) -> Result<Vec<String>, String> {
+    state.repo_stopped_loses(path, kind).await
+}
+
+#[tauri::command]
+async fn repo_stopped_skip(
+    state: State<'_, Core>,
+    path: String,
+    kind: ops::StoppedKind,
+    agreed: Vec<String>,
+) -> Result<RemoteOpOutput, String> {
+    state.repo_stopped_skip(path, kind, agreed).await
+}
+
+#[tauri::command]
+async fn repo_stopped_abort(
+    state: State<'_, Core>,
+    path: String,
+    kind: ops::StoppedKind,
+    agreed: Vec<String>,
+) -> Result<RemoteOpOutput, String> {
+    state.repo_stopped_abort(path, kind, agreed).await
+}
+
 // ---- Phase 6 part 6c: external merge tool ----
 
 #[tauri::command]
@@ -1739,6 +1794,12 @@ fn main() {
             editor_cancel,
             repo_conflicts,
             repo_resolve_conflict,
+            repo_to_merge,
+            repo_stopped,
+            repo_stopped_continue,
+            repo_stopped_loses,
+            repo_stopped_skip,
+            repo_stopped_abort,
             repo_cherry_pick,
             repo_cherry_pick_continue,
             repo_cherry_pick_abort,

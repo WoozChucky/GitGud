@@ -10,6 +10,7 @@ description = "GitGud git executor + read APIs"
 [dependencies]
 async-trait.workspace = true
 gud-graph = { path = "../gud-graph" }
+gud-merge = { path = "../gud-merge" }
 serde.workspace = true
 tokio.workspace = true
 thiserror.workspace = true
