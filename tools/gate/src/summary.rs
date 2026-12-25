@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::measure::{at, fell_behind};
 
 /// What is taken from the runs: name, part, where it is in the data, unit.
-const ROWS: [(&str, &str, &str, &str); 55] = [
+const ROWS: [(&str, &str, &str, &str); 61] = [
     ("Start, small repository: window seen", "start", "/window_ms", "ms"),
     ("Start, small repository: commits on the screen", "start", "/complete_ms", "ms"),
     ("Start, 350,000 commits: commits on the screen", "big", "/start/complete_ms", "ms"),
@@ -41,6 +41,12 @@ const ROWS: [(&str, &str, &str, &str); 55] = [
     ("Memory, private working set, the same", "use", "/memory_after/private_ws_mb", "MB"),
     ("Grown by that, private", "use", "/grown/private_mb", "MB"),
     ("Grown by that, private working set", "use", "/grown/private_ws_mb", "MB"),
+    ("Memory, private, small repository and a host, after 30 s", "pages", "/memory_before/private_mb", "MB"),
+    ("Memory, private working set, the same", "pages", "/memory_before/private_ws_mb", "MB"),
+    ("Memory, private, every page opened once and closed", "pages", "/memory_after/private_mb", "MB"),
+    ("Memory, private working set, the same", "pages", "/memory_after/private_ws_mb", "MB"),
+    ("Grown by that, private", "pages", "/grown/private_mb", "MB"),
+    ("Grown by that, private working set", "pages", "/grown/private_ws_mb", "MB"),
     ("Processor while idle, in front", "idle", "/front/percent_of_a_core", "% of a core"),
     ("Processor while idle, behind another window", "idle", "/behind/percent_of_a_core", "% of a core"),
     ("Processor while idle, minimised", "idle", "/minimised/percent_of_a_core", "% of a core"),
@@ -294,6 +300,8 @@ fn page(runs: &Runs, computer: &Value) -> String {
         ("big", "/memory_closed"),
         ("use", "/memory_three"),
         ("use", "/memory_after"),
+        ("pages", "/memory_before"),
+        ("pages", "/memory_after"),
     ];
     for (part, path) in situations {
         for kind in ["private_mb", "private_ws_mb"] {

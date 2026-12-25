@@ -6,6 +6,7 @@ mod guard;
 mod hands;
 mod load;
 mod measure;
+mod pages;
 mod parts;
 mod program;
 mod samples;
@@ -94,7 +95,7 @@ fn run(args: &[String]) -> Result<(), String> {
 
 /// `try WORLD TARGET OUT web|native SCENE REPOS STEPS...` starts one program and
 /// does what the steps say, to see what the places of a scene are:
-/// `wait:500`, `click:x,y`, `move:x,y`, `wheel:x,y,delta,times`, `key:65`,
+/// `wait:500`, `click:x,y`, `right:x,y`, `move:x,y`, `wheel:x,y,delta,times`, `key:65`,
 /// `scroll:x,y,speed,ms,left,top,right,bottom` (watches that region),
 /// `keys:left,top,right,bottom` (forty letters, how long until each is seen),
 /// `clicks:12` (on so many commits of the history, how long until the details of
@@ -115,7 +116,15 @@ fn attempt(args: &[String]) -> Result<(), String> {
     let repos: Vec<&str> = repos.split(',').collect();
     // With the marks of GPUI, `keys` also says where the time goes.
     let marks = std::env::var("GATE_MARKS").ok().filter(|_| kind == Kind::Native);
-    let scene = Scene { place: &place, kind, name, repos: &repos, marks: marks.is_some(), vars: Vec::new() };
+    let scene = Scene {
+        place: &place,
+        kind,
+        name,
+        repos: &repos,
+        marks: marks.is_some(),
+        vars: Vec::new(),
+        settings: "",
+    };
     let program = scene.open()?;
     println!("window {:?} client {:?}", program.window, program.client());
     let mut counted = 0;
@@ -125,6 +134,7 @@ fn attempt(args: &[String]) -> Result<(), String> {
         match what {
             "wait" => std::thread::sleep(Duration::from_millis(numbers[0] as u64)),
             "click" => drop(program.click(numbers[0], numbers[1])),
+            "right" => program.right_click(numbers[0], numbers[1]),
             "move" => program.mouse_to(numbers[0], numbers[1]),
             "wheel" => {
                 for _ in 0..numbers[3] {

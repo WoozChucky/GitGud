@@ -9,7 +9,7 @@
 param(
     [int]$Runs = 5,
     [int]$IdleSeconds = 60,
-    [string[]]$Parts = ('start', 'big', 'typing', 'use', 'idle', 'work'),
+    [string[]]$Parts = ('start', 'big', 'typing', 'use', 'idle', 'pages', 'work'),
     [string]$World = (Join-Path ([IO.Path]::GetTempPath()) 'gitgud-gate'),
     [string]$Out = (Join-Path $World "results\$(Get-Date -Format 'yyyy-MM-dd-HHmmss')"),
     [string]$Target = (Join-Path $PSScriptRoot '..\..\target'),
@@ -76,6 +76,35 @@ function Restore-Links {
     Write-Host 'gitgud:// links are opened by who opened them before'
 }
 
+# ---- the host for the part `pages` ----
+#
+# That of tools/native-shots, on this computer only. Each program has a login
+# there, whose made-up token is in the Credential Manager under a name that only
+# its config folder has.
+function Get-TokenName([string]$Program, [string]$Of) {
+    $folder = [Text.Encoding]::UTF8.GetBytes((Join-Path $World "runs\$Program-pages\config"))
+    $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($folder)).ToLower().Substring(0, 8)
+    "test-$hash/int:$Of.GitGud"
+}
+
+function Start-Hosting {
+    foreach ($program in 'web', 'native') {
+        foreach ($of in 'github', 'jira') {
+            & cmdkey.exe /generic:"$(Get-TokenName $program $of)" /user:int:$of /pass:made-up *> $null
+            if ($LASTEXITCODE) { throw 'The token for the host could not be saved' }
+        }
+    }
+    $script:Hosting = Start-Process node "`"$(Join-Path $PSScriptRoot '..\native-shots\host.mjs')`" 9445" -PassThru -WindowStyle Hidden
+}
+
+function Stop-Hosting {
+    if (-not $Hosting) { return }
+    if (-not $Hosting.HasExited) { Stop-Process -Id $Hosting.Id -Force }
+    foreach ($program in 'web', 'native') {
+        foreach ($of in 'github', 'jira') { & cmdkey.exe /delete:"$(Get-TokenName $program $of)" *> $null }
+    }
+}
+
 # The pictures of tools/native-shots.ps1 start the same programs: one at a time.
 $turn = [Threading.Mutex]::new($false, 'gitgud-native-shots')
 try {
@@ -106,10 +135,12 @@ try {
     $about | ConvertTo-Json | Set-Content (Join-Path $Out 'about.json')
     Write-Host "Do not touch mouse, keyboard or screen until this is done. Escape, held for a second, ends it.`nResults: $Out"
     $env:GATE_PARENT = $PID
+    if ('pages' -in $Parts) { Start-Hosting }
     & $Gate run $World $Release $Out $Runs $IdleSeconds ($Parts -join ',')
     $failed = $LASTEXITCODE
 } finally {
     $env:GATE_PARENT = $null
+    Stop-Hosting
     Restore-Links
     $turn.ReleaseMutex()
 }

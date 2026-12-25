@@ -52,7 +52,7 @@ impl Place {
     }
 }
 
-fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+pub fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
@@ -76,6 +76,8 @@ pub struct Scene<'a> {
     pub repos: &'a [&'a str],
     pub marks: bool,
     pub vars: Vec<(&'static str, String)>,
+    /// More of `settings.toml`: whole tables.
+    pub settings: &'a str,
 }
 
 impl Scene<'_> {
@@ -88,7 +90,7 @@ impl Scene<'_> {
         self.folder().join("shell")
     }
 
-    fn settings(&self) -> std::io::Result<()> {
+    fn write_settings(&self) -> std::io::Result<()> {
         let (config, shell) = (self.folder().join("config"), self.shell());
         std::fs::create_dir_all(&config)?;
         std::fs::create_dir_all(&shell)?;
@@ -109,6 +111,7 @@ impl Scene<'_> {
         for repo in self.repos {
             text += &format!("\n[[session.tabs]]\npath = '{}'\n", path(repo));
         }
+        text += self.settings;
         std::fs::write(config.join("settings.toml"), text)?;
         // Chosen, so that the web interface does not offer the other one.
         std::fs::write(config.join("interface.json"), r#"{"interface":"web"}"#)?;
@@ -133,7 +136,7 @@ impl Scene<'_> {
 
     /// Starts it without waiting for anything.
     pub fn start(&self) -> Result<Program, String> {
-        self.settings().map_err(|e| format!("settings: {e}"))?;
+        self.write_settings().map_err(|e| format!("settings: {e}"))?;
         let folder = self.folder();
         let mut vars = vec![
             ("GUD_CONFIG_DIR", folder.join("config").display().to_string()),

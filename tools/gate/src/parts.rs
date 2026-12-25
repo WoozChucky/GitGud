@@ -62,9 +62,9 @@ pub struct Gate {
     pictures: std::collections::BTreeSet<String>,
 }
 
-type Done<T = ()> = Result<T, String>;
+pub type Done<T = ()> = Result<T, String>;
 
-fn sleep(milliseconds: u64) {
+pub fn sleep(milliseconds: u64) {
     std::thread::sleep(Duration::from_millis(milliseconds));
 }
 
@@ -110,6 +110,9 @@ impl Gate {
                         "big" => self.each(run, order, Self::big)?,
                         "typing" => self.each(run, order, Self::typing)?,
                         "use" => self.each(run, order, Self::long_use)?,
+                        // Once is enough: this is about what stays, not about time.
+                        "pages" if run == 1 => self.each(run, order, Self::pages)?,
+                        "pages" => {}
                         "work" => self.each(run, [Kind::Native, Kind::Native], Self::work)?,
                         _ => return Err(format!("there is no part {part}")),
                     }
@@ -131,7 +134,7 @@ impl Gate {
     }
 
     /// One picture of each state of each program, to see that it was the right one.
-    fn keep(&mut self, program: &Program, name: &str) -> Done {
+    pub fn keep(&mut self, program: &Program, name: &str) -> Done {
         let name = format!("{name}.{}", program.kind.name());
         if self.pictures.insert(name.clone()) {
             picture(program, &self.place.out.join("pictures").join(name + ".png"))?;
@@ -152,8 +155,8 @@ impl Gate {
         last
     }
 
-    fn scene<'a>(&'a self, kind: Kind, name: &'a str, repos: &'a [&'a str]) -> Scene<'a> {
-        Scene { place: &self.place, kind, name, repos, marks: false, vars: Vec::new() }
+    pub fn scene<'a>(&'a self, kind: Kind, name: &'a str, repos: &'a [&'a str]) -> Scene<'a> {
+        Scene { place: &self.place, kind, name, repos, marks: false, vars: Vec::new(), settings: "" }
     }
 
     /// Runs a part for both programs, one after the other. What goes wrong is
@@ -198,7 +201,7 @@ impl Gate {
     }
 
     /// Ends a program and says what it has left in its problem log.
-    fn end(&self, scene: &Scene, program: Program, value: &mut Value) -> Done {
+    pub fn end(&self, scene: &Scene, program: Program, value: &mut Value) -> Done {
         value["in_front"] = json!(program.is_in_front());
         let left = program.close()?;
         value["had_to_be_stopped"] = json!(left);
@@ -759,7 +762,7 @@ pub fn minimise(program: &Program) {
     }
 }
 
-fn git(repo: &Path, config: &Path, what: &[&str]) -> bool {
+pub fn git(repo: &Path, config: &Path, what: &[&str]) -> bool {
     let mut command = Command::new("git.exe");
     command.arg("-C").arg(repo).args(what).env("GIT_CONFIG_GLOBAL", config);
     command.output().is_ok_and(|output| output.status.success())

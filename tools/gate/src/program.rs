@@ -306,6 +306,14 @@ impl Program {
         at
     }
 
+    /// The same with the other button, for a menu.
+    pub fn right_click(&self, x: i32, y: i32) {
+        self.mouse_to(x, y);
+        std::thread::sleep(Duration::from_millis(30));
+        self.post(WM_RBUTTONDOWN, 2, self.place(x, y));
+        self.post(WM_RBUTTONUP, 0, self.place(x, y));
+    }
+
     /// Turns the wheel; 120 is one notch, and less than 0 is down.
     pub fn wheel(&self, x: i32, y: i32, by: i32) {
         let client = self.client();

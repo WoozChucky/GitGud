@@ -13,9 +13,9 @@ Before that, build what ships, each by itself:
     cargo build --release -p gitgud-native
 
 The first run clones two public repositories into `-World` (0.6 GB, a few
-minutes); nothing else reaches the network. Five runs take a bit more than an hour, `-Runs 3`
-about 40 minutes: half of that is waiting until a program is idle. `-Parts` runs
-only some, `-Check` tests the yardstick itself. `-IdleSeconds` has to stay a
+minutes); nothing else reaches the network. Five runs take about an hour and a
+quarter, `-Runs 3` about 40 minutes: half of that is waiting until a program is
+idle. `-Parts` runs only some, `-Check` tests the yardstick itself. `-IdleSeconds` has to stay a
 multiple of 60, because GitGud looks for new commits once a minute.
 
 Results are in a folder of their own: `summary.md`, `raw.jsonl` with every
@@ -45,6 +45,7 @@ never used.
 | `typing` | 2,000 letters, one every 2 ms, into commit box and terminal, while a branch comes and goes and the history is read each time. Compared with the draft GitGud has saved, and with what the shell has received |
 | `use` | Three repositories, memory after 30 s; then 50 files opened and closed and much scrolling, and memory again 15 s later |
 | `idle` | Small repository: memory after 30 s, then processor time in front, behind the other program and minimised, with the Git it starts and without. Both are open for that, each with its own copy of the repository |
+| `pages` | Once, whatever `-Runs` says: memory in a small repository, then every page is opened and closed again, and memory 30 s later. `pictures` shows each page. With the host, the Jira and the AI of `tools/native-shots`, all on this computer |
 | `work` | Only native, in a build with the frame marks of GPUI (`marks`): processor time to draw a frame and hand it over |
 
 **Frames** come from Desktop Duplication: every picture Windows has composed, with
