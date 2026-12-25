@@ -147,6 +147,12 @@ The tests are in `settings.rs` unless another file is named.
 | `settings.keep` | A change counts at once and is saved for the profile it was made in, also when another one is chosen right after; what cannot be saved goes back and says so; two quick changes are both kept; half typed text reaches no other profile; settings that cannot be read cannot be changed | `a_change_that_cannot_be_saved_goes_back_and_says_so`, `two_quick_changes_are_both_kept`, `another_profile_shows_its_own_settings`, `settings_that_cannot_be_read_can_not_be_changed` |
 | `profile.edit` | Name, colour, and the name and address of commits | `two_quick_changes_are_both_kept`; pair: `settings-profile` |
 | `profile.delete` | After a question, with its settings, secrets and news; not the default one and not the active one | `the_default_and_the_active_profile_cannot_be_deleted`, `a_deleted_profile_leaves_no_news_and_logins` |
+| `settings.general` | The language, which changes everywhere at once, also in fields that are open; how often GitGud looks for news, with a number that only the file has; dates of authors, and their pictures | `the_language_changes_at_once_everywhere`, `minutes_that_are_not_in_the_list_stay`, `four_questions_can_be_switched_off`; pair: `settings-general` |
+| `settings.news` | What the bell tells about, and that it hears of nothing while GitGud does not look | `four_questions_can_be_switched_off`, `minutes_that_are_not_in_the_list_stay` |
+| `settings.problems` | The folder of the problem log opens, or it says why not | `the_folder_of_the_log_opens` |
+| `settings.edit` | The four questions | `four_questions_can_be_switched_off`; pair: `settings-edit` |
+| `settings.tools` | Shells that exist, those that do not are marked, or one that is typed; the external editor, and whether VS Code is there without one; tools for merges and differences | `shells_that_exist_are_offered_and_an_own_one_can_be_typed`, `a_missing_editor_is_said`; pair: `settings-tools` |
+| `settings.editors` | Named editors are added, ordered and removed; one without a name and a program is not kept | `editors_are_added_ordered_and_removed`, `an_empty_editor_is_not_saved` |
 
 ## A repository
 

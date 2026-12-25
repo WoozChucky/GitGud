@@ -118,8 +118,11 @@ pub fn recent_problems() -> String {
 
 pub fn open_problem_log() -> Result<(), String> {
     let folder = folder();
+    // A test shows nobody a window.
+    let open: fn(&Path) -> std::io::Result<()> =
+        if cfg!(feature = "test-hosts") { |_| Ok(()) } else { gud_terminal::open_folder };
     std::fs::create_dir_all(&folder)
-        .and_then(|()| gud_terminal::open_folder(&folder))
+        .and_then(|()| open(&folder))
         .map_err(|e| format!("cannot open {}: {e}", folder.display()))
 }
 

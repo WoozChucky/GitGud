@@ -1,7 +1,10 @@
 //! The settings of the profile, on a page of their own.
 
+mod edit;
+mod general;
 mod parts;
 mod profile;
+mod tools;
 
 use gpui::{
     div, prelude::*, px, AnyView, App, ClickEvent, Context, Entity, FocusHandle, Focusable, Role,
@@ -10,7 +13,10 @@ use gpui::{
 use gpui_base::{Scrollbar, TestSupportExt as _};
 use gud_ui_core::history::SettingsTab;
 
+use self::edit::EditTab;
+use self::general::GeneralTab;
 use self::profile::ProfileTab;
+use self::tools::ToolsTab;
 use crate::app::{AppModel, Page};
 use crate::hosting::not_yet;
 use crate::shell::about;
@@ -31,6 +37,9 @@ pub fn open(tab: SettingsTab, cx: &mut App) {
 pub fn title(tab: SettingsTab) -> &'static str {
     match tab {
         SettingsTab::Profile => "profiles.tab",
+        SettingsTab::General => "settings.tabGeneral",
+        SettingsTab::Edit => "settings.tabEdit",
+        SettingsTab::Tools => "settings.tabTools",
         SettingsTab::Ai => "settings.tabAi",
         SettingsTab::Integrations => "settings.tabIntegrations",
     }
@@ -61,6 +70,9 @@ pub struct SettingsView {
 fn made(tab: SettingsTab, window: &mut Window, cx: &mut App) -> AnyView {
     match tab {
         SettingsTab::Profile => cx.new(|cx| ProfileTab::new(window, cx)).into(),
+        SettingsTab::General => cx.new(|cx| GeneralTab::new(window, cx)).into(),
+        SettingsTab::Edit => cx.new(EditTab::new).into(),
+        SettingsTab::Tools => cx.new(|cx| ToolsTab::new(window, cx)).into(),
         _ => cx.new(|_| NotYet).into(),
     }
 }

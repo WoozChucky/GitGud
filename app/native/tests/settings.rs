@@ -277,3 +277,292 @@ fn settings_that_cannot_be_read_can_not_be_changed(cx: &mut TestAppContext) {
     let core = core(&model, &mut ui);
     assert_eq!(stored(&core).sync.minutes, 7);
 }
+
+// ---- general, edit and external tools ----
+
+/// The options of a choice, from the first to the last.
+fn options(ui: &mut Ui, label: &str) -> Vec<String> {
+    ui.click(label);
+    let items = ui.elements().into_iter().filter(|one| one.role() == Some(Role::MenuItem));
+    let items = items.filter_map(|one| one.label().map(str::to_owned)).collect();
+    ui.press("escape");
+    items
+}
+
+fn choose(ui: &mut Ui, label: &str, option: &str) {
+    ui.click(label);
+    ui.click(option);
+}
+
+/// Everything the window says anywhere.
+fn said(ui: &mut Ui) -> Vec<String> {
+    let mut said: Vec<String> = Vec::new();
+    for element in ui.elements() {
+        let texts = [element.label(), element.description(), element.value(), element.placeholder()];
+        said.extend(texts.into_iter().flatten().map(str::to_owned));
+    }
+    said
+}
+
+#[gpui_kit::test]
+fn the_language_changes_at_once_everywhere(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("shop");
+    common::place::write(&path, "a.txt", "two\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let core = core(&model, &mut ui);
+    let look = |ui: &mut Ui| {
+        let mut all = Vec::new();
+        for tab in [
+            SettingsTab::Profile,
+            SettingsTab::General,
+            SettingsTab::Edit,
+            SettingsTab::Tools,
+            SettingsTab::Ai,
+            SettingsTab::Integrations,
+        ] {
+            show(ui, tab);
+            wait(ui.cx, 100); // what a tab asks the core for
+            all.push(said(ui));
+        }
+        ui.press("escape");
+        ui.press("ctrl-f");
+        all.push(said(ui));
+        ui.press("escape");
+        all
+    };
+    show(&mut ui, SettingsTab::General);
+    choose(&mut ui, "Language", "Español");
+    assert_eq!(ui.focused(), ["Idioma"], "the keyboard stays there");
+    becomes(&mut ui, "it is saved", || stored(&core).locale.as_deref() == Some("es"));
+    let changed = look(&mut ui);
+    ui.press("escape");
+    // One that has never spoken another language.
+    let (mut other, model) = start(&place, &[&path], ui.cx);
+    let core = self::core(&model, &mut other);
+    let fresh = look(&mut other);
+    for (changed, fresh) in changed.iter().zip(&fresh) {
+        assert_eq!(changed, fresh);
+    }
+
+    show(&mut other, SettingsTab::General);
+    choose(&mut other, "Idioma", "Automático");
+    becomes(&mut other, "it follows Windows again", || stored(&core).locale.is_none());
+}
+
+#[gpui_kit::test]
+fn minutes_that_are_not_in_the_list_stay(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (mut ui, model, core) = at(&place, SettingsTab::General, cx);
+    const EVERY: &str = "Check for new commits, pull requests and issues";
+    let usual = ["Every minute", "Every 2 minutes", "Every 5 minutes", "Every 10 minutes"];
+    let rest = ["Every 15 minutes", "Every 30 minutes", "Every 60 minutes", "Never"];
+    assert_eq!(options(&mut ui, EVERY), [&usual[..], &rest[..]].concat());
+    ui.with(|_, cx| model.update(cx, |model, cx| model.change_settings(|ui| ui.sync.minutes = 7, cx)));
+    assert_eq!(value(&mut ui, EVERY), "Every 7 minutes");
+    let with = [&usual[..3], &["Every 7 minutes"], &usual[3..], &rest[..]].concat();
+    assert_eq!(options(&mut ui, EVERY), with);
+    const OFF: &str = "GitGud does not look for news";
+    assert!(!text(&mut ui).contains(OFF));
+    choose(&mut ui, EVERY, "Never");
+    becomes(&mut ui, "it is saved", || stored(&core).sync.minutes == 0);
+    assert_eq!(options(&mut ui, EVERY), [&usual[..], &rest[..]].concat());
+}
+
+#[gpui_kit::test]
+fn four_questions_can_be_switched_off(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (mut ui, _, core) = at(&place, SettingsTab::Edit, cx);
+    let questions = [
+        "Force-deleting an unmerged branch on the remote",
+        "Committing on a detached HEAD",
+        "Amending the last commit",
+        "Committing to main / master",
+    ];
+    assert_eq!(
+        questions.map(|one| ui.find(one).checked()),
+        [Some(true), Some(true), Some(true), Some(false)]
+    );
+    for question in questions {
+        ui.click(question);
+    }
+    becomes(&mut ui, "all are saved", || {
+        let ask = stored(&core).confirm;
+        (ask.delete_remote_force, ask.detached_head_commit, ask.amend, ask.default_branch_commit)
+            == (false, false, false, true)
+    });
+    assert_eq!(ui.find(questions[3]).checked(), Some(true));
+
+    show(&mut ui, SettingsTab::General);
+    for news in ["New commits for the current branch", "New pull requests", "New issues"] {
+        assert_eq!(ui.find(news).checked(), Some(true));
+        ui.click(news);
+    }
+    ui.click("Show author pictures (looked up on gravatar.com)");
+    choose(&mut ui, "Author date", "Absolute");
+    becomes(&mut ui, "these too", || {
+        let ui = stored(&core);
+        !ui.notify.commits
+            && !ui.notify.pulls
+            && !ui.notify.issues
+            && !ui.display.graph_avatars
+            && ui.display.author_date == "absolute"
+    });
+}
+
+#[gpui_kit::test]
+fn shells_that_exist_are_offered_and_an_own_one_can_be_typed(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (mut ui, model, core) = at(&place, SettingsTab::Tools, cx);
+    let shells = gud_app::external::list_shells().unwrap();
+    shows(&mut ui, "they are looked for", |ui| value(ui, "Shell").contains("detected"));
+    let mut wanted = vec![match &shells.default {
+        Some(program) => format!("Auto (detected: {program})"),
+        None => "Auto (detected)".into(),
+    }];
+    wanted.extend(shells.candidates.iter().map(|one| match one.on_path {
+        true => one.label.clone(),
+        false => format!("{} (not found)", one.label),
+    }));
+    wanted.push("Custom…".into());
+    assert_eq!(options(&mut ui, "Shell"), wanted);
+    assert!(!ui.has("Program"));
+
+    choose(&mut ui, "Shell", "Command Prompt");
+    becomes(&mut ui, "it is saved", || stored(&core).terminal_shell.as_deref() == Some("cmd.exe"));
+    choose(&mut ui, "Shell", "Custom…");
+    assert_eq!(value(&mut ui, "Program"), "");
+    assert_eq!(stored(&core).terminal_shell.as_deref(), Some("cmd.exe"), "nothing is typed yet");
+    fill(&mut ui, "Program", r"C:\tools\nu.exe");
+    ui.press("enter");
+    becomes(&mut ui, "it is saved", || stored(&core).terminal_shell.as_deref() == Some(r"C:\tools\nu.exe"));
+    assert_eq!(value(&mut ui, "Shell"), "Custom…");
+
+    // It is known again when the page is opened later.
+    show(&mut ui, SettingsTab::Edit);
+    show(&mut ui, SettingsTab::Tools);
+    shows(&mut ui, "it is there", |ui| ui.has("Program"));
+    assert_eq!(value(&mut ui, "Program"), r"C:\tools\nu.exe");
+    choose(&mut ui, "Shell", &wanted[0]);
+    becomes(&mut ui, "the usual one", || stored(&core).terminal_shell.is_none());
+    assert!(!ui.has("Program") && errors(&mut ui).is_empty());
+    drop(model);
+}
+
+#[gpui_kit::test]
+fn a_missing_editor_is_said(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (mut ui, _, core) = at(&place, SettingsTab::Tools, cx);
+    let hint = match core.resolve_editor().unwrap() {
+        Some(_) => "Auto: VS Code (`code`) found on PATH.",
+        None => "Auto: VS Code not found on PATH — install it or pick Custom….",
+    };
+    shows(&mut ui, "it is looked for", |ui| text(ui).contains(hint));
+    fill(&mut ui, "External editor", "notepad.exe");
+    ui.press("enter");
+    becomes(&mut ui, "it is saved", || stored(&core).external_editor.as_deref() == Some("notepad.exe"));
+    assert!(!text(&mut ui).contains("VS Code not found") && !text(&mut ui).contains("found on PATH"));
+    fill(&mut ui, "External editor", "");
+    ui.press("enter");
+    shows(&mut ui, "it is looked for again", |ui| text(ui).contains(hint));
+    assert_eq!(stored(&core).external_editor, None);
+    for (label, of) in [("Merge tool", 0), ("Diff tool", 1)] {
+        fill(&mut ui, label, "kdiff3");
+        ui.press("enter");
+        becomes(&mut ui, "it is saved", || {
+            let tools = stored(&core).tools;
+            [tools.merge_tool, tools.diff_tool][of].as_deref() == Some("kdiff3")
+        });
+    }
+}
+
+fn editors(core: &Core) -> Vec<(String, String)> {
+    stored(core).editor_profiles.into_iter().map(|one| (one.name, one.program)).collect()
+}
+
+fn pairs(all: &[(&str, &str)]) -> Vec<(String, String)> {
+    all.iter().map(|(name, program)| ((*name).into(), (*program).into())).collect()
+}
+
+/// Presses a button of this row of editors.
+fn row_button(ui: &mut Ui, label: &str, row: usize) {
+    let buttons = ui.elements().into_iter().filter(|one| one.label() == Some(label));
+    let at = buttons.map(|one| one.bounds().center()).collect::<Vec<_>>()[row];
+    ui.click_at(at);
+}
+
+#[gpui_kit::test]
+fn editors_are_added_ordered_and_removed(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (mut ui, _, core) = at(&place, SettingsTab::Tools, cx);
+    for (name, program) in [("Code", "code.cmd"), ("Vim", "gvim.exe"), ("Zed", "zed.exe")] {
+        let before = editors(&core).len();
+        ui.click("Add editor");
+        assert_eq!(ui.focused(), [format!("Name {}", before + 1)]);
+        assert_eq!(ui.find("Add editor").disabled(), Some(true));
+        ui.write(name);
+        ui.press("tab");
+        assert_eq!(ui.focused(), [format!("Program {}", before + 1)], "the row stays the same one");
+        ui.write(program);
+        ui.press("enter");
+        becomes(&mut ui, "it is saved", || {
+            editors(&core).last().is_some_and(|one| one == &pairs(&[(name, program)])[0])
+        });
+    }
+    row_button(&mut ui, "Move up", 2);
+    becomes(&mut ui, "it moved", || {
+        editors(&core) == pairs(&[("Code", "code.cmd"), ("Zed", "zed.exe"), ("Vim", "gvim.exe")])
+    });
+    assert_eq!(value(&mut ui, "Name 2"), "Zed");
+    row_button(&mut ui, "Move down", 0);
+    becomes(&mut ui, "it moved", || editors(&core)[0].0 == "Zed" && editors(&core)[1].0 == "Code");
+    // What is typed in one row is saved, and only that one is removed.
+    fill(&mut ui, "Name 3", "Neovim");
+    row_button(&mut ui, "Remove", 1);
+    becomes(&mut ui, "one is gone", || {
+        editors(&core) == pairs(&[("Zed", "zed.exe"), ("Neovim", "gvim.exe")])
+    });
+    assert!(!ui.has("Name 3"));
+}
+
+#[gpui_kit::test]
+fn an_empty_editor_is_not_saved(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (mut ui, _, core) = at(&place, SettingsTab::Tools, cx);
+    ui.click("Add editor");
+    ui.press("tab");
+    ui.press("tab");
+    ui.press("enter"); // Remove
+    assert!(!ui.has("Name 1") && editors(&core).is_empty());
+    ui.click("Add editor");
+    ui.write("   ");
+    ui.press("enter");
+    show(&mut ui, SettingsTab::Edit);
+    show(&mut ui, SettingsTab::Tools);
+    wait(ui.cx, 50);
+    assert!(!ui.has("Name 1") && editors(&core).is_empty());
+    // Emptied, one is gone.
+    ui.click("Add editor");
+    ui.write("Code");
+    ui.press("enter");
+    becomes(&mut ui, "it is saved", || editors(&core) == pairs(&[("Code", "")]));
+    fill(&mut ui, "Name 1", "");
+    ui.press("enter");
+    becomes(&mut ui, "it is gone", || editors(&core).is_empty());
+    assert!(!ui.has("Name 1"));
+}
+
+#[gpui_kit::test]
+fn the_folder_of_the_log_opens(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (mut ui, _, _) = at(&place, SettingsTab::General, cx);
+    let folder = place.path("config/logs");
+    assert!(!std::path::Path::new(&folder).exists());
+    ui.click("Open the folder");
+    becomes(&mut ui, "it is made when there was none", || std::path::Path::new(&folder).is_dir());
+    // And when it cannot be: that is said.
+    std::fs::remove_dir(&folder).unwrap();
+    std::fs::write(&folder, "").unwrap();
+    ui.click("Open the folder");
+    shows(&mut ui, "why not", |ui| errors(ui).iter().any(|error| error.starts_with("cannot open")));
+}

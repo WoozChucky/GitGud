@@ -43,6 +43,8 @@ when cloning, and checking the spelling of a commit message.
 - **Two changes of a profile right after each other**, such as its name and its colour, are both kept. The web interface can lose the first one.
 - **When a setting cannot be saved**, what is stored comes back, also after several changes, and never into the profile that was chosen meanwhile.
 - **While the settings cannot be read**, the page shows none, and a change from elsewhere says why it is not kept.
+- **An editor that is added** has the keyboard in its first field, and each field of the list has a name of its own for screen readers.
+- **Whether VS Code was found** is said once that is known, not before.
 - **Explanations** are read by screen readers as text of their own, and a card with its name and what is below it.
 
 ## What servers and the AI write
