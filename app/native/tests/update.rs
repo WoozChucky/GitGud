@@ -10,6 +10,7 @@ use gitgud_native::alive;
 use gitgud_native::app::{notices, AppModel};
 use gitgud_native::start::Quit;
 use gpui_kit::{Entity, Global, TestAppContext};
+use gud_app::lifecycle::interface::OfferAnswer;
 use gud_app::updating::UpdateInfo;
 use gud_app::Core;
 use gud_ui_core::notices::Facts;
@@ -325,6 +326,26 @@ fn it_waits_for_a_commit_that_still_asks(cx: &mut TestAppContext) {
     commits(&mut ui, false);
     ui.click("Close"); // the message lies on the button
     install(&mut ui);
+    shows(&mut ui, "it is installed", has_quit);
+}
+
+/// The update is that of the program, not of a profile. It waits like everything
+/// that is asked of the core meanwhile, and then goes on.
+#[gpui_kit::test]
+fn another_profile_that_does_not_come_refuses_no_update(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let (mut ui, model) = downloaded(&place, &[&path], cx);
+    let core = core(&mut ui, &model);
+    let go = slow_disk(&core);
+    ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile("gone", cx)));
+    core.answer_offer(OfferAnswer::Tried).unwrap();
+    let mut look = ui.with(|_, cx| model.update(cx, |model, cx| model.check_for_update(false, cx)));
+    install(&mut ui);
+    wait(ui.cx, 300);
+    assert!(model.read_with(ui.cx, |model, _| model.is_switching()) && !has_quit(&mut ui));
+    go.send(()).unwrap();
+    until(ui.cx, "there is no answer", |_| futures::FutureExt::now_or_never(&mut look) == Some(true));
     shows(&mut ui, "it is installed", has_quit);
 }
 
