@@ -1,6 +1,9 @@
 //! What the lists of pull requests, issues and tickets decide: what a host can
 //! do, when its list is asked for, and which answer counts.
 
+use std::collections::HashMap;
+use std::hash::Hash;
+
 use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
 
 /// What GitGud knows about a host, besides how to talk to it. The texts are
@@ -271,5 +274,30 @@ impl<P> Jumps<P> {
 
     pub fn clear(&mut self) {
         self.0 = None;
+    }
+}
+
+/// Numbers for the lines of a list, by which the interface tells them apart. A
+/// line keeps its number when the list comes again. What a server calls them
+/// is not enough: it can send the same one twice.
+#[derive(Debug)]
+pub struct LineIds<K>(HashMap<(K, usize), u64>);
+
+impl<K> Default for LineIds<K> {
+    fn default() -> Self {
+        Self(HashMap::new())
+    }
+}
+
+impl<K: Clone + Eq + Hash> LineIds<K> {
+    pub fn of(&mut self, names: impl IntoIterator<Item = K>) -> Vec<u64> {
+        let mut seen = HashMap::<K, usize>::new();
+        let number = |name: K| {
+            let times = seen.entry(name.clone()).or_default();
+            *times += 1;
+            let next = self.0.len() as u64;
+            *self.0.entry((name, *times)).or_insert(next)
+        };
+        names.into_iter().map(number).collect()
     }
 }

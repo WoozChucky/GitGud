@@ -2,6 +2,7 @@
 //! and tickets. What the lists decide is in `gud_ui_core::hosting`.
 
 pub mod create_pull;
+mod issue_dialog;
 pub mod issues;
 pub mod pulls;
 pub mod trackers;
@@ -10,7 +11,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 
-use gpui::{div, prelude::*, px, AnyElement, App, Context, Entity, SharedString, Window};
+use gpui::{div, prelude::*, px, AnyElement, App, Context, ElementId, Entity, Role, SharedString, Window};
+use gpui_base::TestSupportExt as _;
 use gud_app::hosting::{Host, IntegrationsStatus};
 use gud_app::Core;
 use gud_ui_core::history::SettingsTab;
@@ -196,6 +198,32 @@ pub fn notice(
         }
     };
     div().w_full().child(state).into_any_element()
+}
+
+/// A line of such a list, which can be pressed. The ring and the card beside it
+/// are up to whoever shows it.
+pub(crate) fn list_row(
+    id: impl Into<ElementId>,
+    label: String,
+    cx: &App,
+) -> gpui_base::ObservedElement<gpui::Stateful<gpui::Div>> {
+    let tokens = tokens(cx);
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Button)
+        .aria_label(label)
+        .relative()
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .px(px(14.))
+        .py(px(5.))
+        .border_b_1()
+        .border_color(tokens.border)
+        .cursor_pointer()
+        .hover(|style| style.bg(tokens.wash_row))
 }
 
 /// In place of a list that is on its way.

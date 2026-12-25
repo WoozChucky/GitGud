@@ -1,0 +1,310 @@
+//! The issues of a repository, in the sidebar and in their dialog, with a
+//! server of the test.
+
+mod common;
+
+use common::host::Host;
+use common::place::{git, runtime, until, wait, Place};
+use common::whole::{count, fold, shows, start};
+use common::Ui;
+use gitgud_native::app::{self, AppModel, DraftKey};
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::{Entity, Role, TestAppContext};
+use gud_ui_core::notices::Facts;
+use serde_json::{json, Value};
+
+/// Lists are read there, and all else below the repository.
+const LIST: &str = "/api/graphql";
+const SEARCH: &str = "Search issues";
+const PLACEHOLDER: &str = "Write a comment…";
+
+fn issue(number: u64, title: &str) -> Value {
+    json!({
+        "number": number, "title": title, "state": "OPEN", "body": "It **fails**.",
+        "user": { "__typename": "User", "login": "ana", "avatar_url": "" },
+        "labels": { "nodes": [] }, "assignees": { "nodes": [] },
+        "html_url": format!("https://github.invalid/example/shop/issues/{number}"),
+        "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
+    })
+}
+
+fn lists(host: &Host, issues: &[Value]) {
+    host.answers("POST", LIST, 200, json!({ "data": { "repository": { "list": { "nodes": issues } } } }));
+}
+
+fn comments_of(number: u64) -> String {
+    format!("/api/v3/repos/example/shop/issues/{number}/comments")
+}
+
+fn comment(id: u64, body: &str) -> Value {
+    json!({ "id": id, "body": body, "created_at": "2026-01-02T00:00:00Z", "user": { "login": "bob", "avatar_url": "" } })
+}
+
+/// The section is open and its list is there.
+fn listed<'a>(place: &Place, path: &str, cx: &'a mut TestAppContext) -> (Ui<'a>, Entity<AppModel>) {
+    let (mut ui, model) = start(place, &[path], cx);
+    ui.resize(1000., 1400.);
+    fold(&mut ui, "issues", true);
+    shows(&mut ui, "the issues", |ui| count(ui, "issues").is_some());
+    (ui, model)
+}
+
+fn has(ui: &mut Ui, number: u64) -> bool {
+    let start = format!("#{number} ");
+    ui.elements().iter().any(|element| {
+        element.role() == Some(Role::Button) && element.label().is_some_and(|label| label.starts_with(&start))
+    })
+}
+
+fn dialogs(ui: &mut Ui) -> usize {
+    ui.with(|window, _| window.find_all_by_role(Role::Dialog).len())
+}
+
+fn tree(ui: &mut Ui) -> String {
+    ui.with(|window, _| window.debug_a11y_tree_json()).unwrap()
+}
+
+fn errors(ui: &mut Ui) -> Vec<String> {
+    ui.with(|_, cx| {
+        let store = app::notices(cx);
+        let items = store.read(cx).items().iter();
+        items
+            .filter_map(
+                |item| if let Facts::Error { text } = &item.facts { Some(text.clone()) } else { None },
+            )
+            .collect()
+    })
+}
+
+#[gpui_kit::test]
+fn issues_are_found_by_all_that_is_shown(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let path = place.repo_at(&host, "github");
+    let mut labelled = issue(12, "Crash when opening");
+    labelled["labels"] = json!({ "nodes": [{ "name": "needs help", "color": "ff0000" }] });
+    let mut assigned = issue(30, "Slow list");
+    assigned["assignees"] = json!({ "nodes": [{ "login": "carla", "avatar_url": "" }] });
+    assigned["user"]["login"] = json!("dora");
+    lists(&host, &[labelled, assigned]);
+    let (mut ui, _) = listed(&place, &path, cx);
+    assert!(has(&mut ui, 12) && has(&mut ui, 30));
+    let mut search = |text: &str, found: [bool; 2]| {
+        ui.click(SEARCH);
+        ui.press("ctrl-a");
+        ui.write(text);
+        assert_eq!([has(&mut ui, 12), has(&mut ui, 30)], found, "{text}");
+    };
+    search("#12", [true, false]);
+    search("opening", [true, false]);
+    search("help", [true, false]);
+    search("carla", [false, true]);
+    search("DORA", [false, true]);
+    search("nobody", [false, false]);
+    assert!(tree(&mut ui).contains("No matches"));
+
+    // The text stays when others are listed.
+    let mut closed = issue(7, "Nobody saw it");
+    closed["state"] = json!("CLOSED");
+    lists(&host, &[closed]);
+    ui.click("Closed");
+    shows(&mut ui, "the closed one", |ui| has(ui, 7));
+    assert_eq!(ui.find(SEARCH).value(), Some("nobody"));
+    let asked = host.requests().pop().unwrap().json();
+    assert!(asked["query"].as_str().unwrap().contains("CLOSED"));
+}
+
+#[gpui_kit::test]
+fn the_list_says_when_there_are_more_than_100(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let path = place.repo_at(&host, "github");
+    let many: Vec<_> = (1..=100).map(|number| issue(number, "One of many")).collect();
+    lists(&host, &many);
+    let (mut ui, _) = listed(&place, &path, cx);
+    assert_eq!(count(&mut ui, "issues").as_deref(), Some("100"));
+    let limited = "Only the 100 most recently updated are listed.";
+    assert!(tree(&mut ui).contains(limited));
+    lists(&host, &many[..99]);
+    ui.click("Refresh the list");
+    shows(&mut ui, "one less", |ui| count(ui, "issues").as_deref() == Some("99"));
+    assert!(!tree(&mut ui).contains(limited));
+}
+
+#[gpui_kit::test]
+fn bitbucket_has_no_issues(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let path = place.repo_at(&host, "bitbucket");
+    let (mut ui, _) = start(&place, &[&path], cx);
+    fold(&mut ui, "pulls", true);
+    wait(ui.cx, 200);
+    assert!(ui.with(|window, _| window.try_find("head:issues")).is_none());
+}
+
+#[gpui_kit::test]
+fn azure_has_work_items(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let path = place.repo_at(&host, "azure-devops");
+    let below = |what: &str| format!("/azure/example/project/_apis/wit/{what}");
+    let types = json!({ "value": [{
+        "name": "Bug", "states": [{ "name": "Active", "category": "InProgress" }], "fields": [],
+    }] });
+    host.answers("GET", &below("workitemtypes"), 200, types);
+    host.answers("POST", &below("wiql"), 200, json!({ "workItems": [{ "id": 41 }] }));
+    let fields = json!({
+        "System.Title": "A bug", "System.State": "Active", "System.WorkItemType": "Bug",
+        "System.CreatedBy": { "displayName": "Ana" }, "System.CreatedDate": "2026-01-01T00:00:00Z",
+        "System.ChangedDate": "2026-01-01T00:00:00Z", "System.Description": "<p>It fails</p>",
+    });
+    host.answers("POST", &below("workitemsbatch"), 200, json!({ "value": [{ "id": 41, "fields": fields }] }));
+    let (mut ui, _) = listed(&place, &path, cx);
+    assert!(has(&mut ui, 41), "{:?}", host.requests());
+    ui.click("#41 A bug");
+    let shown = tree(&mut ui);
+    assert!(shown.contains("Bug · Active") && ui.has("Open on Azure DevOps"), "{shown}");
+}
+
+#[gpui_kit::test]
+fn a_comment_that_was_not_sent_is_there_again(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let path = place.repo_at(&host, "github");
+    lists(&host, &[issue(12, "One"), issue(13, "Two")]);
+    host.answers("GET", &comments_of(12), 200, json!([comment(1, "First")]));
+    host.answers("GET", &comments_of(13), 200, json!([]));
+    host.answers("POST", &comments_of(12), 500, json!({ "message": "not now" }));
+    let (mut ui, _) = listed(&place, &path, cx);
+    ui.click("#12 One");
+    shows(&mut ui, "the comments", |ui| tree(ui).contains("First"));
+    ui.click(PLACEHOLDER);
+    ui.write("Mine");
+    ui.press("escape");
+    assert_eq!(dialogs(&mut ui), 0);
+    ui.click("#13 Two");
+    assert_eq!(ui.find(PLACEHOLDER).value().unwrap_or_default(), "", "that is about another one");
+    ui.press("escape");
+    ui.click("#12 One");
+    assert_eq!(ui.find(PLACEHOLDER).value(), Some("Mine"));
+    ui.click("Comment");
+    until(ui.cx, "it was tried", |_| host.count("POST", &comments_of(12)) == 1);
+    shows(&mut ui, "it is told", |ui| errors(ui).iter().any(|text| text.contains("not now")));
+    assert_eq!(ui.find(PLACEHOLDER).value(), Some("Mine"));
+
+    host.answers("POST", &comments_of(12), 201, comment(2, "Mine"));
+    host.answers("GET", &comments_of(12), 200, json!([comment(1, "First"), comment(2, "Mine")]));
+    ui.click("Comment");
+    shows(&mut ui, "it is sent", |ui| ui.find(PLACEHOLDER).value().unwrap_or_default().is_empty());
+    until(ui.cx, "the comments are read again", |_| host.count("GET", &comments_of(12)) >= 3);
+    assert_eq!(host.count("POST", &comments_of(12)), 2);
+}
+
+#[gpui_kit::test]
+fn an_issue_becomes_a_branch(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let path = place.repo_at(&host, "github");
+    lists(&host, &[issue(12, "Größe is *wrong*")]);
+    host.answers("GET", &comments_of(12), 200, json!([]));
+    let (mut ui, _) = listed(&place, &path, cx);
+    ui.click("#12 Größe is *wrong*");
+    ui.with(|window, cx| window.within("dialog").click("branch", cx));
+    shows(&mut ui, "the form", |ui| ui.has("Create"));
+    assert_eq!(dialogs(&mut ui), 1, "the issue is out of the way");
+    ui.click("Create");
+    until(ui.cx, "the branch", |_| git(&path, &["branch", "--show-current"]).trim() == "12-große-is-wrong");
+}
+
+#[gpui_kit::test]
+fn news_reach_the_dialog_and_leave_what_is_written(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let path = place.repo_at(&host, "github");
+    lists(&host, &[issue(12, "One")]);
+    host.answers("GET", &comments_of(12), 200, json!([]));
+    let (mut ui, model) = listed(&place, &path, cx);
+    ui.click("#12 One");
+    ui.click(PLACEHOLDER);
+    ui.write("Mine");
+    let mut changed = issue(12, "One");
+    changed["body"] = json!("Now it works");
+    lists(&host, &[changed]);
+    host.answers("GET", &comments_of(12), 200, json!([comment(1, "Late")]));
+    let poll = |ui: &mut Ui| {
+        let jump = gud_ui_core::hosting::Jump { path: "elsewhere".into(), pull: pull() };
+        ui.with(|_, cx| model.update(cx, |model, cx| model.show_new_pull(jump, cx)));
+    };
+    poll(&mut ui);
+    shows(&mut ui, "the news", |ui| {
+        let tree = tree(ui);
+        tree.contains("Now it works") && tree.contains("Late")
+    });
+    assert_eq!(ui.find(PLACEHOLDER).value(), Some("Mine"));
+
+    // Without an answer everything stays.
+    host.answers("POST", LIST, 500, json!({}));
+    let asked = host.count("POST", LIST);
+    poll(&mut ui);
+    until(ui.cx, "it is asked", |_| host.count("POST", LIST) > asked);
+    wait(ui.cx, 100);
+    assert_eq!((dialogs(&mut ui), count(&mut ui, "issues").as_deref()), (1, Some("1")));
+}
+
+fn pull() -> gud_integrations::PullRequest {
+    serde_json::from_value(json!({
+        "number": 1, "title": "", "state": "open", "draft": false, "author": { "login": "" },
+        "source_branch": "", "target_branch": "", "url": "", "labels": [], "body": "",
+        "created_at": "", "updated_at": "",
+    }))
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn sending_and_switching_the_account_does_not_send_to_the_other(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let path = place.repo_at(&host, "github");
+    let other = place.other_profile_at(&host, "github", cx);
+    lists(&host, &[issue(12, "One")]);
+    host.answers("GET", &comments_of(12), 200, json!([]));
+    host.answers("POST", &comments_of(12), 201, comment(2, "Mine"));
+    let (mut ui, model) = listed(&place, &path, cx);
+    ui.click("#12 One");
+    ui.click(PLACEHOLDER);
+    ui.write("Mine");
+    let first = model.read_with(ui.cx, |model, _| model.profile_id());
+
+    // The profile changes in the same breath, before and after.
+    ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile(&other, cx)));
+    if ui.has("Comment") {
+        ui.click("Comment");
+    }
+    let switched = |cx: &mut TestAppContext, id: &str| {
+        let id = id.to_owned();
+        until(cx, "the other profile", |cx| {
+            model.read_with(cx, |model, _| !model.is_switching() && model.profile_id().as_str() == id)
+        });
+    };
+    switched(ui.cx, &other);
+    wait(ui.cx, 300);
+    for sent in
+        host.requests().iter().filter(|request| request.method == "POST" && request.path.contains("comments"))
+    {
+        assert_eq!(sent.header("authorization"), Some("Bearer the-token"), "{sent:?}");
+    }
+    assert_eq!(dialogs(&mut ui), 0, "it belongs to the other profile");
+    let count = host.count("POST", &comments_of(12));
+    assert!(count <= 1);
+
+    // What did not arrive is there again in its own profile.
+    ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile(first.as_str(), cx)));
+    switched(ui.cx, first.as_str());
+    let core = model.read_with(ui.cx, |model, _| model.bridge().core().clone());
+    let status = runtime().block_on(core.integrations_status(first, path)).unwrap();
+    let key = DraftKey::at(&status.host.unwrap(), "issue 12");
+    let left = ui.with(|_, cx| app::unsent(cx).read(cx).text(&key).to_string());
+    assert_eq!(left, if count == 0 { "Mine" } else { "" });
+}
+
+#[gpui_kit::test]
+fn an_issue_that_comes_twice_is_there_twice(cx: &mut TestAppContext) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let path = place.repo_at(&host, "github");
+    lists(&host, &[issue(12, "One"), issue(12, "One"), issue(13, "Two")]);
+    let (mut ui, _) = listed(&place, &path, cx);
+    let all = ui.elements().into_iter();
+    assert_eq!(all.filter(|one| one.label().is_some_and(|label| label.starts_with("#12 "))).count(), 2);
+}

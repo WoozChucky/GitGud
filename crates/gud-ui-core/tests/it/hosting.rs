@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use gud_ui_core::hosting::{issue_branch, matches, provider, Jump, Jumps, Listing, Problem, Why};
+use gud_ui_core::hosting::{issue_branch, matches, provider, Jump, Jumps, LineIds, Listing, Problem, Why};
 
 /// The lines of the table in `providers.ts` say what differs, in quotes, and
 /// what a host can do, with its name.
@@ -217,4 +217,12 @@ fn a_jump_happens_once() {
     assert_eq!(jumps.take("a"), None);
     jumps.clear();
     assert_eq!(jumps.take("b"), None);
+}
+
+#[test]
+fn a_line_keeps_its_number_and_never_shares_it() {
+    let mut ids = LineIds::default();
+    assert_eq!(ids.of(["a", "b", "a"]), [0, 1, 2]);
+    assert_eq!(ids.of(["new", "a", "b"]), [3, 0, 1]);
+    assert_eq!(ids.of(["a", "a", "a"]), [0, 2, 4]);
 }
