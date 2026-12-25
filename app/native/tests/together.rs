@@ -17,8 +17,8 @@ use gitgud_native::sidebar::SidebarView;
 use gitgud_native::texts;
 use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
 use gpui_kit::{
-    point, px, App, Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, PlatformInput,
-    Point, Role, TestAppContext, WeakEntity,
+    point, px, App, Entity, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    PlatformInput, Point, Role, TestAppContext, WeakEntity,
 };
 use gud_ui_core::changes::{OpenFile, Side};
 use gud_ui_core::repo::Scope;
@@ -802,12 +802,14 @@ fn drag_in(place: &Place, name: &str, count: usize, branches: usize, cx: &mut Te
     let mut whole = Whole::open(place, &[&path], cx);
     whole.ui.resize(1600., 1000.);
     let from = whole.line("branch:main");
-    let times = |ui: &mut Ui, what: &str, button: Option<MouseButton>| {
+    // Not with `Ui::with`, which draws everything after each move.
+    let times = |ui: &mut Ui, what: &str, pressed_button: Option<MouseButton>| {
         let mut times: Vec<_> = (0..200u16)
             .map(|at| {
-                let to = from + point(px(f32::from(at) * 5.), px(f32::from(at) * 3.));
+                let position = from + point(px(f32::from(at) * 5.), px(f32::from(at) * 3.));
+                let to = MouseMoveEvent { position, pressed_button, modifiers: Modifiers::default() };
                 let start = std::time::Instant::now();
-                ui.with(|window, cx| window.pointer_move(to, button, cx));
+                ui.send(PlatformInput::MouseMove(to), 0);
                 start.elapsed()
             })
             .collect();
