@@ -49,7 +49,8 @@ packages.push({ name: 'monaco-editor', version: '0.58.0', license: 'MIT', texts:
   { name: '@xterm/xterm', version: '6.0.0', license: 'MIT', texts: read('LICENSE-xterm.txt') },
   { name: '@xterm/addon-fit', version: '0.11.0', license: 'MIT', texts: read('LICENSE-addon-fit.txt') },
   // Parts of these are translated to Rust.
-  { name: 'monaco-editor in gud-diff', version: '0.58.0', license: 'MIT', texts: read('../../../crates/gud-diff/LICENSE-monaco.txt') },
+  { name: 'monaco-editor in gud-diff, gud-highlight, gud-ui-core and gitgud-native', version: '0.58.0', license: 'MIT', texts: read('../../../crates/gud-diff/LICENSE-monaco.txt') },
+  { name: 'jsonc-parser in gud-highlight', version: 'as in monaco-editor 0.58.0', license: 'MIT', texts: read('../../../crates/gud-highlight/LICENSE-monaco.txt') },
   { name: 'fdlibm in gud-diff', version: '5.3', license: 'SunPro', texts: read('../../../crates/gud-diff/LICENSE-fdlibm.txt') });
 
 const refused = packages.filter(({ license }) => !license || !allowed(license));
