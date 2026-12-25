@@ -354,7 +354,8 @@ impl Sides {
         if self.sheet.conflict(self.hand.0) != current {
             self.hand.0 = place.head;
         }
-        self.scroll.scroll_to_item_with_offset(place.head, ScrollStrategy::Top, 2);
+        // Also when its head can be seen already: its lines are below that.
+        self.scroll.scroll_to_item_strict_with_offset(place.head, ScrollStrategy::Top, 2);
     }
 
     fn move_to(&mut self, row: usize, side: Side, cx: &mut Context<Self>) {

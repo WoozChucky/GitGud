@@ -21,6 +21,8 @@ fn bar(cx: &App) -> gpui::Div {
         .w_full()
         .min_h(px(34.))
         .flex()
+        // In a small window no button may be out of reach.
+        .flex_wrap()
         .items_center()
         .gap(px(6.))
         .px(px(12.))

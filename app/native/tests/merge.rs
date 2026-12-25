@@ -812,3 +812,51 @@ fn another_file_in_the_middle_keeps_the_work(cx: &mut TestAppContext) {
     solve(&mut ui);
     assert_eq!(field(&mut ui, "a.txt"), half);
 }
+
+/// What ends the work is there in the smallest window too.
+#[gpui_kit::test]
+fn all_buttons_are_within_reach_in_a_small_window(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = conflicted(&place, "a", "a.txt", "\n");
+    let (mut ui, _) = start(&place, &[&path], cx);
+    solve(&mut ui);
+    ui.click("main, conflict 1: Lines: 2");
+    ui.resize(900., 600.);
+    let view = ui.find("Solve conflicts in a.txt").bounds();
+    for name in
+        ["Back to the graph", "Next conflict", "Start again", "Neither", "Save", "Save and mark resolved"]
+    {
+        let button = ui.find(name).bounds();
+        assert!(
+            button.right() <= view.right() && button.bottom() <= view.bottom(),
+            "{name}: {button:?} in {view:?}"
+        );
+    }
+}
+
+/// Not only its head.
+#[gpui_kit::test]
+fn the_next_conflict_is_there_with_its_lines(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let some: String = (0..60).map(|n| format!("same {n}\n")).collect();
+    let text = |one: &str| format!("{one} first\n{some}{one} second\n{some}");
+    commit(&path, "a.txt", &text("old"), "Both");
+    git(&path, &["checkout", "-q", "-b", "other"]);
+    commit(&path, "a.txt", &text("theirs"), "Theirs");
+    git(&path, &["checkout", "-q", "main"]);
+    commit(&path, "a.txt", &text("ours"), "Ours");
+    stops(&path, &["merge", "-q", "other"]);
+    let (mut ui, _) = start(&place, &[&path], cx);
+    solve(&mut ui);
+    let middle = ui.find("Lines of both sides").bounds().center();
+    // Its head is the last row in view.
+    while !ui.has("main, conflict 2: Lines: 1") {
+        ui.wheel(middle, -9.);
+    }
+    ui.wheel(middle, -18.);
+    ui.press("f7");
+    let view = ui.find("Lines of both sides").bounds();
+    let line = ui.find("main, line 62: ours second").bounds();
+    assert!(line.bottom() <= view.bottom(), "{line:?} in {view:?}");
+}
