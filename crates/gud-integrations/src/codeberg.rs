@@ -16,7 +16,8 @@ use crate::models::{
     RepoInfo, RepoRef, Review, ReviewState, UserRef,
 };
 
-const DEFAULT_BASE: &str = "https://codeberg.org/api/v1";
+/// Where the interface of the server is.
+pub const API: &str = "https://codeberg.org/api/v1";
 const USER_AGENT: &str = "GitGud";
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -35,7 +36,7 @@ pub struct CodebergAdapter {
 
 impl CodebergAdapter {
     pub fn new(token: impl Into<String>) -> Result<Self, IntegrationsError> {
-        Self::with_base_url(DEFAULT_BASE, token)
+        Self::with_base_url(API, token)
     }
 
     pub fn with_base_url(
@@ -49,7 +50,7 @@ impl CodebergAdapter {
         if token.trim().is_empty() {
             return Err(IntegrationsError::Config("Codeberg token is empty".into()));
         }
-        let client = reqwest::Client::builder().timeout(TIMEOUT).build()?;
+        let client = crate::http::client(TIMEOUT)?;
         Ok(Self { base_url: base_url.trim_end_matches('/').to_string(), token, client })
     }
 

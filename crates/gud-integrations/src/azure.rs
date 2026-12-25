@@ -34,7 +34,8 @@ use crate::models::{
 
 /// Azure DevOps Services REST API root. Every repo call hangs off
 /// `/{org}/{project}/_apis/git/...` and carries `api-version=7.1`.
-const DEFAULT_BASE: &str = "https://dev.azure.com";
+/// Where the interface of the server is.
+pub const API: &str = "https://dev.azure.com";
 
 /// Who Azure says is asking when it ignores a token: organizations with public
 /// projects answer anybody instead of refusing.
@@ -103,7 +104,7 @@ impl AzureDevOpsAdapter {
     /// Adapter for Azure DevOps Services (dev.azure.com) with the given
     /// PAT.
     pub fn new(token: impl Into<String>) -> Result<Self, IntegrationsError> {
-        Self::with_base_url(DEFAULT_BASE, token)
+        Self::with_base_url(API, token)
     }
 
     /// Adapter for an arbitrary API root. Cloud-only provider: this is
@@ -120,7 +121,7 @@ impl AzureDevOpsAdapter {
         if token.trim().is_empty() {
             return Err(IntegrationsError::Config("Azure DevOps PAT is empty".into()));
         }
-        let client = reqwest::Client::builder().timeout(TIMEOUT).build()?;
+        let client = crate::http::client(TIMEOUT)?;
         Ok(Self { base_url, organization: None, token, client })
     }
 

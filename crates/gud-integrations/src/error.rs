@@ -133,6 +133,7 @@ mod tests {
     async fn network_errors_say_what_happened() {
         async fn error(server: TcpListener, answers: bool) -> String {
             let host = server.local_addr().unwrap();
+            #[allow(clippy::disallowed_methods)] // its server is the one here
             let client =
                 reqwest::Client::builder().no_proxy().timeout(Duration::from_millis(500)).build().unwrap();
             let request = client.get(format!("http://me:SECRET@{host}/SECRET?token=SECRET")).send();

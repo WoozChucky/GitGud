@@ -235,7 +235,7 @@ impl JiraAdapter {
             return Err(IntegrationsError::Config("Jira token is empty".into()));
         }
         let api_version = if cloud { 3 } else { 2 };
-        let client = reqwest::Client::builder().timeout(TIMEOUT).build()?;
+        let client = crate::http::client(TIMEOUT)?;
         let api_base = format!("{site_url}/rest/api/{api_version}");
         Ok(Self { site_url, cloud, email, token, api_base, client })
     }

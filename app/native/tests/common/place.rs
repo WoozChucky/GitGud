@@ -11,8 +11,12 @@ use gitgud_native::app::AppModel;
 use gitgud_native::bridge::Bridge;
 use gitgud_native::{texts, ui};
 use gpui_kit::{Entity, TestAppContext};
+use gud_app::addresses::{set_addresses, Addresses};
+use gud_store::Settings;
 use tempfile::TempDir;
 use tokio::runtime::Runtime;
+
+use super::host::Host;
 
 pub struct Place {
     folder: TempDir,
@@ -31,6 +35,10 @@ impl Place {
         let alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
         let folder = tempfile::tempdir().unwrap();
         std::env::set_var("GUD_CONFIG_DIR", folder.path().join("config"));
+        gud_store::credentials::use_memory();
+        // No test asks another computer: not the core, and not Git.
+        set_addresses(Addresses::default());
+        std::env::set_var("GIT_ALLOW_PROTOCOL", "file");
         cx.executor().allow_parking();
         cx.update(|cx| {
             ui::init(cx);
@@ -43,6 +51,42 @@ impl Place {
     pub fn model(&self, cx: &mut TestAppContext) -> Entity<AppModel> {
         let bridge = Bridge::new(runtime().handle().clone());
         cx.update(|cx| AppModel::new(bridge, cx))
+    }
+
+    /// The profile has an account there: "github", "gitlab", "bitbucket",
+    /// "azure-devops", "codeberg", "jira" or "trello". For a repository there,
+    /// this is what its `origin` has to be. Call it before the window opens.
+    ///
+    /// GitHub is asked below `/api/v3`, GitLab below `/api/v4`, Jira below
+    /// `/rest/api/2`, and the others as [`Host::addresses`] says.
+    pub fn connected_to(&self, host: &Host, provider: &str) -> String {
+        set_addresses(host.addresses());
+        let address = host.address().to_owned();
+        let mut settings = Settings::load().unwrap();
+        let of_host = |settings: &mut Settings| match provider {
+            "github" => settings.hosting.github_base_url = Some(address.clone()),
+            "gitlab" => settings.hosting.gitlab_base_url = Some(address.clone()),
+            "jira" => settings.jira.site_url = Some(address.clone()),
+            "trello" => settings.trello.api_key = Some("the-key".into()),
+            "bitbucket" | "azure-devops" | "codeberg" => (),
+            _ => panic!("GitGud does not know {provider}"),
+        };
+        settings.change(of_host).unwrap();
+        settings.vault().set_token(provider, "the-token").unwrap();
+        match provider {
+            "bitbucket" => "https://bitbucket.org/example/shop.git".into(),
+            "azure-devops" => "https://dev.azure.com/example/project/_git/shop".into(),
+            "codeberg" => "https://codeberg.org/example/shop.git".into(),
+            _ => format!("{address}/example/shop.git"),
+        }
+    }
+
+    /// A repository with one commit whose `origin` is with that host.
+    pub fn repo_at(&self, host: &Host, provider: &str) -> String {
+        let origin = self.connected_to(host, provider);
+        let path = self.repo("shop");
+        git(&path, &["remote", "add", "origin", &origin]);
+        path
     }
 
     pub fn path(&self, name: &str) -> String {

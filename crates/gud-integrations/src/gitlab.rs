@@ -21,7 +21,8 @@ use crate::models::{
 };
 
 /// gitlab.com API root (self-hosted: `<host>/api/v4`).
-const GITLAB_COM_API: &str = "https://gitlab.com/api/v4";
+/// Where the interface of gitlab.com is.
+pub const API: &str = "https://gitlab.com/api/v4";
 
 /// GitLab doesn't require one; we send it anyway (polite bot identity).
 const USER_AGENT: &str = "GitGud";
@@ -41,7 +42,7 @@ pub struct GitLabAdapter {
 impl GitLabAdapter {
     /// Adapter for gitlab.com with the given PAT.
     pub fn new(token: impl Into<String>) -> Result<Self, IntegrationsError> {
-        Self::with_base_url(GITLAB_COM_API, token)
+        Self::with_base_url(API, token)
     }
 
     /// Adapter for an arbitrary API root (self-hosted `<host>/api/v4`, or
@@ -60,7 +61,7 @@ impl GitLabAdapter {
         if token.trim().is_empty() {
             return Err(IntegrationsError::Config("GitLab token is empty".into()));
         }
-        let client = reqwest::Client::builder().timeout(TIMEOUT).build()?;
+        let client = crate::http::client(TIMEOUT)?;
         Ok(Self { base_url, token, client })
     }
 

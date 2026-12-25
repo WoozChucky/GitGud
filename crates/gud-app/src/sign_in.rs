@@ -6,6 +6,8 @@ use gud_integrations::{oauth, GitHubAdapter, HostingAdapter, Provider};
 use gud_store::Vault;
 use serde::Serialize;
 
+use crate::addresses::{addresses, Addresses};
+use crate::external::open_in_browser;
 use crate::hosting::{provider_key, provider_name};
 use crate::run::RunningKind;
 use crate::{Core, Event};
@@ -26,6 +28,7 @@ pub struct OAuthClientIds {
 }
 
 /// Where the browser sign-in finds GitHub.
+#[derive(Clone, Debug, PartialEq)]
 pub struct GitHubAddresses {
     pub device_code: String,
     pub token: String,
@@ -37,7 +40,26 @@ impl Default for GitHubAddresses {
         Self {
             device_code: oauth::GITHUB_DEVICE_CODE.into(),
             token: oauth::GITHUB_TOKEN.into(),
-            api: "https://api.github.com".into(),
+            api: gud_integrations::github::API.into(),
+        }
+    }
+}
+
+/// And where it finds GitLab.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GitLabAddresses {
+    /// The page to sign in at.
+    pub authorize: String,
+    pub token: String,
+    pub api: String,
+}
+
+impl Default for GitLabAddresses {
+    fn default() -> Self {
+        Self {
+            authorize: oauth::GITLAB_AUTHORIZE.into(),
+            token: oauth::GITLAB_TOKEN.into(),
+            api: gud_integrations::gitlab::API.into(),
         }
     }
 }
@@ -64,16 +86,6 @@ impl Core {
     /// cancelled. What the user has to do meanwhile arrives as a `gud://sign-in`
     /// event: the page to open and, for GitHub, the code to type there.
     pub async fn oauth_login(&self, provider: String) -> Result<Option<String>, String> {
-        self.oauth_login_at(provider, GitHubAddresses::default()).await
-    }
-
-    /// For tests, which have a GitHub of their own.
-    #[doc(hidden)]
-    pub async fn oauth_login_at(
-        &self,
-        provider: String,
-        github: GitHubAddresses,
-    ) -> Result<Option<String>, String> {
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         *self.sign_in_stop().lock().map_err(|e| e.to_string())? = Some(stop);
         let (p, client_id) = {
@@ -94,7 +106,7 @@ impl Core {
         self.to_the_end(async move {
             let _running = core.running().add(RunningKind::SignIn, None);
             tokio::select! {
-                result = core.sign_in(&provider, p, client_id, vault, github) => result.map(Some),
+                result = core.sign_in(&provider, p, client_id, vault) => result.map(Some),
                 _ = stopped => Ok(None),
             }
         })
@@ -112,12 +124,12 @@ impl Core {
         p: Provider,
         client_id: String,
         vault: Vault,
-        github: GitHubAddresses,
     ) -> Result<String, String> {
         let tell = |url: &str, code: Option<&str>| {
             let code = code.map(Into::into);
             self.events().send(Event::SignIn { provider: provider.into(), url: url.into(), code });
         };
+        let Addresses { github, gitlab, .. } = addresses();
         let (token, adapter): (_, Box<dyn HostingAdapter>) = if provider == "github" {
             let device = oauth::request_device_code_at(&github.device_code, &client_id)
                 .await
@@ -132,18 +144,20 @@ impl Core {
             (token, Box::new(adapter))
         } else {
             let pkce = oauth::Pkce::generate();
-            let url = oauth::authorize_url(p, &client_id, &pkce).map_err(|e| e.to_string())?;
+            let url = oauth::authorize_url_at(&gitlab.authorize, p, &client_id, &pkce)
+                .map_err(|e| e.to_string())?;
             tell(&url, None);
-            gud_terminal::open_url(&url).map_err(|e| format!("cannot open the browser: {e}"))?;
+            open_in_browser(url)?;
             let code =
                 oauth::wait_for_redirect(oauth::OAUTH_CALLBACK_PORT, &pkce.state, Duration::from_secs(600))
                     .await
                     .map_err(|e| e.to_string())?;
-            let token = oauth::exchange_token(p, &client_id, &code, &pkce.verifier)
+            let token = oauth::exchange_token_at(&gitlab.token, &client_id, &code, &pkce.verifier)
                 .await
                 .map_err(|e| e.to_string())?
                 .access_token;
-            let adapter = gud_integrations::GitLabAdapter::new(&token).map_err(|e| e.to_string())?;
+            let adapter = gud_integrations::GitLabAdapter::with_base_url(gitlab.api, &token)
+                .map_err(|e| e.to_string())?;
             (token, Box::new(adapter))
         };
         // Validate, then store, like the pasted tokens.

@@ -24,6 +24,9 @@ const API_VERSION: &str = "2022-11-28";
 /// GitHub rejects requests without a User-Agent.
 const USER_AGENT: &str = "GitGud";
 
+/// Where the interface of github.com is.
+pub const API: &str = "https://api.github.com";
+
 /// 30s: api.github.com is fast; slow enough for GHE over VPN.
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -55,7 +58,7 @@ pub struct GitHubAdapter {
 impl GitHubAdapter {
     /// Adapter for github.com with the given PAT.
     pub fn new(token: impl Into<String>) -> Result<Self, IntegrationsError> {
-        Self::with_base_url("https://api.github.com", token)
+        Self::with_base_url(API, token)
     }
 
     /// Adapter for an arbitrary REST root (GitHub Enterprise, or a local
@@ -72,7 +75,7 @@ impl GitHubAdapter {
         if token.trim().is_empty() {
             return Err(IntegrationsError::Config("GitHub token is empty".into()));
         }
-        let client = reqwest::Client::builder().timeout(TIMEOUT).build()?;
+        let client = crate::http::client(TIMEOUT)?;
         Ok(Self { base_url, token, client })
     }
 

@@ -1,0 +1,5 @@
+disallowed-methods = [
+  { path = "reqwest::Client::builder", reason = "`http::client` makes them: with `test-hosts` it reaches only this computer" },
+  { path = "reqwest::Client::new", reason = "`http::client` makes them: with `test-hosts` it reaches only this computer" },
+  { path = "reqwest::get", reason = "`http::client` makes them: with `test-hosts` it reaches only this computer" },
+]

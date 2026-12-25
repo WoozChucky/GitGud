@@ -34,6 +34,9 @@ pub fn redirect_uri() -> String {
     format!("http://localhost:{OAUTH_CALLBACK_PORT}{OAUTH_CALLBACK_PATH}")
 }
 
+pub const GITLAB_AUTHORIZE: &str = "https://gitlab.com/oauth/authorize";
+pub const GITLAB_TOKEN: &str = "https://gitlab.com/oauth/token";
+
 struct Endpoints {
     authorize: &'static str,
     token: &'static str,
@@ -49,11 +52,7 @@ fn endpoints(provider: Provider) -> Result<Endpoints, IntegrationsError> {
         }
         // `api` subsumes `read_user` (whoami works) and all MR/issue
         // access GitGud uses.
-        Provider::GitLab => Endpoints {
-            authorize: "https://gitlab.com/oauth/authorize",
-            token: "https://gitlab.com/oauth/token",
-            scope: "api",
-        },
+        Provider::GitLab => Endpoints { authorize: GITLAB_AUTHORIZE, token: GITLAB_TOKEN, scope: "api" },
         // Bitbucket OAuth (bitbucket.org/site/oauth2) exists but is
         // deferred —
         // API tokens are the v1 auth path. The error is the
@@ -136,13 +135,23 @@ fn urlencode(s: &str) -> String {
 
 /// Authorization URL to open in the system browser.
 pub fn authorize_url(provider: Provider, client_id: &str, pkce: &Pkce) -> Result<String, IntegrationsError> {
+    authorize_url_at(endpoints(provider)?.authorize, provider, client_id, pkce)
+}
+
+/// Testable core: explicit page.
+pub fn authorize_url_at(
+    page: &str,
+    provider: Provider,
+    client_id: &str,
+    pkce: &Pkce,
+) -> Result<String, IntegrationsError> {
     if client_id.trim().is_empty() {
         return Err(IntegrationsError::Config("OAuth client_id is empty".into()));
     }
     let ep = endpoints(provider)?;
     Ok(format!(
         "{}?response_type=code&client_id={}&redirect_uri={}&scope={}&state={}&code_challenge={}&code_challenge_method=S256",
-        ep.authorize,
+        page,
         urlencode(client_id),
         urlencode(&redirect_uri()),
         urlencode(ep.scope),
@@ -354,9 +363,7 @@ pub async fn exchange_token_at(
 async fn post_form(url: &str, form: &[(&str, &str)]) -> Result<(u16, String), IntegrationsError> {
     let body =
         form.iter().map(|(k, v)| format!("{}={}", urlencode(k), urlencode(v))).collect::<Vec<_>>().join("&");
-    let resp = reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .build()?
+    let resp = crate::http::client(Duration::from_secs(30))?
         .post(url)
         .header("Content-Type", "application/x-www-form-urlencoded")
         .header("Accept", "application/json")

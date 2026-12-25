@@ -33,6 +33,10 @@ pub fn list_shells() -> Result<ShellList, String> {
 /// request", links in answers and settings). http(s) only — this must never
 /// become a general program launcher.
 pub fn open_in_browser(url: String) -> Result<(), String> {
+    // A test shows nobody a page.
+    if cfg!(feature = "test-hosts") {
+        return Ok(());
+    }
     gud_terminal::open_url(&url).map_err(|e| format!("cannot open the browser: {e}"))
 }
 

@@ -37,6 +37,9 @@ const COMMENTS_PER_PAGE: u32 = 100;
 /// identifiable.
 const USER_AGENT: &str = "GitGud";
 
+/// Where the interface of Trello is.
+pub const API: &str = "https://api.trello.com/1";
+
 /// 30s: Trello responds fast; slow enough for flaky links.
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -92,7 +95,7 @@ impl TrelloAdapter {
     /// Adapter for Trello Cloud. Both the API key and the user token
     /// are required.
     pub fn new(api_key: impl Into<String>, token: impl Into<String>) -> Result<Self, IntegrationsError> {
-        Self::build("https://api.trello.com/1", api_key, token)
+        Self::build(API, api_key, token)
     }
 
     /// Hermetic mock seam — points the adapter at a test server. The
@@ -126,7 +129,7 @@ impl TrelloAdapter {
                 "Trello token is empty — authorize it via the trello.com/1/authorize page".into(),
             ));
         }
-        let client = reqwest::Client::builder().timeout(TIMEOUT).build()?;
+        let client = crate::http::client(TIMEOUT)?;
         Ok(Self { api_base: base, key: key.trim().to_string(), token: token.trim().to_string(), client })
     }
 

@@ -10,8 +10,10 @@ use std::task::Poll;
 use std::time::Duration;
 
 use common::Events;
-use gud_app::sign_in::GitHubAddresses;
+use gud_app::addresses::{set_addresses, Addresses};
+use gud_app::sign_in::{GitHubAddresses, GitLabAddresses};
 use gud_app::{Core, Event};
+use gud_integrations::oauth::{OAUTH_CALLBACK_PATH, OAUTH_CALLBACK_PORT};
 use gud_store::credentials::PROVIDERS;
 use gud_store::{ProfileDraft, Vault};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -19,16 +21,11 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex, MutexGuard};
 use tokio::task::JoinHandle;
 
-/// Settings and environment belong to the whole process, so the tests here
-/// take turns, and each starts with an empty settings folder, no login and no
-/// proxy but its own.
+/// Settings and addresses belong to the whole process, so the tests here take
+/// turns, and each starts with an empty settings folder and no login.
 async fn fresh() -> (MutexGuard<'static, ()>, Core, Arc<Events>) {
     static TURN: Mutex<()> = Mutex::const_new(());
     let turn = TURN.lock().await;
-    for proxy in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
-        std::env::remove_var(proxy);
-    }
-    std::env::set_var("NO_PROXY", "127.0.0.1"); // nor the one Windows knows
     let folder = common::config();
     std::fs::remove_dir_all(&folder).unwrap();
     std::fs::create_dir_all(&folder).unwrap();
@@ -81,11 +78,16 @@ async fn answer(mut connection: TcpStream, body: &str) {
     connection.write_all(text.as_bytes()).await.unwrap();
 }
 
-/// Stands in for the way to github.com. Only for a test that has its turn.
-async fn proxy() -> TcpListener {
-    let (proxy, address) = listen().await;
-    std::env::set_var("HTTPS_PROXY", address);
-    proxy
+/// Stands in for github.com. Only for a test that has its turn.
+async fn github() -> TcpListener {
+    let (server, address) = listen().await;
+    let github = GitHubAddresses {
+        device_code: format!("{address}/code"),
+        token: format!("{address}/token"),
+        api: address,
+    };
+    set_addresses(Addresses { github, ..Addresses::default() });
+    server
 }
 
 /// The caller goes away while its command is under way.
@@ -156,7 +158,7 @@ async fn a_token_for_a_profile_that_was_deleted_is_not_stored() {
 #[tokio::test]
 async fn a_sign_in_belongs_to_the_profile_that_asked() {
     let (_turn, core, _) = fresh().await;
-    let proxy = proxy().await;
+    let server = github().await;
     let other = add_profile(&core, "Without a client ID");
     core.oauth_set_client_id("github".into(), "client".into()).unwrap();
 
@@ -173,10 +175,10 @@ async fn a_sign_in_belongs_to_the_profile_that_asked() {
     core.switch_profile(other).unwrap();
     let mut sign_in = tokio::spawn(sign_in);
     let (head, _connection) = tokio::select! {
-        request = request(&proxy) => request,
+        request = request(&server) => request,
         result = &mut sign_in => panic!("it ended without a request: {result:?}"),
     };
-    assert!(head.starts_with("CONNECT github.com:443 "), "{head}");
+    assert!(head.starts_with("POST /code "), "{head}");
     core.oauth_cancel().unwrap();
     assert_eq!(done(sign_in).await, Ok(None));
 }
@@ -184,19 +186,14 @@ async fn a_sign_in_belongs_to_the_profile_that_asked() {
 #[tokio::test]
 async fn the_token_of_a_sign_in_goes_to_the_profile_that_asked() {
     let (_turn, core, events) = fresh().await;
-    let (server, address) = listen().await;
+    let server = github().await;
     let asked = core.list_profiles().unwrap().active;
     let other = add_profile(&core, "Active by then");
     core.oauth_set_client_id("github".into(), "client".into()).unwrap();
-    let github = GitHubAddresses {
-        device_code: format!("{address}/code"),
-        token: format!("{address}/token"),
-        api: address,
-    };
 
     let sign_in = tokio::spawn({
         let core = core.clone();
-        async move { core.oauth_login_at("github".into(), github).await }
+        async move { core.oauth_login("github".into()).await }
     });
     let (asks, connection) = request(&server).await;
     assert!(asks.starts_with("POST /code ") && asks.contains("client_id=client"), "{asks}");
@@ -227,7 +224,7 @@ async fn the_token_of_a_sign_in_goes_to_the_profile_that_asked() {
 #[tokio::test]
 async fn a_second_sign_in_ends_the_first() {
     let (_turn, core, events) = fresh().await;
-    let proxy = proxy().await;
+    let server = github().await;
     core.oauth_set_client_id("github".into(), "client".into()).unwrap();
     let sign_in = || {
         let core = core.clone();
@@ -235,13 +232,13 @@ async fn a_second_sign_in_ends_the_first() {
     };
 
     let first = sign_in();
-    let (head, _first_connection) = request(&proxy).await;
-    assert!(head.starts_with("CONNECT github.com:443 "), "{head}");
+    let (head, _first_connection) = request(&server).await;
+    assert!(head.starts_with("POST /code "), "{head}");
     assert!(!first.is_finished());
 
     let second = sign_in();
     assert_eq!(done(first).await, Ok(None));
-    let (_, _second_connection) = request(&proxy).await;
+    let (_, _second_connection) = request(&server).await;
     assert!(!second.is_finished(), "only the first one ends");
 
     core.oauth_cancel().unwrap();
@@ -300,16 +297,92 @@ async fn a_merge_is_sent_although_nobody_waits_any_more() {
 #[tokio::test]
 async fn only_cancel_ends_a_sign_in() {
     let (_turn, core, _) = fresh().await;
-    let proxy = proxy().await;
+    let server = github().await;
     core.oauth_set_client_id("github".into(), "client".into()).unwrap();
     let caller = tokio::spawn({
         let core = core.clone();
         async move { core.oauth_login("github".into()).await }
     });
-    let (_, mut connection) = request(&proxy).await;
+    let (_, mut connection) = request(&server).await;
     abandon(caller).await;
     let ended = tokio::time::timeout(Duration::from_millis(100), connection.read_u8()).await;
     assert!(ended.is_err(), "the sign-in ended with its caller");
     core.oauth_cancel().unwrap();
     assert!(soon(connection.read_u8()).await.is_err(), "it goes on after Cancel");
+}
+
+#[tokio::test]
+async fn gitlab_is_signed_in_at_with_the_browser() {
+    let (_turn, core, events) = fresh().await;
+    let (server, address) = listen().await;
+    let gitlab = GitLabAddresses {
+        authorize: format!("{address}/authorize"),
+        token: format!("{address}/token"),
+        api: address.clone(),
+    };
+    set_addresses(Addresses { gitlab, ..Addresses::default() });
+    core.oauth_set_client_id("gitlab".into(), "client".into()).unwrap();
+    let sign_in = tokio::spawn({
+        let core = core.clone();
+        async move { core.oauth_login("gitlab".into()).await }
+    });
+    // What the browser does, which a test does not open.
+    let page = soon(async {
+        loop {
+            let url = events.0.lock().unwrap().iter().find_map(|event| match event {
+                Event::SignIn { url, .. } => Some(url.clone()),
+                _ => None,
+            });
+            match url {
+                Some(url) => break url,
+                None => tokio::time::sleep(Duration::from_millis(5)).await,
+            }
+        }
+    })
+    .await;
+    assert!(page.starts_with(&format!("{address}/authorize?")), "{page}");
+    let state = page.split('&').find_map(|part| part.strip_prefix("state=")).unwrap();
+    let back = format!("GET {OAUTH_CALLBACK_PATH}?code=the-code&state={state} HTTP/1.1\r\n\r\n");
+    let mut browser = soon(async {
+        loop {
+            match TcpStream::connect(("127.0.0.1", OAUTH_CALLBACK_PORT)).await {
+                Ok(connection) => break connection,
+                Err(_) => tokio::time::sleep(Duration::from_millis(5)).await,
+            }
+        }
+    })
+    .await;
+    browser.write_all(back.as_bytes()).await.unwrap();
+
+    let (asks, connection) = request(&server).await;
+    assert!(asks.starts_with("POST /token ") && asks.contains("code=the-code"), "{asks}");
+    answer(connection, r#"{ "access_token": "the-token" }"#).await;
+    let (asks, connection) = request(&server).await;
+    assert!(asks.starts_with("GET /user "), "{asks}");
+    answer(connection, r#"{ "username": "me" }"#).await;
+    assert_eq!(done(sign_in).await, Ok(Some("me".into())));
+    assert!(core.gitlab_token_status());
+}
+
+/// Whatever a test forgets: no name is looked up and nothing leaves.
+#[tokio::test]
+async fn no_test_reaches_another_address() {
+    let (_turn, core, _) = fresh().await;
+    set_addresses(Addresses::default());
+    let is_stopped = |what: &str, answer: Result<(), String>| {
+        let error = answer.expect_err(what);
+        assert!(!error.contains("dns"), "{what}: {error}");
+    };
+    is_stopped("avatar", soon(core.avatar("somebody@gitgud.invalid".into())).await.map(drop));
+    is_stopped("picture", soon(core.picture("https://gitgud.invalid/a.png".into())).await.map(drop));
+    is_stopped("github", soon(core.github_connect("t".into())).await.map(drop));
+    is_stopped("gitlab", soon(core.gitlab_connect("t".into())).await.map(drop));
+    is_stopped("bitbucket", soon(core.bitbucket_connect("t".into())).await.map(drop));
+    is_stopped("codeberg", soon(core.codeberg_connect("t".into())).await.map(drop));
+    is_stopped("azure", soon(core.azure_connect("example".into(), "t".into())).await.map(drop));
+    is_stopped("trello", soon(core.trello_connect("k".into(), "t".into())).await.map(drop));
+    let jira = core.jira_connect("https://gitgud.invalid".into(), "a@b".into(), "t".into());
+    is_stopped("jira", soon(jira).await.map(drop));
+    core.oauth_set_client_id("github".into(), "client".into()).unwrap();
+    is_stopped("sign-in", soon(core.oauth_login("github".into())).await.map(drop));
 }

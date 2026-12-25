@@ -3,6 +3,7 @@
 use gud_integrations::{IssueState, IssueTrackerAdapter};
 use serde::Serialize;
 
+use crate::addresses::addresses;
 use crate::Core;
 
 // ---- Jira issue tracking (Phase 6 part 6j) ----
@@ -201,7 +202,8 @@ impl Core {
             .token("trello")
             .ok_or("Trello is not connected — add your API key and token in Settings → Integrations")?;
         let api_key = api_key.ok_or("Trello is not connected — no API key stored")?;
-        gud_integrations::TrelloAdapter::new(api_key, token).map_err(|e| e.to_string())
+        gud_integrations::TrelloAdapter::with_base_url(addresses().trello, api_key, token)
+            .map_err(|e| e.to_string())
     }
 
     pub fn trello_status(&self) -> TrelloStatus {
@@ -215,8 +217,12 @@ impl Core {
     pub async fn trello_connect(&self, api_key: String, token: String) -> Result<String, String> {
         let api_key = api_key.trim().to_string();
         let token = token.trim().to_string();
-        let adapter = gud_integrations::TrelloAdapter::new(api_key.clone(), token.clone())
-            .map_err(|e| e.to_string())?;
+        let adapter = gud_integrations::TrelloAdapter::with_base_url(
+            addresses().trello,
+            api_key.clone(),
+            token.clone(),
+        )
+        .map_err(|e| e.to_string())?;
         let vault = self.vault()?;
         let core = self.clone();
         self.to_the_end(async move {

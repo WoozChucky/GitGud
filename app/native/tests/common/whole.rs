@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use gitgud_native::app::AppModel;
 use gitgud_native::shell::{self, Shell};
+use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
 use gpui_kit::{Entity, TestAppContext};
 use gud_store::{Session, SessionTab};
 
@@ -58,4 +59,26 @@ pub fn shows(ui: &mut Ui, what: &str, is_there: impl Fn(&mut Ui) -> bool) {
         assert!(start.elapsed() < Duration::from_secs(60), "{what}");
         wait(ui.cx, 5);
     }
+}
+
+fn head(ui: &mut Ui, section: &str) -> Option<ElementSnapshot> {
+    let id = format!("head:{section}");
+    ui.with(|window, _| window.try_find(id))
+}
+
+/// Opens or closes a section of the sidebar, by the name it is remembered with,
+/// such as "pulls". Those of servers come late and move the others.
+pub fn fold(ui: &mut Ui, section: &str, is_open: bool) {
+    shows(ui, section, |ui| {
+        let Some(head) = head(ui, section) else { return false };
+        if head.expanded() != Some(is_open) {
+            ui.click_at(head.bounds().center());
+        }
+        head.expanded() == Some(is_open)
+    });
+}
+
+/// The number in the heading of a section.
+pub fn count(ui: &mut Ui, section: &str) -> Option<String> {
+    head(ui, section)?.description().map(Into::into)
 }

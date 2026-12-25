@@ -217,6 +217,12 @@ of a repository or the id of a profile where it is about one.
 - Author pictures come from gravatar.com, only while that setting is on.
 - `hidden` in a `MenuItem` removes it; `disabled` shows it greyed out. Hide what
   can never apply, disable what does not apply right now.
+- Tests have servers of their own. With the feature `test-hosts`, which only
+  tests turn on, the addresses of Bitbucket, Codeberg, Azure DevOps, Trello and
+  the sign-ins can be set (`crates/gud-app/src/addresses.rs`), and every request
+  to an address other than 127.0.0.1 fails before its name is looked up
+  (`http.rs` in `gud-integrations` and `gud-ai`, the only place where these two
+  make a client). `ci.yml` refuses a program that has it.
 
 ## Frontend architecture
 

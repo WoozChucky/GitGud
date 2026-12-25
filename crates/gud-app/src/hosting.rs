@@ -4,6 +4,7 @@ use gud_git::ops;
 use gud_integrations::{GitHubAdapter, HostingAdapter};
 use serde::Serialize;
 
+use crate::addresses::addresses;
 use crate::Core;
 
 // ---- hosting integrations (Phase 5 parts 5c + 5l + 5n) ----
@@ -76,17 +77,20 @@ pub(crate) fn build_hosting_adapter(
         },
         // Bitbucket is cloud-only: `resolve_hosting` never
         // sets an API base for it; the base is ignored defensively.
-        gud_integrations::Provider::Bitbucket => {
-            Box::new(gud_integrations::BitbucketAdapter::new(token).map_err(|e| e.to_string())?)
-        }
+        gud_integrations::Provider::Bitbucket => Box::new(
+            gud_integrations::BitbucketAdapter::with_base_url(addresses().bitbucket, token)
+                .map_err(|e| e.to_string())?,
+        ),
         // Azure DevOps is cloud-only: same
         // defensive ignore of the API base.
-        gud_integrations::Provider::AzureDevOps => {
-            Box::new(gud_integrations::AzureDevOpsAdapter::new(token).map_err(|e| e.to_string())?)
-        }
-        gud_integrations::Provider::Codeberg => {
-            Box::new(gud_integrations::CodebergAdapter::new(token).map_err(|e| e.to_string())?)
-        }
+        gud_integrations::Provider::AzureDevOps => Box::new(
+            gud_integrations::AzureDevOpsAdapter::with_base_url(addresses().azure, token)
+                .map_err(|e| e.to_string())?,
+        ),
+        gud_integrations::Provider::Codeberg => Box::new(
+            gud_integrations::CodebergAdapter::with_base_url(addresses().codeberg, token)
+                .map_err(|e| e.to_string())?,
+        ),
     };
     Ok(adapter)
 }
@@ -274,7 +278,7 @@ impl Core {
     /// organization it was made for.
     pub async fn azure_connect(&self, organization: String, token: String) -> Result<String, String> {
         let token = token.trim().to_string();
-        let adapter = gud_integrations::AzureDevOpsAdapter::new(&token)
+        let adapter = gud_integrations::AzureDevOpsAdapter::with_base_url(addresses().azure, &token)
             .and_then(|adapter| adapter.for_organization(&organization))
             .map_err(|e| e.to_string())?;
         let vault = self.vault()?;
@@ -307,7 +311,7 @@ impl Core {
     pub async fn azure_set_organization(&self, organization: String) -> Result<(), String> {
         let vault = self.vault()?;
         let token = vault.token("azure-devops").ok_or("Azure DevOps is not connected")?;
-        let adapter = gud_integrations::AzureDevOpsAdapter::new(&token)
+        let adapter = gud_integrations::AzureDevOpsAdapter::with_base_url(addresses().azure, &token)
             .and_then(|adapter| adapter.for_organization(&organization))
             .map_err(|e| e.to_string())?;
         let core = self.clone();
@@ -371,7 +375,7 @@ impl Core {
             .ok_or_else(|| format!("{} is not connected", provider_name(p)))?;
         let adapter: Box<dyn HostingAdapter> = if p == gud_integrations::Provider::AzureDevOps {
             let organization = self.azure_organization()?.unwrap_or_default();
-            let adapter = gud_integrations::AzureDevOpsAdapter::new(&token)
+            let adapter = gud_integrations::AzureDevOpsAdapter::with_base_url(addresses().azure, &token)
                 .and_then(|adapter| adapter.for_organization(&organization));
             Box::new(adapter.map_err(|e| e.to_string())?)
         } else {

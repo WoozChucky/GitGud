@@ -8,6 +8,7 @@
 //! (GitGud differentiator); no telemetry.
 
 pub mod client;
+mod http;
 pub mod prompts;
 
 pub use client::{complete, completions_url, AiError, ChatMessage};

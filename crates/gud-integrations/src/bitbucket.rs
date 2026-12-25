@@ -23,7 +23,8 @@ use crate::models::{
 
 /// Bitbucket Cloud REST API root (the versioned path is part of the
 /// base — every endpoint hangs off `/2.0`).
-const DEFAULT_BASE: &str = "https://api.bitbucket.org/2.0";
+/// Where the interface of the server is.
+pub const API: &str = "https://api.bitbucket.org/2.0";
 
 /// Bitbucket answers without a User-Agent header in practice, but
 /// sending one keeps the traffic identifiable (GitHub parity).
@@ -60,7 +61,7 @@ impl BitbucketAdapter {
     /// Adapter for Bitbucket Cloud (bitbucket.org) with the given
     /// token.
     pub fn new(token: impl Into<String>) -> Result<Self, IntegrationsError> {
-        Self::with_base_url(DEFAULT_BASE, token)
+        Self::with_base_url(API, token)
     }
 
     /// Adapter for an arbitrary API root. Cloud-only provider: this is
@@ -79,7 +80,7 @@ impl BitbucketAdapter {
         if token.trim().is_empty() {
             return Err(IntegrationsError::Config("Bitbucket token is empty".into()));
         }
-        let client = reqwest::Client::builder().timeout(TIMEOUT).build()?;
+        let client = crate::http::client(TIMEOUT)?;
         Ok(Self { base_url, token, client })
     }
 

@@ -367,15 +367,10 @@ fn without_an_installer_the_page_opens(cx: &mut TestAppContext) {
     let path = place.repo("a");
     let feed = Feed::serve().unwrap();
     let (mut ui, model) = start(&place, &[&path], cx);
-    // GitGud opens nothing but web pages, so no browser starts here.
-    let page = |info| UpdateInfo { url: Some("the page of 2.0.0".into()), ..info };
-    core(&mut ui, &model).use_updater(feed.updater("1.5.0"), page);
+    core(&mut ui, &model).use_updater(feed.updater("1.5.0"), |info| info);
     look(&mut ui, &model, false);
     ui.click(AVAILABLE);
-    shows(&mut ui, "it tries to", |ui| {
-        let all = ui.with(|_, cx| notices(cx).read(cx).items().to_vec());
-        all.iter()
-            .any(|notice| matches!(&notice.facts, Facts::Error { text } if text.starts_with("cannot open the browser")))
-    });
+    let page = "https://github.com/WoozChucky/GitGud/releases/tag/v2.0.0";
+    shows(&mut ui, "the page opens", |ui| ui.opened() == [page]);
     assert_eq!((feed.asked()[1], ui.is_open()), (0, false));
 }

@@ -20,6 +20,10 @@ thiserror.workspace = true
 # crate still never spawns a runtime — the caller owns it.
 tokio = { workspace = true }
 
+[features]
+# For tests: nothing but 127.0.0.1 can be asked. Never in a release, see ci.yml.
+test-hosts = []
+
 [dev-dependencies]
 tokio.workspace = true
 # Mock tests decode the captured Basic-auth header.

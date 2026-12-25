@@ -48,14 +48,16 @@ windows-sys = { version = "0.101", features = [
 probe = []
 # For trying updates, see gud-update. Never part of a release; CI checks that.
 test-feed = ["gud-update/test-feed"]
+# For tests: servers of their own, and no others. Never in a release, see ci.yml.
+test-hosts = ["gud-ai/test-hosts", "gud-integrations/test-hosts"]
 
 [[bin]]
 name = "instance-probe"
 required-features = ["probe"]
 
 [dev-dependencies]
-# Its own tests start the probe.
-gud-app = { path = ".", features = ["probe", "test-feed"] }
+# Its own tests start the probe, and servers.
+gud-app = { path = ".", features = ["probe", "test-hosts", "test-feed"] }
 gud-store = { path = "../gud-store", features = ["memory-credentials"] }
 tempfile = "3"
 

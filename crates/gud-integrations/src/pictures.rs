@@ -17,7 +17,7 @@ pub async fn picture(url: &str) -> Result<Option<Vec<u8>>, IntegrationsError> {
     let client = match CLIENT.get() {
         Some(client) => client,
         None => {
-            let client = reqwest::Client::builder().timeout(TIMEOUT).build()?;
+            let client = crate::http::client(TIMEOUT)?;
             CLIENT.get_or_init(|| client)
         }
     };

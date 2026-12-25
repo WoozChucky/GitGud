@@ -2,6 +2,7 @@
 //! this crate and hears from it through an [`EventSink`]; nothing here knows
 //! Tauri, a web page or a window.
 
+pub mod addresses;
 pub mod ai;
 pub mod branches;
 pub mod commits;
@@ -35,6 +36,7 @@ pub mod updating;
 mod waiting;
 pub mod worktrees;
 
+pub use crate::addresses::Addresses;
 pub use crate::core::{Core, CoreOptions};
 pub use events::{Event, EventSink};
 pub use run::{CoreTask, Running, RunningKind};

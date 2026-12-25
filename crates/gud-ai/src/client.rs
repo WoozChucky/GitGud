@@ -90,7 +90,7 @@ pub async fn complete(
     messages: &[ChatMessage],
 ) -> Result<String, AiError> {
     let url = completions_url(base_url)?;
-    let client = reqwest::Client::builder().timeout(TIMEOUT).build()?;
+    let client = crate::http::client(TIMEOUT)?;
     let mut req =
         client.post(&url).json(&ChatRequest { model, messages, temperature: TEMPERATURE, stream: false });
     if let Some(key) = api_key.filter(|k| !k.is_empty()) {

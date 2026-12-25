@@ -60,8 +60,9 @@ windows-sys = { version = "0.101", features = [
 ] }
 
 [dev-dependencies]
-# Updates of a test, from a server on this computer.
-gud-app = { path = "../../crates/gud-app", features = ["test-feed"] }
+# Tests have servers of their own, also for updates, and keep secrets in memory.
+gud-app = { path = "../../crates/gud-app", features = ["test-hosts", "test-feed"] }
+gud-store = { path = "../../crates/gud-store", features = ["memory-credentials"] }
 gud-update = { path = "../../crates/gud-update", features = ["test-feed"] }
 gud-ipc = { path = "../../crates/gud-ipc" }
 gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "test-support"] }

@@ -46,6 +46,14 @@ jobs:
             tree=$(cargo tree -p $program -e no-dev --target x86_64-pc-windows-msvc -f '{p} [{f}]')
             grep -E 'gud-update .*\[\]$' <<< "$tree"
           done
+      - name: A release must not ask a server made for a test
+        run: |
+          for program in gitgud-app gitgud-native gud-cli; do
+            tree=$(cargo tree -p $program -e no-dev --target x86_64-pc-windows-msvc -f '{p} [{f}]')
+            grep -E 'gud-integrations .*\[\]$' <<< "$tree"
+            # `! grep` would not end this step.
+            if grep -E 'test-hosts|memory-credentials' <<< "$tree"; then exit 1; fi
+          done
 
   rust:
     name: Rust on Windows
