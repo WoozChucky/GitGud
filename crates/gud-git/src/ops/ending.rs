@@ -15,6 +15,10 @@
 //!   meanwhile, and changes that Git was told not to look at.
 //! - A file that Git does not know is never replaced: Git refuses. One that is
 //!   **ignored** is replaced without a word.
+//! - `--skip` goes on with the commits that are still to come, which replace ignored
+//!   files too.
+//! - Of a file that Git was told not to look at, it only compares size and time, and
+//!   replaces one that is changed when these are the same.
 //! - After several commits, `--abort` takes back those that are done as well.
 //!   When somebody has made a commit by hand, it does nothing, warns and says
 //!   that it went well.
@@ -381,6 +385,8 @@ struct File {
     known: BTreeSet<Option<Content>>,
     /// What an abort puts there, when that is not what HEAD has.
     target: Option<Option<Content>>,
+    /// What one of the commits writes there that are still to come after a skip.
+    coming: Option<Content>,
     /// The operation has written or deleted it.
     is_touched: bool,
     /// There was a conflict, which is solved.
@@ -403,7 +409,8 @@ impl File {
 
     /// Whether the ending could do something with it.
     fn is_in_question(&self, resets_files: bool) -> bool {
-        let is_moved = self.is_touched || self.target.is_some() || !self.stages.is_empty();
+        let is_moved =
+            self.is_touched || self.target.is_some() || self.coming.is_some() || !self.stages.is_empty();
         let is_left = !is_moved && self.index == self.head;
         !is_left || (resets_files && self.hidden != Some("--skip-worktree"))
     }
@@ -545,7 +552,7 @@ async fn look(
 
     let has_modes = exec.run(repo, &["config", "--type=bool", "core.fileMode"]).await?;
     let has_modes = has_modes.stdout.trim() != "false";
-    let Read { files, status, listed } = read_files(exec, repo, &found, &target, has_modes).await?;
+    let Read { files, status, listed } = read_files(exec, repo, &found, &target, how, has_modes).await?;
     let is_in_conflict = found.oid.is_some() && found.of_rebase("amend").is_none();
 
     let mut lost: BTreeMap<Vec<u8>, (Work, String)> = BTreeMap::new();
@@ -635,6 +642,10 @@ async fn look(
             match () {
                 () if is_reset => Some(work_of(&file.index)),
                 () if is_back => Some(Work::Deleted),
+                // Git compares only size and time, and they can be the same.
+                () if file.hidden.is_some() && is_own_folder && file.is_in_question(false) => {
+                    folder.map(work_of)
+                }
                 // To Git it looks as if nobody had changed it.
                 () if file.is_stripped && file.is_in_question(false) => Some(Work::Changed),
                 // Only its name is staged, but the operation has done something here.
@@ -657,7 +668,9 @@ async fn look(
     for InTheWay { path, instead_of, what, is_ignored } in in_the_way {
         let file = &files[&instead_of];
         state.files.entry(path.clone()).or_default().push_str(&format!("{what:?} {is_ignored}"));
-        let is_back = resets_files || (file.index != *file.target() && !stay.contains(&*instead_of));
+        let is_back = resets_files
+            || file.coming.is_some()
+            || (file.index != *file.target() && !stay.contains(&*instead_of));
         if !is_back {
             continue;
         }
@@ -747,6 +760,7 @@ async fn read_files(
     repo: &Path,
     found: &Found,
     target: &str,
+    how: How,
     has_modes: bool,
 ) -> Result<Read, GitError> {
     let solved = ["ls-files", "--resolve-undo", "-z"];
@@ -840,6 +854,17 @@ async fn read_files(
             }
             file.known.insert(after);
         }
+    }
+    let coming = if how == How::Skip { coming(exec, repo, found).await? } else { Vec::new() };
+    let in_index = if coming.is_empty() { HashMap::new() } else { in_index(&listed) };
+    for (path, before, after) in coming {
+        if !files.contains_key(&path) {
+            let content = in_index.get(&*path).cloned();
+            files.insert(path.clone(), File { head: content.clone(), index: content, ..File::default() });
+        }
+        let Some(file) = files.get_mut(&path) else { continue };
+        file.known.extend([before.clone(), after.clone()].into_iter().filter(Option::is_some));
+        file.coming = file.coming.take().or(after).or(before);
     }
 
     for record in records(&listed) {
@@ -1012,6 +1037,32 @@ async fn theirs(exec: &GitExecutor, repo: &Path, found: &Found) -> Result<Vec<St
     Ok(all)
 }
 
+/// The changes of the commits that come after this one.
+async fn coming(exec: &GitExecutor, repo: &Path, found: &Found) -> Result<Vec<Difference>, GitError> {
+    // <command> <oid> <subject>
+    let words = found.todo.lines().filter(|line| !line.starts_with('#'));
+    let oids: Vec<&str> = words.filter_map(|line| line.split_whitespace().nth(1)).collect();
+    if oids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let oids = exec.run_ok(repo, &[&["rev-parse"], &oids[..]].concat()).await?.stdout;
+    let is_later = |oid: &&str| found.oid.as_deref() != Some(oid);
+    let oids: String = oids.lines().filter(is_later).map(|oid| format!("{oid}\n")).collect();
+    let args = ["diff-tree", "--stdin", "--no-commit-id", "--root", "-r", "-m"];
+    let args = [&args[..], &["-z", "--raw", "--no-abbrev", "--no-renames"]].concat();
+    Ok(differences_in(&bytes_of(exec, repo, &args, oids.as_bytes()).await?))
+}
+
+/// The files that `git ls-files -v -s` lists, without those in conflict.
+fn in_index(listed: &[u8]) -> HashMap<&[u8], Content> {
+    let files = records(listed).filter_map(about_and_path);
+    let files = files.filter_map(|(about, path)| match about.split(' ').collect::<Vec<_>>()[..] {
+        [_, mode, oid, "0"] => Some((path, Content::new(mode, oid)?)),
+        _ => None,
+    });
+    files.collect()
+}
+
 type Difference = (Vec<u8>, Option<Content>, Option<Content>);
 
 /// Paths with what they are in HEAD and there. `None` when that is not there.
@@ -1025,7 +1076,12 @@ async fn differences(
         Err(GitError::Failed { .. }) => return Ok(None),
         printed => printed?,
     };
-    let mut parts = records(&printed);
+    Ok(Some(differences_in(&printed)))
+}
+
+/// Reads what `git diff-tree -z --raw` prints.
+fn differences_in(printed: &[u8]) -> Vec<Difference> {
+    let mut parts = records(printed);
     let mut all = Vec::new();
     while let Some((about, path)) = parts.next().zip(parts.next()) {
         // :<mode> <mode> <oid> <oid> <status>
@@ -1034,7 +1090,7 @@ async fn differences(
         let before = Content::new(mode.trim_start_matches(':'), oid);
         all.push((path.to_vec(), before, Content::new(other_mode, other)));
     }
-    Ok(Some(all))
+    all
 }
 
 /// The ids that these files would have in Git, or `None` where there is none.
@@ -1107,7 +1163,7 @@ async fn in_the_way(
         })
     };
     for (path, file) in files {
-        let Some(target) = file.target() else { continue };
+        let Some(target) = file.target().as_ref().or(file.coming.as_ref()) else { continue };
         let is_missing = matches!(file.folder, Some(None));
         // The operation has brought it, and a file comes back in its place.
         let is_module = file.index.as_ref().is_some_and(|content| content.mode == SUBMODULE);

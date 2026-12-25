@@ -548,6 +548,68 @@ async fn a_change_that_git_was_told_not_to_see_is_named() {
     assert_eq!(names(&losses), [("clean.txt", Changed)]);
 }
 
+/// Two picks, and only the first one has a conflict.
+fn a_late_pick(world: &World) {
+    let repo = &world.repo;
+    git(repo, &["checkout", "-q", "-b", "source", "main~1"]);
+    commit(repo, &[("a.txt", "one\n"), ("b.txt", "picked\n")], "First");
+    let late = [("late.txt", "late\n"), ("same.txt", "same\n"), ("ignored.txt", "late\n")];
+    commit(repo, &late, "Second");
+    git(repo, &["checkout", "-q", "main"]);
+    assert!(!run(repo, &["cherry-pick", "source~1", "source"]).0);
+}
+
+/// Git tells by size and time whether a hidden file was changed, and does not look
+/// into it. So it refuses to replace one, but not always.
+#[tokio::test]
+async fn a_hidden_change_that_git_cannot_see_is_named() {
+    for (flag, how) in [("--skip-worktree", Skip), ("--assume-unchanged", Skip), ("--skip-worktree", Abort)] {
+        let world = World::new();
+        let repo = &world.repo;
+        a_late_pick(&world);
+        git(repo, &["update-index", flag, "b.txt"]);
+        let file = std::fs::File::options().write(true).open(repo.join("b.txt")).unwrap();
+        let time = file.metadata().unwrap().modified().unwrap();
+        std::io::Write::write_all(&mut &file, b"hidden").unwrap();
+        file.set_modified(time).unwrap();
+        drop(file);
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        // It notes the new time of this one, and the index is newer than `b.txt` then.
+        let text = read(repo, "other.txt").unwrap();
+        write(repo, "other.txt", &text);
+        git(repo, &["status"]);
+        let losses = end(repo, CherryPick, how, &[("hidden", "b.txt")]).await;
+        assert!(names(&losses).contains(&("b.txt", Changed)), "{flag} {how:?}: {losses:?}");
+    }
+}
+
+/// To leave one out is to go on with the others.
+#[tokio::test]
+async fn an_ignored_file_that_the_next_pick_would_write_is_named() {
+    let world = World::new();
+    let repo = &world.repo;
+    a_late_pick(&world);
+    std::fs::write(repo.join(".git/info/exclude"), "late.txt\nsame.txt\nfree.txt\n").unwrap();
+    for (file, text) in [("late.txt", "own late\n"), ("same.txt", "same\n"), ("free.txt", "free\n")] {
+        write(repo, file, text);
+    }
+    // Going back does not get there.
+    assert_eq!(names(&loses(&exec(), repo, CherryPick, Abort).await.unwrap()), []);
+    // It is staged, and only the folder has it when it is not staged any more.
+    git(repo, &["add", "-f", "late.txt"]);
+    for _ in 0..2 {
+        let losses = loses(&exec(), repo, CherryPick, Skip).await.unwrap();
+        assert_eq!(names(&losses), [("late.txt", InTheWay)]);
+        git(repo, &["rm", "-q", "--cached", "--ignore-unmatch", "late.txt"]);
+    }
+    let losses = end(repo, CherryPick, Skip, &[("own late", "late.txt")]).await;
+    assert_eq!(names(&losses), [("late.txt", InTheWay)]);
+    assert_eq!(
+        (read(repo, "late.txt").as_deref(), read(repo, "free.txt").as_deref()),
+        (Some("late\n"), Some("free\n"))
+    );
+}
+
 /// With this setting, a reset goes into submodules and takes changes there.
 #[tokio::test]
 async fn changes_in_a_submodule_stay() {
@@ -801,7 +863,8 @@ fn do_something(random: &mut Random, repo: &Path, count: usize, own: &mut Texts)
         15 => {
             // Windows needs to be told that this is only a name.
             let name = ["aux", "con.txt", "end.", "git~1", ".gitmodules"][random.below(5)];
-            if !can_have("lib/x") {
+            // `git~1` is what Windows calls a `.git` that is there.
+            if !can_have("lib/x") || repo.join("lib/.git").exists() {
                 return "nothing".into();
             }
             std::fs::create_dir_all(repo.join("lib")).unwrap();
@@ -895,7 +958,11 @@ fn random_world(random: &mut Random) -> (World, StoppedKind) {
     std::fs::write(repo.join(".git/info/exclude"), ignored).unwrap();
     let kind = match random.below(7) {
         0 => {
-            two_picks(&world);
+            if random.below(2) == 0 {
+                two_picks(&world)
+            } else {
+                a_late_pick(&world)
+            }
             CherryPick
         }
         1 => {

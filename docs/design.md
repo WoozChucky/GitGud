@@ -253,7 +253,8 @@ of a repository or the id of a profile where it is about one.
   `ops::ending` compares contents: what is not proven to come from a commit or
   from Git's own merge is named (`repo_stopped_loses`), solutions of conflicts
   included. So is what a filter takes out of a file, such as the outputs of a
-  notebook, as Git calls that file unchanged and replaces it. Nothing is done
+  notebook, as Git calls that file unchanged and replaces it. After a skip, what
+  the commits that are still to come would replace counts too. Nothing is done
   without consent for exactly those contents. Own files are taken out of the index
   first where that saves them. What `--autostash` put away comes back or stays in
   the list of stashes.

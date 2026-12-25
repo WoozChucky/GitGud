@@ -247,6 +247,50 @@ async fn a_file_with_a_name_that_git_refuses_is_in_the_copy() {
     assert_eq!(count, odd.len());
 }
 
+/// Git says that all went well, and has left a file out. No version of today does
+/// that with a name that a file here can have, so this one is told to.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_file_that_git_leaves_out_of_the_copy_is_named() {
+    let leaves_out = |at: &str, file: &str| {
+        format!("@echo %* | findstr /c:\"{at}\" >nul && git update-index --force-remove folder/{file}")
+    };
+    let world = World::new();
+    let repo = &world.repo;
+    std::fs::write(repo.join(".git/info/exclude"), "gone.txt\n").unwrap();
+    world.stop(CherryPick);
+    write(repo, "gone.txt", "HOURS\n");
+    let odd = stops::odd_git(repo, &leaves_out("ls-files -z", "gone.txt"));
+    let losses = loses(&odd, repo, CherryPick, Abort).await.unwrap();
+    assert_eq!((names(&losses).len(), unkept(&losses)), (1, vec!["gone.txt"]), "{losses:?}");
+    let error = old_abort(&odd, repo, CherryPick).await.unwrap_err().to_string();
+    assert!(error.contains("gone.txt") && read(repo, "gone.txt").is_some(), "{error}");
+
+    // The copy is looked through as well.
+    let odd = stops::odd_git(repo, &leaves_out("write-tree", "gone.txt"));
+    let losses = loses(&odd, repo, CherryPick, Abort).await.unwrap();
+    assert!(unkept(&losses).is_empty());
+    let before = state(repo);
+    let error = abort(&odd, repo, CherryPick, Some(&losses.seen)).await.unwrap_err().to_string();
+    assert!(error.contains("folder/gone.txt could not be copied"), "{error}");
+    assert_eq!((state(repo), read(repo, "gone.txt").as_deref()), (before, Some("HOURS\n")));
+    assert_eq!(kept(&exec(), repo).await.unwrap(), []);
+}
+
+/// Then nobody knows which files Git would replace, so all of them count.
+#[cfg(windows)]
+#[tokio::test]
+async fn when_git_cannot_say_what_is_ignored_the_file_is_named() {
+    let world = World::new();
+    let repo = &world.repo;
+    std::fs::write(repo.join(".git/info/exclude"), "gone.txt\n").unwrap();
+    world.stop(Merge);
+    write(repo, "gone.txt", "HOURS\n");
+    let fails = "@echo %* | findstr /c:\"check-ignore\" >nul && (echo no>&2& exit /b 128)";
+    let losses = loses(&stops::odd_git(repo, fails), repo, Merge, Abort).await.unwrap();
+    assert_eq!(names(&losses), [("gone.txt", Work::InTheWay)]);
+}
+
 /// Notebooks are often set up like this: Git never sees the outputs.
 fn with_a_filter() -> World {
     let world = World::with(|repo| {
@@ -376,6 +420,39 @@ async fn other_line_ends_are_kept_and_not_named() {
     std::fs::write(repo.join("b.txt"), "b\r\n").unwrap();
     let losses = loses(&exec(), repo, Rebase, Abort).await.unwrap();
     assert_eq!(names(&losses), [("a.txt", Work::Solution)]);
+    let ended = abort(&exec(), repo, Rebase, Some(&losses.seen)).await.unwrap();
+    let to = repo.with_file_name("back");
+    bring_back(&exec(), repo, &ended.kept.unwrap(), &to).await.unwrap();
+    for (file, text) in [("b.txt", "b\r\n"), ("other.txt", "o\r\n"), ("a.txt", "solved\n")] {
+        assert_eq!(std::fs::read(to.join("folder").join(file)).unwrap(), text.as_bytes(), "{file}");
+    }
+}
+
+/// Together they are too much for a copy, and work comes before line ends.
+#[tokio::test]
+async fn line_ends_take_no_room_from_own_work() {
+    let line = "x".repeat(10 * 1024 * 1024);
+    let own = ["1.txt", "2.txt", "3.txt", "4.txt"];
+    let world = World::with(|repo| {
+        git(repo, &["config", "core.compression", "0"]);
+        write(repo, "ends.txt", &format!("{line}\n"));
+        own.iter().for_each(|file| write(repo, file, "small\n"));
+    });
+    let repo = &world.repo;
+    git(repo, &["config", "core.autocrlf", "true"]);
+    world.stop(Rebase);
+    std::fs::write(repo.join("ends.txt"), format!("{line}\r\n")).unwrap();
+    own.iter().for_each(|file| write(repo, file, &large("HOURS", 15)));
+    let losses = loses(&exec(), repo, Rebase, Abort).await.unwrap();
+    assert_eq!((names(&losses).len(), unkept(&losses).len()), (own.len(), 0), "{losses:?}");
+    abort(&exec(), repo, Rebase, Some(&losses.seen)).await.unwrap();
+    assert!(own.iter().all(|file| kept_files(repo).contains(&format!("folder/{file}"))));
+    assert!(!kept_files(repo).contains(&"folder/ends.txt".to_owned()));
+}
+
+fn kept_files(repo: &Path) -> Vec<String> {
+    let copy = git(repo, &["for-each-ref", "--format=%(refname)", "refs/gitgud/kept"]);
+    git(repo, &["ls-tree", "-r", "--name-only", &copy]).lines().map(String::from).collect()
 }
 
 /// One file of several is open in another program.
