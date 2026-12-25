@@ -140,6 +140,28 @@ fn line_ends_and_the_mark_stay_as_they_are() {
     assert!(merge.conflicts()[0].looks_the_same());
     merge.take_all(Side::Theirs);
     assert_eq!(merge.file(), "mine\nend\n");
+    // Text above does not leave the mark in the middle of the file.
+    let mut merge = read(&format!("above\n{marked}"));
+    merge.take_all(Side::Theirs);
+    assert_eq!(merge.file(), "\u{feff}above\nyours\nend\n");
+    // Nor are there two when another program has put one in front.
+    let twice = format!("\u{feff}{marked}");
+    let mut merge = read(&twice);
+    assert_eq!(merge.file(), twice);
+    merge.take_all(Side::Ours);
+    assert_eq!(merge.file(), "\u{feff}mine\nend\n");
+}
+
+#[test]
+fn a_mark_in_front_of_a_marker_is_no_line() {
+    let marked = "\u{feff}<<<<<<< HEAD\r\nmine\r\n=======\r\nyours\r\n>>>>>>> x\r\n";
+    let mut merge = read(marked);
+    assert_eq!(merge.file(), marked);
+    merge.take_all(Side::Ours);
+    assert_eq!(merge.file(), "\u{feff}mine\r\n");
+    let mut merge = read(&marked.replace('\u{feff}', "\u{feff}above\r\n"));
+    merge.typed(0..6, "").unwrap();
+    assert_eq!(merge.file(), marked);
 }
 
 #[test]

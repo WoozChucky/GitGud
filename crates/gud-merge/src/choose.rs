@@ -5,10 +5,26 @@ use std::ops::Range;
 
 use crate::{Conflict, Edit, End, Merge, Side, State};
 
-/// The range is not in the result, or cuts a character: whoever shows the
-/// result has another text by now. Nothing was changed.
+/// Why nothing was changed. The field has to stay as it is, too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Outside;
+pub enum Refused {
+    /// The range is not in the result, or cuts a character: whoever shows the
+    /// result has another text by now.
+    Outside,
+    /// Only the empty line of this open conflict would go. That would decide for
+    /// nothing of either side, and one key too many is no decision.
+    Open(usize),
+}
+
+/// What came of something that was typed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Typed {
+    /// What the field has to do. It is what was typed, sometimes with a line end
+    /// behind it: an open conflict keeps its line for itself.
+    pub edit: Edit,
+    /// The open conflicts that this has solved.
+    pub solved: Vec<usize>,
+}
 
 #[derive(Debug, Clone, Default)]
 struct Piece {
@@ -17,6 +33,15 @@ struct Piece {
 }
 
 impl Piece {
+    fn of(text: &str, ends: &[End]) -> Self {
+        Piece { text: text.to_owned(), ends: ends.to_vec() }
+    }
+
+    fn add(&mut self, text: &str, ends: &[End]) {
+        self.text.push_str(text);
+        self.ends.extend_from_slice(ends);
+    }
+
     fn add_line(&mut self, text: &str, end: End) {
         self.text.push_str(text);
         if end != End::None {
@@ -45,7 +70,7 @@ struct Change {
 /// What is undone together.
 #[derive(Debug, Clone)]
 pub(crate) struct Done {
-    changes: Vec<Change>,
+    change: Change,
     /// More that is typed at the same place can still belong to it.
     is_typing: bool,
 }
@@ -118,104 +143,157 @@ impl Merge {
     }
 
     /// Takes one side for all conflicts that are open, and leaves the others.
-    /// The edits follow each other: each one is about the text after the last.
-    pub fn take_all(&mut self, side: Side) -> Vec<Edit> {
-        let (mut changes, mut edits) = (Vec::new(), Vec::new());
-        for at in 0..self.conflicts.len() {
-            let Conflict { state, .. } = &self.conflicts[at];
-            if *state != State::Open {
-                continue;
+    pub fn take_all(&mut self, side: Side) -> Edit {
+        let is_open = |conflict: &Conflict| conflict.state == State::Open;
+        let first = self.conflicts.iter().position(is_open);
+        let Some((first, last)) = first.zip(self.conflicts.iter().rposition(is_open)) else {
+            return Edit::default();
+        };
+        // In one pass, with what is between them: one after the other would move
+        // the rest of the file each time.
+        let start = self.places[first].region.start;
+        let first_line = self.line_of(start);
+        let (mut from, mut line) = (start, first_line);
+        let mut new = Piece::default();
+        let mut copy = |new: &mut Piece, range: Range<usize>, copies: bool| {
+            let text = &self.text[range];
+            let count = text.matches('\n').count();
+            if copies {
+                new.add(text, &self.ends[line..line + count]);
             }
-            let lines: Vec<_> = (0..).zip(self.conflicts[at].side(side)).map(|(n, _)| (side, n)).collect();
-            let state = if lines.is_empty() { State::Neither } else { State::Taken { lines } };
-            let change = self.decision(at, state);
-            edits.push(self.apply(&change, true));
-            changes.push(change);
+            line += count;
+        };
+        let mut after = Vec::new();
+        for at in first..=last {
+            let region = self.places[at].region.clone();
+            copy(&mut new, from..region.start, true);
+            let is_open = is_open(&self.conflicts[at]);
+            copy(&mut new, region.clone(), !is_open);
+            from = region.end;
+            let (own, state) = if is_open {
+                let lines: Vec<_> =
+                    (0..).zip(self.conflicts[at].side(side)).map(|(n, _)| (side, n)).collect();
+                let state = if lines.is_empty() { State::Neither } else { State::Taken { lines } };
+                (self.write(&mut new, start, at, &state), state)
+            } else {
+                (new.text.len() - region.len()..new.text.len(), self.conflicts[at].state.clone())
+            };
+            after.push((at, start + own.start..start + own.end, state));
         }
-        self.note(changes, false);
-        edits
+        let old = Piece::of(&self.text[start..from], &self.ends[first_line..line]);
+        let before = (first..=last).map(|at| self.decided(at)).collect();
+        self.make(Change { at: start, old, new, before, after, rest: last + 1 }, false)
     }
 
-    /// Somebody wrote `with` in the place of `range`, in bytes of the result.
+    /// Somebody writes `with` in the place of `range`, in bytes of the result.
     /// What is in the place of a conflict belongs to it, and what is beside it
-    /// does not. The answer is the open conflicts that are solved by this. Only
-    /// blanks do not solve one; taking away its line does, and means nothing of
-    /// either side.
-    pub fn typed(&mut self, range: Range<usize>, with: &str) -> Result<Vec<usize>, Outside> {
-        let old = self.text.get(range.clone()).ok_or(Outside)?;
+    /// does not. To write in an open one solves it, unless it is only blanks. To
+    /// delete it together with other text does too, and means nothing of either
+    /// side.
+    pub fn typed(&mut self, range: Range<usize>, with: &str) -> Result<Typed, Refused> {
+        let old = self.text.get(range.clone()).ok_or(Refused::Outside)?;
         if old.is_empty() && with.is_empty() {
-            return Ok(Vec::new());
+            return Ok(Typed::default());
+        }
+        let (range_is_empty, end) = (range.is_empty(), range.end);
+        // The line before an open conflict loses its end: it gets it back.
+        let is_open = |at: &usize| self.conflicts[*at].state == State::Open;
+        let joined = (0..self.places.len())
+            .find(|at| self.places[*at].region.start == end && is_open(at))
+            .filter(|&at| !range_is_empty && self.is_touched(at, &range, with));
+        let with = if joined.is_some() { format!("{with}\n") } else { with.to_owned() };
+        if let Some(at) = joined.filter(|_| with == old && old.trim().is_empty()) {
+            return Err(Refused::Open(at));
         }
         let first = self.line_of(range.start);
-        let old =
-            Piece { ends: self.ends[first..first + old.matches('\n').count()].to_vec(), text: old.into() };
+        let old = Piece::of(old, &self.ends[first..first + old.matches('\n').count()]);
         // Somebody may have pasted a `\r` along.
         let ends = with.match_indices('\n').map(|(at, _)| match with[..at].ends_with('\r') {
             true => End::Lf,
             false => self.usual,
         });
-        let new = Piece { ends: ends.collect(), text: with.to_owned() };
+        let new = Piece { ends: ends.collect(), text: with };
 
-        let touched: Vec<usize> =
-            (0..self.places.len()).filter(|&at| self.is_touched(at, &range, with)).collect();
-        let is_behind = |at: &usize| {
-            let start = self.places[*at].region.start;
-            start > range.end || (start == range.end && !range.is_empty())
+        let (span, after) = self.after_typing(&range, &new.text);
+        let before: Vec<Decided> = span.clone().map(|at| self.decided(at)).collect();
+        let is_solved = |((_, _, was), (at, _, is)): (&Decided, &Decided)| {
+            (*was == State::Open && *is != State::Open).then_some(*at)
         };
-        let rest = match touched.last() {
-            Some(last) => last + 1,
-            None => (0..self.places.len()).find(is_behind).unwrap_or(self.places.len()),
+        let solved: Vec<usize> = before.iter().zip(&after).filter_map(is_solved).collect();
+        if let Some(at) = solved.first().filter(|_| [&old, &new].iter().all(|of| of.text.trim().is_empty())) {
+            return Err(Refused::Open(*at));
+        }
+        let change = Change { at: range.start, old, new, before, after, rest: span.end };
+        Ok(Typed { edit: self.make(change, true), solved })
+    }
+
+    /// The conflicts that have to do with something that is typed, and what
+    /// becomes of them. All before those stay where they are, and all behind only
+    /// move.
+    fn after_typing(&self, range: &Range<usize>, with: &str) -> (Range<usize>, Vec<Decided>) {
+        let all = 0..self.places.len();
+        let region = |at: usize| &self.places[at].region;
+        let mut touched = all.clone().filter(|&at| self.is_touched(at, range, with));
+        let Some(mut first) = touched.next() else {
+            let is_behind = |at: &usize| {
+                let start = region(*at).start;
+                start > range.end || (start == range.end && !range.is_empty())
+            };
+            let rest = all.clone().find(is_behind).unwrap_or(all.end);
+            return (rest..rest, Vec::new());
         };
-        let owner = touched.iter().copied().find(|&at| !self.places[at].region.is_empty());
+        let last = touched.next_back().unwrap_or(first);
+        let owner = (first..=last).find(|&at| !region(at).is_empty() && self.is_touched(at, range, with));
+        // Decided ones without any text, right before one that starts where the
+        // change ends, have to go along: behind it, or before the text that is in
+        // the next one now.
+        let is_beside = |at: usize| region(at).is_empty() && region(at).start == range.end;
+        while !range.is_empty() && first > 0 && region(first).start == range.end && is_beside(first - 1) {
+            first -= 1;
+        }
         let end = range.start + with.len();
-        let after = |&at: &usize| {
-            let (region, state) = (&self.places[at].region, &self.conflicts[at].state);
-            // What is left of it behind the change.
-            let tail = region.end.max(range.end) - range.end;
-            if *state == State::Open && region.start == range.end && !range.is_empty() {
-                // Its line went up into the one before, which needs the end.
-                return (at, end + tail..end + tail, State::Neither);
+        let mut next = end;
+        let mut after: Vec<Decided> = Vec::new();
+        for at in (first..=last).rev() {
+            let state = &self.conflicts[at].state;
+            if !self.is_touched(at, range, with) {
+                after.push((at, next..next, state.clone()));
+                continue;
             }
+            // What is left of it behind the change.
+            let tail = region(at).end.max(range.end) - range.end;
             let new = match owner {
-                Some(owner) if at == owner => region.start.min(range.start)..end + tail,
+                Some(owner) if at == owner => region(at).start.min(range.start)..end + tail,
                 Some(owner) if at < owner => range.start..range.start,
                 _ => end..end + tail,
             };
             let state = match state {
-                State::Neither if region.is_empty() && new.is_empty() => State::Neither,
+                State::Neither if region(at).is_empty() && new.is_empty() => State::Neither,
                 _ if new.is_empty() && with.trim().is_empty() => State::Neither,
-                State::Open if !new.is_empty() && self.is_blank(&new, &range, with) => State::Open,
+                State::Open if !new.is_empty() && self.is_blank(&new, range, with) => State::Open,
                 _ => State::Typed,
             };
-            (at, new, state)
-        };
-        let after: Vec<Decided> = touched.iter().map(after).collect();
-        let before: Vec<Decided> = touched.iter().map(|&at| self.decided(at)).collect();
-        let is_solved = |((_, _, was), (at, _, is)): (&Decided, &Decided)| {
-            (*was == State::Open && *is != State::Open).then_some(*at)
-        };
-        let solved = before.iter().zip(&after).filter_map(is_solved).collect();
-        let change = Change { at: range.start, old, new, before, after, rest };
-        self.apply(&change, true);
-        self.note(vec![change], true);
-        Ok(solved)
+            next = new.start;
+            after.push((at, new, state));
+        }
+        after.reverse();
+        (first..last + 1, after)
     }
 
-    /// Takes back the last thing that was chosen or typed. The edits follow each
-    /// other.
-    pub fn undo(&mut self) -> Option<Vec<Edit>> {
+    /// Takes back the last thing that was chosen or typed.
+    pub fn undo(&mut self) -> Option<Edit> {
         let done = self.done.pop()?;
-        let edits = done.changes.iter().rev().map(|change| self.apply(change, false)).collect();
+        let edit = self.apply(&done.change, false);
         self.undone.push(done);
-        Some(edits)
+        Some(edit)
     }
 
-    pub fn redo(&mut self) -> Option<Vec<Edit>> {
+    pub fn redo(&mut self) -> Option<Edit> {
         let mut done = self.undone.pop()?;
         done.is_typing = false;
-        let edits = done.changes.iter().map(|change| self.apply(change, true)).collect();
+        let edit = self.apply(&done.change, true);
         self.done.push(done);
-        Some(edits)
+        Some(edit)
     }
 
     /// Whether the change is about this conflict.
@@ -253,44 +331,39 @@ impl Merge {
         if self.conflicts.get(conflict).is_none_or(|conflict| conflict.state == state) {
             return Edit::default();
         }
-        let change = self.decision(conflict, state);
-        let edit = self.apply(&change, true);
-        self.note(vec![change], false);
-        edit
+        let region = self.places[conflict].region.clone();
+        let first = self.line_of(region.start);
+        let text = &self.text[region.clone()];
+        let old = Piece::of(text, &self.ends[first..first + text.matches('\n').count()]);
+        let mut new = Piece::default();
+        let own = self.write(&mut new, region.start, conflict, &state);
+        let after = vec![(conflict, region.start + own.start..region.start + own.end, state)];
+        let before = vec![self.decided(conflict)];
+        self.make(Change { at: region.start, old, new, before, after, rest: conflict + 1 }, false)
     }
 
-    fn decision(&self, conflict: usize, state: State) -> Change {
-        let region = self.places[conflict].region.clone();
-        let mut new = Piece::default();
-        let head = &self.text[..region.start];
+    /// Adds the text of a decision, and says where in `new` it is. `new` starts at
+    /// `start` in the result.
+    fn write(&self, new: &mut Piece, start: usize, conflict: usize, state: &State) -> Range<usize> {
+        let head = if new.text.is_empty() { &self.text[..start] } else { &new.text };
         if !head.is_empty() && !head.ends_with('\n') {
             new.add_line("", self.usual); // somebody has joined it with the line before
         }
-        let start = region.start + new.text.len();
-        match &state {
+        let from = new.text.len();
+        match state {
             State::Open => new.add_line("", self.usual),
             State::Taken { lines } => {
+                let is_at_the_end = self.places[conflict].region.end == self.text.len();
                 for (n, (side, line)) in lines.iter().enumerate() {
                     let line = &self.conflicts[conflict].side(*side)[*line as usize];
-                    let is_last = n + 1 == lines.len() && region.end == self.text.len();
+                    let is_last = n + 1 == lines.len() && is_at_the_end;
                     let end = if line.end == End::None && !is_last { self.usual } else { line.end };
                     new.add_line(&line.text, end);
                 }
             }
             State::Neither | State::Typed => {}
         }
-        let first = self.line_of(region.start);
-        let text = self.text[region.clone()].to_owned();
-        let ends = self.ends[first..first + text.matches('\n').count()].to_vec();
-        let after = (conflict, start..region.start + new.text.len(), state);
-        Change {
-            at: region.start,
-            old: Piece { text, ends },
-            new,
-            before: vec![self.decided(conflict)],
-            after: vec![after],
-            rest: conflict + 1,
-        }
+        from..new.text.len()
     }
 
     /// The number of the line that `at` is in, from 0.
@@ -320,19 +393,14 @@ impl Merge {
         Edit { range, text: new.text.clone() }
     }
 
-    fn note(&mut self, changes: Vec<Change>, is_typing: bool) {
-        if changes.is_empty() {
-            return;
-        }
+    fn make(&mut self, change: Change, is_typing: bool) -> Edit {
+        let edit = self.apply(&change, true);
         self.undone.clear();
-        if let Some(last) = self.done.last_mut().filter(|last| last.is_typing && is_typing) {
-            if let ([last], [change]) = (&mut last.changes[..], &changes[..]) {
-                if last.goes_on_with(change) {
-                    return;
-                }
-            }
+        let last = self.done.last_mut().filter(|last| last.is_typing && is_typing);
+        if !last.is_some_and(|last| last.change.goes_on_with(&change)) {
+            self.done.push(Done { change, is_typing });
         }
-        self.done.push(Done { changes, is_typing });
+        edit
     }
 }
 

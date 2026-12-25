@@ -44,6 +44,17 @@ pub fn is_marked(text: &str, size: usize) -> bool {
     lines(text.trim_start_matches(MARK)).any(|(line, _)| marker(line, size).is_some())
 }
 
+/// The first line that starts or ends a conflict, or could, with markers of this
+/// size or longer. A line of `=` alone is a headline in many texts.
+pub(crate) fn marker_line(text: &str, size: usize) -> Option<u32> {
+    let is_marker = |line: &str| {
+        run(line).is_some_and(|(of, count)| {
+            of != b'=' && count >= size && matches!(line.as_bytes().get(count), None | Some(b' '))
+        })
+    };
+    lines(text).zip(1..).find(|((line, _), _)| is_marker(line)).map(|(_, count)| count)
+}
+
 /// How long markers have to be for a file with these versions, so that no line
 /// of its own looks like one: `usual`, or longer than anything in them.
 pub fn marker_size(versions: &[&str], usual: usize) -> usize {
@@ -83,8 +94,9 @@ impl Merge {
             marked: marked.to_owned(),
             text: String::new(),
             ends: Vec::new(),
+            size: marker_size,
             usual,
-            marks: [body.len() < marked.len(); 2],
+            marks: [body.len() < marked.len(); 3],
             conflicts: Vec::new(),
             places: Vec::new(),
             done: Vec::new(),
@@ -144,14 +156,17 @@ impl Merge {
     }
 
     fn add(&mut self, mut read: Reading, end: usize) {
-        if read.start == 0 {
-            // Where the first line is in conflict, each side has its own mark.
+        if self.conflicts.is_empty() {
+            // Where the first line of the file is in conflict, each side has its own
+            // mark. Somebody may have written something above since.
             let bare = |lines: &mut Vec<Line>| {
                 let first = lines.first_mut()?;
                 first.text = first.text.strip_prefix(MARK)?.to_owned();
                 Some(())
             };
-            self.marks = [bare(&mut read.ours).is_some(), bare(&mut read.theirs).is_some()];
+            let [front, ..] = self.marks;
+            let (ours, theirs) = (bare(&mut read.ours).is_some(), bare(&mut read.theirs).is_some());
+            self.marks = [front, front || ours, front || theirs];
             read.base.as_mut().map(bare);
         }
         let start = self.text.len();

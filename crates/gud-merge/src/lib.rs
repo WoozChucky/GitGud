@@ -13,7 +13,7 @@ mod read;
 use std::collections::HashSet;
 use std::ops::Range;
 
-pub use choose::Outside;
+pub use choose::{Refused, Typed};
 pub use read::{is_marked, last_without_end, marker_size, Unreadable, MARKER};
 
 /// To Git, "ours" is the commit that is checked out while it merges. During a
@@ -91,6 +91,21 @@ pub enum Step {
     Previous,
 }
 
+/// What stands between the result and a finished file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Left {
+    Nothing,
+    /// So many conflicts nobody has decided about.
+    Open(usize),
+    /// All are decided, but this line of the result, from 1, looks like a marker.
+    /// It can be text about Git. It can also be a conflict inside a side, which
+    /// Git writes when two renamed files come together under one name. So
+    /// somebody has to be asked before the file counts as solved.
+    Markers {
+        line: u32,
+    },
+}
+
 /// A line of the file as one side has it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SideRow<'a> {
@@ -123,10 +138,13 @@ pub struct Merge {
     text: String,
     /// How each line of `text` ends in the file.
     ends: Vec<End>,
+    /// How long the markers are.
+    size: usize,
     /// How a line ends that has no end of its own yet: like most of them.
     usual: End,
-    /// Whether the file starts with a byte order mark: ours, theirs.
-    marks: [bool; 2],
+    /// Whether the file starts with a byte order mark: as it was read, in ours, in
+    /// theirs.
+    marks: [bool; 3],
     conflicts: Vec<Conflict>,
     places: Vec<Place>,
     done: Vec<choose::Done>,
@@ -143,6 +161,18 @@ impl Merge {
     /// How many conflicts nobody has decided about yet.
     pub fn open(&self) -> usize {
         self.conflicts.iter().filter(|conflict| conflict.state == State::Open).count()
+    }
+
+    /// Only when this is `Nothing` may a file be marked as solved without a
+    /// question.
+    pub fn left(&self) -> Left {
+        match self.open() {
+            0 => match read::marker_line(&self.text, self.size.min(MARKER)) {
+                Some(line) => Left::Markers { line },
+                None => Left::Nothing,
+            },
+            open => Left::Open(open),
+        }
     }
 
     /// The conflict to go to from another one, round and round. As long as some
@@ -225,11 +255,10 @@ impl Merge {
     }
 
     fn has_mark(&self) -> bool {
-        // A conflict in the first line has the marks between its markers.
-        let first = self.conflicts.first().filter(|_| self.places[0].marked.start == 0);
-        let [ours, theirs] = self.marks;
-        match first.map(|conflict| &conflict.state) {
-            Some(State::Open) => false,
+        let [front, ours, theirs] = self.marks;
+        match self.conflicts.first().map(|conflict| &conflict.state) {
+            // Where the file starts with a conflict, the marks are in there.
+            None | Some(State::Open) => front,
             _ if ours == theirs => ours,
             Some(State::Taken { lines }) => match lines.first() {
                 Some((Side::Theirs, _)) => theirs,
@@ -270,7 +299,8 @@ impl Writer<'_> {
     }
 
     fn start_line(&mut self, usual: End) {
-        if !self.out.is_empty() && !self.out.ends_with('\n') {
+        let is_new = self.out.is_empty() || self.out.ends_with(['\n', MARK]);
+        if !is_new {
             self.out.push_str(if usual == End::CrLf { "\r\n" } else { "\n" });
         }
     }
