@@ -625,7 +625,7 @@ struct JiraIssue {
     #[serde(default)]
     fields: Option<JiraIssueFields>,
     /// Present when `expand=transitions` was requested.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     transitions: Vec<JiraTransition>,
 }
 
@@ -697,7 +697,7 @@ struct JiraUser {
     name: Option<String>,
     #[serde(default)]
     display_name: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     avatar_urls: std::collections::HashMap<String, String>,
 }
 
@@ -908,6 +908,19 @@ mod tests {
         // Fields but no summary.
         let raw: JiraIssue = serde_json::from_str(r#"{"key":"GUD-9","fields":{}}"#).unwrap();
         assert!(a.normalize_issue(raw).is_none());
+    }
+
+    /// Jira leaves out what is not there, and proxies in front of it write null.
+    #[test]
+    fn an_issue_with_null_for_a_list_is_read() {
+        let a = JiraAdapter::with_base_url("http://127.0.0.1:1", "t").unwrap();
+        let raw: JiraIssue = serde_json::from_str(
+            r#"{"key":"GUD-1","fields":{"summary":"x","assignee":{"displayName":"Mia","avatarUrls":null}},"transitions":null}"#,
+        )
+        .unwrap();
+        let issue = a.normalize_issue(raw).unwrap();
+        assert!(issue.transitions.is_empty());
+        assert_eq!(issue.assignee.unwrap().login, "Mia");
     }
 
     #[test]

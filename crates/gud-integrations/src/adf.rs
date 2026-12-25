@@ -11,6 +11,10 @@ use serde_json::{json, Map, Value};
 /// far less.
 const DEEPEST: usize = 100;
 
+/// So many quotes and lists in each other move their text to the right. With
+/// all of them, a short document could become a text without end.
+const MOST_INDENTED: usize = 10;
+
 /// Reads JSON, and leaves out what is nested deeper than anything Jira writes.
 /// `serde_json` alone gives up on all of an answer then: one description would
 /// hide the whole list.
@@ -88,7 +92,7 @@ impl<'de> Visitor<'de> for Cut {
 pub fn plain(value: &Value) -> Option<String> {
     let text = match value {
         Value::String(text) => text.clone(),
-        Value::Object(_) => blocks(value),
+        Value::Object(_) => blocks(value, 0),
         _ => return None,
     };
     let text = text.trim_matches('\n').trim_end();
@@ -138,7 +142,7 @@ fn is_inline(node: &Value) -> bool {
 
 /// The text of all that is in a node: a line of it, or blocks with an empty
 /// line between them.
-fn blocks(node: &Value) -> String {
+fn blocks(node: &Value, deep: usize) -> String {
     let mut parts: Vec<String> = Vec::new();
     let mut line = String::new();
     for child in children(node) {
@@ -147,40 +151,41 @@ fn blocks(node: &Value) -> String {
             continue;
         }
         parts.push(std::mem::take(&mut line));
-        parts.push(block(child));
+        parts.push(block(child, deep));
     }
     parts.push(line);
     parts.retain(|part| !part.trim().is_empty());
     parts.join("\n\n")
 }
 
-fn block(node: &Value) -> String {
+/// `deep` is how many quotes and lists it is in.
+fn block(node: &Value, deep: usize) -> String {
     match kind(node) {
-        "bulletList" | "decisionList" => list(node, |_| "- ".into()),
+        "bulletList" | "decisionList" => list(node, deep, |_| "- ".into()),
         "orderedList" => {
             let first = node.pointer("/attrs/order").and_then(Value::as_u64).unwrap_or(1);
-            list(node, |at| format!("{}. ", first.saturating_add(at)))
+            list(node, deep, |at| format!("{}. ", first.saturating_add(at)))
         }
         "taskList" => {
             let items = children(node).iter().map(|item| match kind(item) {
                 // One in the other, without an item around it.
-                "taskList" => indented(&block(item), "  ", "  "),
+                "taskList" => indented(&block(item, deep + 1), "  ", "  ", deep),
                 _ => {
                     let mark = if attribute(item, "state") == Some("DONE") { "[x] " } else { "[ ] " };
-                    indented(&blocks(item), mark, "    ")
+                    indented(&blocks(item, deep + 1), mark, "    ", deep)
                 }
             });
             items.collect::<Vec<_>>().join("\n")
         }
-        "blockquote" => indented(&blocks(node), "> ", "> "),
+        "blockquote" => indented(&blocks(node, deep + 1), "> ", "> ", deep),
         "rule" => "———".into(),
-        "table" => children(node).iter().map(row).collect::<Vec<_>>().join("\n"),
-        "blockCard" | "embedCard" => attribute(node, "url").unwrap_or_default().into(),
-        "media" => attribute(node, "alt").unwrap_or_default().into(),
+        "table" => children(node).iter().map(|line| row(line, deep)).collect::<Vec<_>>().join("\n"),
+        "blockCard" | "embedCard" => card(node),
+        "media" => media(node).into(),
         // Among them all that GitGud does not know: its text stays.
         _ => {
             let title = attribute(node, "title").unwrap_or_default();
-            let text = blocks(node);
+            let text = blocks(node, deep);
             match (title, text.as_str()) {
                 ("", _) => text,
                 (title, "") => title.into(),
@@ -190,28 +195,32 @@ fn block(node: &Value) -> String {
     }
 }
 
-fn list(node: &Value, mark: impl Fn(u64) -> String) -> String {
+fn list(node: &Value, deep: usize, mark: impl Fn(u64) -> String) -> String {
     let items = (0..).zip(children(node)).map(|(at, item)| {
         let mark = mark(at);
         // Lists in lists stand close to their item.
-        let text =
-            children(item).iter().map(|child| if is_inline(child) { String::new() } else { block(child) });
         let text = match children(item).iter().any(is_inline) {
-            true => blocks(item),
-            false => text.filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n"),
+            true => blocks(item, deep + 1),
+            false => {
+                let parts = children(item).iter().map(|child| block(child, deep + 1));
+                parts.filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n")
+            }
         };
-        indented(&text, &mark, &" ".repeat(mark.len()))
+        indented(&text, &mark, &" ".repeat(mark.len()), deep)
     });
     items.collect::<Vec<_>>().join("\n")
 }
 
-fn row(row: &Value) -> String {
+fn row(row: &Value, deep: usize) -> String {
     let cells =
-        children(row).iter().map(|cell| blocks(cell).split_whitespace().collect::<Vec<_>>().join(" "));
+        children(row).iter().map(|cell| blocks(cell, deep).split_whitespace().collect::<Vec<_>>().join(" "));
     cells.collect::<Vec<_>>().join(" | ")
 }
 
-fn indented(text: &str, first: &str, rest: &str) -> String {
+fn indented(text: &str, first: &str, rest: &str, deep: usize) -> String {
+    if deep >= MOST_INDENTED {
+        return text.to_owned();
+    }
     let lines = text.lines().enumerate().map(|(at, line)| {
         let before = if at == 0 { first } else { rest };
         format!("{before}{line}").trim_end().to_owned()
@@ -236,9 +245,29 @@ fn inline(node: &Value, line: &mut String) {
         "emoji" => {
             line.push_str(attribute(node, "text").or(attribute(node, "shortName")).unwrap_or_default())
         }
-        "inlineCard" => line.push_str(attribute(node, "url").unwrap_or_default()),
-        "mediaInline" => line.push_str(attribute(node, "alt").unwrap_or_default()),
+        "inlineCard" => line.push_str(&card(node)),
+        "mediaInline" => line.push_str(media(node)),
+        // Of somebody who is gone, only who it was.
+        "mention" if attribute(node, "text").is_none() => {
+            line.push('@');
+            line.push_str(attribute(node, "id").unwrap_or("?"));
+        }
         _ => line.push_str(attribute(node, "text").or(text).unwrap_or_default()),
+    }
+}
+
+/// A picture or a file. A description with nothing else is not an empty one.
+fn media(node: &Value) -> &str {
+    attribute(node, "alt").or(attribute(node, "url")).unwrap_or("[attachment]")
+}
+
+/// A link. It has an address, or what is known about the page in its place.
+fn card(node: &Value) -> String {
+    let data = |name| node.pointer("/attrs/data")?.get(name)?.as_str().filter(|text| !text.is_empty());
+    let url = attribute(node, "url").or_else(|| data("url"));
+    match (data("name"), url) {
+        (Some(name), Some(url)) => format!("{name} ({url})"),
+        (name, url) => name.or(url).unwrap_or_default().to_owned(),
     }
 }
 
@@ -321,6 +350,48 @@ mod tests {
             null,
         ]);
         assert_eq!(plain(&doc(odd)).unwrap(), "kept\n\nand this\n\nnew DONE");
+    }
+
+    /// The description may be nothing but a picture.
+    #[test]
+    fn what_has_no_text_says_what_it_is() {
+        let line = |node: Value| plain(&doc(json!([{ "type": "paragraph", "content": [node] }])));
+        let picture = |attrs: Value| {
+            plain(&doc(json!([{ "type": "mediaSingle", "content": [{ "type": "media", "attrs": attrs }] }])))
+        };
+        assert_eq!(picture(json!({ "type": "file", "id": "7" })).as_deref(), Some("[attachment]"));
+        assert_eq!(picture(json!({ "type": "file", "alt": "a.png" })).as_deref(), Some("a.png"));
+        let there = json!({ "type": "external", "url": "https://x.test/a.png" });
+        assert_eq!(picture(there).as_deref(), Some("https://x.test/a.png"));
+        let inline = json!({ "type": "mediaInline", "attrs": { "id": "7" } });
+        assert_eq!(line(inline).as_deref(), Some("[attachment]"));
+        let nobody = json!({ "type": "mention", "attrs": { "id": "5b10", "text": "" } });
+        assert_eq!(line(nobody).as_deref(), Some("@5b10"));
+        let card = |data: Value| json!({ "type": "inlineCard", "attrs": { "data": data } });
+        let known = json!({ "@type": "Document", "name": "Plan", "url": "https://x.test/plan" });
+        assert_eq!(line(card(known.clone())).as_deref(), Some("Plan (https://x.test/plan)"));
+        assert_eq!(line(card(json!({ "name": "Plan" }))).as_deref(), Some("Plan"));
+        assert_eq!(
+            line(card(json!({ "url": "https://x.test/plan" }))).as_deref(),
+            Some("https://x.test/plan")
+        );
+        let block = json!([{ "type": "blockCard", "attrs": { "data": known } }]);
+        assert_eq!(plain(&doc(block)).as_deref(), Some("Plan (https://x.test/plan)"));
+    }
+
+    /// Each quote would write all of its lines anew, with a longer start.
+    #[test]
+    fn deep_quotes_do_not_grow_without_end() {
+        let line = json!([{ "type": "text", "text": "a" }, { "type": "hardBreak" }]);
+        let lines: Vec<Value> =
+            std::iter::repeat_n(line.as_array().unwrap().clone(), 1000).flatten().collect();
+        let mut node = json!({ "type": "paragraph", "content": lines });
+        for _ in 0..45 {
+            node = json!({ "type": "blockquote", "content": [node] });
+        }
+        let text = plain(&doc(json!([node]))).unwrap();
+        assert_eq!(text.lines().count(), 1000);
+        assert_eq!(text.lines().next(), Some(format!("{}a", "> ".repeat(10)).as_str()));
     }
 
     #[test]
