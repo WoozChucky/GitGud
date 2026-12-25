@@ -252,16 +252,31 @@ of a repository or the id of a profile where it is about one.
   Git writes one, commits made meanwhile and picks that are done go too.
   `ops::ending` compares contents: what is not proven to come from a commit or
   from Git's own merge is named (`repo_stopped_loses`), solutions of conflicts
-  included. Nothing is done without consent for exactly those contents. Own files
-  are taken out of the index first where that saves them. What `--autostash` put
-  away comes back or stays in the list of stashes.
-- Before every such ending GitGud copies all work that is in no commit, as the list
-  could be wrong (`ops::kept`): a tree below `refs/gitgud/kept/`, which no log,
-  branch list or stash list shows, and which `git gc` keeps. Without a copy nothing
-  is ended. Files over 16 MB, or what is beyond 64 MB together, are left out and
-  named in the question. It stays for 30 days. `repo_kept` lists the copies and
-  `repo_kept_bring_back` writes one into an empty folder; the problem log has the
-  command for that without GitGud. `git push --mirror` would take them along.
+  included. So is what a filter takes out of a file, such as the outputs of a
+  notebook, as Git calls that file unchanged and replaces it. Nothing is done
+  without consent for exactly those contents. Own files are taken out of the index
+  first where that saves them. What `--autostash` put away comes back or stays in
+  the list of stashes.
+- An ending goes on only when everything it takes away is in a copy, or was named
+  as something that is in none and agreed to. When there is work that is in no
+  commit, GitGud copies it first (`ops::kept`): a tree below `refs/gitgud/kept/`,
+  which no log, branch list or stash list shows, and which `git gc` keeps. Right
+  before Git runs, everything is looked at again; if somebody has gone on working
+  meanwhile, it begins anew, with a new question if other things would be lost.
+  Only the last tenths of a second before Git replaces the files stay open. Files
+  over 16 MB, what is beyond 64 MB together, and repositories inside a folder that
+  goes are in no copy. The commands that do not ask refuse to end anything then.
+- **Files that Git ignores can be in such a copy**, for example one with passwords,
+  when Git would replace them. The question has to say in a plain sentence that
+  they stay in the repository for 30 days. A clone, a fetch or a push does not take
+  a copy along, but `clone --mirror`, `push --mirror` and `bundle --all` do. Files
+  that the ending leaves alone are not copied.
+- A copy goes after 30 days, and not before 14 days after GitGud has found it to be
+  that old: a wrong clock must not take a young one away. Refs that do not look
+  exactly like those of GitGud are never touched. `repo_kept` lists the copies,
+  `repo_kept_delete` removes one, and `repo_kept_bring_back` writes one into an
+  empty folder, all of it or nothing. The problem log has the commands for that
+  without GitGud.
 - Settings, integrations included, belong to the profile, never to a repository.
   No tab is highlighted while they are open; choosing one leaves settings.
 - "Write with AI" describes what the commit button would commit: the staged
