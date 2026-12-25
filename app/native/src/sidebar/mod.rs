@@ -269,6 +269,11 @@ impl SidebarView {
         cx.notify();
     }
 
+    /// Whether the sections for servers are the right ones by now.
+    pub fn knows_servers(&self) -> bool {
+        self.servers.is_some()
+    }
+
     /// Reads settings and the address of the origin; asks no server.
     fn ask_servers(&mut self, cx: &mut Context<Self>) {
         let repo = self.repo.read(cx);

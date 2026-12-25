@@ -632,7 +632,8 @@ fn it_is_drawn_again_only_when_something_in_it_changed(cx: &mut TestAppContext) 
     let path = place.repo("shop");
     let (mut ui, repo) = start(&place, &path, cx);
     let view = ui.with(|window, cx| cx.new(|cx| SidebarView::new(&repo, window, cx)));
-    wait(ui.cx, 100); // for what it asks the core
+    // It is drawn again when the core has said so, however long that takes.
+    until(ui.cx, "it knows the servers", |cx| view.read_with(cx, |view, _| view.knows_servers()));
     let (drawn, _counting) = count_changes(&mut ui, &view);
 
     ui.with(|_, cx| {
