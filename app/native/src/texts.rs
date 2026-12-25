@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use gpui::{App, Global, SharedString};
-use gud_app::account::{OTHER_ACCOUNT, OTHER_PROFILE};
+use gud_app::account::{NEW_COMMITS, OTHER_ACCOUNT, OTHER_PROFILE};
 use gud_i18n::{resolve_locale, Texts};
 
 struct Current(&'static str, Arc<Texts>);
@@ -44,6 +44,7 @@ pub fn error_text(error: &str, cx: &App) -> SharedString {
     match error {
         OTHER_PROFILE => cx.t("toasts.otherProfile"),
         OTHER_ACCOUNT => cx.t("toasts.otherAccount"),
+        NEW_COMMITS => cx.t("toasts.newCommits"),
         _ => error.to_owned().into(),
     }
 }

@@ -18,6 +18,13 @@ export const OF_THE_ACTIVE_PROFILE: ReadonlySet<string> = new Set([
   'clone_repo', 'open_repo', 'add_favorite', 'remove_favorite', 'reorder_favorites', 'remove_recent',
 ]);
 
+/** The same when a pull request is not what the user has seen any more. */
+export const NEW_COMMITS = 'nothing was merged: there are new commits';
+
+const WORDS: Record<string, string> = {
+  [OTHER_PROFILE]: 'toasts.otherProfile', [OTHER_ACCOUNT]: 'toasts.otherAccount', [NEW_COMMITS]: 'toasts.newCommits',
+};
+
 /** The same in the user's language; every other error as it is. */
 export const inWords = (error: unknown, t: Translate): unknown =>
-  error === OTHER_PROFILE ? t('toasts.otherProfile') : error === OTHER_ACCOUNT ? t('toasts.otherAccount') : error;
+  typeof error === 'string' && Object.hasOwn(WORDS, error) ? t(WORDS[error]) : error;

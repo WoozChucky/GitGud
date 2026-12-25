@@ -1041,6 +1041,7 @@
     },
     "repo_pr_merge": {
       "args": {
+        "head": "Option<String>",
         "host": "Host",
         "method": "String",
         "number": "u64"
@@ -1051,6 +1052,7 @@
     "repo_pr_review": {
       "args": {
         "body": "String",
+        "head": "Option<String>",
         "host": "Host",
         "number": "u64",
         "reviewState": "String"
@@ -2237,6 +2239,12 @@
         "body": "String",
         "created_at": "String",
         "draft": "bool",
+        "head_commit": {
+          "serde": [
+            "default"
+          ],
+          "type": "Option<String>"
+        },
         "labels": "Vec<Label>",
         "number": "u64",
         "source_branch": "String",

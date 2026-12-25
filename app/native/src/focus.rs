@@ -421,6 +421,7 @@ mod tests {
             url: String::new(),
             labels: Vec::new(),
             body: String::new(),
+            head_commit: None,
         };
         let host = serde_json::from_value(serde_json::json!({
             "profile": "default", "provider": "github", "server": null,

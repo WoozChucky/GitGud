@@ -323,7 +323,7 @@ async fn merge_pr_gets_then_patches_with_strategy() {
         mock_server(vec![ok(ACTIVE_PR), ok(r#"{"pullRequestId":42,"status":"completed"}"#)]).await;
     let a = adapter(&base);
 
-    a.merge_pr(&repo(), 42, MergeMethod::Merge).await.unwrap();
+    a.merge_pr(&repo(), 42, MergeMethod::Merge, None).await.unwrap();
     let r1 = rx.recv().await.unwrap();
     assert_eq!(r1.method, "GET");
     assert!(
@@ -356,7 +356,7 @@ async fn merge_pr_strategy_wire_values() {
     for (method, wire) in [(MergeMethod::Squash, "squash"), (MergeMethod::Rebase, "rebase")] {
         let (base, mut rx) = mock_server(vec![ok(ACTIVE_PR), ok(r#"{"status":"completed"}"#)]).await;
         let a = adapter(&base);
-        a.merge_pr(&repo(), 42, method).await.unwrap();
+        a.merge_pr(&repo(), 42, method, None).await.unwrap();
         let _get = rx.recv().await.unwrap();
         let patch = rx.recv().await.unwrap();
         assert!(patch.body.contains(&format!("\"mergeStrategy\":\"{wire}\"")), "{}", patch.body);
@@ -372,7 +372,7 @@ async fn merge_pr_precheck_non_active_is_not_mergeable() {
     )])
     .await;
     let a = adapter(&base);
-    let err = a.merge_pr(&repo(), 42, MergeMethod::Merge).await.unwrap_err();
+    let err = a.merge_pr(&repo(), 42, MergeMethod::Merge, None).await.unwrap_err();
     assert!(matches!(err, IntegrationsError::NotMergeable), "{err:?}");
     let r = rx.recv().await.unwrap();
     assert_eq!(r.method, "GET");
@@ -384,7 +384,7 @@ async fn merge_pr_409_is_not_mergeable_and_400_is_http() {
     // Bitbucket 409 parity).
     let (base, _rx) = mock_server(vec![ok(ACTIVE_PR), ("409 Conflict", "{}", vec![])]).await;
     let a = adapter(&base);
-    let err = a.merge_pr(&repo(), 42, MergeMethod::Merge).await.unwrap_err();
+    let err = a.merge_pr(&repo(), 42, MergeMethod::Merge, None).await.unwrap_err();
     assert!(matches!(err, IntegrationsError::NotMergeable), "{err:?}");
     assert!(!err.to_string().contains("SECRETTOKEN"));
 
@@ -395,7 +395,7 @@ async fn merge_pr_409_is_not_mergeable_and_400_is_http() {
     ])
     .await;
     let a = adapter(&base);
-    let err = a.merge_pr(&repo(), 42, MergeMethod::Rebase).await.unwrap_err();
+    let err = a.merge_pr(&repo(), 42, MergeMethod::Rebase, None).await.unwrap_err();
     match err {
         IntegrationsError::Http { status, body } => {
             assert_eq!(status, 400);
@@ -676,7 +676,7 @@ async fn sign_in_page_means_the_token_was_rejected() {
     let a = adapter(&base);
     let rejected = |e: IntegrationsError| matches!(e, IntegrationsError::Auth { status: 401 });
     assert!(rejected(a.list_prs(&repo(), PrState::Open, 50).await.unwrap_err()));
-    assert!(rejected(a.merge_pr(&repo(), 42, MergeMethod::Merge).await.unwrap_err()));
+    assert!(rejected(a.merge_pr(&repo(), 42, MergeMethod::Merge, None).await.unwrap_err()));
 }
 
 #[tokio::test]
@@ -786,4 +786,32 @@ async fn account_repos_are_those_of_the_organization_by_project() {
     assert_eq!(repos[1].clone_url, "https://myorg@dev.azure.com/myorg/Shop/_git/web");
     // Without the organization there is nothing to ask for.
     assert!(matches!(adapter(&base).list_account_repos(1).await, Err(IntegrationsError::Config(_))));
+}
+
+#[tokio::test]
+async fn only_the_commits_that_were_seen_are_merged() {
+    let moved = r#"{"pullRequestId":42,"title":"T","status":"active","lastMergeSourceCommit":{"commitId":"0ddba11"}}"#;
+    let conflict = || ("409 Conflict", "{}", vec![]);
+    let (base, mut rx) = mock_server(vec![
+        ok(moved),
+        // They come between the look and the merge.
+        ok(ACTIVE_PR),
+        conflict(),
+        ok(moved),
+        // It is something else.
+        ok(ACTIVE_PR),
+        conflict(),
+        ok(ACTIVE_PR),
+    ])
+    .await;
+    let a = adapter(&base);
+    let mut methods = Vec::new();
+    for (is_ahead, requests) in [(true, 1), (true, 3), (false, 3)] {
+        let error = a.merge_pr(&repo(), 42, MergeMethod::Merge, Some("deadbeef")).await.unwrap_err();
+        assert_eq!(matches!(error, IntegrationsError::NewCommits), is_ahead, "{error:?}");
+        for _ in 0..requests {
+            methods.push(rx.recv().await.unwrap().method);
+        }
+    }
+    assert_eq!(methods, ["GET", "GET", "PATCH", "GET", "GET", "PATCH", "GET"]);
 }

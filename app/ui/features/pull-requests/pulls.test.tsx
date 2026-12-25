@@ -10,7 +10,7 @@ import { PullsPanel, type PullsPanelProps } from './PullsPanel';
 
 const pull = (number: number, patch: Partial<PullRequest> = {}): PullRequest => ({
   number, title: 'PR ' + number, state: 'open', author: { login: 'ann', avatar_url: null }, source_branch: 'topic', target_branch: 'main',
-  draft: false, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-02T00:00:00Z', url: 'https://x/' + number, labels: [], body: '', ...patch,
+  draft: false, created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-02T00:00:00Z', url: 'https://x/' + number, labels: [], body: '', head_commit: 'aaa', ...patch,
 });
 let host: ReturnType<typeof createHost>;
 let handlers: Record<string, Handler>;
@@ -161,7 +161,7 @@ describe('pull request detail', () => {
     await click($('#btn-pr-merge'));
     await click($('#btn-pr-merge'));
     expect(shell.confirm).toHaveBeenCalledOnce();
-    expect(calls('repo_pr_merge')).toEqual([{ host: at('a'), number: 1, method: 'squash' }]);
+    expect(calls('repo_pr_merge')).toEqual([{ host: at('a'), number: 1, method: 'squash', head: 'aaa' }]);
     await act(async () => merging.resolve());
     await settle();
     expect($('#pr-detail')).toBeNull();
@@ -222,6 +222,27 @@ describe('pull request detail', () => {
     expect(calls('repo_pr')).toHaveLength(1);
     expect([$('#pr-detail-head strong').textContent, $('#btn-pr-merge') !== null]).toEqual(['PR 1', true]);
   });
+  it('merges and reviews what was seen, and says when there are new commits', async () => {
+    const asked = deferred<boolean>();
+    shell.confirm.mockImplementation(() => asked.promise);
+    handlers.repo_pr_merge = () => { throw 'new commits'; };
+    handlers.repo_pr_review = () => null;
+    handlers.repo_pr = () => pull(1, { head_commit: 'bbb' });
+    await render();
+    await open();
+    await click($('#btn-pr-merge'));
+    expect($('#pr-new-commits')).toBeNull();
+    // They come while the question is there.
+    handlers.repo_pulls = () => [pull(1, { head_commit: 'bbb' })];
+    await render({ poll: 1 });
+    await settle();
+    expect($('#pr-new-commits').textContent).toBe('tabs.pulls.newCommits');
+    await act(async () => asked.resolve(true));
+    await settle();
+    expect(calls('repo_pr_merge')).toEqual([{ host: at('a'), number: 1, method: 'merge', head: 'aaa' }]);
+    await click($('#btn-review-approve'));
+    expect(calls('repo_pr_review')).toEqual([{ host: at('a'), number: 1, reviewState: 'approve', body: '', head: 'bbb' }]);
+  });
   it('does not merge without confirmation', async () => {
     shell.confirm.mockResolvedValue(false);
     await render();
@@ -275,7 +296,7 @@ describe('pull request detail', () => {
     expect($<HTMLButtonElement>('#btn-review-changes').disabled).toBe(true);
     await type($<HTMLTextAreaElement>('#pr-review-input'), 'tests');
     await click($('#btn-review-changes'));
-    expect(calls('repo_pr_review')).toEqual([{ host: at('a'), number: 1, reviewState: 'request_changes', body: 'tests' }]);
+    expect(calls('repo_pr_review')).toEqual([{ host: at('a'), number: 1, reviewState: 'request_changes', body: 'tests', head: 'aaa' }]);
   });
   it('walks the stack and hides provider-specific actions elsewhere', async () => {
     handlers.repo_pr_stack = ({ number }) => ({ parent: number === 1 ? pull(7) : null, children: [] });

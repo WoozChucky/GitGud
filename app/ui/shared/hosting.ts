@@ -23,7 +23,12 @@ export type PullRequest = {
   created_at: string; updated_at: string; url: string; labels: Label[];
   /** Markdown. */
   body: string;
+  /** The newest commit of the source branch, where the host tells. */
+  head_commit: string | null;
 };
+/** Whether it has other commits by now than when `seen` was its newest. A host may shorten them. */
+export const isAhead = ({ head_commit }: PullRequest, seen: string | null) =>
+  !!head_commit && !!seen && !head_commit.startsWith(seen) && !seen.startsWith(head_commit);
 /** One to show. `host` is where it was read from: `origin` need not be that any more. */
 export type PullJump = { repoPath: string; host: Host; pr: PullRequest };
 export type Issue = {

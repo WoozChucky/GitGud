@@ -232,6 +232,9 @@ struct GlMr {
     target_branch: String,
     #[serde(default)]
     draft: bool,
+    /// Null while the source branch has no commit.
+    #[serde(default)]
+    sha: Option<String>,
     created_at: String,
     updated_at: String,
     web_url: String,
@@ -320,6 +323,7 @@ fn pr_from_gl(mr: GlMr) -> PullRequest {
         url: mr.web_url,
         labels: labels_ref(mr.labels),
         body: mr.description.unwrap_or_default(),
+        head_commit: mr.sha,
     }
 }
 
@@ -485,12 +489,13 @@ impl HostingAdapter for GitLabAdapter {
         repo: &RepoRef,
         number: u64,
         method: MergeMethod,
+        seen: Option<&str>,
     ) -> Result<(), IntegrationsError> {
         // GitLab's merge endpoint takes no per-request method parameter
         // (verified against docs.gitlab.com 2026-12-22): the project's
         // configured merge method applies server-side. Squash is the only
         // per-MR choice; rebase-merge cannot be requested.
-        let body = match method {
+        let mut body = match method {
             MergeMethod::Merge => json!({}),
             MergeMethod::Squash => json!({ "squash": true }),
             MergeMethod::Rebase => {
@@ -499,11 +504,17 @@ impl HostingAdapter for GitLabAdapter {
                 ));
             }
         };
+        if let Some(seen) = seen {
+            body["sha"] = seen.into();
+        }
         let what = format!("merge of merge request !{} of {}", number, repo.full_name());
         let path = format!("{}/merge", Self::mr_path(repo, number));
         let url = self.build_url(&path, &[]);
         let resp = self.dispatch(reqwest::Method::PUT, url, Some(body)).await?;
         let status = resp.status();
+        if seen.is_some() && status.as_u16() == 409 {
+            return Err(IntegrationsError::NewCommits);
+        }
         // GitLab answers 405 when the MR cannot be merged (conflicts,
         // pipeline, approvals, already merged) — same convention as GitHub.
         if status.as_u16() == 405 {

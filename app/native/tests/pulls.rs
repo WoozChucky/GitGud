@@ -47,6 +47,7 @@ fn known(number: u64, title: &str) -> PullRequest {
         url: format!("https://github.invalid/example/shop/pull/{number}"),
         labels: Vec::new(),
         body: String::new(),
+        head_commit: None,
     }
 }
 
@@ -1275,6 +1276,54 @@ fn who_is_refused_sees_how_it_is_now(cx: &mut TestAppContext) {
         assert!(ui.described("#1 One").unwrap().starts_with("merged · "), "{button}");
         assert_eq!(written(&host).len(), 1, "{button}");
     }
+}
+
+/// Somebody has pushed since the user looked at it.
+#[gpui_kit::test]
+fn commits_nobody_has_seen_are_not_merged(cx: &mut TestAppContext) {
+    const NEW: &str = "There are new commits since this was opened.";
+    let at = |commit: &str| {
+        let mut one = pull(1, "One");
+        one["head"]["sha"] = commit.into();
+        one
+    };
+    let sent = |host: &Host, what: &str| -> Vec<String> {
+        let bodies = host.requests().into_iter().filter(|one| one.method != "GET");
+        let bodies = bodies.map(|one| serde_json::from_str::<Value>(&one.body).unwrap_or_default());
+        bodies.filter_map(|body| body[what].as_str().map(str::to_owned)).collect()
+    };
+    let (place, host) = (Place::new(cx), Host::start());
+    let (mut ui, model, _) = listed(&place, &host, json!([at("aaa")]), cx);
+    answers_parts(&host);
+    host.answers("GET", ONE, 200, at("bbb"));
+    host.answers("PUT", MERGE, 409, json!({ "message": "Head branch was modified" }));
+    let review = json!({ "id": 1, "user": null, "state": "APPROVED", "body": "", "submitted_at": null });
+    host.answers("POST", REVIEWS, 200, review);
+    ui.resize(1400., 1600.);
+    ui.click("#1 One");
+    shows(&mut ui, "its parts", |ui| ui.has(REVIEW));
+    ui.click("Merge");
+    ui.press("enter");
+    shows(&mut ui, "that there are new ones", |ui| ui.has(NEW));
+    let error = last_error(&mut ui).unwrap();
+    assert!(error.starts_with("Nothing was merged, because there are new commits"), "{error}");
+    assert_eq!(sent(&host, "sha"), ["aaa"]);
+
+    // More come while the question is there: it is about those before.
+    ui.click("Merge");
+    host.answers("GET", PULLS, 200, json!([at("ccc")]));
+    host.answers("GET", ONE, 200, at("ccc"));
+    let asked = host.count("GET", PULLS);
+    ui.with(|_, cx| model.update(cx, |model, cx| model.look_for_news(cx)));
+    until(ui.cx, "the list", |_| host.count("GET", PULLS) > asked);
+    wait(ui.cx, 200);
+    ui.press("enter");
+    until(ui.cx, "the merge", |_| host.count("PUT", MERGE) == 2);
+    assert_eq!(sent(&host, "sha"), ["aaa", "bbb"]);
+
+    ui.click("Approve");
+    until(ui.cx, "the review", |_| host.count("POST", REVIEWS) == 1);
+    assert_eq!(sent(&host, "commit_id"), ["ccc"]);
 }
 
 /// The list of those that are open has it no longer.

@@ -236,7 +236,7 @@ async fn merge_pr_sends_body_and_maps_405_and_rebase() {
     let a = adapter(&base);
 
     // Squash: explicit per-MR choice.
-    a.merge_pr(&repo(), 42, MergeMethod::Squash).await.unwrap();
+    a.merge_pr(&repo(), 42, MergeMethod::Squash, None).await.unwrap();
     let r = rx.recv().await.unwrap();
     assert_eq!(r.method, "PUT");
     assert_eq!(r.path, "/projects/owner%2Frepo/merge_requests/42/merge");
@@ -244,7 +244,7 @@ async fn merge_pr_sends_body_and_maps_405_and_rebase() {
 
     // Plain merge: empty body (project merge method applies server-side);
     // 405 → NotMergeable (GitHub parity).
-    let err = a.merge_pr(&repo(), 42, MergeMethod::Merge).await.unwrap_err();
+    let err = a.merge_pr(&repo(), 42, MergeMethod::Merge, None).await.unwrap_err();
     assert!(matches!(err, IntegrationsError::NotMergeable), "{err:?}");
     assert!(!err.to_string().contains("SECRETTOKEN"));
     // Drain the recorded 405 request so the rebase check below sees an
@@ -253,14 +253,14 @@ async fn merge_pr_sends_body_and_maps_405_and_rebase() {
 
     // Rebase: rejected without sending a request (GitLab API cannot
     // request rebase-merge per MR).
-    let err = a.merge_pr(&repo(), 42, MergeMethod::Rebase).await.unwrap_err();
+    let err = a.merge_pr(&repo(), 42, MergeMethod::Rebase, None).await.unwrap_err();
     assert!(matches!(err, IntegrationsError::Config(_)), "{err:?}");
     assert!(err.to_string().to_lowercase().contains("rebase"), "{err}");
     let timed_out = tokio::time::timeout(Duration::from_millis(200), rx.recv()).await;
     assert!(timed_out.is_err(), "rebase must not send a request");
 
     // The queue is still aligned: a real request follows the rebase call.
-    a.merge_pr(&repo(), 42, MergeMethod::Merge).await.unwrap();
+    a.merge_pr(&repo(), 42, MergeMethod::Merge, None).await.unwrap();
     let r = rx.recv().await.unwrap();
     assert_eq!(r.path, "/projects/owner%2Frepo/merge_requests/42/merge");
 }
@@ -552,7 +552,7 @@ async fn gitlab_has_no_review_support() {
     let a = adapter("http://127.0.0.1:1"); // never contacted: defaults short-circuit
     let err = a.list_reviews(&repo(), 42).await.unwrap_err();
     assert!(matches!(err, IntegrationsError::Unsupported(_)), "{err:?}");
-    let err = a.submit_review(&repo(), 42, ReviewState::Approved, "").await.unwrap_err();
+    let err = a.submit_review(&repo(), 42, ReviewState::Approved, "", None).await.unwrap_err();
     assert!(matches!(err, IntegrationsError::Unsupported(_)), "{err:?}");
 }
 
@@ -645,4 +645,20 @@ async fn repo_info_and_branches() {
         rx.recv().await.unwrap().path,
         "/projects/owner%2Frepo/repository/branches?per_page=100&page=1"
     );
+}
+
+#[tokio::test]
+async fn only_the_commits_that_were_seen_are_merged() {
+    let (base, mut rx) = mock_server(vec![
+        ok(r#"{"iid":42,"title":"T","state":"opened","sha":"abc","author":{"username":"ann"},"source_branch":"x","target_branch":"main","created_at":"","updated_at":"","web_url":""}"#),
+        ("409 Conflict", r#"{"message":"SHA does not match HEAD of source branch"}"#, vec![]),
+    ])
+    .await;
+    let a = adapter(&base);
+    let seen = a.get_pr(&repo(), 42).await.unwrap().head_commit;
+    assert_eq!(seen.as_deref(), Some("abc"));
+    rx.recv().await.unwrap();
+    let error = a.merge_pr(&repo(), 42, MergeMethod::Squash, seen.as_deref()).await.unwrap_err();
+    assert!(matches!(error, IntegrationsError::NewCommits), "{error:?}");
+    assert!(rx.recv().await.unwrap().body.contains(r#""sha":"abc""#));
 }

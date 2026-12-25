@@ -441,6 +441,7 @@ mod tests {
             url: "https://github.com/o/r/pull/1".into(),
             labels: vec![],
             body: String::new(),
+            head_commit: None,
         }
     }
 

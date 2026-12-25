@@ -203,13 +203,13 @@ async fn merge_pr_sends_method_and_maps_405() {
     .await;
     let a = adapter(&base);
 
-    a.merge_pr(&repo(), 42, MergeMethod::Squash).await.unwrap();
+    a.merge_pr(&repo(), 42, MergeMethod::Squash, None).await.unwrap();
     let r = rx.recv().await.unwrap();
     assert_eq!(r.method, "PUT");
     assert_eq!(r.path, "/repos/owner/repo/pulls/42/merge");
     assert!(r.body.contains("\"merge_method\":\"squash\""), "{}", r.body);
 
-    let err = a.merge_pr(&repo(), 42, MergeMethod::Merge).await.unwrap_err();
+    let err = a.merge_pr(&repo(), 42, MergeMethod::Merge, None).await.unwrap_err();
     assert!(matches!(err, IntegrationsError::NotMergeable), "{err:?}");
     assert!(!err.to_string().contains("SECRETTOKEN"));
 }
@@ -493,13 +493,13 @@ async fn submit_review_sends_event_and_body() {
     .await;
     let a = adapter(&base);
 
-    a.submit_review(&repo(), 42, ReviewState::Approved, "").await.unwrap();
+    a.submit_review(&repo(), 42, ReviewState::Approved, "", None).await.unwrap();
     let r = rx.recv().await.unwrap();
     assert_eq!(r.method, "POST");
     assert_eq!(r.path, "/repos/owner/repo/pulls/42/reviews");
     assert!(r.body.contains("\"event\":\"APPROVE\""), "{}", r.body);
 
-    a.submit_review(&repo(), 42, ReviewState::ChangesRequested, "needs tests").await.unwrap();
+    a.submit_review(&repo(), 42, ReviewState::ChangesRequested, "needs tests", None).await.unwrap();
     let r2 = rx.recv().await.unwrap();
     assert!(r2.body.contains("\"event\":\"REQUEST_CHANGES\""), "{}", r2.body);
     assert!(r2.body.contains("\"body\":\"needs tests\""), "{}", r2.body);
@@ -516,7 +516,7 @@ async fn submit_review_maps_provider_refusal_without_leaking_token() {
     )])
     .await;
     let a = adapter(&base);
-    let err = a.submit_review(&repo(), 42, ReviewState::Approved, "").await.unwrap_err();
+    let err = a.submit_review(&repo(), 42, ReviewState::Approved, "", None).await.unwrap_err();
     assert!(matches!(err, IntegrationsError::Http { status: 422, .. }), "{err:?}");
     assert!(err.to_string().contains("own pull request"), "{err}");
     assert!(!err.to_string().contains("SECRETTOKEN"), "token leaked: {err}");
@@ -702,4 +702,28 @@ async fn repo_info_and_branches() {
     assert_eq!(a.list_branches(&repo()).await.unwrap(), ["main", "fix/a"]);
     assert_eq!(rx.recv().await.unwrap().path, "/repos/owner/repo");
     assert_eq!(rx.recv().await.unwrap().path, "/repos/owner/repo/branches?per_page=100&page=1");
+}
+
+#[tokio::test]
+async fn only_the_commits_that_were_seen_are_merged_and_reviewed() {
+    let (base, mut rx) = mock_server(vec![
+        ok(r#"{"number":42,"title":"T","state":"open","user":null,"head":{"ref":"x","sha":"abc"},"base":{"ref":"main"},"created_at":"","updated_at":"","html_url":""}"#),
+        ("409 Conflict", r#"{"message":"Head branch was modified"}"#, vec![]),
+        ok(r#"{"id":1,"user":null,"state":"APPROVED"}"#),
+        ("409 Conflict", "{}", vec![]),
+    ])
+    .await;
+    let a = adapter(&base);
+    let seen = a.get_pr(&repo(), 42).await.unwrap().head_commit;
+    assert_eq!(seen.as_deref(), Some("abc"));
+    rx.recv().await.unwrap();
+    let error = a.merge_pr(&repo(), 42, MergeMethod::Merge, seen.as_deref()).await.unwrap_err();
+    assert!(matches!(error, IntegrationsError::NewCommits), "{error:?}");
+    assert!(rx.recv().await.unwrap().body.contains(r#""sha":"abc""#));
+    a.submit_review(&repo(), 42, ReviewState::Approved, "", seen.as_deref()).await.unwrap();
+    assert!(rx.recv().await.unwrap().body.contains(r#""commit_id":"abc""#));
+    // Nobody said which ones.
+    let error = a.merge_pr(&repo(), 42, MergeMethod::Merge, None).await.unwrap_err();
+    assert!(!matches!(error, IntegrationsError::NewCommits), "{error:?}");
+    assert!(!rx.recv().await.unwrap().body.contains("sha"));
 }

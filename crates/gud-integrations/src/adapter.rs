@@ -48,12 +48,25 @@ pub trait HostingAdapter: Send + Sync {
 
     /// Merge a PR with the given strategy. `NotMergeable` when the
     /// provider refuses (conflicts, failing checks, not merged-yet rules).
+    /// `seen` is the newest commit the user knows of. When there are others by
+    /// now nothing is merged, and the answer is `NewCommits`.
     async fn merge_pr(
         &self,
         repo: &RepoRef,
         number: u64,
         method: MergeMethod,
+        seen: Option<&str>,
     ) -> Result<(), IntegrationsError>;
+
+    /// Why a merge was refused, for hosts that give the same answer to new
+    /// commits and to conflicts.
+    async fn why_not_merged(&self, repo: &RepoRef, number: u64, seen: Option<&str>) -> IntegrationsError {
+        if seen.is_some() && self.get_pr(repo, number).await.is_ok_and(|pr| pr.is_ahead_of(seen)) {
+            IntegrationsError::NewCommits
+        } else {
+            IntegrationsError::NotMergeable
+        }
+    }
 
     /// Issues in `state` (PRs never appear — providers that mix them into
     /// the issues endpoint are filtered by adapters).
@@ -103,13 +116,15 @@ pub trait HostingAdapter: Send + Sync {
 
     /// Submit a review on a PR. Only the three user-facing events exist
     /// (`Approve`, `ChangesRequested`, `Commented`); dismissals and
-    /// pending/draft reviews are out of scope. Default: `Unsupported`.
+    /// pending/draft reviews are out of scope. It is about the commit in
+    /// `seen`, also when there are newer ones. Default: `Unsupported`.
     async fn submit_review(
         &self,
         _repo: &RepoRef,
         _number: u64,
         _state: ReviewState,
         _body: &str,
+        _seen: Option<&str>,
     ) -> Result<Review, IntegrationsError> {
         Err(IntegrationsError::Unsupported("PR reviews".into()))
     }

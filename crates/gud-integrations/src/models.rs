@@ -110,6 +110,22 @@ pub struct PullRequest {
     pub labels: Vec<Label>,
     /// Description, in Markdown. Azure DevOps shortens it in lists.
     pub body: String,
+    /// The newest commit of the source branch, where the host tells. Bitbucket
+    /// shortens it.
+    #[serde(default)]
+    pub head_commit: Option<String>,
+}
+
+impl PullRequest {
+    /// Whether this is known to have other commits than when `seen` was its
+    /// newest.
+    pub fn is_ahead_of(&self, seen: Option<&str>) -> bool {
+        let known = |commit: Option<&str>| commit.map(str::to_ascii_lowercase).filter(|one| !one.is_empty());
+        match (known(seen), known(self.head_commit.as_deref())) {
+            (Some(seen), Some(now)) => !now.starts_with(&seen) && !seen.starts_with(&now),
+            _ => false,
+        }
+    }
 }
 
 /// What a repository says about itself before a pull request is made.
@@ -322,6 +338,30 @@ pub struct StatusTransition {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_commits_are_known_when_both_are() {
+        let pull = |head: Option<&str>| -> PullRequest {
+            serde_json::from_value(serde_json::json!({
+                "number": 1, "title": "", "state": "open", "author": { "login": "ana", "avatar_url": null },
+                "source_branch": "a", "target_branch": "b", "draft": false, "created_at": "",
+                "updated_at": "", "url": "", "labels": [], "body": "", "head_commit": head,
+            }))
+            .unwrap()
+        };
+        for (now, seen, is_ahead) in [
+            (Some("abcdef12"), Some("abcdef12"), false),
+            (Some("abcdef12"), Some("ABCDEF1234567890"), false),
+            (Some("abcdef1234567890"), Some("abcdef12"), false),
+            (Some("bbcdef12"), Some("abcdef12"), true),
+            (Some("abcdef12"), None, false),
+            (None, Some("abcdef12"), false),
+            (Some(""), Some("abcdef12"), false),
+            (Some("abcdef12"), Some(""), false),
+        ] {
+            assert_eq!(pull(now).is_ahead_of(seen), is_ahead, "{now:?} {seen:?}");
+        }
+    }
 
     #[test]
     fn of_a_long_discussion_the_newest_comments_stay() {

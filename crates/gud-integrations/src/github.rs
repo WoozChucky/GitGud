@@ -242,6 +242,8 @@ struct GhLabel {
 struct GhRef {
     #[serde(rename = "ref")]
     name: String,
+    #[serde(default)]
+    sha: Option<String>,
     /// Owner of the branch — forks carry their own. The stack's parent
     /// lookup needs it for the `owner:branch` head filter.
     #[serde(default)]
@@ -323,6 +325,8 @@ struct CommentBody<'a> {
 struct ReviewBody<'a> {
     event: &'static str,
     body: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    commit_id: Option<&'a str>,
 }
 
 fn user_ref(user: Option<GhUser>) -> UserRef {
@@ -354,6 +358,7 @@ fn pr_from_gh(pr: GhPr) -> PullRequest {
         url: pr.html_url,
         labels: labels_ref(pr.labels),
         body: pr.body.unwrap_or_default(),
+        head_commit: pr.head.sha,
     }
 }
 
@@ -552,13 +557,20 @@ impl HostingAdapter for GitHubAdapter {
         repo: &RepoRef,
         number: u64,
         method: MergeMethod,
+        seen: Option<&str>,
     ) -> Result<(), IntegrationsError> {
         let what = format!("merge of pull request #{} of {}", number, repo.full_name());
         let path = format!("{}/pulls/{}/merge", Self::repo_path(repo), number);
         let url = self.build_url(&path, &[]);
-        let resp =
-            self.dispatch(reqwest::Method::PUT, url, Some(json!({ "merge_method": method.wire() }))).await?;
+        let mut body = json!({ "merge_method": method.wire() });
+        if let Some(seen) = seen {
+            body["sha"] = seen.into();
+        }
+        let resp = self.dispatch(reqwest::Method::PUT, url, Some(body)).await?;
         let status = resp.status();
+        if seen.is_some() && status.as_u16() == 409 {
+            return Err(IntegrationsError::NewCommits);
+        }
         // GitHub answers 405 when the PR cannot be merged (conflicts,
         // checks, already merged) — a distinct variant for the UI.
         if status.as_u16() == 405 {
@@ -634,10 +646,11 @@ impl HostingAdapter for GitHubAdapter {
         number: u64,
         state: ReviewState,
         body: &str,
+        seen: Option<&str>,
     ) -> Result<Review, IntegrationsError> {
         let what = format!("review on #{} of {}", number, repo.full_name());
         let path = format!("{}/pulls/{}/reviews", Self::repo_path(repo), number);
-        let payload = ReviewBody { event: review_event_wire(state), body };
+        let payload = ReviewBody { event: review_event_wire(state), body, commit_id: seen };
         let v = self
             .call(
                 reqwest::Method::POST,

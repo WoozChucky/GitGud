@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { CommentBox, CommentList } from '../../shared/Comments';
-import type { Discussion, Host, PullRequest, UserRef } from '../../shared/hosting';
+import { isAhead, type Discussion, type Host, type PullRequest, type UserRef } from '../../shared/hosting';
 import { Markdown } from '../../shared/Markdown';
 import { openUrl, type Shell } from '../../shared/shell';
 import { aboutPull, useUnsent } from '../../shared/unsent';
@@ -46,6 +46,7 @@ export function PullDetail({ shell, host, pr, revision, onSelect, onMerged, onRe
   const keys = PROVIDERS[host.provider];
   const [method, setMethod] = useState<MergeMethod>('merge');
   const [merging, setMerging] = useState(false);
+  const [openedAt] = useState(pr.head_commit);
   const [commentRevision, setCommentRevision] = useState(0);
   const comments = useAsync(() => shell.invoke<Discussion>('repo_pr_comments', { host, number: pr.number }), [revision, commentRevision]);
   const open = pr.state === 'open';
@@ -60,7 +61,7 @@ export function PullDetail({ shell, host, pr, revision, onSelect, onMerged, onRe
         confirmLabel: t('tabs.pulls.merge'),
       });
       if (!accepted) return;
-      await shell.invoke('repo_pr_merge', { host, number: pr.number, method });
+      await shell.invoke('repo_pr_merge', { host, number: pr.number, method, head: pr.head_commit });
       shell.toast(t('toasts.prMerged', { number: pr.number }));
       onMerged();
     } catch (error) {
@@ -96,6 +97,7 @@ export function PullDetail({ shell, host, pr, revision, onSelect, onMerged, onRe
       </>}
       <button id="btn-pr-open" title={t('tabs.pulls.openTitle')} onClick={() => openUrl(shell, pr.url)}>{t(keys.openOn)}</button>
     </div>
+    {open && isAhead(pr, openedAt) && <p id="pr-new-commits" className="hint" role="status">{t('tabs.pulls.newCommits')}</p>}
     {pr.body.trim() && <div id="pr-description"><Markdown text={pr.body} onLink={url => openUrl(shell, url)} breaks/></div>}
     {open && keys.hasStacks && <StackSection {...{ shell, host, pr, revision, onSelect }}/>}
     {open && keys.hasReviews && <ReviewSection {...{ shell, host, pr, revision, onRefused }}/>}
@@ -138,7 +140,7 @@ function ReviewSection({ shell, host, pr, revision, onRefused }: SectionProps & 
 
   const submit = (event: ReviewEvent) => send(async body => {
     try {
-      await shell.invoke('repo_pr_review', { host, number: pr.number, reviewState: event, body });
+      await shell.invoke('repo_pr_review', { host, number: pr.number, reviewState: event, body, head: pr.head_commit });
       setSubmitted(current => current + 1);
       shell.toast(t('toasts.reviewSubmitted', { state: t(REVIEW_STATES[SUBMITTED_STATE[event]].label) }));
     } catch (failure) {

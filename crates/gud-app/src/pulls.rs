@@ -5,10 +5,12 @@ use std::sync::Arc;
 
 use gud_git::ops;
 use gud_integrations::{
-    IssueState, MergeMethod, NewPullRequest, PrState, PullRequest, RepoRef, ResolvedHosting,
+    IntegrationsError, IssueState, MergeMethod, NewPullRequest, PrState, PullRequest, RepoRef,
+    ResolvedHosting,
 };
 use serde::Serialize;
 
+use crate::account::NEW_COMMITS;
 use crate::hosting::{provider_key, provider_name, Host};
 use crate::{Core, ProfileId};
 
@@ -49,6 +51,8 @@ impl Core {
         number: u64,
         // `merge` | `squash` | `rebase`
         method: String,
+        // The newest commit the user has seen, as `head_commit` told.
+        head: Option<String>,
     ) -> Result<(), String> {
         let method = match method.as_str() {
             "squash" => MergeMethod::Squash,
@@ -57,7 +61,11 @@ impl Core {
         };
         let adapter = self.at(&host)?;
         self.to_the_end(async move {
-            adapter.merge_pr(host.repo(), number, method).await.map_err(|e| e.to_string())
+            let merged = adapter.merge_pr(host.repo(), number, method, head.as_deref()).await;
+            merged.map_err(|error| match error {
+                IntegrationsError::NewCommits => NEW_COMMITS.into(),
+                error => error.to_string(),
+            })
         })
         .await
     }
@@ -101,6 +109,8 @@ impl Core {
         // `approve` | `request_changes` | `comment`
         review_state: String,
         body: String,
+        // As for a merge. The review is about that one.
+        head: Option<String>,
     ) -> Result<gud_integrations::Review, String> {
         let st = match review_state.as_str() {
             "approve" => gud_integrations::ReviewState::Approved,
@@ -114,7 +124,8 @@ impl Core {
         }
         let adapter = self.at(&host)?;
         self.to_the_end(async move {
-            adapter.submit_review(host.repo(), number, st, &body).await.map_err(|e| e.to_string())
+            let head = head.as_deref();
+            adapter.submit_review(host.repo(), number, st, &body, head).await.map_err(|e| e.to_string())
         })
         .await
     }
@@ -526,6 +537,7 @@ mod focus_tests {
                     url: String::new(),
                     labels: vec![],
                     body: String::new(),
+                    head_commit: None,
                 })
                 .collect(),
         })

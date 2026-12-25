@@ -33,22 +33,24 @@ struct Writes {
     bridge: Bridge,
     host: Host,
     number: u64,
+    /// The newest commit that was shown when the button was pressed.
+    head: Option<String>,
 }
 
 impl Writes {
     fn merge(&self, method: SharedString, cx: &App) -> Task<Result<(), String>> {
-        let (host, number) = (self.host.clone(), self.number);
+        let (host, number, head) = (self.host.clone(), self.number, self.head.clone());
         let sent = self
             .bridge
             .core()
-            .run(|core| async move { core.repo_pr_merge(host, number, method.to_string()).await });
+            .run(|core| async move { core.repo_pr_merge(host, number, method.to_string(), head).await });
         cx.spawn(async move |_| sent.await)
     }
 
     fn review(&self, review: Judgement, body: String, cx: &App) -> Task<Result<Review, String>> {
-        let (host, number) = (self.host.clone(), self.number);
+        let (host, number, head) = (self.host.clone(), self.number, self.head.clone());
         let sent = self.bridge.core().run(|core| async move {
-            core.repo_pr_review(host, number, review.name().to_owned(), body).await
+            core.repo_pr_review(host, number, review.name().to_owned(), body, head).await
         });
         cx.spawn(async move |_| sent.await)
     }
@@ -154,6 +156,8 @@ pub struct PullDetail {
     /// Also for the comments, which are sent without asking this view.
     host: Rc<RefCell<Host>>,
     pull: PullRequest,
+    /// Its newest commit when it was opened.
+    opened_at: Option<String>,
     method: Entity<Select>,
     /// None when nothing was written.
     body: Option<Entity<Markdown>>,
@@ -221,7 +225,8 @@ impl PullDetail {
             };
             let (bridge, host, number) = (repo.read(cx).bridge().clone(), host.clone(), pull.number);
             let send = move |text: String, cx: &mut App| {
-                Writes { bridge: bridge.clone(), host: host.borrow().clone(), number }.comment(text, cx)
+                let host = host.borrow().clone();
+                Writes { bridge: bridge.clone(), host, number, head: None }.comment(text, cx)
             };
             cx.new(|cx| Comments::new("pull-comments", comment, texts, send, window, cx))
         };
@@ -230,6 +235,7 @@ impl PullDetail {
             repo: repo.clone(),
             provider,
             host,
+            opened_at: pull.head_commit.clone(),
             pull,
             method,
             body,
@@ -355,7 +361,7 @@ impl PullDetail {
 
     fn writes(&self, cx: &App) -> Writes {
         let bridge = self.repo.read(cx).bridge().clone();
-        Writes { bridge, host: self.host(), number: self.pull.number }
+        Writes { bridge, host: self.host(), number: self.pull.number, head: self.pull.head_commit.clone() }
     }
 
     /// The same answer. When it is no, that is told.
@@ -680,6 +686,9 @@ impl Render for PullDetail {
             .border_color(tokens.border)
             .child(head)
             .child(self.actions(cx))
+            .when(is_open && pull.is_ahead_of(self.opened_at.as_deref()), |this| {
+                this.child(hint(cx.t("tabs.pulls.newCommits"), cx))
+            })
             .children(self.body.clone())
             .when(has_stack, |this| this.child(self.stack(cx)))
             .when(has_reviews, |this| this.child(self.reviews(cx)))

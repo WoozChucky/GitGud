@@ -12,7 +12,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use common::{git, text, until, Events};
-use gud_app::account::{OTHER_ACCOUNT, OTHER_PROFILE};
+use gud_app::account::{NEW_COMMITS, OTHER_ACCOUNT, OTHER_PROFILE};
 use gud_app::addresses::{set_addresses, Addresses};
 use gud_app::remotes::RemoteOpOutput;
 use gud_app::sign_in::{GitHubAddresses, GitLabAddresses};
@@ -303,11 +303,33 @@ async fn a_merge_is_sent_although_nobody_waits_any_more() {
 
     let caller = tokio::spawn({
         let core = core.clone();
-        async move { core.repo_pr_merge(host, 7, "squash".into()).await }
+        async move { core.repo_pr_merge(host, 7, "squash".into(), None).await }
     });
     let (head, _connection) = request(&server).await;
     abandon(caller).await;
     assert!(head.starts_with("PUT /api/v3/repos/o/r/pulls/7/merge "), "{head}");
+}
+
+/// The interfaces know this one by its words.
+#[tokio::test]
+async fn new_commits_are_told_in_their_own_words() {
+    let (_turn, core, _) = fresh().await;
+    let (server, address) = listen().await;
+    let id = add_profile(&core, "Merging");
+    core.switch_profile(id.clone()).unwrap();
+    core.hosting_set_server(active(&core), "github".into(), address.clone()).unwrap();
+    core.store_token(&Vault::new(&id), "github", "the-token").unwrap();
+    let repo = repo_at(&address);
+    let status = core.integrations_status(active(&core), text(repo.path())).await.unwrap();
+    let merge = core.repo_pr_merge(status.host.unwrap(), 7, "merge".into(), Some("abc".into()));
+    let answer = async {
+        let (head, mut connection) = request(&server).await;
+        assert!(head.starts_with("PUT /api/v3/repos/o/r/pulls/7/merge "), "{head}");
+        let answer = b"HTTP/1.1 409 Conflict\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+        connection.write_all(answer).await.unwrap();
+    };
+    let (merged, ()) = tokio::join!(merge, answer);
+    assert_eq!(merged, Err(NEW_COMMITS.to_owned()));
 }
 
 #[tokio::test]
@@ -419,6 +441,7 @@ async fn writes(core: &Core, profile: &ProfileId, repo: &str, server: &str) -> V
     }
     let text = |text: &'static str| move |_: &str| text.to_owned();
     let seven = |_: &str| 7;
+    let head = |_: &str| Some("abc".to_owned());
     let target = |_: &str| RepoRef::new("o", "r");
     vec![
         write!(repo_pr_comment, "POST /api/v3/repos/o/r/issues/7/comments ", host, seven, text("Hello")),
@@ -428,9 +451,10 @@ async fn writes(core: &Core, profile: &ProfileId, repo: &str, server: &str) -> V
             host,
             seven,
             text("approve"),
-            text("Fine")
+            text("Fine"),
+            head
         ),
-        write!(repo_pr_merge, "PUT /api/v3/repos/o/r/pulls/7/merge ", host, seven, text("squash")),
+        write!(repo_pr_merge, "PUT /api/v3/repos/o/r/pulls/7/merge ", host, seven, text("squash"), head),
         write!(repo_issue_comment, "POST /api/v3/repos/o/r/issues/7/comments ", host, seven, text("Hello")),
         write!(
             create_pull,

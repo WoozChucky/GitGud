@@ -262,7 +262,7 @@ async fn merge_pr_sends_strategy_and_maps_responses() {
 
     // Strategy wire values per method (merge_commit/squash/
     // rebase_merge) + close_source_branch false; POST to .../merge.
-    a.merge_pr(&repo(), 42, MergeMethod::Merge).await.unwrap();
+    a.merge_pr(&repo(), 42, MergeMethod::Merge, None).await.unwrap();
     let r = rx.recv().await.unwrap();
     assert_eq!(r.method, "POST");
     assert_eq!(r.path, "/repositories/workspace/repo/pullrequests/42/merge");
@@ -270,21 +270,21 @@ async fn merge_pr_sends_strategy_and_maps_responses() {
     assert!(r.body.contains("\"close_source_branch\":false"), "{}", r.body);
     assert_bearer_auth(&r);
 
-    a.merge_pr(&repo(), 42, MergeMethod::Squash).await.unwrap();
+    a.merge_pr(&repo(), 42, MergeMethod::Squash, None).await.unwrap();
     let r = rx.recv().await.unwrap();
     assert!(r.body.contains("\"merge_strategy\":\"squash\""), "{}", r.body);
 
-    a.merge_pr(&repo(), 42, MergeMethod::Rebase).await.unwrap();
+    a.merge_pr(&repo(), 42, MergeMethod::Rebase, None).await.unwrap();
     let r = rx.recv().await.unwrap();
     assert!(r.body.contains("\"merge_strategy\":\"rebase_merge\""), "{}", r.body);
 
     // 409 = conflict signal → NotMergeable (GitHub 405 / GitLab 405 parity).
-    let err = a.merge_pr(&repo(), 42, MergeMethod::Merge).await.unwrap_err();
+    let err = a.merge_pr(&repo(), 42, MergeMethod::Merge, None).await.unwrap_err();
     assert!(matches!(err, IntegrationsError::NotMergeable), "{err:?}");
     assert!(!err.to_string().contains("SECRETTOKEN"));
 
     // 400 = repo settings refused the strategy → Http with the snippet.
-    let err = a.merge_pr(&repo(), 42, MergeMethod::Rebase).await.unwrap_err();
+    let err = a.merge_pr(&repo(), 42, MergeMethod::Rebase, None).await.unwrap_err();
     match err {
         IntegrationsError::Http { status, body } => {
             assert_eq!(status, 400);
@@ -294,7 +294,7 @@ async fn merge_pr_sends_strategy_and_maps_responses() {
     }
     // Queue exhausted: a surprise extra request gets the mock's 500 →
     // Http (the harness detects unexpected calls).
-    let err = a.merge_pr(&repo(), 42, MergeMethod::Merge).await.unwrap_err();
+    let err = a.merge_pr(&repo(), 42, MergeMethod::Merge, None).await.unwrap_err();
     assert!(matches!(err, IntegrationsError::Http { status: 500, .. }), "{err:?}");
 }
 
@@ -307,7 +307,7 @@ async fn merge_pr_202_is_success() {
     )])
     .await;
     let a = adapter(&base);
-    a.merge_pr(&repo(), 42, MergeMethod::Squash).await.unwrap();
+    a.merge_pr(&repo(), 42, MergeMethod::Squash, None).await.unwrap();
     let r = rx.recv().await.unwrap();
     assert!(r.body.contains("\"merge_strategy\":\"squash\""), "{}", r.body);
 }
@@ -526,4 +526,22 @@ async fn account_repos_come_from_every_workspace_and_page() {
     assert!(paths[0].starts_with("/user/workspaces?"), "{paths:?}");
     assert!(paths[1].starts_with("/repositories/one?role=member&sort=-updated_on&"), "{paths:?}");
     assert!(paths[2].ends_with("page=2") && paths[3].starts_with("/repositories/two?"), "{paths:?}");
+}
+
+/// It cannot be told which ones, so GitGud looks right before.
+#[tokio::test]
+async fn only_the_commits_that_were_seen_are_merged() {
+    let now = r#"{"id":42,"title":"T","state":"OPEN","source":{"branch":{"name":"x"},"commit":{"hash":"0123456789ab"}},"destination":{"branch":{"name":"main"}},"created_on":"","updated_on":"","links":{"html":{"href":""}}}"#;
+    let (base, mut rx) = mock_server(vec![ok(now), ok(now), ok("{}")]).await;
+    let a = adapter(&base);
+    let error = a.merge_pr(&repo(), 42, MergeMethod::Merge, Some("ba9876543210")).await.unwrap_err();
+    assert!(matches!(error, IntegrationsError::NewCommits), "{error:?}");
+    // It gives the beginning of a hash.
+    a.merge_pr(&repo(), 42, MergeMethod::Merge, Some("0123456789abcdef")).await.unwrap();
+    let methods = [rx.recv().await.unwrap(), rx.recv().await.unwrap(), rx.recv().await.unwrap()];
+    assert_eq!(
+        methods.map(|request| request.method),
+        ["GET", "GET", "POST"],
+        "nothing was sent for the first"
+    );
 }

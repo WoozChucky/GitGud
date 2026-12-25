@@ -153,6 +153,8 @@ struct CbBranch {
     name: String,
     #[serde(default)]
     label: String,
+    #[serde(default)]
+    sha: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -256,6 +258,7 @@ fn pull_from_cb(pull: CbPull) -> PullRequest {
         url: pull.html_url,
         labels: labels_ref(pull.labels),
         body: pull.body,
+        head_commit: pull.head.sha,
     }
 }
 
@@ -389,13 +392,22 @@ impl HostingAdapter for CodebergAdapter {
         repo: &RepoRef,
         number: u64,
         method: MergeMethod,
+        seen: Option<&str>,
     ) -> Result<(), IntegrationsError> {
         let path = format!("{}/pulls/{number}/merge", repo_path(repo));
         let what = format!("merge of pull request #{number} of {}", repo.full_name());
-        // Success has no body. 405 = not allowed or not ready, 409 = conflict.
-        match self.send(reqwest::Method::POST, &path, Some(json!({ "Do": method.wire() })), &what).await {
+        let mut body = json!({ "Do": method.wire() });
+        if let Some(seen) = seen {
+            body["head_commit_id"] = seen.into();
+        }
+        // Success has no body. 405 = not allowed or not ready, 409 = conflict
+        // or new commits.
+        match self.send(reqwest::Method::POST, &path, Some(body), &what).await {
             Ok(_) => Ok(()),
-            Err(IntegrationsError::Http { status: 405 | 409, .. }) => Err(IntegrationsError::NotMergeable),
+            Err(IntegrationsError::Http { status: 405, .. }) => Err(IntegrationsError::NotMergeable),
+            Err(IntegrationsError::Http { status: 409, .. }) => {
+                Err(self.why_not_merged(repo, number, seen).await)
+            }
             Err(e) => Err(e),
         }
     }
@@ -445,6 +457,7 @@ impl HostingAdapter for CodebergAdapter {
         number: u64,
         state: ReviewState,
         body: &str,
+        seen: Option<&str>,
     ) -> Result<Review, IntegrationsError> {
         let event = match state {
             ReviewState::Approved => "APPROVED",
@@ -453,9 +466,11 @@ impl HostingAdapter for CodebergAdapter {
         };
         let path = format!("{}/pulls/{number}/reviews", repo_path(repo));
         let what = format!("review on #{number} of {}", repo.full_name());
-        let review = self
-            .call(reqwest::Method::POST, &path, Some(json!({ "event": event, "body": body })), &what)
-            .await?;
+        let mut sent = json!({ "event": event, "body": body });
+        if let Some(seen) = seen {
+            sent["commit_id"] = seen.into();
+        }
+        let review = self.call(reqwest::Method::POST, &path, Some(sent), &what).await?;
         review_from_cb(review).ok_or_else(|| IntegrationsError::BadResponse(format!("{what}: not a review")))
     }
 }

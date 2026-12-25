@@ -287,6 +287,14 @@ struct BbBranch {
 #[derive(Debug, Deserialize)]
 struct BbBranchRef {
     branch: BbBranch,
+    /// Null when it is not there any more.
+    #[serde(default)]
+    commit: Option<BbCommit>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BbCommit {
+    hash: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -386,6 +394,7 @@ fn pr_from_bb(pr: BbPr) -> PullRequest {
         // Bitbucket pull requests carry no labels.
         labels: Vec::new(),
         body: pr.description.unwrap_or_default(),
+        head_commit: pr.source.commit.and_then(|commit| commit.hash),
     }
 }
 
@@ -533,7 +542,13 @@ impl HostingAdapter for BitbucketAdapter {
         repo: &RepoRef,
         number: u64,
         method: MergeMethod,
+        seen: Option<&str>,
     ) -> Result<(), IntegrationsError> {
+        // Its API cannot be told which commit is meant, so this looks right
+        // before. What comes in the moment between is merged with the rest.
+        if seen.is_some() && self.get_pr(repo, number).await?.is_ahead_of(seen) {
+            return Err(IntegrationsError::NewCommits);
+        }
         let body = json!({
             "merge_strategy": merge_strategy_wire(method),
             // Keep the source branch (GitHub default parity); Bitbucket's

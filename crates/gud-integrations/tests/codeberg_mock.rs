@@ -182,12 +182,12 @@ async fn merge_names_the_method_and_accepts_an_empty_answer() {
         mock_server(vec![ok(""), ("405 Method Not Allowed", "{}", vec![]), ("409 Conflict", "{}", vec![])])
             .await;
     let a = adapter(&base);
-    a.merge_pr(&repo(), 9, MergeMethod::Squash).await.unwrap();
+    a.merge_pr(&repo(), 9, MergeMethod::Squash, None).await.unwrap();
     let request = rx.recv().await.unwrap();
     assert_eq!((request.method.as_str(), request.path.as_str()), ("POST", "/repos/owner/repo/pulls/9/merge"));
     assert_eq!(request.body, r#"{"Do":"squash"}"#);
     for _ in 0..2 {
-        let error = a.merge_pr(&repo(), 9, MergeMethod::Merge).await.unwrap_err();
+        let error = a.merge_pr(&repo(), 9, MergeMethod::Merge, None).await.unwrap_err();
         assert!(matches!(error, IntegrationsError::NotMergeable), "{error:?}");
     }
 }
@@ -205,7 +205,7 @@ async fn reviews_map_both_ways_and_requests_are_not_reviews() {
     assert_eq!(reviews.iter().map(|r| r.state).collect::<Vec<_>>(), [ReviewState::ChangesRequested]);
     rx.recv().await.unwrap();
     assert_eq!(
-        a.submit_review(&repo(), 9, ReviewState::Approved, "").await.unwrap().state,
+        a.submit_review(&repo(), 9, ReviewState::Approved, "", None).await.unwrap().state,
         ReviewState::Approved
     );
     assert!(rx.recv().await.unwrap().body.contains(r#""event":"APPROVED""#));
@@ -292,4 +292,30 @@ async fn repo_info_and_branches() {
     assert_eq!(a.list_branches(&repo()).await.unwrap(), ["main", "fix/a"]);
     assert_eq!(rx.recv().await.unwrap().path, "/repos/owner/repo");
     assert_eq!(rx.recv().await.unwrap().path, "/repos/owner/repo/branches?limit=50&page=1");
+}
+
+/// It says 409 to a conflict too.
+#[tokio::test]
+async fn only_the_commits_that_were_seen_are_merged_and_reviewed() {
+    let now = r#"{"number":9,"title":"T","state":"open","user":null,"head":{"ref":"x","sha":"abc"},"base":{"ref":"main"},"created_at":"","updated_at":"","html_url":"","labels":null}"#;
+    let conflict = || ("409 Conflict", "{}", vec![]);
+    let (base, mut rx) = mock_server(vec![
+        conflict(),
+        ok(now),
+        conflict(),
+        ok(now),
+        ok(r#"{"id":3,"body":"","state":"APPROVED","submitted_at":"","user":{"login":"ann"}}"#),
+    ])
+    .await;
+    let a = adapter(&base);
+    let error = a.merge_pr(&repo(), 9, MergeMethod::Merge, Some("before")).await.unwrap_err();
+    assert!(matches!(error, IntegrationsError::NewCommits), "{error:?}");
+    assert!(rx.recv().await.unwrap().body.contains(r#""head_commit_id":"before""#));
+    rx.recv().await.unwrap();
+    let error = a.merge_pr(&repo(), 9, MergeMethod::Merge, Some("abc")).await.unwrap_err();
+    assert!(matches!(error, IntegrationsError::NotMergeable), "{error:?}");
+    rx.recv().await.unwrap();
+    rx.recv().await.unwrap();
+    a.submit_review(&repo(), 9, ReviewState::Approved, "", Some("abc")).await.unwrap();
+    assert!(rx.recv().await.unwrap().body.contains(r#""commit_id":"abc""#));
 }

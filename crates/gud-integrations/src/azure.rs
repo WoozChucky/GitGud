@@ -476,6 +476,7 @@ fn pr_from_az(pr: AzPr, web_prefix: &str) -> PullRequest {
         url: format!("{web_prefix}/pullrequest/{}", pr.pull_request_id),
         labels,
         body: pr.description.unwrap_or_default(),
+        head_commit: pr.last_merge_source_commit.and_then(|commit| commit.commit_id),
     }
 }
 
@@ -821,6 +822,7 @@ impl HostingAdapter for AzureDevOpsAdapter {
         repo: &RepoRef,
         number: u64,
         method: MergeMethod,
+        seen: Option<&str>,
     ) -> Result<(), IntegrationsError> {
         let what = format!("merge of pull request #{} of {}", number, repo.full_name());
         // 1. GET the PR: read lastMergeSourceCommit + pre-check status.
@@ -831,13 +833,13 @@ impl HostingAdapter for AzureDevOpsAdapter {
             // Already merged/abandoned/notSet: nothing to complete.
             return Err(IntegrationsError::NotMergeable);
         }
-        let commit_id = pr
-            .last_merge_source_commit
-            .and_then(|c| c.commit_id)
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| {
-                IntegrationsError::BadResponse(format!("{what}: PR has no lastMergeSourceCommit"))
-            })?;
+        let pr = pr_from_az(pr, "");
+        if pr.is_ahead_of(seen) {
+            return Err(IntegrationsError::NewCommits);
+        }
+        let commit_id = pr.head_commit.filter(|s| !s.trim().is_empty()).ok_or_else(|| {
+            IntegrationsError::BadResponse(format!("{what}: PR has no lastMergeSourceCommit"))
+        })?;
         // 2. PATCH to complete (fire-and-confirm; async mergeStatus is a
         // live-verification item).
         let body = json!({
@@ -854,7 +856,7 @@ impl HostingAdapter for AzureDevOpsAdapter {
         // parity). Conflict vs policy-rejection semantics are a
         // live-verification item.
         if resp.status().as_u16() == 409 {
-            return Err(IntegrationsError::NotMergeable);
+            return Err(self.why_not_merged(repo, number, seen).await);
         }
         read_text(resp, &what).await?;
         Ok(())

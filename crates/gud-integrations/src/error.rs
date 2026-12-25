@@ -21,6 +21,9 @@ pub enum IntegrationsError {
     /// Merge refused because the PR is not mergeable (GitHub 405).
     #[error("pull request is not mergeable")]
     NotMergeable,
+    /// The pull request has other commits than the ones that were seen.
+    #[error("the pull request has new commits")]
+    NewCommits,
     /// Any other non-2xx; body snippet truncated to keep messages short
     /// (and token-free — providers echo requests, never tokens).
     #[error("provider error {status}: {body}")]

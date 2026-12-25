@@ -1412,8 +1412,9 @@ async fn repo_pr_merge(
     host: hosting::Host,
     number: u64,
     method: String,
+    head: Option<String>,
 ) -> Result<(), String> {
-    state.repo_pr_merge(host, number, method).await
+    state.repo_pr_merge(host, number, method, head).await
 }
 
 #[tauri::command]
@@ -1501,8 +1502,9 @@ async fn repo_pr_review(
     number: u64,
     review_state: String,
     body: String,
+    head: Option<String>,
 ) -> Result<gud_integrations::Review, String> {
-    state.repo_pr_review(host, number, review_state, body).await
+    state.repo_pr_review(host, number, review_state, body, head).await
 }
 
 #[tauri::command]

@@ -570,7 +570,7 @@ async fn cmd_pr(repo: &Path, parsed: &args::ParsedArgs) -> i32 {
                 Some("rebase") => MergeMethod::Rebase,
                 _ => MergeMethod::Merge,
             };
-            if let Err(e) = adapter.merge_pr(&repo_ref, number, method).await {
+            if let Err(e) = adapter.merge_pr(&repo_ref, number, method, None).await {
                 eprintln!("gud: {e}");
                 return 1;
             }
