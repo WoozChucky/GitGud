@@ -107,5 +107,7 @@ disturbed. Input that Windows notes and the tool cannot see counts as somebody's
   wait:9000 shot:a`. It can also say what each thread of the program does
   (`threads:30`), where the main thread is when it does not wait (`samples:30`),
   what typing costs Windows Defender with and without a branch that comes and goes
-  (`letters:2000,2,1`), and with `GATE_MARKS` set to a file, where the time from a
+  (`letters:2000,2,1`), how many processes the program has started
+  (`do:git branch topic wait:5000 count:branch`; `do:` runs something in the last
+  repository), and with `GATE_MARKS` set to a file, where the time from a
   key to its picture goes in native (`keys:...`).

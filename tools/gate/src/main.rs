@@ -102,7 +102,10 @@ fn run(args: &[String]) -> Result<(), String> {
 /// 1 while a branch comes and goes; what that costs others), `still:2000,2,1` (the
 /// same without the letters), `minimise`, `threads:seconds` (what each thread of the program does),
 /// `samples:seconds` (where the main thread is when it is not waiting),
-/// `text:abc`, `shot:name`, `memory`, `windows`, `flood:1`.
+/// `text:abc`, `shot:name`, `memory`, `windows`, `flood:1`, `do:git add a.txt` (runs
+/// that in the last repository), `count:name` (how many processes the program has
+/// started since the last count, and when that was; with `GIT_TRACE2_EVENT` set to a
+/// folder, Git writes there which they were).
 fn attempt(args: &[String]) -> Result<(), String> {
     let [world, target, out, kind, name, repos, steps @ ..] = args else {
         return Err("too few arguments".into());
@@ -115,6 +118,7 @@ fn attempt(args: &[String]) -> Result<(), String> {
     let scene = Scene { place: &place, kind, name, repos: &repos, marks: marks.is_some(), vars: Vec::new() };
     let program = scene.open()?;
     println!("window {:?} client {:?}", program.window, program.client());
+    let mut counted = 0;
     for step in steps {
         let (what, with) = step.split_once(':').unwrap_or((step, ""));
         let numbers: Vec<i32> = with.split(',').filter_map(|n| n.parse().ok()).collect();
@@ -176,6 +180,25 @@ fn attempt(args: &[String]) -> Result<(), String> {
                 samples::take(id, of.unwrap_or(0), numbers[0] as u64);
             }
             "threads" => threads(&program, numbers[0] as u64),
+            "do" => {
+                let mut run = std::process::Command::new("cmd");
+                run.args(["/c", with]).current_dir(place.repo(repos.last().unwrap_or(&"shop")));
+                run.env("GIT_CONFIG_GLOBAL", place.world.join("gitconfig")).env_remove("GIT_TRACE2_EVENT");
+                let ended = run.status().map_err(|e| e.to_string())?;
+                if !ended.success() {
+                    return Err(format!("{with}: {ended}"));
+                }
+            }
+            "count" => {
+                let all = program.processor().1;
+                let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+                let at = at.unwrap_or_default().as_millis();
+                println!(
+                    "count {}",
+                    serde_json::json!({ "name": with, "started": all - counted, "at": at as u64 })
+                );
+                counted = all;
+            }
             "flood" => drop(std::fs::write(scene.shell().join("flood"), "")),
             _ => return Err(format!("no step {what}")),
         }
