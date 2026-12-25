@@ -245,8 +245,10 @@ fn a_filter_finds_in_all_sections(cx: &mut TestAppContext) {
     assert!(shown(&mut ui).contains(&"a (local)".into()), "all that is found shows");
 
     ui.press("ctrl-alt-f");
-    ui.write("v1");
-    assert_eq!(shown(&mut ui), ["▾Tags (1)", "v1"], "the shortcut selected what was there");
+    // Not "v1": worktrees are found by their path too, and a temporary folder can
+    // have that in its name.
+    ui.write("light");
+    assert_eq!(shown(&mut ui), ["▾Tags (1)", "light"], "the shortcut selected what was there");
     ui.press("ctrl-alt-f");
     ui.write("nothing like it");
     assert!(shown(&mut ui).is_empty() && ui.has("Filter branches, tags, stashes…"));
