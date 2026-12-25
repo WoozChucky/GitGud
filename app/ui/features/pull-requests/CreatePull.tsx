@@ -73,7 +73,9 @@ export function CreatePull({ options, onClose }: { options: CreatePullOptions; o
   const index = picked.target ?? (data ? data.targets.length - 1 : 0);
   const target = data?.targets[index];
   const bases = target?.branches.filter(name => target !== source || name !== head) ?? [];
-  const base = picked.base ?? (target?.default_branch && bases.includes(target.default_branch) ? target.default_branch : '');
+  const wanted = picked.base ?? target?.default_branch;
+  // What is not offered any more has to be chosen again.
+  const base = wanted && bases.includes(wanted) ? wanted : '';
   const range = { base: `refs/remotes/${target?.remote ?? remote}/${base}`, head: `refs/remotes/${remote}/${head}` };
   const rangeKey = range.base + '\0' + range.head;
   const answer = useAsync(async () => ({ rangeKey, ...await shell.invoke<PullCommits>('pull_commits', { path, ...range }) }), [rangeKey, fetched], !!base).data;
@@ -162,7 +164,7 @@ export function CreatePull({ options, onClose }: { options: CreatePullOptions; o
                 {data.targets.map((option, at) => <option key={at} value={at}>{nameOf(option)}</option>)}
               </select>
             : <span className="create-pull-repo" title={nameOf(target)}>{nameOf(target)}</span>}
-          <select id="create-pull-base" aria-label={t('createPull.intoBranch')} className="gg-modal-input" value={bases.includes(base) ? base : ''} onChange={event => setPicked({ target: index, base: event.target.value })}>
+          <select id="create-pull-base" aria-label={t('createPull.intoBranch')} className="gg-modal-input" value={base} onChange={event => setPicked({ target: index, base: event.target.value })}>
             <option value="" disabled>{t('createPull.choose')}</option>
             {bases.map(name => <option key={name}>{name}</option>)}
           </select>

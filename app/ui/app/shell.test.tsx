@@ -2428,6 +2428,30 @@ describe('starting a pull request', () => {
     expect(fake.calls('open_in_browser')).toEqual([{ url: 'https://github.com/up/r/pull/5' }]);
   });
 
+  it('sends no target branch that is not offered any more', async () => {
+    fake.handlers.create_pull = () => ({ number: 5, url: 'https://x/5' });
+    const create = () => $<HTMLButtonElement>('#btn-create-pull');
+    await boot();
+    await open('/src/alpha');
+    await start('feat/search');
+    await type(field('title'), 'Mine');
+    await type(field('base'), 'fix/bug');
+    await settle();
+    expect(create().disabled).toBe(false);
+    // Into itself it cannot go.
+    await type(field('head'), 'fix/bug');
+    await settle();
+    expect([field('base').value, create().disabled, create().title]).toEqual(['', true, 'Choose a target branch first.']);
+    await press(field('title'), 'Enter', { ctrlKey: true });
+    await settle();
+    expect(fake.calls('create_pull')).toEqual([]);
+    await type(field('base'), 'main');
+    await settle();
+    await click(create());
+    await settle();
+    expect(fake.calls('create_pull')).toMatchObject([{ head: 'fix/bug', base: 'main' }]);
+  });
+
   it('has the AI write it, and can stop and undo that', async () => {
     const reply = deferred<string>();
     fake.handlers.ai_generate_pull_request = () => reply.promise;
