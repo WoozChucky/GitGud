@@ -39,21 +39,7 @@ impl AppModel {
         bridge.call(ticket, |core| async move { core.list_repos().await }, done, cx);
     }
 
-    pub fn set_favorite(&mut self, path: &str, favorite: bool, cx: &mut Context<Self>) {
-        let path = path.to_owned();
-        let change = move |core: &Core| match favorite {
-            true => core.add_favorite(path),
-            false => core.remove_favorite(path),
-        };
-        self.change_library(change, cx);
-    }
-
-    pub fn remove_recent(&mut self, path: &str, cx: &mut Context<Self>) {
-        let path = path.to_owned();
-        self.change_library(move |core| core.remove_recent(path), cx);
-    }
-
-    fn change_library(
+    pub(super) fn change_library(
         &mut self,
         change: impl FnOnce(&Core) -> Result<(), String> + Send + 'static,
         cx: &mut Context<Self>,

@@ -8,7 +8,7 @@ use gpui::{
 use gud_app::Event;
 
 use crate::app::{actions, tell, tell_error, AppModel};
-use crate::texts::{texts, Translate as _};
+use crate::texts::{error_text, texts, Translate as _};
 use crate::theme::tokens;
 use crate::ui::{Button, ButtonKind, FieldEvent, Icon, IconName, Live, Spinner, TextField};
 
@@ -106,15 +106,17 @@ impl ClonePanel {
         self.set_job(Some(Job { id: id.clone(), line: None, percent: None }), cx);
         self.error = None;
         let model = AppModel::get(cx);
-        let (core, profile) = (model.read(cx).bridge().core().clone(), model.read(cx).ticket());
+        let profile = model.read(cx).ticket();
         let name = folder.clone();
-        let cloned = core.run(|core| async move { core.clone_repo(id, url, parent, folder).await });
+        let cloned = model.read(cx).clone_repo(id, url, parent, folder);
         // Goes on when the dialog is closed: the repository opens all the same.
         // In another profile it does not, but waits among the recent ones of
         // its own. How it ended is told in any case.
         cx.spawn(async move |this, cx| {
             let cloned = cloned.await;
             let _ = this.update(cx, |this, cx| this.set_job(None, cx));
+            // Whether it is still the same profile, when another one comes.
+            model.update(cx, |model, _| model.switched()).await;
             cx.update(|cx| match cloned {
                 Ok(path) => {
                     tell(texts(cx).with("repoDialog.cloned", &[("name", &name)]), cx);
@@ -124,7 +126,7 @@ impl ClonePanel {
                 }
                 Err(error) => {
                     let shown = this.update(cx, |this, cx| {
-                        this.error = Some(error.clone().into());
+                        this.error = Some(error_text(&error, cx));
                         cx.notify();
                     });
                     if shown.is_err() {

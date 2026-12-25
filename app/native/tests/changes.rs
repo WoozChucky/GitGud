@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use common::place::{commit, git, many_commits, runtime, until, wait, write, Place};
 use common::Ui;
-use gitgud_native::app::{self, flow, AppModel, RepoState};
+use gitgud_native::app::{self, actions, flow, AppModel, RepoState};
 use gitgud_native::composer::Composer;
 use gitgud_native::shell::{self, Shell};
 use gitgud_native::ui::SCROLLBAR;
@@ -1199,6 +1199,115 @@ fn nothing_begins_while_the_profile_is_being_switched(cx: &mut TestAppContext) {
     ui.wait(100);
     assert_eq!((count(&path), git(&path, &["status", "--short"])), ("1".into(), "?? b.txt".into()));
     assert!(!has_begun.get());
+}
+
+const OTHER_PROFILE: &str = "Nothing was sent or changed, because another profile is active by now.";
+
+/// Chooses another profile, which comes when the sender is dropped.
+fn switch_slowly(ui: &mut Ui, model: &Entity<AppModel>, id: &str) -> std::sync::mpsc::Sender<()> {
+    let (go_on, goes_on) = std::sync::mpsc::channel::<()>();
+    let core = model.read_with(ui.cx, |model, _| model.bridge().core().clone());
+    drop(core.run_ordered(move |_| {
+        let _ = goes_on.recv();
+        Ok(())
+    }));
+    ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile(id, cx)));
+    assert!(model.read_with(ui.cx, |model, _| model.is_switching()));
+    go_on
+}
+
+fn work_profile(ui: &mut Ui, model: &Entity<AppModel>) -> String {
+    let core = model.read_with(ui.cx, |model, _| model.bridge().core().clone());
+    let work = ProfileDraft { name: "Work".into(), ..ProfileDraft::default() };
+    let profiles = core.create_profile(work).unwrap();
+    profiles.profiles.iter().find(|one| one.id != profiles.active).unwrap().id.clone()
+}
+
+/// With whose logins would it be?
+#[gpui_kit::test]
+fn nothing_is_fetched_while_another_profile_comes_and_that_is_told(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (a, b, from) = (place.repo("a"), place.repo("b"), place.repo("from"));
+    for path in [&a, &b] {
+        git(path, &["remote", "add", "origin", &from]);
+    }
+    let (mut ui, model) = start(&place, &[&a, &b], cx);
+    let fetched = |path: &str| std::path::Path::new(path).join(".git/FETCH_HEAD").exists();
+    let repo = front(&mut ui, &model);
+    // This one cannot come, so it is fetched after all.
+    let go_on = switch_slowly(&mut ui, &model, "gone");
+    ui.with(|window, cx| actions::fetch(&repo, window, cx));
+    ui.wait(300);
+    assert!(!fetched(&b), "nobody knows yet for whom");
+    repo.read_with(ui.cx, |repo, _| assert!(repo.operations().is_any(), "it can be seen to wait"));
+    drop(go_on);
+    until(ui.cx, "it is fetched", |_| fetched(&b));
+    is_quiet(&mut ui, &repo);
+    std::fs::remove_file(std::path::Path::new(&b).join(".git/FETCH_HEAD")).unwrap();
+
+    let tells = |ui: &mut Ui| {
+        let is_it = |facts: &Facts| matches!(facts, Facts::Error { text } if text == OTHER_PROFILE);
+        ui.with(|_, cx| app::notices(cx).read(cx).items().iter().filter(|one| is_it(&one.facts)).count())
+    };
+    assert_eq!(tells(&mut ui), 0);
+    let work = work_profile(&mut ui, &model);
+    let go_on = switch_slowly(&mut ui, &model, &work);
+    ui.with(|window, cx| {
+        actions::fetch(&repo, window, cx);
+        actions::all_repos(true, window, cx);
+    });
+    ui.wait(300);
+    drop(go_on);
+    until(ui.cx, "the other profile", |cx| model.read_with(cx, |model, _| !model.is_switching()));
+    ui.wait(300);
+    assert!(!fetched(&a) && !fetched(&b));
+    assert!(ui.has(OTHER_PROFILE));
+}
+
+/// The lists of the next profile are not those that the user sees.
+#[gpui_kit::test]
+#[allow(clippy::disallowed_methods)] // what the other one has already
+fn nothing_is_opened_or_marked_while_another_profile_comes(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (a, b) = (place.repo("a"), place.repo("b"));
+    let (mut ui, model) = start(&place, &[&a], cx);
+    let core = model.read_with(ui.cx, |model, _| model.bridge().core().clone());
+    let work = work_profile(&mut ui, &model);
+    core.switch_profile(work.clone()).unwrap();
+    core.add_favorite(a.clone()).unwrap();
+    core.add_favorite(b.clone()).unwrap();
+    core.remove_favorite(b.clone()).unwrap();
+    let before = (core.list_favorites().unwrap(), core.list_recent().unwrap());
+    core.switch_profile("default".into()).unwrap();
+
+    type Does = fn(&mut AppModel, &str, &str, &mut Context<AppModel>);
+    let all: [(&str, Does); 4] = [
+        ("mark", |model, _, b, cx| model.set_favorite(b, true, cx)),
+        ("unmark", |model, a, _, cx| model.set_favorite(a, false, cx)),
+        ("forget", |model, a, _, cx| model.remove_recent(a, cx)),
+        ("open", |model, _, b, cx| model.open(b, cx)),
+    ];
+    let go_on = switch_slowly(&mut ui, &model, &work);
+    for (name, does) in all {
+        ui.with(|_, cx| {
+            app::notices(cx).update(cx, |notices, cx| notices.change(cx, |notices| notices.clear()));
+            model.update(cx, |model, cx| does(model, &a, &b, cx));
+        });
+        assert_eq!(ui.with(|_, cx| last_error(cx)).as_deref(), Some(OTHER_PROFILE), "{name}");
+    }
+    let (fetched, cloned) = model.read_with(ui.cx, |model, _| {
+        let to = place.path("");
+        let cloned = model.clone_repo("1".into(), b.clone(), to, "cloned".into());
+        (model.fetch_in_background(a.clone()), cloned)
+    });
+    let refused = gud_app::account::OTHER_PROFILE;
+    assert_eq!(futures::executor::block_on(fetched), Err(refused.into()));
+    assert_eq!(futures::executor::block_on(cloned), Err(refused.into()));
+    drop(go_on);
+    until(ui.cx, "the other profile", |cx| model.read_with(cx, |model, _| !model.is_switching()));
+    ui.wait(300);
+    assert_eq!((core.list_favorites().unwrap(), core.list_recent().unwrap()), before);
+    assert!(!std::path::Path::new(&place.path("cloned")).exists());
 }
 
 /// What the status bar says that is going on.

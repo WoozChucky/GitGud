@@ -53,6 +53,7 @@ export function ClonePanel() {
       app.notify(t('repoDialog.cloned', { name: folder }));
       // Closed meanwhile: the repository opens as a tab all the same. In
       // another profile it does not, but waits among the recent ones of its own.
+      await app.switched();
       if (sameProfile()) await app.openRepo(path);
     } catch (reason) {
       if (job.current === id) setError(String(reason));

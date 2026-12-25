@@ -45,7 +45,7 @@ impl AppModel {
     }
 
     /// Waits while the profile changes.
-    pub(super) fn switched(&mut self) -> impl Future<Output = ()> + use<> {
+    pub(crate) fn switched(&mut self) -> impl Future<Output = ()> + use<> {
         let (done, is_done) = oneshot::channel();
         if self.is_switching {
             self.until_switched.push(done);

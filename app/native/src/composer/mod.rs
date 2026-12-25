@@ -20,7 +20,7 @@ use gud_ui_core::history::SettingsTab;
 use gud_ui_core::repo::{head, Failure, Operation};
 use gud_ui_core::t;
 
-use crate::app::flow;
+use crate::app::flow::{self, Ended};
 use crate::app::{drafts, settings, tell_error, RepoState};
 use crate::changes::{says, Compact};
 use crate::settings;
@@ -285,7 +285,10 @@ async fn commit(flow: &mut flow::Flow, pressed: Pressed, questions: Vec<gud_ui_c
         };
         // One turn for all of it, so that nothing is staged in between.
         let ended = flow.run_steps(None, Operation::Commit, steps).await;
-        flow.say(ended, None);
+        // That it was dropped is told below, with the name of the repository.
+        if !matches!(ended, Ended::Dropped) {
+            flow.say(ended, None);
+        }
     }
     let (path, name) = flow.read(|repo| (repo.path().to_owned(), repo.name().to_owned()));
     if let Some(Ok(())) = made {

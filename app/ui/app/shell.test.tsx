@@ -8,7 +8,7 @@ import { App } from './app';
 import { splitChanges } from './changes';
 import { AppProvider } from './context';
 import { OTHER_ACCOUNT } from '../shared/refusals';
-import { fakeBackend, hostOf, oid } from './fake-backend';
+import { done, fakeBackend, hostOf, oid } from './fake-backend';
 import { Shell } from './Shell';
 import { uiState } from './ui-state';
 
@@ -2965,6 +2965,94 @@ describe('what is sent with an account', () => {
     await settle();
     expect($('#toast.error').textContent).toBe('Nothing was sent or changed, because the account is not the one this was loaded with. Refresh and try again.');
     expect($<HTMLTextAreaElement>('#pr-comment-input').value).toBe('for the first profile');
+  });
+
+  const alpha = '/src/alpha';
+  const doings: Array<[string, string, () => Promise<unknown>]> = [
+    ['a fetch', 'fetch_remote', () => app.commands.fetch(alpha)],
+    ['a fetch of all', 'fetch_remote', () => app.commands.bulk('fetch')],
+    ['a pull', 'pull_repo', () => app.commands.pull(alpha)],
+    ['a push', 'push_repo', () => app.commands.push(alpha)],
+    ['pushing the tags', 'repo_push_tags', () => app.commands.pushTags(alpha)],
+    ['giving up a rebase', 'repo_rebase_abort', () => app.commands.abortOperation(alpha, 'rebase')],
+    ['staging', 'stage_files', () => app.commands.stage(alpha, [{ path: 'b.txt', kind: 'untracked', label: '+', xy: '??' }])],
+  ];
+  it.each(doings)('%s waits while another profile is being opened, is dropped then, and that is told', async (_, command, run) => {
+    await start();
+    fake.handlers[command] = () => done;
+    const arrive = await switching();
+    let ran!: Promise<unknown>;
+    await act(async () => { ran = run(); });
+    await settle();
+    expect(fake.calls(command)).toEqual([]);
+    await arrive();
+    await act(async () => { await ran; });
+    expect([fake.calls(command), $('#toast.error').textContent]).toEqual([[], OTHER]);
+    // In the profile that is there now all of them work.
+    await act(async () => { await run(); });
+    expect(fake.calls(command)).toHaveLength(1);
+  });
+  it('a fetch is made after all when the other profile cannot be opened', async () => {
+    await start();
+    const answer = deferred<void>();
+    fake.handlers.switch_profile = () => answer.promise;
+    let switched!: Promise<void>, fetched!: Promise<boolean>;
+    await act(async () => { switched = app.switchProfile('work'); });
+    await settle();
+    await act(async () => { fetched = app.commands.fetch(alpha); });
+    expect(fake.calls('fetch_remote')).toEqual([]);
+    await act(async () => { answer.reject('work.toml is in use'); await switched; await fetched; });
+    expect(fake.calls('fetch_remote')).toHaveLength(1);
+  });
+  it('fetches of all repositories end with the profile they were for', async () => {
+    await start();
+    await open('/src/beta');
+    const first = deferred<unknown>();
+    fake.handlers.fetch_remote = () => first.promise;
+    let ran!: Promise<void>;
+    await act(async () => { ran = app.commands.bulk('fetch'); });
+    await act(() => app.switchProfile('work'));
+    await act(async () => { first.resolve(done); await ran; });
+    expect(fake.calls('fetch_remote')).toHaveLength(1);
+  });
+  it('a new remote is not fetched with the logins of the next profile', async () => {
+    await start();
+    const added = deferred<null>();
+    fake.handlers.add_remote = () => added.promise;
+    act(() => { void app.commands.addRemote(alpha); });
+    await type($<HTMLInputElement>('.gg-modal-card input[name="name"]'), 'fork');
+    await type($<HTMLInputElement>('.gg-modal-card input[name="url"]'), 'https://x/fork.git');
+    await click($('.gg-modal-card .btn-primary'));
+    await act(() => app.switchProfile('work'));
+    await act(async () => added.resolve(null));
+    await settle();
+    expect(fake.calls('fetch_remote')).toEqual([]);
+  });
+  it('nothing is cloned, fetched, opened or marked for the next profile while it is being opened', async () => {
+    await start();
+    act(() => app.store.set({ repoDialog: 'clone' }));
+    await settle();
+    await type($<HTMLInputElement>('#clone-panel input'), 'https://x/tool.git');
+    const opened = fake.calls('open_repo').length, arrive = await switching();
+    await act(async () => { $('#clone-panel').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+    await settle();
+    expect($('.clone-main').parentElement!.textContent).toContain(OTHER);
+    for (const [command, run] of [
+      ['add_favorite', () => app.setFavorite('/src/delta', true)],
+      ['remove_favorite', () => app.setFavorite('/src/beta', false)],
+      ['remove_recent', () => app.changeSaved('remove_recent', { path: '/src/beta' })],
+      ['open_repo', () => app.openRepo('/src/delta')],
+      ['fetch_in_background', () => app.shell().invoke('fetch_in_background', { path: alpha }).catch(app.fail)],
+    ] as Array<[string, () => Promise<unknown>]>) {
+      act(() => app.notify('nothing yet'));
+      await act(async () => { await run(); });
+      expect([command, $('#toast.error').textContent]).toEqual([command, OTHER]);
+      expect(fake.calls(command).length, command).toBe(command === 'open_repo' ? opened : 0);
+    }
+    expect(fake.calls('clone_repo')).toEqual([]);
+    await arrive();
+    await act(async () => { await app.setFavorite('/src/delta', true); });
+    expect(fake.calls('add_favorite')).toEqual([{ path: '/src/delta' }]);
   });
 
   it('does not save preferences of one profile in another', async () => {

@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use futures::StreamExt as _;
 use gpui::{prelude::*, App, Task};
-use gud_app::account::OTHER_PROFILE;
 use gud_app::{Core, ProfileId};
 use gud_store::{DamagedFile, Profile, ProfileDraft, Profiles, Session, Settings, UiSettings};
 use gud_ui_core::sync::Schedule;
@@ -205,10 +204,10 @@ impl AppModel {
 
     /// Applies at once and saves; when that fails, the old ones are back.
     pub fn change_settings(&mut self, change: impl FnOnce(&mut UiSettings), cx: &mut Context<Self>) {
-        if self.is_switching {
-            // The core would refuse it, but the answer comes when nobody waits
-            // for it any more.
-            return tell_error(OTHER_PROFILE, cx);
+        // The core would refuse it, but the answer comes when nobody waits for it
+        // any more.
+        if !self.may_begin(cx) {
+            return;
         }
         let before = settings(cx);
         let mut changed = UiSettings::clone(&before);

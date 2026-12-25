@@ -1,6 +1,7 @@
 import type { ChangeSide } from '../features/changes/ChangesList';
 import { repoName } from '../features/repositories/library';
 import type { Backend } from './backend';
+import { OTHER_PROFILE } from '../shared/refusals';
 import { locate } from './changes';
 import { Store } from './store';
 import type {
@@ -131,7 +132,7 @@ export type OperationOptions = {
   changes?: Scope;
   /** It changes the index, so it waits for others that do. */
   index?: boolean;
-  /** Announced when the profile was switched before its turn came. */
+  /** Told when the profile was switched before its turn came, instead of the usual text. */
   dropped?: string;
   /** Handles the failure text instead of announcing it. */
   onError?: (text: string) => void;
@@ -186,7 +187,8 @@ export class Workspace {
   /** For each repository that is opening, what was closed since it began. */
   private opening = new Set<{ closed: Set<string>; all: boolean }>();
 
-  constructor(private backend: Backend, private notify: Notify) {}
+  /** `dropped` says that nothing was done, because the profile was switched. */
+  constructor(private backend: Backend, private notify: Notify, private dropped: () => string = () => OTHER_PROFILE) {}
 
   repo = (path: string): RepoState | undefined => this.store.get().repos[path];
 
@@ -453,7 +455,9 @@ export class Workspace {
   /** Runs one git operation, then refreshes. Git's words go to the output
    * panel; a failure is also announced. Resolves to whether it succeeded.
    * Git locks the index while it changes it, and a second command would fail,
-   * so those of one repository run in the order they were asked for. */
+   * so those of one repository run in the order they were asked for. While the
+   * profile is being switched all of them wait: the backend may have the next
+   * one already, with its name and its logins. */
   async operate(path: string, title: string, run: () => Promise<unknown>, options: OperationOptions = {}): Promise<boolean> {
     const before = this.indexChanges(path), stays = this.sameProfile();
     const [over, end] = signal();
@@ -465,13 +469,13 @@ export class Workspace {
       this.operations = this.operations.filter(other => other !== operation);
       this.update(path, this.running(path));
     };
-    if (options.index) {
-      await this.waitFor(before);
-      if (!await stays()) {
-        forget();
-        if (options.dropped) this.notify(options.dropped, true);
-        return false;
-      }
+    if (options.index) await this.waitFor(before);
+    if (!await stays()) {
+      forget();
+      const text = options.dropped ?? this.dropped();
+      if (options.onError) options.onError(text);
+      else this.notify(text, true);
+      return false;
     }
     let failure: string | null = null;
     let output = '';

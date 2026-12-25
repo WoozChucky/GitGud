@@ -648,9 +648,12 @@ fn what_opens_too_late_is_not_watched(cx: &mut TestAppContext) {
         })
     });
     let draft = ProfileDraft { name: "Work".into(), ..ProfileDraft::default() };
-    model.update(ui.cx, |model, cx| model.create_profile(draft, cx).detach());
-    until(ui.cx, "it begins", |cx| model.read_with(cx, |model, _| model.is_switching()));
-    model.update(ui.cx, |model, cx| model.open(&late, cx));
+    let core = model.read_with(ui.cx, |model, _| model.bridge().core().clone());
+    let work = core.create_profile(draft).unwrap().profiles.last().unwrap().id.clone();
+    model.update(ui.cx, |model, cx| {
+        model.open(&late, cx);
+        model.switch_profile(&work, cx);
+    });
     until(ui.cx, "the other profile", |cx| model.read_with(cx, |model, _| !model.is_switching()));
     open(&model, &now, ui.cx);
     wait(ui.cx, 1000);

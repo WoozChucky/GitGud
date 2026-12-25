@@ -8,7 +8,7 @@ type Args = Record<string, any>;
 /** The account of a profile at the host of o/r. */
 export const hostOf = (profile: string) => ({ profile, provider: 'github' as const, server: null, repo: { owner: 'o', name: 'r' }, login: 'login of ' + profile });
 type Handler = (args: Args) => unknown;
-const done = { code: 0, stdout: '', stderr: '' };
+export const done = { code: 0, stdout: '', stderr: '' };
 
 /** A backend with two small repositories and two profiles. Handlers can be
  * replaced per test; a command nobody expected fails loudly. */

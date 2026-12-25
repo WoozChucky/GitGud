@@ -19,6 +19,7 @@ use std::pin::pin;
 
 use futures::future::{select, Either};
 use gpui::{App, AsyncWindowContext, Entity, Task, Window};
+use gud_app::account::OTHER_PROFILE;
 use gud_app::remotes::RemoteOpOutput;
 use gud_app::Core;
 use gud_ui_core::repo::{judge, titles, Failure, Operation, Scope};
@@ -71,6 +72,8 @@ pub fn takes_turns(operation: &Operation) -> bool {
 pub enum Ended {
     Worked,
     Failed(Failure),
+    /// Another profile was chosen before anything was done.
+    Dropped,
     /// Nothing is left to say: it stopped on conflicts, which was told, or it
     /// belongs to another profile.
     Told,
@@ -82,6 +85,8 @@ pub struct Flow {
     repo: Entity<RepoState>,
     /// The profile it was started in.
     profile: Ticket,
+    /// Something was done already, so nobody may say that nothing was.
+    has_run: bool,
     cx: AsyncWindowContext,
 }
 
@@ -114,12 +119,14 @@ fn begin_in<R: 'static>(
     steps: impl AsyncFnOnce(&mut Flow) -> R + 'static,
 ) -> Task<R> {
     let repo = repo.clone();
-    window.spawn(cx, async move |cx| steps(&mut Flow { repo, profile, cx: cx.clone() }).await)
+    window.spawn(cx, async move |cx| steps(&mut Flow { repo, profile, has_run: false, cx: cx.clone() }).await)
 }
 
 impl Flow {
     /// Runs a command, reads the repository again and waits for both. While it
-    /// runs, `RepoState::operations` has it.
+    /// runs, `RepoState::operations` has it. It waits while another profile
+    /// comes, and does not begin when that one is there: the core would do it
+    /// under the next name and with the next logins.
     pub async fn run<T: Output, Fut>(
         &mut self,
         operation: Operation,
@@ -155,9 +162,11 @@ impl Flow {
         };
         if !self.settled().await {
             self.with(|cx| repo.update(cx, |repo, cx| repo.end(number, cx)));
-            return Ended::Told;
+            return self.dropped();
         }
         let result = steps(self).await;
+        let dropped = self.dropped();
+        self.has_run |= result.is_some();
         // Whoever has the next turn may have counted on this.
         let failure = turn.as_ref().zip(result.as_ref()).and_then(|(_, result)| {
             let result = result.as_ref().map(Output::parts).map_err(String::as_str);
@@ -179,7 +188,12 @@ impl Flow {
                     repo.knows_failure();
                 }
             });
-            let Some(result) = result.filter(|_| profile.holds()) else { return Ended::Told };
+            let Some(result) = result else {
+                return if profile.holds() { Ended::Told } else { dropped };
+            };
+            if !profile.holds() {
+                return Ended::Told;
+            }
             let texts = texts(cx);
             let conflicts = repo.read(cx).data().conflicts.len();
             let result = result.as_ref().map(Output::parts).map_err(String::as_str);
@@ -201,6 +215,14 @@ impl Flow {
                 (Some(failure), None) => Ended::Failed(failure),
             }
         })
+    }
+
+    fn dropped(&self) -> Ended {
+        if self.has_run {
+            Ended::Told
+        } else {
+            Ended::Dropped
+        }
     }
 
     /// None when another profile was chosen before it came. Git may still need
@@ -237,6 +259,10 @@ impl Flow {
             }
             Ended::Failed(failure) => {
                 self.fail(failure.reason());
+                false
+            }
+            Ended::Dropped => {
+                self.with(|cx| tell_error(OTHER_PROFILE, cx));
                 false
             }
             Ended::Told => false,
@@ -326,7 +352,7 @@ impl Flow {
 
     /// The same for another repository.
     pub fn on(&self, repo: Entity<RepoState>) -> Self {
-        Self { repo, profile: self.profile.clone(), cx: self.cx.clone() }
+        Self { repo, ..self.clone() }
     }
 
     pub async fn ask(&mut self, question: Question) -> bool {

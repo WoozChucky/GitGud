@@ -82,6 +82,7 @@ export class Commands {
   /** Fast-forwards; when both sides moved, asks how to combine them. */
   pull = async (path: string): Promise<void> => {
     let diverged = false;
+    const stays = this.workspace.sameProfile();
     await this.operate(path, this.t('repoHeader.pull'), 'pull_repo', {}, {
       done: this.t('toasts.pulled'),
       onError: text => {
@@ -90,7 +91,7 @@ export class Commands {
       },
     });
     const upstream = this.repo(path)?.status?.upstream;
-    if (diverged && upstream) await this.combine(path, upstream);
+    if (diverged && upstream && await stays()) await this.combine(path, upstream);
   };
 
   /** Both the current branch and `upstream` have commits of their own. */
@@ -154,8 +155,10 @@ export class Commands {
     ],
     confirmLabel: this.t('common.add'),
     submit: async ({ name, url }) => {
+      const stays = this.workspace.sameProfile();
       const error = await this.inForm(options => this.operate(path, this.t('modal.addRemote'), 'add_remote', { name, url: String(url).trim() }, options));
-      if (error === null) void this.fetch(path, String(name));
+      // With the logins it was added for, but the form does not wait for it.
+      if (error === null) void stays().then(same => { if (same) void this.fetch(path, String(name)); });
       return error;
     },
   }, this.context.t());
@@ -403,11 +406,12 @@ export class Commands {
     // A branch started from `origin/main` often follows that one. Pushing there
     // would skip the review, so it gets a place of its own.
     const own = upstream?.branch === branch.name ? upstream.remote : null;
+    const stays = this.workspace.sameProfile();
     const there = own && this.repo(path)?.remoteBranches?.some(other => other.remote === own && other.name === branch.name);
     if (!own) { if (!await this.publish(path, branch.name)) return; }
     else if ((!there || branch.ahead > 0) && !await this.pushBranch(path, branch)) return;
     const remote = this.remoteFor(path, own);
-    if (remote) this.startPull(path, remote, branch.name);
+    if (remote && await stays()) this.startPull(path, remote, branch.name);
   };
 
   /** Asks for the details here, or on the host's website when not connected. */
@@ -549,8 +553,9 @@ export class Commands {
   private receive(path: string, onto: string, kind: string, from: string): MenuItem[] {
     if (kind !== 'branch') return [];
     const then = (next: () => Promise<unknown>) => async () => {
+      const stays = this.workspace.sameProfile();
       await this.checkout(path, onto);
-      if (this.repo(path)?.status?.branch === onto) await next();
+      if (this.repo(path)?.status?.branch === onto && await stays()) await next();
     };
     return [
       { label: this.t('menu.checkoutAndFastForward', { target: onto, source: from }), sep: true, onPick: () => void then(() => this.merge(path, from, from, true))() },
@@ -882,8 +887,15 @@ export class Commands {
   bulk = async (kind: 'fetch' | 'pull'): Promise<void> => {
     // A submodule stays on the commit its repository asks for.
     const tabs = this.workspace.store.get().tabs.filter(tab => !tab.parent);
-    const failures: string[] = [];
+    const failures: string[] = [], stays = this.workspace.sameProfile();
+    let begun = false;
     for (const { path } of tabs) {
+      // The others would be asked with the logins of the next profile.
+      if (!await stays()) {
+        if (!begun) this.notify(this.t('toasts.otherProfile'), true);
+        return;
+      }
+      begun = true;
       await this.workspace.operate(path, this.t(kind === 'fetch' ? 'repoHeader.fetch' : 'repoHeader.pull'),
         () => this.invoke<OpOutput>(kind === 'fetch' ? 'fetch_remote' : 'pull_repo', kind === 'fetch' ? { path, remote: null } : { path }),
         { onError: text => failures.push(`${this.workspace.label(path)}: ${failureReason(text)}`) });

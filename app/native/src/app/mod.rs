@@ -19,6 +19,7 @@ mod stores;
 mod sync;
 mod unsent;
 mod update;
+mod while_here;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -330,6 +331,11 @@ impl AppModel {
             }
             self.load_library(cx);
             cx.defer(then);
+            return;
+        }
+        // It would be among the recent ones of the next profile. A submodule is
+        // not, and does not show there either.
+        if parent.is_none() && !self.may_begin(cx) {
             return;
         }
         // Opening takes long enough to choose another one meanwhile.

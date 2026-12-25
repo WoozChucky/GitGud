@@ -15,7 +15,7 @@ import { confirmDialog, openAbout, showToast } from '../features/overlays/overla
 import type { RepoLibrary } from '../features/repositories/library';
 import type { FocusItem } from '../features/pull-requests/FocusFeed';
 import type { PullRequest } from '../shared/hosting';
-import { inWords } from '../shared/refusals';
+import { inWords, OF_THE_ACTIVE_PROFILE } from '../shared/refusals';
 import type { HostStatus } from '../shared/repoItems';
 import type { Shell } from '../shared/shell';
 import { forgetUnsent } from '../shared/unsent';
@@ -124,15 +124,21 @@ export class App {
   /** The profile whose preferences `ui` are. */
   private uiProfile = this.store.get().profile;
   private translate = translator(this.store.get().locale);
+  /** The profile that shows is on its way out, and the backend may have the next one. */
+  private leaving = false;
 
   readonly backend: Backend;
 
   constructor({ invoke, listen }: Backend) {
     const backend = this.backend = {
       listen,
-      invoke: <T>(command: string, args?: Record<string, unknown>) => invoke<T>(command, args).catch(error => { throw inWords(error, this.translate); }),
+      invoke: async <T>(command: string, args?: Record<string, unknown>) => {
+        // One that is not remembered changes no list.
+        if (this.leaving && OF_THE_ACTIVE_PROFILE.has(command) && args?.remember !== false) throw this.t('toasts.otherProfile');
+        return invoke<T>(command, args).catch(error => { throw inWords(error, this.translate); });
+      },
     };
-    this.workspace = new Workspace(backend, this.notify);
+    this.workspace = new Workspace(backend, this.notify, () => this.t('toasts.otherProfile'));
     this.history = new History(this.store, this.workspace);
     this.commands = new Commands({
       backend, workspace: this.workspace, drafts: this.drafts, notify: this.notify, t: () => this.translate, ui: () => this.store.get().ui, fetched: path => this.sync.fetched(path),
@@ -219,7 +225,7 @@ export class App {
   }
 
   /** Resolves while no switch of the profile is under way. */
-  private switched(): Promise<void> {
+  switched(): Promise<void> {
     return new Promise(resolve => {
       const check = () => { if (!this.store.get().switching) { stop(); resolve(); } };
       const stop = this.store.subscribe(check);
@@ -400,6 +406,7 @@ export class App {
     if (id === this.store.get().profile || this.store.get().switching) return;
     await this.saveSession();
     this.store.set({ switching: true });
+    this.leaving = true;
     try {
       await this.workspace.leaveProfile(() => this.backend.invoke('switch_profile', { id }));
       this.generation++;
@@ -410,10 +417,12 @@ export class App {
         profile: id, library: EMPTY_LIBRARY, focusMode: false, terminalOpen: false, outputOpen: false, reflogOpen: false,
         repoDialog: null, pullJump: null, trackers: { jira: false, trello: false }, revision: revision + 1,
       }));
+      this.leaving = false;
       await this.load();
     } catch (error) {
       this.fail(error);
     } finally {
+      this.leaving = false;
       this.store.set({ switching: false });
       this.queueSession();
     }
@@ -437,6 +446,7 @@ export class App {
   };
 
   private async loadSaved(): Promise<void> {
+    if (this.leaving) return; // they could be those of the next one
     const generation = this.generation;
     try {
       const [recent, favorites] = await Promise.all([this.backend.invoke<string[]>('list_recent'), this.backend.invoke<string[]>('list_favorites')]);

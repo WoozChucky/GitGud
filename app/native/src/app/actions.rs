@@ -1,5 +1,6 @@
 //! What the user can do to a repository, from whatever menu or button: every
 //! [`Action`] of `gud-ui-core` with its questions, and what the toolbar does.
+#![allow(clippy::disallowed_methods)] // all of them within `Flow::run`
 
 use std::collections::{HashMap, HashSet};
 
@@ -648,7 +649,7 @@ pub fn all_repos(fetching: bool, window: &mut Window, cx: &mut App) {
     flow::start(&first, window, cx, async move |flow| {
         let (total, mut failures) = (repos.len(), Vec::new());
         for repo in repos {
-            let mut flow = flow.on(repo);
+            *flow = flow.on(repo);
             let ended = if fetching {
                 flow.run(Operation::Fetch, |core, path| async move { core.fetch_remote(path, None).await })
                     .await
@@ -663,7 +664,11 @@ pub fn all_repos(fetching: bool, window: &mut Window, cx: &mut App) {
                     let label = flow.with(|cx| AppModel::get(cx).read(cx).label(&path));
                     failures.push(format!("{label}: {}", failure.reason()));
                 }
-                Ended::Told => return, // another profile was chosen
+                // Another profile was chosen.
+                ended => {
+                    flow.say(ended, None);
+                    return;
+                }
             }
         }
         let ok = total - failures.len();

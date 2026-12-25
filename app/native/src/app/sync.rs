@@ -63,19 +63,12 @@ impl AppModel {
             self.look_for_news(cx);
         }
         let Some(path) = tick.fetch else { return };
-        let (bridge, ticket, of) = (self.bridge.clone(), self.ticket(), path.clone());
-        let work = |core: gud_app::Core| async move {
-            // Its failure is an answer too: see `finish`.
-            let fetched = core.fetch_in_background(of.clone()).await;
-            let after = match &fetched {
-                Ok(true) => core.repo_status(of).await.ok(),
-                _ => None,
-            };
-            Ok((fetched, after))
-        };
-        type Fetched = (Result<bool, String>, Option<StatusReport>);
-        let done = move |this: &mut Self, fetched: Result<Fetched, String>, cx: &mut Context<Self>| {
-            let (fetched, after) = fetched.unwrap_or_else(|error| (Err(error), None));
+        let (core, ticket, of) = (self.bridge.core().clone(), self.ticket(), path.clone());
+        let fetched = self.fetch_in_background(of.clone());
+        let done = move |this: &mut Self,
+                         fetched: Result<bool, String>,
+                         after: Option<StatusReport>,
+                         cx: &mut Context<Self>| {
             this.schedule.finish(&path, now(), fetched.as_ref().copied().map_err(String::as_str));
             cx.notify();
             // New commits reach the screen by the change of files too, but
@@ -89,7 +82,19 @@ impl AppModel {
                 notices(cx).update(cx, |notices, cx| notices.add(facts, false, cx));
             }
         };
-        bridge.call(ticket, work, done, cx);
+        cx.spawn(async move |this, cx| {
+            let fetched = fetched.await;
+            let after = match &fetched {
+                Ok(true) => core.run(|core| async move { core.repo_status(of).await }).await.ok(),
+                _ => None,
+            };
+            let _ = this.update(cx, |this, cx| {
+                if ticket.holds() {
+                    done(this, fetched, after, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     pub(super) fn fetched(&mut self, path: &str, now: Millis, cx: &mut Context<Self>) {
