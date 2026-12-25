@@ -7,7 +7,7 @@ import { $, click, createHost, deferred, press, settle, texts, type } from '../t
 import { App } from './app';
 import { splitChanges } from './changes';
 import { AppProvider } from './context';
-import { KEY_FOR_OTHER_SERVER, OTHER_ACCOUNT } from '../shared/refusals';
+import { KEY_FOR_OTHER_SERVER, OTHER_ACCOUNT, OTHER_CONFLICT } from '../shared/refusals';
 import { done, fakeBackend, hostOf, oid } from './fake-backend';
 import { Shell } from './Shell';
 import { uiState } from './ui-state';
@@ -1761,6 +1761,29 @@ describe('committing while the index changes', () => {
       await resolve('ours');
       expect(names()).toEqual(['repo_resolve_conflict']);
     });
+  });
+
+  it('does not write the solution of a conflict into the next one of the same file', async () => {
+    const conflict = (theirs: string) => ({ xy: 'UU', path: 'x.ts', worktree: theirs, binary: false, has_markers: true, has_base: true, has_ours: true, has_theirs: true, stages: { base: 'b', ours: 'o', theirs } });
+    // As the backend does it.
+    fake.handlers.repo_resolve_conflict = ({ stages }) => { if (JSON.stringify(stages) !== JSON.stringify((fake.state.conflicts[0] as { stages: object }).stages)) throw OTHER_CONFLICT; };
+    const edit = async () => { await click([...document.querySelectorAll('.conflict-actions button')].find(node => node.textContent === 'Edit')!); };
+    const save = async () => { await click($('#conflict-edit-save')); await settle(); };
+    fake.state.conflicts = [conflict('first')];
+    await act(() => app.workspace.refresh('/src/alpha'));
+    await edit();
+    await type($<HTMLTextAreaElement>('#conflict-edit-input'), 'solved');
+    fake.state.conflicts = [conflict('second')];
+    await act(() => app.workspace.refresh('/src/alpha'));
+    await save();
+    expect(fake.calls('repo_resolve_conflict')).toMatchObject([{ content: 'solved', stages: { theirs: 'first' } }]);
+    expect($<HTMLTextAreaElement>('#conflict-edit-input').value).toBe('solved');
+    expect($('.toast-msg').textContent).toContain('Nothing was written: this file is in another conflict now');
+    await click($('#conflict-edit-cancel'));
+    await edit();
+    expect($<HTMLTextAreaElement>('#conflict-edit-input').value).toBe('second');
+    await save();
+    expect(document.querySelector('#conflict-edit-input')).toBeNull();
   });
 
   it('lets conflicts and the message of a commit wait for it too', async () => {

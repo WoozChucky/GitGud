@@ -974,6 +974,7 @@
     "otherProfile": "No se envió ni se cambió nada, porque ahora está activo otro perfil.",
     "newCommits": "No se fusionó nada, porque hay commits nuevos desde que se cargó esto. Revísalos e inténtalo de nuevo.",
     "unknownCommits": "No se fusionó nada, porque el servidor no dice qué commits contiene ahora mismo. Inténtalo de nuevo en un momento.",
+    "otherConflict": "No se escribió nada: este archivo tiene ahora otro conflicto o se resolvió mientras tanto. Tu texto sigue en su campo. Para continuar, copia lo que necesites, cierra el campo y abre el archivo de nuevo.",
     "otherAccount": "No se envió ni se cambió nada, porque la cuenta ya no es la misma con la que se cargó esto. Actualiza e inténtalo de nuevo.",
     "otherServer": "No se guardó nada, porque este token es para otro servidor que el de los ajustes.",
     "addressWithLogin": "No se guardó nada: la dirección contiene un nombre de usuario o una contraseña, y se guarda y se muestra tal cual. Quita lo que está antes de la @.",

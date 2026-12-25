@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use gpui::{App, Global, SharedString};
 use gud_app::account::{
-    AI_NAME_TAKEN, AI_SHARED_KEY, KEY_FOR_OTHER_SERVER, NEW_COMMITS, OTHER_ACCOUNT, OTHER_PROFILE,
-    OTHER_SERVER, UNKNOWN_COMMITS,
+    AI_NAME_TAKEN, AI_SHARED_KEY, KEY_FOR_OTHER_SERVER, NEW_COMMITS, OTHER_ACCOUNT, OTHER_CONFLICT,
+    OTHER_PROFILE, OTHER_SERVER, UNKNOWN_COMMITS,
 };
 use gud_app::ADDRESS_WITH_LOGIN;
 use gud_i18n::{resolve_locale, Texts};
@@ -51,6 +51,7 @@ pub fn error_text(error: &str, cx: &App) -> SharedString {
         OTHER_ACCOUNT => cx.t("toasts.otherAccount"),
         NEW_COMMITS => cx.t("toasts.newCommits"),
         UNKNOWN_COMMITS => cx.t("toasts.unknownCommits"),
+        OTHER_CONFLICT => cx.t("toasts.otherConflict"),
         OTHER_SERVER => cx.t("toasts.otherServer"),
         KEY_FOR_OTHER_SERVER => cx.t("settings.aiForm.keyOtherServer"),
         AI_NAME_TAKEN => cx.t("settings.aiForm.nameCase"),

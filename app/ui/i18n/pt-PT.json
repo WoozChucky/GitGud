@@ -950,6 +950,7 @@
     "otherProfile": "Nada foi enviado nem alterado, porque agora está ativo outro perfil.",
     "newCommits": "Nada foi integrado, porque há commits novos desde que isto foi carregado. Veja-os e tente novamente.",
     "unknownCommits": "Nada foi integrado, porque o servidor não diz que commits contém neste momento. Tente novamente daqui a pouco.",
+    "otherConflict": "Nada foi escrito: este ficheiro tem agora outro conflito ou foi resolvido entretanto. O seu texto continua no campo. Para continuar, copie o que precisar, feche o campo e abra o ficheiro de novo.",
     "otherAccount": "Nada foi enviado nem alterado, porque a conta já não é aquela com que isto foi carregado. Atualize e tente novamente.",
     "otherServer": "Nada foi guardado, porque este token é para outro servidor que não o das definições.",
     "addressWithLogin": "Nada foi guardado: o endereço contém um nome de utilizador ou uma palavra-passe, e é guardado e mostrado tal como está. Retire o que está antes do @.",

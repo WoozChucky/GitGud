@@ -897,7 +897,7 @@ export class Commands {
   /** All but accepting the file as it is write or delete it. */
   resolveConflict = async (path: string, file: ConflictFile, strategy: string, content?: string): Promise<boolean> =>
     (strategy === 'accept' || !this.refused(path, 'toasts.resolveBusy'))
-      && this.operate(path, this.t('tabs.changes.conflicts'), 'repo_resolve_conflict', { file: file.path, strategy, content: content ?? null }, { index: true });
+      && this.operate(path, this.t('tabs.changes.conflicts'), 'repo_resolve_conflict', { file: file.path, strategy, content: content ?? null, stages: strategy === 'manual' ? file.stages : null }, { index: true });
   openInMergeTool = async (path: string, file: ConflictFile): Promise<void> => {
     try {
       this.notify(this.t('tabs.changes.toolLaunched', { tool: await this.invoke<string>('open_in_merge_tool', { path, file: file.path }) }));

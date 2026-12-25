@@ -6,7 +6,7 @@ import { ConflictResolver, type ConflictResolverProps } from './ConflictResolver
 
 let container: HTMLDivElement;
 let props: ConflictResolverProps;
-const file: ConflictFile = { xy: 'UU', path: 'src/a.ts', worktree: '<<<<<<< ours\nours\n=======\ntheirs\n>>>>>>> theirs', binary: false, has_markers: true, has_ours: true, has_theirs: true };
+const file: ConflictFile = { xy: 'UU', path: 'src/a.ts', stages: { base: '1', ours: '2', theirs: '3' }, worktree: '<<<<<<< ours\nours\n=======\ntheirs\n>>>>>>> theirs', binary: false, has_markers: true, has_ours: true, has_theirs: true };
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   container = document.createElement('div'); document.body.appendChild(container);

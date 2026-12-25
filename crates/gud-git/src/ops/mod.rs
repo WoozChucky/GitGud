@@ -39,7 +39,8 @@ pub use cherry::{
 };
 pub use clone::{clone, CloneProgress};
 pub use conflicts::{
-    conflict_files, has_conflict_markers, resolve_conflict, ConflictFile, ResolveStrategy, Stages,
+    conflict_files, has_conflict_markers, resolve_conflict, resolve_this_conflict, ConflictFile,
+    ResolveStrategy, Stages,
 };
 pub use diff::{
     commit_details, commit_file_list, commit_file_sides, commit_file_statuses, commit_message, diff_text,

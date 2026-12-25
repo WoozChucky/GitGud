@@ -2,6 +2,7 @@
 
 use gud_git::{ops, GitError};
 
+use crate::account::OTHER_CONFLICT;
 use crate::run::RunningKind;
 use crate::Core;
 
@@ -30,13 +31,15 @@ impl Core {
     /// keep (with `content` too, but nothing is staged and the conflict stays) |
     /// delete | accept (stage the worktree content as-is — the merge tool already
     /// wrote the resolution there). A non-zero git exit (e.g. "no ours side") is
-    /// surfaced as Err.
+    /// surfaced as Err. With `stages`, those of the conflict that was solved,
+    /// nothing is done to another one: that is [`OTHER_CONFLICT`].
     pub async fn repo_resolve_conflict(
         &self,
         path: String,
         file: String,
         strategy: String,
         content: Option<String>,
+        stages: Option<ops::Stages>,
     ) -> Result<(), String> {
         let _running = self.begin(RunningKind::Change, &path)?;
         let strategy = match strategy.as_str() {
@@ -48,9 +51,15 @@ impl Core {
             "accept" => ops::ResolveStrategy::Accept,
             other => return Err(format!("unknown resolve strategy: {other}")),
         };
-        let run = ops::resolve_conflict(self.executor(), std::path::Path::new(&path), &file, strategy)
-            .await
-            .map_err(|e| e.to_string())?;
+        let repo = std::path::Path::new(&path);
+        let run = match &stages {
+            Some(stages) => ops::resolve_this_conflict(self.executor(), repo, &file, strategy, stages).await,
+            None => ops::resolve_conflict(self.executor(), repo, &file, strategy).await,
+        };
+        let run = run.map_err(|error| match error {
+            GitError::OtherConflict => OTHER_CONFLICT.into(),
+            error => error.to_string(),
+        })?;
         if run.code != Some(0) {
             return Err(GitError::Failed { code: run.code, stderr: run.stderr }.to_string());
         }

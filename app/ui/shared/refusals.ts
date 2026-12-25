@@ -28,9 +28,12 @@ export const NEW_COMMITS = 'nothing was merged: there are new commits';
 /** Or when nobody can say whether it is. */
 export const UNKNOWN_COMMITS = 'nothing was merged: the host does not say which commits are in it';
 
+/** A file is not in the conflict that was being solved any more. */
+export const OTHER_CONFLICT = 'nothing was written: this file is in another conflict now, or in none';
+
 const WORDS: Record<string, string> = {
   [OTHER_PROFILE]: 'toasts.otherProfile', [OTHER_ACCOUNT]: 'toasts.otherAccount', [NEW_COMMITS]: 'toasts.newCommits',
-  [UNKNOWN_COMMITS]: 'toasts.unknownCommits', [OTHER_SERVER]: 'toasts.otherServer', [ADDRESS_WITH_LOGIN]: 'toasts.addressWithLogin',
+  [UNKNOWN_COMMITS]: 'toasts.unknownCommits', [OTHER_CONFLICT]: 'toasts.otherConflict', [OTHER_SERVER]: 'toasts.otherServer', [ADDRESS_WITH_LOGIN]: 'toasts.addressWithLogin',
   [KEY_FOR_OTHER_SERVER]: 'settings.aiForm.keyOtherServer', [AI_NAME_TAKEN]: 'settings.aiForm.nameCase', [AI_SHARED_KEY]: 'settings.aiForm.sharedKey',
 };
 

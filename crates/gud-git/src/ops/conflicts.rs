@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::executor::{GitError, GitExecutor, GitRun};
 use crate::ops::ending::metadata;
@@ -22,7 +22,7 @@ use crate::ops::status::{status, StatusEntry};
 
 /// The objects of the versions in a conflict. They tell it from the next one of
 /// the same file.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stages {
     pub base: Option<String>,
     pub ours: Option<String>,
@@ -174,6 +174,22 @@ fn stages_in(list: &str) -> HashMap<String, Stages> {
         }
     }
     all
+}
+
+/// [`resolve_conflict`], but only of the conflict with these versions, looked at
+/// right before. None at all are those of a file that is in no conflict.
+pub async fn resolve_this_conflict(
+    exec: &GitExecutor,
+    repo: &Path,
+    path: &str,
+    strategy: ResolveStrategy,
+    expected: &Stages,
+) -> Result<GitRun, GitError> {
+    let run = exec.run_ok_lossy(repo, &["--literal-pathspecs", "ls-files", "-u", "-z", "--", path]).await?;
+    if stages_in(&run.stdout).remove(path).unwrap_or_default() != *expected {
+        return Err(GitError::OtherConflict);
+    }
+    resolve_conflict(exec, repo, path, strategy).await
 }
 
 /// Apply a resolution: Ours/Theirs let git write the stage blob straight

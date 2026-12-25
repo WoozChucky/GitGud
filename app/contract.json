@@ -1132,6 +1132,7 @@
         "file": "String",
         "path": "String",
         "profile": "Option<ProfileId>",
+        "stages": "Option<Stages>",
         "strategy": "String"
       },
       "kind": "async",

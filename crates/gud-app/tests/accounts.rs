@@ -1083,7 +1083,7 @@ fn writing_out(tmp: &TempDir) -> Vec<(OnRepository, &'static [&'static [&'static
         (of("patch", |core, path| async move { core.apply_patch(path, patch).await.and_then(yes) }), &[]),
         (
             of("conflict", |core, path| async move {
-                core.repo_resolve_conflict(path, "src/a.txt".into(), "theirs".into(), None).await
+                core.repo_resolve_conflict(path, "src/a.txt".into(), "theirs".into(), None, None).await
             }),
             &[&["merge", "topic"]],
         ),

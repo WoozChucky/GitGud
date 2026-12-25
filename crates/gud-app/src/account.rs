@@ -31,6 +31,8 @@ pub const OTHER_ACCOUNT: &str = "nothing was done: this account is not connected
 pub const NEW_COMMITS: &str = "nothing was merged: there are new commits";
 /// Or when nobody can say whether it is.
 pub const UNKNOWN_COMMITS: &str = "nothing was merged: the host does not say which commits are in it";
+/// The same when a file is not in the conflict that was being solved any more.
+pub const OTHER_CONFLICT: &str = "nothing was written: this file is in another conflict now, or in none";
 
 /// The error when the server was changed while a token for the one before was
 /// being checked, and when a token could not be for the server at all.

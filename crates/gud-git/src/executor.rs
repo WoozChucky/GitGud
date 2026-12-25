@@ -53,6 +53,9 @@ pub enum GitError {
     /// rejected something.
     #[error("{0}")]
     InvalidArg(String),
+    /// The file is in another conflict than the caller has seen, or in none.
+    #[error("the file is in another conflict now, or in none")]
+    OtherConflict,
 }
 
 /// Git's own words. They say what went wrong, and a number does not.

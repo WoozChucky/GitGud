@@ -63,7 +63,9 @@ async fn a_stopped_merge_is_solved_or_ended() {
     let MergeText::Text(opened) = opened else { panic!("{opened:?}") };
     assert_eq!(opened.theirs.branch.as_deref(), Some("side"));
     let solved = Some("both\n".to_string());
-    core.repo_resolve_conflict(path.clone(), "src/a.txt".into(), "manual".into(), solved).await.unwrap();
+    core.repo_resolve_conflict(path.clone(), "src/a.txt".into(), "manual".into(), solved, None)
+        .await
+        .unwrap();
     let ended = core.repo_stopped_continue(path.clone(), StoppedKind::Merge).await.unwrap();
     assert_eq!(ended.code, Some(0), "{}", ended.stderr);
     assert_eq!(core.repo_stopped(path).await.unwrap(), None);

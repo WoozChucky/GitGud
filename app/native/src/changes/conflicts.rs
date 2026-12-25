@@ -96,7 +96,7 @@ impl ConflictsView {
             if strategy == "accept" {
                 let file = path.clone();
                 let work = |core: gud_app::Core, path| async move {
-                    core.repo_resolve_conflict(path, file, strategy.to_owned(), None).await
+                    core.repo_resolve_conflict(path, file, strategy.to_owned(), None, None).await
                 };
                 let ended = flow.run(Operation::ResolveConflict, work).await;
                 flow.say(ended, None);
@@ -360,6 +360,7 @@ pub(crate) async fn replace(
                 is_next = true;
                 return None;
             }
+            let stages = now.as_ref().map(|now| now.stages.clone()).unwrap_or_default();
             // None once it is solved, and in it None when it is no text or gone.
             let now = now.map(|file| file.worktree);
             let is_known = match &now {
@@ -378,7 +379,7 @@ pub(crate) async fn replace(
             }
             let (file, content) = (path.to_owned(), content.clone());
             let solve = |core: gud_app::Core, repo| async move {
-                core.repo_resolve_conflict(repo, file, strategy.to_owned(), content).await
+                core.repo_resolve_conflict(repo, file, strategy.to_owned(), content, Some(stages)).await
             };
             Some(flow.ask_core(solve).await)
         };

@@ -711,8 +711,9 @@ async fn repo_resolve_conflict(
     file: String,
     strategy: String,
     content: Option<String>,
+    stages: Option<ops::Stages>,
 ) -> Result<(), String> {
-    state.of(profile.as_ref())?.repo_resolve_conflict(path, file, strategy, content).await
+    state.of(profile.as_ref())?.repo_resolve_conflict(path, file, strategy, content, stages).await
 }
 
 // ---- solving conflicts, and what waits for that ----

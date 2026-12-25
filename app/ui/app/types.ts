@@ -24,6 +24,8 @@ export type Losses = {
 };
 export type ConflictFile = {
   xy: string; path: string; worktree: string | null; binary: boolean; has_markers: boolean; has_ours: boolean; has_theirs: boolean;
+  /** The versions, which tell this conflict from the next one of the file. */
+  stages: { base: string | null; ours: string | null; theirs: string | null };
   /** Why its content is not known now. */
   error?: string | null;
 };

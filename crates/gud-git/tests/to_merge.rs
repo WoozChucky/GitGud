@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use gud_git::ops::NotAsText::{self, *};
-use gud_git::ops::Stages;
-use gud_git::{GitExecutor, MergeText, ReadFrom, ResolveStrategy, StoppedKind, ToMerge};
+use gud_git::ops::{resolve_this_conflict, Stages};
+use gud_git::{GitError, GitExecutor, MergeText, ReadFrom, ResolveStrategy, StoppedKind, ToMerge};
 use gud_merge::{Merge, Side};
 use tempfile::TempDir;
 
@@ -580,6 +580,24 @@ async fn a_conflict_is_known_by_its_versions() {
         let stages = Stages { base: of(1), ours: of(2), theirs: of(3) };
         assert_eq!(listed, stages);
         assert_eq!(open(&repo.path, "a.txt").await.stages, stages);
+        if let Some(first) = seen.first() {
+            // What was made of the first one is not written into the second.
+            let marked = repo.text("a.txt");
+            for strategy in [ResolveStrategy::Manual("old\n".into()), ResolveStrategy::Keep("old\n".into())] {
+                let refused =
+                    resolve_this_conflict(&exec(), &repo.path, "a.txt", strategy, first).await.unwrap_err();
+                assert!(matches!(refused, GitError::OtherConflict), "{refused:?}");
+            }
+            assert_eq!(repo.text("a.txt"), marked);
+            assert!(git(&repo.path, &["status", "--porcelain"]).contains("UU a.txt"));
+            let new = ResolveStrategy::Manual("new\n".into());
+            resolve_this_conflict(&exec(), &repo.path, "a.txt", new.clone(), &stages).await.unwrap();
+            assert_eq!(git(&repo.path, &["show", ":a.txt"]), "new");
+            // And now it is in none.
+            let solved = resolve_this_conflict(&exec(), &repo.path, "a.txt", new.clone(), &stages).await;
+            assert!(matches!(solved, Err(GitError::OtherConflict)), "{solved:?}");
+            resolve_this_conflict(&exec(), &repo.path, "a.txt", new, &Stages::default()).await.unwrap();
+        }
         seen.push(stages);
         if next {
             write(&repo.path, "a.txt", "solved\n");
