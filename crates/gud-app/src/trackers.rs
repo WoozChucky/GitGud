@@ -142,7 +142,7 @@ impl Core {
             .map_err(|e| e.to_string())?;
         self.account(&profile)?.check(JIRA)?;
         let core = self.clone();
-        self.to_the_end(async move {
+        self.send(async move {
             let user = adapter.whoami().await.map_err(|e| e.to_string())?;
             core.settings_in(profile.as_str(), |settings| {
                 core.change_login(
@@ -306,7 +306,7 @@ impl Core {
         .map_err(|e| e.to_string())?;
         self.account(&profile)?.check(TRELLO)?;
         let core = self.clone();
-        self.to_the_end(async move {
+        self.send(async move {
             let user = adapter.whoami().await.map_err(|e| e.to_string())?;
             core.settings_in(profile.as_str(), |settings| {
                 let part: fn(&mut Settings) -> &mut _ = |s| &mut s.trello.api_key;

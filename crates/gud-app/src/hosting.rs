@@ -235,7 +235,7 @@ impl Core {
         let checked_at = account.api_base(provider)?;
         let adapter = build_hosting_adapter(provider, checked_at.clone(), token.clone())?;
         let core = self.clone();
-        self.to_the_end(async move {
+        self.send(async move {
             let user = adapter.whoami().await.map_err(|e| e.to_string())?;
             core.store_hosting_token(&profile, provider, checked_at, &token)?;
             Ok(user.login)
@@ -343,7 +343,7 @@ impl Core {
         self.account(&profile)?.check(Login::Integration("azure-devops"))?;
         let adapter = azure_adapter(&organization, &token)?;
         let core = self.clone();
-        self.to_the_end(async move {
+        self.send(async move {
             let user = adapter.whoami().await.map_err(|e| e.to_string())?;
             let organization = adapter.organization().map(String::from);
             core.settings_in(profile.as_str(), |settings| {
@@ -373,7 +373,7 @@ impl Core {
         let token = token.ok_or("Azure DevOps is not connected")?;
         let adapter = azure_adapter(&organization, &token)?;
         let core = self.clone();
-        self.to_the_end(async move {
+        self.send(async move {
             adapter.whoami().await.map_err(|e| e.to_string())?;
             let organization = adapter.organization().map(String::from);
             core.settings_in(profile.as_str(), |settings| {

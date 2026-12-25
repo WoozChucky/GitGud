@@ -136,6 +136,10 @@ async fn a_token_goes_to_the_profile_that_asked() {
     });
     let (head, connection) = request(&server).await;
     assert!(head.starts_with("GET /api/v3/user ") && head.contains("Bearer the-token"), "{head}");
+    // GitGud must not end before the token is stored, nor between it and the
+    // address.
+    let busy = || core.busy().iter().map(|it| it.kind).collect::<Vec<_>>();
+    assert_eq!(busy(), [RunningKind::Request]);
     core.switch_profile(other.clone()).unwrap();
     answer(connection, r#"{ "login": "octocat" }"#).await;
     assert_eq!(done(connect).await, Ok("octocat".into()));
@@ -149,6 +153,7 @@ async fn a_token_goes_to_the_profile_that_asked() {
         async move { core.jira_connect(active(&core), address, "".into(), "jira-token".into()).await }
     });
     let (_, connection) = request(&server).await;
+    assert_eq!(busy(), [RunningKind::Request]);
     core.switch_profile(asked.clone()).unwrap();
     answer(connection, r#"{ "name": "me", "accountId": "me" }"#).await;
     assert_eq!(done(connect).await, Ok("me".into()));
