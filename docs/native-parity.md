@@ -132,6 +132,7 @@ Tests are in `overlay.rs`.
 | `page.keyboard` | A page has the keyboard and gives it back; Escape closes the settings, and Ctrl+Tab does nothing there | `shell.rs`: `escape_closes_the_settings`, `ctrl_tab_does_nothing_in_the_settings` |
 | `page.profile` | Another profile brings its own settings and leaves Focus | `shell.rs`: `the_settings_of_the_next_profile_take_the_place_of_these` |
 | `page.behind` | Behind a page a terminal goes on, and is there again as it was | `terminal.rs`: `the_terminal_keeps_running_behind_a_page` |
+| `focus.offered` | Focus can be opened when there are repositories | `shell.rs`: `focus_is_not_offered_without_repositories` |
 | `clone.url` | A clone takes the name from the address and opens when it is done; in another profile it only says so; a press beside the dialog does not lose what is typed for it | `shell.rs`: `a_clone_opens_when_it_is_done`, `how_a_clone_ended_is_told_in_the_next_profile_too`, `a_press_beside_the_dialog_only_loses_what_was_not_typed`; `src/shell/clone.rs`; pair: `clone`, `clone-typed` |
 
 ## A repository
@@ -452,3 +453,5 @@ filled, and the web interface. All three are for the gate.
 | `pulls.draft` | What was typed is kept for its branch until it is sent, with the keys of the web interface. The form does not close while it is sent | `create_pull.rs`: `what_was_typed_stays_until_it_is_sent`, `escape_does_not_close_while_it_is_sent` |
 | `pulls.fork` | In a fork, the repository it comes from is chosen first | `create_pull.rs`: `the_parent_of_a_fork_is_chosen_first` |
 | `pulls.write` | The AI writes title and text; it can be stopped, and undone. Without a provider its settings are offered, as soon as there are any | `create_pull.rs`: `written_text_can_be_stopped_and_undone`, `without_a_provider_the_settings_are_offered` |
+| `focus.feed` | Those of all open repositories, newest first; what could not be read is said above; a click opens the repository and the pull request | `focus.rs`: `all_open_repositories_are_asked`, `what_could_not_be_read_is_said_above_the_list`, `a_click_opens_the_repository_and_the_pull_request`, `what_another_account_had_is_not_shown`, `a_repository_whose_folder_is_gone_is_not_asked`; pair: `focus` |
+| `focus.large` | Only the rows in view are drawn | `focus.rs`: `only_the_rows_in_view_are_drawn` |

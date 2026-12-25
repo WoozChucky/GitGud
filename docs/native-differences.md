@@ -35,8 +35,8 @@ differs is a mistake.
 - **Ctrl+Tab in Focus** goes to the repository that was in front.
 - **When another program keeps the clipboard**, GitGud says that nothing was copied. The web interface says nothing.
 
-Not there yet, so disabled or left out: the focus feed, the settings,
-repositories of an account when cloning, and checking the spelling of a commit message.
+Not there yet, so disabled or left out: the settings, repositories of an account
+when cloning, and checking the spelling of a commit message.
 
 ## What servers and the AI write
 
@@ -144,3 +144,4 @@ repositories of an account when cloning, and checking the spelling of a commit m
 - **After a merge** GitGud fetches quietly, so that the graph has it. Not when looking for new commits is switched off.
 - **When the question about a merge is closed**, the keyboard is back on its button.
 - **In the form for a new pull request** a branch cannot be merged into itself.
+- **Focus** keeps what it had between two visits and looks again quietly. A repository that cannot be read this time keeps its pull requests, and one whose tab is closed loses them at once. Moving tabs asks nothing again. A repository whose folder is gone is not asked.
