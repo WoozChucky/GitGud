@@ -272,11 +272,17 @@ mod tests {
         ] {
             add(&mut waiting, event);
         }
-        let seen: Vec<_> = waiting.iter().map(|event| event.payload().to_string()).collect();
-        let wanted = [output(1), changed("b"), output(1), changed("a"), clone("y", 5), clone("x", 2)];
-        let wanted = wanted.iter().map(|event| event.payload().to_string());
-        let last = Event::UpdateProgress { received: 2, total: None }.payload().to_string();
-        assert_eq!(seen, wanted.chain([last]).collect::<Vec<_>>());
+        let wanted = [
+            output(1),
+            changed("b"),
+            output(1),
+            changed("a"),
+            clone("y", 5),
+            clone("x", 2),
+            Event::UpdateProgress { received: 2, total: None },
+        ];
+        // Not what they send, which has the time since the change in it.
+        assert_eq!(format!("{waiting:?}"), format!("{wanted:?}"));
     }
 
     #[test]

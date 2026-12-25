@@ -566,8 +566,9 @@ impl AppModel {
         // Of the others only the number at the tab is seen. The rest is read
         // when they come to the front.
         let is_behind = self.tabs.active() != Some(path);
-        let scope = if only_files || is_behind { Scope::Files } else { Scope::All };
         if let Some(repo) = self.repo(path).cloned() {
+            let is_enough = is_behind || (only_files && !repo.read(cx).is_due());
+            let scope = if is_enough { Scope::Files } else { Scope::All };
             repo.update(cx, |repo, cx| drop(repo.refresh_for(Wanted { scope, changed: last }, cx)));
         }
     }

@@ -2,7 +2,7 @@
 //! user looks at.
 
 use std::collections::HashSet;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gud_git::{BranchInfo, GraphFeed, RemoteBranchInfo, RemoteInfo, StashEntry, StatusReport};
 use gud_i18n::Texts;
@@ -25,6 +25,11 @@ pub enum Scope {
     Files,
     All,
 }
+
+/// After so long a change of files is a reason to read everything again: not
+/// all that is shown has a file that is watched, such as the folder of another
+/// worktree.
+pub const FULL_AGAIN: Duration = Duration::from_secs(5 * 60);
 
 /// What somebody wants to have read, and by when it had changed. A refresh that
 /// began later has seen it.
@@ -90,6 +95,13 @@ impl<W> Refresh<W> {
         }));
         self.waiting.push(waiter);
         None
+    }
+
+    /// Whether it is time to read everything, as said at [`FULL_AGAIN`]; also when
+    /// something is missing since the last time.
+    pub fn is_due(&self, now: Instant) -> bool {
+        let is_running = self.running.as_ref().is_some_and(|(scope, ..)| *scope == Scope::All);
+        !is_running && self.read.all.is_none_or(|began| now.saturating_duration_since(began) > FULL_AGAIN)
     }
 
     /// The refresh is over; `well` when nothing is missing because it could not

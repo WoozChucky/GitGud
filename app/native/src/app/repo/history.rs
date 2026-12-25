@@ -33,6 +33,9 @@ pub(super) struct Reading {
     /// Of the history that is shown or about to be. None when it could not be
     /// read to its end, so that it is read again.
     state: Option<HistoryState>,
+    /// The latest question had no good end. Unlike `error` also when that was
+    /// only told in passing.
+    pub(super) has_failed: bool,
     /// How many commits were asked for then.
     limit: u32,
     /// What was shown before, while the new one is not complete.
@@ -66,6 +69,7 @@ impl RepoState {
         let (to, mut from) = watch::channel(None);
         let (path, hidden) = (self.path.clone(), self.view.hidden().to_vec());
         let (limit, known) = (self.loaded.size(), self.reading.state);
+        self.reading.has_failed = false;
         let end = self
             .bridge
             .core()
@@ -160,7 +164,10 @@ impl RepoState {
             // Nothing is new, but not all of that is there.
             Ok(_) if !is_last => None,
             // Nor will it be before it is read again: it could not be read.
-            Ok(_) if self.reading.state.is_none() => self.reading.error.clone(),
+            Ok(_) if self.reading.state.is_none() => {
+                self.reading.has_failed = true;
+                self.reading.error.clone()
+            }
             Ok(_) => {
                 let rows = self.data.history.as_ref().map_or(0, |model| model.len() as usize);
                 self.loaded.loaded(rows);
@@ -168,9 +175,9 @@ impl RepoState {
                 None
             }
             Err(error) => {
+                self.reading.has_failed = true;
                 if is_new {
                     self.reading.state = None;
-                    self.refresh.forget();
                 }
                 self.reading.wanted = None; // nobody can say where it is
                 if was_growing {
@@ -183,6 +190,10 @@ impl RepoState {
                 }
             }
         };
+        if self.reading.has_failed {
+            // Perhaps the refresh that asked is over, and counts as done.
+            self.refresh.forget();
+        }
         if self.reading.error != error || is_new || was_growing {
             self.reading.error = error;
             cx.notify();

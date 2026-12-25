@@ -96,6 +96,41 @@ mod refreshing {
     }
 
     #[test]
+    fn of_all_that_was_asked_meanwhile_the_latest_change_counts() {
+        let before = Instant::now();
+        let earlier = Wanted { scope: Scope::Files, changed: before };
+        for later_first in [true, false] {
+            let mut refresh = Refresh::default();
+            let _ = refresh.ask(earlier, 1);
+            let mut meanwhile = [Wanted::now(Scope::Files), earlier];
+            if !later_first {
+                meanwhile.reverse();
+            }
+            for wanted in meanwhile {
+                assert_eq!(refresh.ask(wanted, 2), None);
+            }
+            assert_eq!(refresh.done(true), (vec![1], Some(Scope::Files)), "{later_first}");
+        }
+    }
+
+    #[test]
+    fn now_and_then_everything_is_read_again() {
+        let now = Instant::now();
+        let mut refresh = Refresh::default();
+        assert!(refresh.is_due(now), "nothing was read yet");
+        let _ = refresh.ask(Wanted::now(Scope::All), 1);
+        assert!(!refresh.is_due(now), "it is on its way");
+        let _ = refresh.done(true);
+        assert!(!refresh.is_due(now) && refresh.is_due(now + FULL_AGAIN * 2));
+        let _ = refresh.ask(Wanted::now(Scope::Files), 2);
+        let _ = refresh.done(true);
+        assert!(refresh.is_due(now + FULL_AGAIN * 2), "the files are not everything");
+        let _ = refresh.ask(Wanted::now(Scope::All), 3);
+        let _ = refresh.done(false);
+        assert!(refresh.is_due(now), "something is missing");
+    }
+
+    #[test]
     fn nobody_waits_for_a_closed_repository() {
         let all = || Wanted::now(Scope::All);
         let mut refresh = Refresh::default();

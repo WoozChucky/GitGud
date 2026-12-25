@@ -103,6 +103,24 @@ impl Place {
         path
     }
 
+    /// From now on models use a Git in which one command can be made to fail.
+    #[cfg(windows)]
+    pub fn failing_git(&self) -> FailingGit {
+        let file = self.folder.path().join("git.cmd");
+        let script = [
+            "@if \"%~1\"==\"%GUD_TEST_FAILS%\" exit /b 1",
+            "@if \"%~1 %~2\"==\"%GUD_TEST_FAILS%\" exit /b 1",
+            "@git.exe %*",
+            "@if \"%~1-late\"==\"%GUD_TEST_FAILS%\" exit /b 1",
+            "",
+        ];
+        std::fs::write(&file, script.join("\r\n")).unwrap();
+        let git = FailingGit(());
+        git.fails("");
+        std::env::set_var("GUD_GIT_BIN", file);
+        git
+    }
+
     pub fn path(&self, name: &str) -> String {
         self.folder.path().canonicalize().unwrap().join(name).display().to_string().replace(r"\\?\", "")
     }
@@ -128,6 +146,26 @@ impl Place {
         let path = self.empty_repo(name);
         commit(&path, "a.txt", "one\n", "First");
         path
+    }
+}
+
+/// Ends before the [`Place`], which only one test at a time has.
+#[cfg(windows)]
+pub struct FailingGit(());
+
+#[cfg(windows)]
+impl FailingGit {
+    /// `status`, two words of the command, or `log-late` to fail after it.
+    pub fn fails(&self, command: &str) {
+        std::env::set_var("GUD_TEST_FAILS", command);
+    }
+}
+
+#[cfg(windows)]
+impl Drop for FailingGit {
+    fn drop(&mut self) {
+        std::env::remove_var("GUD_GIT_BIN");
+        std::env::remove_var("GUD_TEST_FAILS");
     }
 }
 

@@ -6,11 +6,12 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use common::place::{commit, git, many_commits, until, wait, write, Place};
+use common::place::{commit, commits, git, many_commits, until, wait, write, Place};
 use common::Ui;
 use gitgud_native::app::{self, actions, flow, AppModel, RepoEvent, RepoState};
 use gpui_kit::{
-    div, App, Context, Entity, FocusHandle, Focusable, IntoElement, Render, TestAppContext, Window,
+    div, App, Context, Entity, FocusHandle, Focusable, IntoElement, Render, Subscription, TestAppContext,
+    Window,
 };
 use gud_app::Event;
 use gud_store::{ProfileDraft, Session, SessionTab};
@@ -161,43 +162,171 @@ fn a_change_of_files_is_seen_and_repeats_draw_nothing(cx: &mut TestAppContext) {
     });
 }
 
+/// How often a repository was read, told that something has changed.
+struct Reads {
+    path: String,
+    model: Entity<AppModel>,
+    count: Rc<Cell<usize>>,
+    _hearing: Subscription,
+}
+
+impl Reads {
+    fn of(repo: &Entity<RepoState>, model: &Entity<AppModel>, cx: &mut TestAppContext) -> Self {
+        let count = Rc::new(Cell::new(0));
+        let of = count.clone();
+        let _hearing = cx.update(|cx| {
+            cx.subscribe(repo, move |_, event: &RepoEvent, _| {
+                if *event == RepoEvent::Refreshed {
+                    of.set(of.get() + 1);
+                }
+            })
+        });
+        let path = repo.read_with(cx, |repo, _| repo.path().to_owned());
+        Self { path, model: model.clone(), count, _hearing }
+    }
+
+    /// Tells it and checks that it is read so often.
+    #[track_caller]
+    fn told(&self, only_files: bool, last: Instant, wanted: usize, what: &str, cx: &mut TestAppContext) {
+        self.count.take();
+        let events = self.model.read_with(cx, |model, _| model.bridge().core().events().clone());
+        events.send(Event::FsChanged { path: self.path.clone(), only_files, last });
+        if wanted > 0 {
+            until(cx, what, |_| self.count.get() >= wanted);
+        }
+        wait(cx, 1000);
+        assert_eq!(self.count.take(), wanted, "{what}");
+    }
+}
+
 /// A command of GitGud is followed by a refresh, and then the file watcher
 /// tells of it as well.
 #[gpui_kit::test]
 fn what_was_read_already_is_not_read_again(cx: &mut TestAppContext) {
     let place = Place::new(cx);
     let model = place.model(cx);
-    let a = place.repo("a");
+    let repo = open(&model, &place.repo("a"), cx);
+    let reads = Reads::of(&repo, &model, cx);
+    let before = Instant::now();
+    refresh(&repo, cx);
+    reads.told(true, before, 0, "the files were read", cx);
+    reads.told(false, before, 0, "all was read", cx);
+    reads.told(true, Instant::now(), 1, "that came later", cx);
+    reads.told(false, before, 0, "all but the files is as before", cx);
+}
+
+#[cfg(windows)]
+#[gpui_kit::test]
+fn what_could_not_be_read_is_read_again(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let git = place.failing_git();
+    let model = place.model(cx);
+    let a = place.empty_repo("a");
+    many_commits(&a, 10);
+    write(&a, ".gitmodules", "");
     let repo = open(&model, &a, cx);
-    let events = model.read_with(cx, |model, _| model.bridge().core().events().clone());
-    let read = Rc::new(Cell::new(0));
-    let of = read.clone();
-    let _hearing = cx.update(|cx| {
-        cx.subscribe(&repo, move |_, event: &RepoEvent, _| {
-            if *event == RepoEvent::Refreshed {
-                of.set(of.get() + 1);
-            }
-        })
-    });
-    let tell = |only_files, last, cx: &mut TestAppContext| {
-        events.send(Event::FsChanged { path: a.clone(), only_files, last });
-        wait(cx, 1000);
-        read.take()
+    // Only this test tells what has changed.
+    let core = model.read_with(cx, |model, _| model.bridge().core().clone());
+    core.close_repo(a.clone()).unwrap();
+    let reads = Reads::of(&repo, &model, cx);
+    let read = |scope, cx: &mut TestAppContext| {
+        let done = repo.update(cx, |repo, cx| repo.refresh(scope, cx));
+        let is_done = Rc::new(Cell::new(false));
+        let of = is_done.clone();
+        cx.update(|cx| {
+            cx.spawn(async move |_| {
+                done.await;
+                of.set(true);
+            })
+            .detach()
+        });
+        until(cx, "it is read", |cx| {
+            is_done.get() && !repo.read_with(cx, |repo, _| repo.is_reading_history())
+        });
+        wait(cx, 300);
     };
 
     let before = Instant::now();
-    refresh(&repo, cx);
-    assert_eq!(tell(false, before, cx), 1, "only what was asked for");
-    assert_eq!((tell(true, before, cx), tell(false, before, cx)), (0, 0));
-    assert_eq!(tell(true, Instant::now(), cx), 1, "that came later");
-    assert_eq!(tell(false, before, cx), 0);
+    for (scope, command) in [
+        (Scope::Files, "status"),
+        (Scope::All, "status"),
+        (Scope::All, "for-each-ref"),
+        (Scope::All, "worktree"),
+        (Scope::All, "submodule"),
+        (Scope::All, "log"),
+        (Scope::All, "log-late"), // it has begun to show the history
+    ] {
+        // Another history, or none would be read.
+        commits(&a, command, 1);
+        git.fails(command);
+        read(scope, cx);
+        git.fails("");
+        let only_files = scope == Scope::Files;
+        reads.told(only_files, before, 1, &format!("{scope:?} without {command}"), cx);
+        reads.told(only_files, before, 0, &format!("{scope:?} with {command}"), cx);
+        assert_eq!(repo.read_with(cx, |repo, _| repo.error().map(|e| e.to_string())), None, "{command}");
+    }
 
-    // What could not be read is tried again.
-    std::fs::rename(place.path("a/.git"), place.path("a/was")).unwrap();
-    refresh(&repo, cx);
-    std::fs::rename(place.path("a/was"), place.path("a/.git")).unwrap();
-    assert!(tell(false, before, cx) > 0);
-    repo.read_with(cx, |repo, _| assert!(repo.error().is_none()));
+    // Status and branches are there, but not what stops a rebase.
+    git.fails("rev-parse --absolute-git-dir");
+    read(Scope::All, cx);
+    repo.read_with(cx, |repo, _| assert!(repo.data().rebase.is_none() && repo.error().is_none()));
+    git.fails("");
+    reads.told(false, before, 1, "without what stops a rebase", cx);
+
+    // A change of files is as good a reason, when something is missing.
+    git.fails("worktree");
+    read(Scope::All, cx);
+    let worktrees = |cx: &mut TestAppContext| {
+        repo.read_with(cx, |repo, _| repo.data().worktrees.as_ref().map(|worktrees| worktrees.len()))
+    };
+    assert_eq!(worktrees(cx), Some(0));
+    git.fails("");
+    reads.told(true, Instant::now(), 1, "without worktrees", cx);
+    assert_eq!(worktrees(cx), Some(1));
+}
+
+/// Older commits are a question of their own, that takes the place of one that
+/// a refresh waits for.
+#[cfg(windows)]
+#[gpui_kit::test]
+fn a_history_that_fails_while_more_is_loaded_is_read_again(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let git = place.failing_git();
+    let model = place.model(cx);
+    let a = place.empty_repo("a");
+    many_commits(&a, 1100);
+    let repo = open(&model, &a, cx);
+    let core = model.read_with(cx, |model, _| model.bridge().core().clone());
+    core.close_repo(a.clone()).unwrap();
+    let reads = Reads::of(&repo, &model, cx);
+    let before = Instant::now();
+    let rests = |cx: &mut TestAppContext| {
+        until(cx, "it is over", |cx| {
+            repo.read_with(cx, |repo, _| !repo.is_loading_more() && !repo.is_reading_history())
+        });
+        wait(cx, 1000);
+    };
+    for with_refresh in [false, true] {
+        commits(&a, "Another", 1);
+        repo.update(cx, |repo, _| repo.read_at_most(500));
+        refresh(&repo, cx);
+        rests(cx);
+        reads.told(false, before, 0, "all is there", cx);
+        commits(&a, "Another", 1);
+        git.fails("log");
+        repo.update(cx, |repo, cx| {
+            if with_refresh {
+                drop(repo.refresh(Scope::All, cx));
+            }
+            repo.load_more(cx);
+            assert!(repo.is_loading_more());
+        });
+        rests(cx);
+        git.fails("");
+        reads.told(false, before, 1, &format!("it has failed, {with_refresh}"), cx);
+        reads.told(false, before, 0, &format!("it was read, {with_refresh}"), cx);
+    }
 }
 
 #[gpui_kit::test]

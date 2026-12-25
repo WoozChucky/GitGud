@@ -7,6 +7,7 @@ mod history;
 
 use std::future::Future;
 use std::sync::Arc;
+use std::time::Instant;
 
 use futures::channel::oneshot;
 use gpui::{prelude::*, SharedString};
@@ -349,6 +350,11 @@ impl RepoState {
         async { is_done.await.unwrap_or_default() }
     }
 
+    /// Whether a change of files is a reason to read everything.
+    pub(super) fn is_due(&self) -> bool {
+        self.refresh.is_due(Instant::now())
+    }
+
     fn read(&mut self, scope: Scope, cx: &mut Context<Self>) {
         let (core, ticket) = (self.bridge.core().clone(), self.ticket());
         let (path, old, is_shown) = (self.path.clone(), self.data.clone(), self.is_shown);
@@ -415,7 +421,7 @@ impl RepoState {
             };
             let (has_overview, has_lists) = futures::join!(overview, lists);
             update(cx, &mut |this, cx| {
-                let well = has_overview && has_lists && this.reading.error.is_none();
+                let well = has_overview && has_lists && !this.reading.has_failed;
                 this.has_read(well, cx);
             });
         })
