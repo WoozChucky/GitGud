@@ -9,7 +9,6 @@ use gpui::{prelude::*, App, Task};
 use gud_app::account::OTHER_PROFILE;
 use gud_app::{Core, ProfileId};
 use gud_store::{DamagedFile, Profile, ProfileDraft, Profiles, Session, Settings, UiSettings};
-use gud_ui_core::sync::Schedule;
 use gud_ui_core::tabs::Saving;
 use gud_ui_core::Save;
 use serde_json::Value;
@@ -100,7 +99,7 @@ impl AppModel {
         let profile = self.profiles.active.clone();
         notices(cx).update(cx, |notices, cx| notices.load(&profile, cx));
         self.load_news(cx);
-        self.schedule = Schedule::new(now());
+        self.schedule.next_profile(now());
         self.ai = loaded.ai.active;
         self.stored.settings = apply_settings(loaded.ui, cx);
         let session = loaded.session.unwrap_or_default();

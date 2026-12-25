@@ -13,7 +13,7 @@ use gud_ui_core::repo::{after_pull, find_stash, AfterPull, Operation, Push, Remo
 use gud_ui_core::{t, Label};
 
 use super::flow::{self, Ended, Flow};
-use super::{settings, tell, tell_error, AppModel, RepoState};
+use super::{now, settings, tell, tell_error, AppModel, RepoState};
 use crate::hosting::create_pull;
 use crate::overlay::{self, FormField, Menu, MenuItem, PromptDialog};
 use crate::texts::{texts, Translate as _};
@@ -480,15 +480,25 @@ pub fn fetch(repo: &Entity<RepoState>, window: &mut Window, cx: &mut App) {
     });
 }
 
-async fn fetch_from(flow: &mut Flow, remote: Option<String>) -> bool {
-    let all = remote.is_none();
+/// One remote, or all. The status bar says when all were, also when another
+/// profile shows by then: the commits are there.
+async fn run_fetch(flow: &mut Flow, remote: Option<String>) -> Ended {
+    let is_all = remote.is_none();
     let work = |core: gud_app::Core, path| async move { core.fetch_remote(path, remote).await };
-    let ended = flow.run(Operation::Fetch, work).await;
-    let worked = flow.say(ended, t("toasts.fetched"));
-    if worked && all {
-        flow.fetched();
-    }
-    worked
+    let steps = async |flow: &mut Flow| {
+        let answer = flow.ask_core(work).await;
+        if is_all && answer.as_ref().is_ok_and(|output| output.code == Some(0)) {
+            let path = flow.read(|repo| repo.path().to_owned());
+            flow.with(|cx| AppModel::get(cx).update(cx, |model, cx| model.fetched(&path, now(), cx)));
+        }
+        Some(answer)
+    };
+    flow.run_steps(None, Operation::Fetch, steps).await
+}
+
+async fn fetch_from(flow: &mut Flow, remote: Option<String>) -> bool {
+    let ended = run_fetch(flow, remote).await;
+    flow.say(ended, t("toasts.fetched"))
 }
 
 /// Fast-forwards; when both sides moved, asks how to combine them.
@@ -651,13 +661,11 @@ pub fn all_repos(fetching: bool, window: &mut Window, cx: &mut App) {
         for repo in repos {
             *flow = flow.on(repo);
             let ended = if fetching {
-                flow.run(Operation::Fetch, |core, path| async move { core.fetch_remote(path, None).await })
-                    .await
+                run_fetch(flow, None).await
             } else {
                 flow.run(Operation::Pull, |core, path| async move { core.pull_repo(path).await }).await
             };
             match ended {
-                Ended::Worked if fetching => flow.fetched(),
                 Ended::Worked => {}
                 Ended::Failed(failure) => {
                     let path = flow.read(|repo| repo.path().to_owned());

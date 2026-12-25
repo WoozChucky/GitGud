@@ -26,7 +26,7 @@ use gud_ui_core::repo::{judge, titles, Failure, Operation, Scope};
 use gud_ui_core::{Label, Question};
 use tokio::sync::OwnedMutexGuard;
 
-use super::{now, tell, tell_error, AppModel, CommandLog, RepoState};
+use super::{tell, tell_error, AppModel, CommandLog, RepoState};
 use crate::bridge::Ticket;
 use crate::overlay::{ConfirmDialog, FormDialog, FormField, FormValues};
 use crate::texts::{texts, Translate as _};
@@ -429,11 +429,5 @@ impl Flow {
     pub async fn refresh(&mut self, scope: Scope) {
         let repo = self.repo.clone();
         self.with(|cx| repo.update(cx, |repo, cx| repo.refresh(scope, cx))).await;
-    }
-
-    /// A fetch of all remotes that the user asked for.
-    pub(super) fn fetched(&mut self) {
-        let path = self.read(|repo| repo.path().to_owned());
-        self.with(|cx| AppModel::get(cx).update(cx, |model, cx| model.fetched(&path, now(), cx)));
     }
 }

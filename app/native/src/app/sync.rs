@@ -71,6 +71,7 @@ impl AppModel {
         let Some(path) = tick.fetch else { return };
         let (core, ticket, of) = (self.bridge.core().clone(), self.ticket(), path.clone());
         let fetched = self.fetch_in_background(of.clone());
+        let asked = of.clone();
         let done = move |this: &mut Self,
                          fetched: Result<BackgroundFetch, String>,
                          after: Option<StatusReport>,
@@ -93,13 +94,15 @@ impl AppModel {
             let fetched = fetched.await;
             let after = match &fetched {
                 Ok(BackgroundFetch { has_news: true, .. }) => {
-                    core.run(|core| async move { core.repo_status(of).await }).await.ok()
+                    core.run(|core| async move { core.repo_status(asked).await }).await.ok()
                 }
                 _ => None,
             };
             let _ = this.update(cx, |this, cx| {
                 if ticket.holds() {
                     done(this, fetched, after, cx);
+                } else if fetched.is_ok_and(|fetched| fetched.ran) {
+                    this.fetched(&of, now(), cx);
                 }
             });
         })

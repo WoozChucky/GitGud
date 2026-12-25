@@ -200,3 +200,24 @@ fn a_clock_that_is_set_back_does_not_stop_it() {
     bench.pass(-24 * 60 * MINUTE);
     assert_eq!((bench.fetches.len(), bench.polls), (2, 1));
 }
+
+/// It is the same folder, with the same commits in it.
+#[test]
+fn what_was_fetched_counts_in_the_next_profile_and_what_failed_does_not() {
+    let mut bench = Bench::new();
+    bench.pass(0);
+    bench.pass(30_000);
+    bench.schedule.next_profile(bench.now);
+    assert_eq!(bench.schedule.last_look("/src/alpha").map(|look| look.at), Some(START));
+    bench.pass(0);
+    assert_eq!(bench.fetches.len(), 1, "half a minute ago");
+    bench.answer = Err("no such login");
+    bench.pass(30_000);
+    assert!(bench.error().is_some());
+    bench.schedule.next_profile(bench.now);
+    assert_eq!(bench.schedule.last_look("/src/alpha"), None);
+    // One of the last profile runs, and holds up nobody.
+    assert!(bench.tick().is_some());
+    bench.schedule.next_profile(bench.now);
+    assert!(bench.tick().is_some());
+}

@@ -65,6 +65,14 @@ impl Schedule {
         Schedule { looks: HashMap::new(), polled: now, fetching: false }
     }
 
+    /// Another profile shows. What was fetched is there whoever asked for it, but
+    /// what failed may work with other logins. A fetch that still runs is one of
+    /// the last profile: tell [`fetched`](Self::fetched) if it works.
+    pub fn next_profile(&mut self, now: Millis) {
+        self.looks.retain(|_, look| look.error.is_none());
+        (self.polled, self.fetching) = (now, false);
+    }
+
     pub fn last_look(&self, path: &str) -> Option<&Look> {
         self.looks.get(path)
     }

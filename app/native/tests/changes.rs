@@ -1303,6 +1303,39 @@ fn what_changes_while_another_profile_comes_is_read_after_it(cx: &mut TestAppCon
     assert_eq!(model.read_with(ui.cx, |model, _| model.profile_id().as_str().to_owned()), work);
 }
 
+/// The commits are there now, whoever asked for them.
+#[gpui_kit::test]
+fn a_fetch_that_ends_in_the_next_profile_counts_there(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (path, from) = (place.repo("a"), place.repo("from"));
+    git(&path, &["remote", "add", "origin", &from]);
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let work = work_profile(&mut ui, &model);
+    let core = model.read_with(ui.cx, |model, _| model.bridge().core().clone());
+    let tab = gud_store::SessionTab { path: path.clone(), alias: None, parent: None };
+    let session = gud_store::Session { tabs: vec![tab], active: Some(path.clone()) };
+    core.set_session(session, work.clone()).unwrap();
+    let comes = |ui: &mut Ui, id: &str| {
+        ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile(id, cx)));
+        until(ui.cx, "the other profile", |cx| {
+            model.read_with(cx, |model, _| !model.is_switching() && model.front().is_some())
+        });
+        is_read(ui, &model);
+    };
+    let repo = front(&mut ui, &model);
+    git(&path, &["config", "remote.origin.uploadpack", &format!("{HOLD}; git-upload-pack")]);
+    ui.with(|window, cx| actions::fetch(&repo, window, cx));
+    has_begun(&mut ui, &path);
+    comes(&mut ui, &work);
+    assert!(!ui.has("Fetched just now"));
+    let_on(&path);
+    until(ui.cx, "it has ended", |cx| repo.read_with(cx, |repo, _| !repo.operations().is_any()));
+    assert!(ui.has("Fetched just now"));
+    // Nor is that forgotten by the next switch.
+    comes(&mut ui, "default");
+    assert!(ui.has("Fetched just now"));
+}
+
 /// The lists of the next profile are not those that the user sees.
 #[gpui_kit::test]
 #[allow(clippy::disallowed_methods)] // what the other one has already
