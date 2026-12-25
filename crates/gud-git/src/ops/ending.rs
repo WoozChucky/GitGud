@@ -528,7 +528,12 @@ async fn look(
     let Some(found) = found else { return Ok(None) };
     let resets_files = kind == StoppedKind::Rebase;
 
-    let head = exec.run_ok(repo, &["rev-parse", "HEAD"]).await?.stdout.trim().to_owned();
+    // Each process takes a while on Windows, so those that can run side by side.
+    let (head, has_modes) = tokio::try_join!(
+        exec.run_ok(repo, &["rev-parse", "HEAD"]),
+        exec.run(repo, &["config", "--type=bool", "core.fileMode"]),
+    )?;
+    let (head, has_modes) = (head.stdout.trim().to_owned(), has_modes.stdout.trim() != "false");
     let sequencer = |name: &str| {
         let text = std::fs::read_to_string(found.git_dir.join("sequencer").join(name)).ok()?;
         Some(text.trim().to_owned()).filter(|text| !text.is_empty())
@@ -550,8 +555,6 @@ async fn look(
         _ => (head.clone(), None),
     };
 
-    let has_modes = exec.run(repo, &["config", "--type=bool", "core.fileMode"]).await?;
-    let has_modes = has_modes.stdout.trim() != "false";
     let Read { files, status, listed } = read_files(exec, repo, &found, &target, how, has_modes).await?;
     let is_in_conflict = found.oid.is_some() && found.of_rebase("amend").is_none();
 
@@ -835,13 +838,19 @@ async fn read_files(
         (file.was_in_conflict, file.is_touched) = (true, true);
     }
 
-    let written = differences(exec, repo, "AUTO_MERGE").await?;
+    let of_theirs = async {
+        let mut all = Vec::new();
+        for revision in &theirs {
+            all.push(differences(exec, repo, revision).await?);
+        }
+        Ok(all)
+    };
+    let (written, of_theirs, of_target) =
+        tokio::try_join!(differences(exec, repo, "AUTO_MERGE"), of_theirs, differences(exec, repo, target),)?;
     let is_exact = written.is_some();
     let mut others = vec![(written, true, false)];
-    for revision in &theirs {
-        others.push((differences(exec, repo, revision).await?, !is_exact, false));
-    }
-    others.push((Some(differences(exec, repo, target).await?.ok_or_else(no_target)?), false, true));
+    others.extend(of_theirs.into_iter().map(|differences| (differences, !is_exact, false)));
+    others.push((Some(of_target.ok_or_else(no_target)?), false, true));
     for (differences, is_touched, is_target) in others {
         for (path, before, after) in differences.unwrap_or_default() {
             // Git's status had nothing to say about it, so the index is as HEAD.

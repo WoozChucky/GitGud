@@ -1053,7 +1053,10 @@ async fn whatever_somebody_does(seed: u64) {
             assert!(is_right, "{error} {what}");
             assert!(is_disturbed || state(repo) == before, "{what}");
             own.keys().for_each(|text| assert!(is_there(repo, text), "{text} is gone: {what}"));
-            assert!(gud_git::stopped(&exec(), repo).await.unwrap().is_some(), "{what}");
+            // Whoever commits a pick has ended it that way.
+            let is_committed = |what: &String| what.contains(": commit") && what.ends_with("true");
+            let still_waits = gud_git::stopped(&exec(), repo).await.unwrap().is_some();
+            assert!(still_waits || did.iter().any(is_committed), "{what}");
             assert_eq!(copies, [], "{what}");
             return;
         }
