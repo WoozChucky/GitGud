@@ -109,16 +109,27 @@ async fn bad_target_errors() {
     let tmp = TempDir::new().unwrap();
     let repo = init_repo(&tmp).await;
     let err = gud_git::reflog(&exec(), &repo, Some("nosuchref")).await.unwrap_err();
-    assert!(err.to_string().contains("ambiguous"), "{err}");
+    assert!(err.to_string().contains("bad revision"), "{err}");
 }
 
 #[tokio::test]
-async fn empty_repo_errors_as_ambiguous() {
+async fn empty_repo_errors() {
     // The UI treats this as "no reflog yet".
     let tmp = TempDir::new().unwrap();
     let repo = tmp.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     git(&repo, &["init", "-q", "-b", "main"]).await;
     let err = gud_git::reflog(&exec(), &repo, None).await.unwrap_err();
-    assert!(err.to_string().contains("ambiguous"), "{err}");
+    assert!(err.to_string().contains("bad revision"), "{err}");
+}
+
+/// Git does not know what is meant otherwise.
+#[tokio::test]
+async fn a_file_may_have_the_name_of_the_branch() {
+    let tmp = TempDir::new().unwrap();
+    let repo = init_repo(&tmp).await;
+    git(&repo, &["branch", "same"]).await;
+    std::fs::write(repo.join("same"), "x").unwrap();
+    let entries = gud_git::reflog(&exec(), &repo, Some("same")).await.unwrap();
+    assert_eq!(entries[0].selector, "same@{0}");
 }

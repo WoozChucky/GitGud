@@ -550,3 +550,15 @@ fn a_folder_of_branches_is_hidden_until_all_of_it_is() {
     assert_eq!(of(&hidden[..1]).action, Action::SetHidden { branches: names(), hidden: true });
     assert_eq!(of(&hidden).action, Action::SetHidden { branches: names(), hidden: false });
 }
+
+/// The web interface has none there.
+#[test]
+fn a_line_of_the_reflog_brings_its_commit_back() {
+    let oid = oid(7);
+    let entries = menus::reflog(&oid, "commit: Lost");
+    let Action::CreateBranch(start) = &find(&entries, "menu.createBranchHere").action else { panic!() };
+    assert_eq!(start.revision, oid);
+    assert_eq!(start.label, format!("{} commit: Lost", &oid[..7]));
+    assert!(matches!(&find(&entries, "menu.checkoutCommit").action, Action::Checkout(of) if *of == oid));
+    assert!(matches!(&find(&entries, "menu.cherryPick").action, Action::CherryPick(of) if *of == oid));
+}

@@ -13,6 +13,7 @@ mod line;
 mod load;
 mod motion;
 mod pane;
+mod patch;
 mod sheet;
 mod surface;
 mod unicode;
@@ -36,6 +37,7 @@ use gud_ui_core::Save;
 
 use self::load::{Job, Part, Wanted};
 use self::pane::{Pane, PaneEvent};
+pub use self::patch::Patch;
 use self::sheet::{Kind as Lines, Sheet};
 use self::words::{say, Word};
 use crate::app::{actions, flow, AppModel, RepoEvent, RepoState};

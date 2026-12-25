@@ -545,6 +545,17 @@ pub fn tag(facts: &Facts, tag: &TagInfo) -> Vec<Entry> {
     ])
 }
 
+/// A line of the reflog, to bring back the commit it speaks of.
+pub fn reflog(oid: &str, subject: &str) -> Vec<Entry> {
+    let start = Start { revision: oid.into(), label: format!("{} {subject}", short(oid)) };
+    menu([
+        Some(Entry::new(t("menu.createBranchHere"), Action::CreateBranch(start))),
+        Some(Entry::new(t("menu.checkoutCommit"), Action::Checkout(oid.into()))),
+        Some(Entry::new(t("menu.cherryPick"), Action::CherryPick(oid.into()))),
+        Some(Entry::new(t("menu.copyId"), Action::Copy(oid.into())).below_line()),
+    ])
+}
+
 pub fn stash(stash: &StashEntry) -> Vec<Entry> {
     let StashEntry { oid, subject, .. } = stash.clone();
     menu([

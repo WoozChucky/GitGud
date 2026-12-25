@@ -8,7 +8,7 @@
 //! - `git log -g [<ref>]` walks the reflog of HEAD (default) or any
 //!   ref, newest first. `%gs` carries the action ("commit: c2",
 //!   "checkout: moving from X to Y", "merge …").
-//! - Bad target / empty repo → exit 128 "ambiguous argument" — callers
+//! - Bad target / empty repo → exit 128 "bad revision" — callers
 //!   treat that as "no reflog" (common right after `git init`).
 
 use std::path::Path;
@@ -64,7 +64,8 @@ pub async fn reflog(
         Some(t) => args.push(t),
         None => args.push("HEAD"),
     }
-    args.push(REFLOG_FORMAT);
+    // A file can have the name of a branch.
+    args.extend([REFLOG_FORMAT, "--"]);
     let run = exec.run_ok(repo, &args).await?;
     Ok(parse_reflog(&run.stdout))
 }
