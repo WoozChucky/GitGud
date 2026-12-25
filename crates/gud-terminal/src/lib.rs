@@ -33,11 +33,13 @@
 
 mod launch;
 mod open;
+mod programs;
 mod stream;
 #[cfg(windows)]
 mod wake;
 pub use launch::{launch, open_in_editor, open_terminal};
 pub use open::{open_folder, open_url};
+pub use programs::have_programs;
 
 use std::io::{Read, Write};
 use std::path::PathBuf;

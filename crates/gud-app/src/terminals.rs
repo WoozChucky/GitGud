@@ -141,4 +141,13 @@ impl Core {
         }
         Ok(())
     }
+
+    /// Whether a program runs in one of the shells: a build, a server, an editor.
+    pub fn terminals_at_work(&self) -> bool {
+        let shells: Vec<_> = match self.terms().lock() {
+            Ok(terms) => terms.values().filter_map(|(_, session)| session.pid()).collect(),
+            Err(_) => return false,
+        };
+        gud_terminal::have_programs(&shells)
+    }
 }
