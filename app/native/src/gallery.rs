@@ -11,14 +11,20 @@ use gpui::{
     Subscription, Task, UniformListScrollHandle, Window,
 };
 use gpui_base::Scrollbar;
+use gud_integrations::{Comment, Label, UserRef};
+use gud_markdown::Breaks;
 
+use crate::app::DraftKey;
 use crate::frame::Frame;
 use crate::overlay::{self, ConfirmDialog, FormDialog, FormField, Menu, MenuItem, PromptDialog, Toast};
 use crate::theme::tokens;
+use crate::ui::pictures::PictureOf;
 use crate::ui::{
-    badge, caps, key_cap, Button, ButtonKind, Checkbox, EmptyState, FileTree, HoverCard, Icon, IconButton,
-    IconName, PaneSize, Segment, Select, SelectOption, Shown, Side, SortedFiles, Spinner, Splitter, TextArea,
-    TextField, ToggleRow, TreeRow,
+    badge, caps, card_head, card_labels, card_user, card_value, day_and_time_ago, key_cap, label_chips,
+    Avatar, Button, ButtonKind, Checkbox, Chip, ChipKind, CommentTexts, Comments, DetailCard, EmptyState,
+    FileTree, HoverCard, Icon, IconButton, IconName, Markdown, PaneSize, Segment, Select, SelectOption,
+    SettingRow, SettingSection, SettingText, Shown, Side, SortedFiles, Spinner, Splitter, TextArea,
+    TextField, ToggleRow, TreeRow, WriteButton, Writing,
 };
 use crate::{texts, window};
 
@@ -41,6 +47,9 @@ pages! {
     Controls "controls",
     Fields "fields",
     Lists "lists",
+    Markdown "markdown",
+    Hosts "hosts",
+    Settings "settings",
     Menus "menus",
     Confirm "confirm",
     Prompt "prompt",
@@ -89,6 +98,9 @@ pub struct Gallery {
     collapsed: HashSet<String>,
     selected: Option<usize>,
     tree: UniformListScrollHandle,
+    text: Entity<Markdown>,
+    comments: Entity<Comments>,
+    settings: [Entity<SettingText>; 2],
     left: Entity<PaneSize>,
     top: Entity<PaneSize>,
     _panes: [Subscription; 2],
@@ -140,6 +152,9 @@ impl Gallery {
             collapsed: HashSet::from(["docs".into()]),
             selected: Some(2),
             tree: UniformListScrollHandle::new(),
+            text: cx.new(|cx| Markdown::new(TEXT, Breaks::Kept, cx)),
+            comments: Self::comments(window, cx),
+            settings: Self::settings(window, cx),
             left,
             top,
             _panes: panes,
@@ -410,6 +425,124 @@ impl Gallery {
             .into_any_element()
     }
 
+    fn comments(window: &mut Window, cx: &mut Context<Self>) -> Entity<Comments> {
+        let texts = CommentTexts {
+            empty: "No comments".into(),
+            placeholder: "Write a comment".into(),
+            send: "Comment".into(),
+        };
+        let send = |text: String, cx: &mut App| {
+            let wait = cx.background_executor().timer(Duration::from_millis(900));
+            cx.background_executor().spawn(async move {
+                wait.await;
+                match text.contains("fail") {
+                    true => Err("The host does not answer".into()),
+                    false => Ok(comment(3, "you", &text)),
+                }
+            })
+        };
+        let key = DraftKey::new("gallery", "comments", cx);
+        cx.new(|cx| {
+            let mut comments = Comments::new("comments", key, texts, send, window, cx);
+            let texts = [
+                "Looks good. With \u{201c}fail\u{201d} in a comment, sending it fails.",
+                "See `src/main.rs` and [the plan](https://example.com):\n\n- one\n- two",
+            ];
+            comments.set(vec![comment(1, "ada", texts[0]), comment(2, "bob", texts[1])], cx);
+            comments
+        })
+    }
+
+    fn hosts(&self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let label = |name: &str, color: &str| Label { name: name.into(), color: color.into() };
+        let labels = [label("bug", "d73a4a"), label("good first issue", "7057ff"), label("docs", "#fbca04")];
+        let ada = UserRef { login: "ada".into(), avatar_url: None };
+        let chips = ChipKind::ALL.map(|kind| Chip::state(kind, &format!("{kind:?}")));
+        let mut rows = vec![
+            row("States", cx).children(chips).into_any_element(),
+            row("Labels", cx).children(label_chips(&labels)).into_any_element(),
+            row("People", cx)
+                .child(Avatar::of_user(&ada, 20.))
+                .child(Avatar::new(PictureOf::Mail("".into()), "", 32.))
+                .into_any_element(),
+        ];
+        let small = {
+            let labels = labels.clone();
+            move |_: &mut Window, cx: &mut App| {
+                let lines = div().flex().flex_col().gap(px(6.));
+                let opened = day_and_time_ago("2026-01-05T10:00:00Z", cx);
+                lines
+                    .child(card_head("Say why a push was refused", Some("#12".into()), cx))
+                    .child(card_user(Some(&ada), cx))
+                    .child(card_value("Opened".into(), opened, cx))
+                    .children(card_labels(&labels, cx))
+                    .into_any_element()
+            }
+        };
+        let large = move |window: &mut Window, cx: &mut App| {
+            let opened = day_and_time_ago("2026-01-05T10:00:00Z", cx).into_any_element();
+            let labels = div().flex().flex_wrap().gap(px(4.)).children(label_chips(&labels));
+            let card = DetailCard {
+                title: "Say why a push was refused, and what to do about it".into(),
+                number: "#12".into(),
+                facts: vec![
+                    ("status".into(), "Open".into_any_element()),
+                    ("labels".into(), labels.into_any_element()),
+                    ("opened".into(), opened),
+                ],
+                body: DetailCard::body("large".into(), &TEXT.repeat(2), window, cx),
+            };
+            card.into_any_element()
+        };
+        let place = |id: &'static str, cx: &App| {
+            div().id(id).w(px(100.)).h(px(28.)).bg(tokens(cx).wash_row).child("A row")
+        };
+        let (first, second) = (place("small", cx), place("large", cx));
+        let first = HoverCard::new("small", small).always().on(first, window, cx);
+        let large = HoverCard::new("large", large).width(DetailCard::WIDTH).always();
+        let second = large.on(second, window, cx);
+        rows.push(row("A card", cx).child(first).pb(px(110.)).into_any_element());
+        rows.push(row("With all of it", cx).child(second).into_any_element());
+        rows
+    }
+
+    fn settings(window: &mut Window, cx: &mut Context<Self>) -> [Entity<SettingText>; 2] {
+        let save = |text: String, cx: &mut App| overlay::show_toast(Toast::new(format!("Saved: {text}")), cx);
+        [
+            cx.new(|cx| SettingText::new("Editor", "code", save, window, cx)),
+            cx.new(|cx| SettingText::area("Rules", "Short and plain.", save, window, cx)),
+        ]
+    }
+
+    fn all_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        let [editor, rules] = &self.settings;
+        let writing = [
+            ("set up", Writing::SetUp),
+            ("ready", Writing::Ready { can_undo: false }),
+            ("running", Writing::Running),
+            ("written", Writing::Ready { can_undo: true }),
+        ];
+        let writing = writing.map(|(id, writing)| {
+            let press = |press, _: &mut Window, cx: &mut App| {
+                overlay::show_toast(Toast::new(format!("Pressed: {press:?}")), cx);
+            };
+            WriteButton::new(id, writing, "With Claude", press, cx)
+        });
+        let tools = SettingSection::new("Tools")
+            .hint("What opens files. It is saved when the field is left.")
+            .child(SettingRow::new("Editor").hint("A name or a path.").child(editor.clone()))
+            .child(SettingRow::new("Rules for messages").child(rules.clone()));
+        let talk = SettingSection::new("Comments").child(self.comments.clone());
+        div()
+            .max_w(px(784.))
+            .px(px(32.))
+            .py(px(22.))
+            .child(tools)
+            .child(row("The AI", cx).children(writing).mb(px(28.)))
+            .child(talk)
+            .into_any_element()
+    }
+
     fn floating(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let menu = Button::new("menu", "Menu").on_click(|event, window, cx| {
             show_menu(event.position() + point(px(0.), px(8.)), window, cx);
@@ -430,6 +563,46 @@ impl Gallery {
             row("Messages", cx).child(said).child(failed).into_any_element(),
         ]
     }
+}
+
+/// One of everything that a description can have.
+const TEXT: &str = "\
+A push that the server refuses says only **failed**. It should say _why_, see
+[the report](https://example.com/report) and `src/push.rs`.
+
+#### What to do
+
+1. Read what git says
+2. Show it
+   - in the message
+   - behind the bell
+
+- [x] in English
+- [ ] in Spanish
+
+> The remote refused the push:
+> main is protected
+
+```rust
+fn refused(output: &str) -> Option<&str> {
+    output.lines().find(|line| line.starts_with(\" ! [remote rejected]\")) // a long line that scrolls to the side
+}
+```
+
+| Server | Says why | Since |
+|---|---|---|
+| GitHub | yes, with a [link](https://example.com) | always |
+| GitLab | yes | 12.0 |
+
+---
+
+The end, with ~~nothing~~ more.
+
+";
+
+fn comment(id: u64, login: &str, body: &str) -> Comment {
+    let author = UserRef { login: login.into(), avatar_url: None };
+    Comment { id, author, body: body.into(), created_at: "2026-01-05T10:00:00Z".into() }
 }
 
 fn row(label: &'static str, cx: &App) -> Div {
@@ -536,6 +709,11 @@ impl Render for Gallery {
             Page::Controls => rows(self.controls(cx)).into_any_element(),
             Page::Fields => rows(self.all_fields(cx)).into_any_element(),
             Page::Lists => self.lists(window, cx),
+            Page::Markdown => {
+                div().p(px(16.)).child(div().w(px(560.)).child(self.text.clone())).into_any_element()
+            }
+            Page::Hosts => rows(self.hosts(window, cx)).into_any_element(),
+            Page::Settings => self.all_settings(cx),
             _ => rows(self.floating(cx)).into_any_element(),
         };
         div()

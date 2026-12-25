@@ -38,6 +38,15 @@ impl Core {
         gud_integrations::pictures::picture(&url).await.map_err(|e| e.to_string())
     }
 
+    /// The picture of a user of a host, from where the host says it is. None
+    /// when there is none, or when that is no place in the web.
+    pub async fn picture(&self, address: String) -> Result<Option<Vec<u8>>, String> {
+        if !address.starts_with("https://") && !address.starts_with("http://") {
+            return Ok(None);
+        }
+        gud_integrations::pictures::picture(&address).await.map_err(|e| e.to_string())
+    }
+
     pub async fn stage_files(&self, path: String, paths: Vec<String>) -> Result<(), String> {
         let _running = self.runs(RunningKind::Change, &path);
         ops::staging::stage(self.executor(), std::path::Path::new(&path), &paths)

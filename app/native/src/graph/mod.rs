@@ -6,7 +6,6 @@
 //! can be seen is worked out before it is drawn (`frame`), so that tests and the
 //! mouse see the same as the user.
 
-pub mod avatars;
 mod drag;
 mod find;
 mod frame;
@@ -40,7 +39,6 @@ use gud_graph::{GraphModel, Oid};
 use gud_ui_core::links::split_remote_ref;
 use gud_ui_core::menus::{self, Action};
 
-use self::avatars::Avatars;
 use self::find::Find;
 use self::frame::Pictures;
 pub use self::frame::{Frame, Part, Under};
@@ -51,6 +49,7 @@ use self::scroll::{wheel, Extent, Scroll};
 use crate::app::actions::{open_menu, perform};
 use crate::app::{now, settings, AppModel, DraggedRef, Grip, RepoEvent, RepoState};
 use crate::texts::{texts, Translate as _};
+use crate::ui::pictures::{self, PictureOf, Pictures as People};
 use crate::ui::{steady, tooltip, EmptyState, IconName, SCROLLBAR};
 
 /// So long after the last movement the list counts as standing still.
@@ -172,7 +171,7 @@ impl GraphView {
             cx.subscribe_in(repo, window, Self::hear),
             cx.observe(&AppModel::get(cx), |this, _, cx| this.follow_settings(cx)),
         ];
-        if let Some(avatars) = avatars::get(cx) {
+        if let Some(avatars) = pictures::get(cx) {
             changes.push(cx.observe(&avatars, Self::see_pictures));
         }
         let shown = Shown::of(repo.read(cx));
@@ -198,7 +197,7 @@ impl GraphView {
             find: None,
             rest: None,
             author_date: settings(cx).display.author_date.clone(),
-            has_pictures: avatars::are_wanted(cx),
+            has_pictures: pictures::are_wanted(cx),
             clock: None,
             _changes: changes,
         }
@@ -228,11 +227,11 @@ impl GraphView {
 
     /// Another language draws the whole window anew anyway.
     fn follow_settings(&mut self, cx: &mut Context<Self>) {
-        let has_pictures = avatars::are_wanted(cx);
-        if let Some(avatars) = avatars::get(cx).filter(|_| self.has_pictures && !has_pictures) {
+        let has_pictures = pictures::are_wanted(cx);
+        if let Some(avatars) = pictures::get(cx).filter(|_| self.has_pictures && !has_pictures) {
             // Nor for those that somebody was about to be asked for.
             self.rest = None;
-            avatars.update(cx, |avatars, _| avatars.forget_waiting());
+            avatars.update(cx, |avatars, _| avatars.forget_authors());
         }
         let now = settings(cx);
         if now.display.author_date != self.author_date || has_pictures != self.has_pictures {
@@ -613,7 +612,7 @@ impl GraphView {
 
     /// The pictures of the authors of these commits, as far as they are there.
     fn pictures(&mut self, rows: Range<u32>, scale: Scale, cx: &mut Context<Self>) -> Pictures {
-        let avatars = avatars::get(cx).filter(|_| self.has_pictures && scale.avatar > 0.);
+        let avatars = pictures::get(cx).filter(|_| self.has_pictures && scale.avatar > 0.);
         let Some(avatars) = avatars else {
             self.rest = None;
             return Vec::new();
@@ -624,8 +623,9 @@ impl GraphView {
         for commit in rows.filter_map(|row| self.shown.model.commit(row)) {
             if seen.insert(commit.author_id) {
                 let known = avatars.read(cx);
-                is_one_new |= known.is_new(&commit.author.email);
-                found.extend(known.picture(&commit.author.email).map(|picture| (commit.author_id, picture)));
+                let of = PictureOf::Mail(commit.author.email.clone().into());
+                is_one_new |= known.is_new(&of);
+                found.extend(known.picture(&of).map(|picture| (commit.author_id, picture)));
             }
         }
         // Nobody is asked for a picture of those that only come by.
@@ -638,8 +638,8 @@ impl GraphView {
                 let _ = this.update(cx, |this, cx| {
                     let model = this.shown.model.clone();
                     let commits = this.frame.commits.clone().filter_map(|row| model.commit(row));
-                    let emails: Vec<_> = commits.map(|commit| commit.author.email.clone()).collect();
-                    avatars.update(cx, |avatars, cx| avatars.ask(emails.iter().map(|email| &**email), cx));
+                    let emails: Vec<_> = commits.map(|commit| commit.author.email.clone().into()).collect();
+                    avatars.update(cx, |avatars, cx| avatars.ask_authors(emails, cx));
                 });
             });
             self.rest = Some((place.0, place.1, wait));
@@ -648,11 +648,14 @@ impl GraphView {
     }
 
     /// A picture has come: draws it if it is one of those that are visible.
-    fn see_pictures(&mut self, avatars: Entity<Avatars>, cx: &mut Context<Self>) {
+    fn see_pictures(&mut self, avatars: Entity<People>, cx: &mut Context<Self>) {
         let avatars = avatars.read(cx);
         let mut dots = self.frame.band.dots.iter().filter(|dot| !dot.picture);
         let mut commits = dots.by_ref().filter_map(|dot| self.shown.model.commit(dot.row));
-        if self.has_pictures && commits.any(|commit| avatars.picture(&commit.author.email).is_some()) {
+        if self.has_pictures
+            && commits
+                .any(|commit| avatars.picture(&PictureOf::Mail(commit.author.email.clone().into())).is_some())
+        {
             cx.notify();
         }
     }

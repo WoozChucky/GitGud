@@ -102,12 +102,18 @@ pub fn copy(text: impl Into<String>, cx: &mut App) {
     clipboard::copy(text, cx, |cx| tell(cx.t("toasts.copied"), cx));
 }
 
+/// Stands in for the browser. Every test has one, so that none opens a page.
+pub struct Browser(pub fn(String) -> Result<(), String>);
+
+impl gpui::Global for Browser {}
+
 /// Opens a page in the browser. None when there is none GitGud knows about.
 pub fn open_web(url: Option<String>, cx: &mut App) {
     match url {
         Some(url) => {
+            let open = cx.try_global::<Browser>().map_or(open_in_browser as _, |browser| browser.0);
             // Starting a browser can take a moment.
-            let opened = cx.background_executor().spawn(async move { open_in_browser(url) });
+            let opened = cx.background_executor().spawn(async move { open(url) });
             tell_failure(opened, cx);
         }
         None => tell_error(cx.t("toasts.noWebPage"), cx),

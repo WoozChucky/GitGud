@@ -7,7 +7,7 @@ use gud_ui_core::drafts::{CommitDraft, Drafts};
 use gud_ui_core::notices::{Facts, Notice, Notices};
 use gud_ui_core::Save;
 
-use super::now;
+use super::{now, unsent};
 use crate::memory;
 
 /// Commit messages that are not finished, by the path of their repository.
@@ -90,4 +90,5 @@ impl NoticeStore {
 pub(super) fn forget_profile(id: &str, cx: &mut App) {
     memory::set(gud_ui_core::notices::forget(id), cx);
     memory::set(gud_ui_core::news::forget(id), cx);
+    unsent(cx).update(cx, |unsent, _| unsent.forget_profile(id));
 }

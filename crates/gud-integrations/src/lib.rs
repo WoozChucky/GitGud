@@ -23,6 +23,7 @@ pub mod models;
 pub mod oauth;
 pub mod pictures;
 pub mod remote;
+pub mod time;
 pub mod trello;
 
 pub use adapter::{HostingAdapter, IssueTrackerAdapter};

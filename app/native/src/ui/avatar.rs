@@ -1,0 +1,81 @@
+use gpui::{div, img, prelude::*, px, App, ObjectFit, SharedString, Task, Window};
+
+use super::pictures::{self, PictureOf};
+use crate::theme::tokens;
+
+/// The picture of somebody. Until it is there, and when there is none, it is
+/// the first letter of the name.
+#[derive(IntoElement)]
+pub struct Avatar {
+    of: PictureOf,
+    letter: SharedString,
+    size: f32,
+}
+
+/// Waits for a picture, and is told about that one only.
+struct Waiting {
+    _change: Option<gpui::Subscription>,
+    _ask: Task<()>,
+}
+
+impl Avatar {
+    pub fn new(of: PictureOf, name: &str, size: f32) -> Self {
+        let letter = name.trim().chars().next().unwrap_or('?');
+        Self { of, letter: letter.to_uppercase().collect::<String>().into(), size }
+    }
+
+    /// Of a user of a host, who may have none.
+    pub fn of_user(user: &gud_integrations::UserRef, size: f32) -> Self {
+        Self::new(PictureOf::Address(user.avatar_url.clone().unwrap_or_default().into()), &user.login, size)
+    }
+}
+
+impl RenderOnce for Avatar {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let tokens = tokens(cx);
+        let pictures = pictures::get(cx).filter(|_| self.of.is_wanted(cx));
+        let picture = pictures.and_then(|pictures| {
+            let known = pictures.read(cx);
+            if let Some(picture) = known.picture(&self.of) {
+                return Some(picture);
+            }
+            if known.is_new(&self.of) {
+                let (id, of) = (SharedString::from(format!("avatar {:?}", self.of)), self.of.clone());
+                window.use_keyed_state(id, cx, move |_, cx| {
+                    let wanted = of.clone();
+                    let change = cx.observe(&pictures, move |_: &mut Waiting, pictures, cx| {
+                        if pictures.read(cx).picture(&wanted).is_some() {
+                            cx.notify();
+                        }
+                    });
+                    // Not while something is drawn.
+                    let ask = cx.spawn(async move |_, cx| {
+                        cx.update(|cx| pictures.update(cx, |pictures, cx| pictures.ask(of, cx)));
+                    });
+                    Waiting { _change: Some(change), _ask: ask }
+                });
+            }
+            None
+        });
+        let size = px(self.size);
+        div()
+            .flex_none()
+            .size(size)
+            .rounded_full()
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .justify_center()
+            .map(|this| match picture {
+                Some(picture) => {
+                    this.child(img(picture).size(size).rounded_full().object_fit(ObjectFit::Cover))
+                }
+                None => this
+                    .bg(tokens.bg_raised)
+                    .text_color(tokens.fg_dim)
+                    .text_size(px((self.size * 0.55).round()))
+                    .font_weight(tokens.semibold)
+                    .child(self.letter),
+            })
+    }
+}

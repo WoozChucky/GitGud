@@ -195,60 +195,12 @@ fn plural(n: i64, unit: &str) -> String {
 // ---- GitHub display helpers (Phase 5 part 5d) ----
 
 use gud_integrations::models::{Issue, IssueState, PrState, PullRequest};
-
-/// RFC3339 (`YYYY-MM-DDTHH:MM:SS` + `Z` or `±HH:MM`) → unix seconds.
-/// Hand-rolled on purpose: the workspace carries no date dependency and the
-/// integrations models deliberately keep raw provider strings.
-/// Fractional seconds are ignored; anything unexpected → None (callers then
-/// print the raw string).
-pub fn rfc3339_to_epoch(s: &str) -> Option<i64> {
-    let (date, rest) = s.split_once('T')?;
-    let mut dp = date.split('-');
-    let (y, m, d): (i64, i64, i64) =
-        (dp.next()?.parse().ok()?, dp.next()?.parse().ok()?, dp.next()?.parse().ok()?);
-    if dp.next().is_some() || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
-        return None;
-    }
-    // time: HH:MM:SS[.frac] followed by Z / ±HH:MM / end-of-string
-    let cut = rest.find(['Z', '+', '-']).unwrap_or(rest.len());
-    let (time, offset) = rest.split_at(cut);
-    let mut tp = time.split(':');
-    let (hh, mm, ss): (i64, i64, i64) =
-        (tp.next()?.parse().ok()?, tp.next()?.parse().ok()?, tp.next()?.split('.').next()?.parse().ok()?);
-    if hh > 23 || mm > 59 || ss > 60 {
-        return None;
-    }
-    let off_secs = match offset {
-        "" | "Z" => 0,
-        o if o.starts_with('+') => offset_secs(&o[1..])?,
-        o if o.starts_with('-') => -offset_secs(&o[1..])?,
-        _ => return None,
-    };
-    Some(days_from_civil(y, m, d) * 86_400 + hh * 3600 + mm * 60 + ss - off_secs)
-}
-
-fn offset_secs(hhmm: &str) -> Option<i64> {
-    let (h, m) = hhmm.split_once(':')?;
-    let h: i64 = h.parse().ok()?;
-    let m: i64 = m.parse().ok()?;
-    Some(h * 3600 + m * 60)
-}
-
-/// Days since 1970-01-01 for a proleptic-Gregorian date (Hinnant's
-/// `days_from_civil`; exact for the range GitHub emits).
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400; // [0, 399]
-    let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
+use gud_integrations::time::epoch;
 
 /// Relative age of an RFC3339 string (reuses `rel_time`); the raw string
 /// on parse failure.
 pub fn iso_age(iso: &str, now: i64) -> String {
-    match rfc3339_to_epoch(iso) {
+    match epoch(iso) {
         Some(ts) => rel_time(ts, now),
         None => iso.to_string(),
     }
@@ -469,29 +421,9 @@ mod tests {
     // ---- RFC3339 + line formatters ----
 
     #[test]
-    fn rfc3339_to_epoch_known_values() {
-        // Anchors: 1970-01-01 = 0, 2000-01-01 = 10957 days, 2026-01-01 =
-        // 1767225600; 2026-12-22 is day 355 of the year.
-        assert_eq!(rfc3339_to_epoch("1970-01-01T00:00:00Z"), Some(0));
-        assert_eq!(rfc3339_to_epoch("2000-01-01T00:00:00Z"), Some(10_957 * 86_400));
-        assert_eq!(rfc3339_to_epoch("2026-12-22T00:00:00Z"), Some(1_797_897_600));
-        assert_eq!(rfc3339_to_epoch("2026-12-22T10:30:00Z"), Some(1_797_935_400));
-        assert_eq!(rfc3339_to_epoch("2026-12-22T10:30:00+01:00"), Some(1_797_931_800));
-        assert_eq!(rfc3339_to_epoch("2026-12-22T10:30:00.123Z"), Some(1_797_935_400));
-    }
-
-    #[test]
-    fn rfc3339_rejects_garbage() {
-        assert_eq!(rfc3339_to_epoch("not a date"), None);
-        assert_eq!(rfc3339_to_epoch("2026-13-22T00:00:00Z"), None); // month 13
-        assert_eq!(rfc3339_to_epoch("2026-12-22T25:00:00Z"), None); // hour 25
-        assert_eq!(rfc3339_to_epoch("2026-12-22"), None); // no time part
-    }
-
-    #[test]
     fn iso_age_falls_back_to_raw() {
         assert_eq!(iso_age("garbage", 0), "garbage");
-        let now = rfc3339_to_epoch("2026-12-22T12:00:00Z").unwrap();
+        let now = epoch("2026-12-22T12:00:00Z").unwrap();
         assert_eq!(iso_age("2026-12-22T00:00:00Z", now), "12 hours ago");
     }
 
@@ -514,7 +446,7 @@ mod tests {
 
     #[test]
     fn pr_line_formats() {
-        let now = rfc3339_to_epoch("2026-12-22T12:00:00Z").unwrap();
+        let now = epoch("2026-12-22T12:00:00Z").unwrap();
         assert_eq!(
             pr_line(&sample_pr(42, PrState::Open, true), now),
             "#42 [draft] Add widgets — feat/widgets → main · alice · 12 hours ago"
@@ -531,7 +463,7 @@ mod tests {
 
     #[test]
     fn issue_line_formats() {
-        let now = rfc3339_to_epoch("2026-12-22T12:00:00Z").unwrap();
+        let now = epoch("2026-12-22T12:00:00Z").unwrap();
         let mut issue = Issue {
             number: 7,
             title: "Crash on startup".into(),
@@ -578,7 +510,7 @@ mod tests {
 
     #[test]
     fn tracker_issue_line_formats() {
-        let now = rfc3339_to_epoch("2026-12-22T12:00:00Z").unwrap();
+        let now = epoch("2026-12-22T12:00:00Z").unwrap();
         let mut issue = sample_tracker_issue();
         assert_eq!(
             tracker_issue_line(&issue, now),
@@ -595,7 +527,7 @@ mod tests {
 
     #[test]
     fn tracker_issue_detail_shapes() {
-        let now = rfc3339_to_epoch("2026-12-22T12:00:00Z").unwrap();
+        let now = epoch("2026-12-22T12:00:00Z").unwrap();
         let mut issue = sample_tracker_issue();
         issue.description = Some("Stack trace here".into());
         issue.transitions.push(gud_integrations::models::StatusTransition {

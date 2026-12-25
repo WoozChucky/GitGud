@@ -2,16 +2,21 @@
 
 mod common;
 
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
 use common::Ui;
+use gitgud_native::app::{unsent, DraftKey};
 use gitgud_native::soon;
+use gitgud_native::ui::pictures::{self, PictureOf};
 use gitgud_native::ui::{
-    Button, Checkbox, FieldEvent, FileTree, HoverCard, IconButton, IconName, PaneSize, PaneSizeEvent, Press,
-    Segment, Select, SelectEvent, SelectOption, Side, SortedFiles, Splitter, TextArea, TextField, ToggleRow,
+    in_sight, Avatar, Button, Checkbox, Chip, CommentTexts, Comments, DetailCard, FieldEvent, FileTree,
+    HoverCard, IconButton, IconName, Markdown, PaneSize, PaneSizeEvent, Press, Segment, Select, SelectEvent,
+    SelectOption, SettingText, Side, SortedFiles, Splitter, TextArea, TextField, ToggleRow, WriteButton,
+    WritePress, Writing,
 };
-use gpui_kit::test::{TestInput, TestQueryExt};
+use gpui_kit::test::{TestEventExt, TestInput, TestQueryExt, TestSupportExt as _, TestWindowExt};
 use gpui_kit::{
     div, point, prelude::*, px, AnyElement, App, Bounds, Context, ElementInputHandler, Entity,
     EntityInputHandler as _, FocusHandle, Focusable, KeyDownEvent, KeyUpEvent, Keystroke, PlatformInput,
@@ -721,7 +726,6 @@ fn a_tree_makes_only_the_lines_in_view(cx: &mut TestAppContext) {
             });
             let tree =
                 FileTree::new("files", Rc::new(rows), &files.scroll, toggle, move |at, depth, _, _| {
-                    use gpui_kit::test::TestSupportExt as _;
                     div()
                         .id(at)
                         .test_support()
@@ -739,4 +743,545 @@ fn a_tree_makes_only_the_lines_in_view(cx: &mut TestAppContext) {
     ui.click("folder000");
     assert_eq!(log(&mut ui, &page), ["folder000"]);
     assert_eq!(ui.find("folder000").expanded(), Some(true));
+}
+
+/// A description in a box that scrolls.
+struct Text {
+    view: Entity<Markdown>,
+    scroll: gpui_kit::ScrollHandle,
+}
+
+fn show_text<'a>(cx: &'a mut TestAppContext, text: &str) -> (Ui<'a>, Entity<Page<Text>>) {
+    let text = text.to_owned();
+    open(
+        cx,
+        |_, cx| {
+            let view = cx.new(|cx| Markdown::new(text, gud_markdown::Breaks::Kept, cx));
+            (Text { view, scroll: gpui_kit::ScrollHandle::new() }, Vec::new())
+        },
+        |text, _, cx| {
+            let press = |name: &'static str| {
+                Button::new(name, name).on_click(cx.listener(move |page: &mut Page<Text>, _, _, _| {
+                    page.log.push(name.into());
+                }))
+            };
+            let scroll = div().id("scroll").w(px(400.)).h(px(300.)).overflow_y_scroll();
+            div()
+                .child(press("Before"))
+                .child(
+                    div()
+                        .relative()
+                        .child(scroll.track_scroll(&text.scroll).child(text.view.clone()))
+                        .child(in_sight(&text.scroll)),
+                )
+                .child(press("After"))
+                .into_any_element()
+        },
+    )
+}
+
+fn labels(ui: &mut Ui, role: Role) -> Vec<String> {
+    let found = ui.with(|window, _| window.find_all_by_role(role));
+    found.iter().filter_map(|element| element.label().map(str::to_owned)).collect()
+}
+
+fn clipboard(ui: &mut Ui) -> Option<String> {
+    ui.cx.read_from_clipboard().and_then(|item| item.text())
+}
+
+#[gpui_kit::test]
+fn markdown_shows_headings_lists_tables_and_code(cx: &mut TestAppContext) {
+    let written = "## Why\n\nIt was **slow** and `odd`.\n\n1. one\n2. two\n\n|a|b|\n|-|-|\n|1|2|\n\n\
+                   ```rust\nlet a = 1;\nlet b = 2;\n```\n\n> quoted";
+    let (mut ui, page) = show_text(cx, written);
+    assert_eq!(labels(&mut ui, Role::Heading), ["Why"]);
+    assert_eq!(labels(&mut ui, Role::Paragraph), ["It was slow and odd.", "quoted"]);
+    assert_eq!(labels(&mut ui, Role::ListItem), ["one", "two"]);
+    assert_eq!(labels(&mut ui, Role::Row), ["a b", "1 2"]);
+    assert_eq!(labels(&mut ui, Role::Code), ["let a = 1;", "let b = 2;"]);
+    // Nothing covers anything else, and all of it has a place.
+    let tops: Vec<_> =
+        ["Why", "one", "a b", "let b = 2;", "quoted"].map(|name| ui.find(name).bounds()).into();
+    assert!(tops.windows(2).all(|two| two[0].bottom() <= two[1].top()), "{tops:?}");
+    let height = page.read_with(ui.cx, |page, cx| page.thing.view.read(cx).height());
+    assert!(height > px(200.) && height < px(400.), "{height}");
+    // Another text takes its place.
+    page.update(ui.cx, |page, cx| page.thing.view.update(cx, |view, cx| view.set("other", cx)));
+    assert_eq!(labels(&mut ui, Role::Paragraph), ["other"]);
+    assert!(!ui.has("Why"));
+}
+
+#[gpui_kit::test]
+fn a_link_opens_with_mouse_and_keyboard_and_only_web_addresses(cx: &mut TestAppContext) {
+    let far = "word\n\n".repeat(40);
+    let written = format!(
+        "[one](https://one.test/a?b=c) [no](javascript:alert(1)) [no](file:///c:/windows)\n\n{far}[two](http://two.test)"
+    );
+    let (mut ui, page) = show_text(cx, &written);
+    assert_eq!(ui.opened(), [""; 0], "nothing opens by itself");
+    assert_eq!(labels(&mut ui, Role::Link), ["one"]);
+    ui.click("one");
+    assert_eq!(ui.opened(), ["https://one.test/a?b=c"]);
+    // Whoever drags over it wants the text.
+    let link = ui.find("one").bounds();
+    ui.with(|window, cx| {
+        window.drag(link.origin + point(px(1.), px(8.)), link.top_right() + point(px(-1.), px(8.)), cx)
+    });
+    assert_eq!(ui.opened(), [""; 0]);
+    // The address is told, as it is.
+    ui.move_to(point(px(900.), px(600.)));
+    ui.wait(1000);
+    ui.move_to(link.center());
+    ui.wait(1000);
+    assert_eq!(ui.tooltips(), ["https://one.test/a?b=c"]);
+    ui.click("Before");
+    for (key, on) in
+        [("tab", "one"), ("tab", "two"), ("tab", "After"), ("shift-tab", "two"), ("shift-tab", "one")]
+    {
+        ui.press(key);
+        assert_eq!(ui.focused(), [on]);
+        assert!(ui.on().visible());
+    }
+    ui.press("tab");
+    ui.press("enter");
+    assert_eq!(ui.opened(), ["http://two.test"]);
+    ui.press("shift-tab");
+    ui.press("shift-tab");
+    assert_eq!(ui.focused(), ["Before"]);
+    log(&mut ui, &page);
+}
+
+#[gpui_kit::test]
+fn an_address_cannot_look_like_another_one(cx: &mut TestAppContext) {
+    let (mut ui, _) = show_text(cx, "[\u{202e}moc.knab](https://evil.test/\u{202e}gpj)");
+    let name = "<U+202E>moc.knab";
+    assert_eq!(labels(&mut ui, Role::Link), [name]);
+    let link = ui.with(|window, _| window.find_all_by_role(Role::Link)[0].bounds());
+    ui.move_to(link.center());
+    ui.wait(1000);
+    let told = ui.tooltips();
+    assert!(told.len() == 1 && !told[0].contains('\u{202e}'), "{told:?}");
+}
+
+#[gpui_kit::test]
+fn text_of_a_description_can_be_selected_and_copied(cx: &mut TestAppContext) {
+    let far = "word\n\n".repeat(40);
+    let written = format!("## Title\n\nfirst **bold** text\n\n- a\n- b\n\n|x|y|\n|-|-|\n|1|2|\n\n{far}last");
+    let (mut ui, page) = show_text(cx, &written);
+    let place = |ui: &mut Ui, name: &str| ui.find(name).bounds();
+    let (from, to) = (place(&mut ui, "Title"), place(&mut ui, "1 2"));
+    ui.with(|window, cx| {
+        window.drag(from.origin + point(px(1.), px(8.)), to.bottom_right() - point(px(2.), px(4.)), cx)
+    });
+    ui.press("ctrl-c");
+    assert_eq!(clipboard(&mut ui).as_deref(), Some("Title\n\nfirst bold text\n\na\nb\n\nx\ty\n1\t2"));
+    // Only a part of a line.
+    let line = place(&mut ui, "first bold text");
+    let at = line.bottom_left() + point(px(1.), px(-8.));
+    ui.with(|window, cx| window.drag(at, at + point(px(30.), px(0.)), cx));
+    ui.press("ctrl-c");
+    let part = clipboard(&mut ui).unwrap();
+    assert!("first bold text".starts_with(&part) && part.len() > 2 && part.len() < 9, "{part}");
+    // What was scrolled away in between belongs to it.
+    let start = place(&mut ui, "Title").origin + point(px(1.), px(8.));
+    ui.with(|window, cx| window.pointer_down(start, gpui_kit::MouseButton::Left, cx));
+    ui.with(|window, cx| {
+        window.pointer_move(start + point(px(9.), px(9.)), Some(gpui_kit::MouseButton::Left), cx)
+    });
+    page.update(ui.cx, |page, cx| {
+        page.thing.scroll.scroll_to_bottom();
+        cx.notify();
+    });
+    let end = place(&mut ui, "last");
+    let end = end.bottom_left() + point(px(200.), px(-2.));
+    ui.with(|window, cx| window.pointer_move(end, Some(gpui_kit::MouseButton::Left), cx));
+    ui.with(|window, cx| window.pointer_up(end, gpui_kit::MouseButton::Left, cx));
+    ui.press("ctrl-c");
+    let all = clipboard(&mut ui).unwrap();
+    assert_eq!(all.matches("word").count(), 40, "{all}");
+    assert!(all.starts_with("Title") && all.ends_with("last"), "{all}");
+}
+
+/// With `--release` a window with a text of any length has to be ready for the
+/// next picture of the screen.
+#[gpui_kit::test]
+fn a_megabyte_of_markdown_does_not_hold_up_the_window(cx: &mut TestAppContext) {
+    let limit = Duration::from_millis(if cfg!(debug_assertions) { 400 } else { 16 });
+    let part = "Some **text** with a [link](https://a.test) and `code`, and more of it.\n\n";
+    let texts = [
+        part.repeat(14_000),
+        "word ".repeat(200_000),
+        "x".repeat(1_000_000),
+        "[a](https://a.test) ".repeat(5_000),
+        format!("|a|b|\n|-|-|\n{}", "|one|[two](https://a.test)|\n".repeat(20_000)),
+        format!("```\n{}\n```", "let a = 1;\n".repeat(80_000)),
+        "> ".repeat(500_000),
+        "- a\n".repeat(250_000),
+    ];
+    let (mut ui, page) = show_text(cx, "short");
+    for text in texts {
+        let name: String = text.chars().take(20).collect();
+        let start = std::time::Instant::now();
+        page.update(ui.cx, |page, cx| page.thing.view.update(cx, |view, cx| view.set(text, cx)));
+        ui.cx.update(|_| ()); // the picture that still has the old text
+        assert!(start.elapsed() < limit, "{name}: {:?} to begin", start.elapsed());
+        assert!(ui.with(|_, _| true)); // it is read
+        for by in [0., -500., -100_000_000.] {
+            ui.wheel(point(px(100.), px(150.)), by);
+            let start = std::time::Instant::now();
+            ui.with(|window, _| window.refresh());
+            // Two pictures: the one asked for and the one of the test.
+            let took = start.elapsed() / 2;
+            assert!(took < limit, "{name}: {took:?} for a picture after {by}");
+        }
+        page.update(ui.cx, |page, _| page.thing.scroll.set_offset(point(px(0.), px(0.))));
+    }
+    assert_eq!(ui.opened(), [""; 0]);
+}
+
+// ---- people ----
+
+/// A PNG of one pixel.
+fn pixel() -> std::sync::Arc<gpui_kit::RenderImage> {
+    std::sync::Arc::new(gpui_kit::RenderImage::new([image::Frame::new(image::RgbaImage::new(1, 1))]))
+}
+
+/// Who was asked for a picture. Those of ada get one.
+fn asked_pictures(cx: &mut TestAppContext) -> Rc<RefCell<Vec<PictureOf>>> {
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let list = asked.clone();
+    cx.update(|cx| {
+        let load = move |of: PictureOf, cx: &mut App| {
+            let is_there = format!("{of:?}").contains("ada");
+            list.borrow_mut().push(of);
+            let wait = cx.background_executor().timer(Duration::from_millis(10));
+            cx.background_executor().spawn(async move {
+                wait.await;
+                is_there.then(pixel)
+            })
+        };
+        pictures::start(load, cx);
+    });
+    asked
+}
+
+/// The settings are not even read, so authors may not be asked for.
+#[gpui_kit::test]
+fn pictures_of_hosts_do_not_depend_on_the_setting_for_authors(cx: &mut TestAppContext) {
+    let place = common::place::Place::new(cx);
+    place.model(cx);
+    let asked = asked_pictures(cx);
+    let (mut ui, page) = open(
+        cx,
+        |_, _| ((), Vec::new()),
+        |(), _, _| {
+            let address = |name: &str| PictureOf::Address(format!("https://host.test/{name}").into());
+            div()
+                .child(Avatar::new(address("ada"), "ada", 20.))
+                .child(Avatar::new(address("ada"), "ada", 20.))
+                .child(Avatar::new(address("bob"), "bob", 20.))
+                .child(Avatar::new(PictureOf::Address("".into()), "eve", 20.))
+                .child(Avatar::new(PictureOf::Mail("ada@example.com".into()), "ada", 20.))
+                .into_any_element()
+        },
+    );
+    ui.wait(100);
+    page.update(ui.cx, |_, cx| cx.notify());
+    ui.wait(100);
+    let mut asked = asked.borrow().clone();
+    asked.sort_by_key(|of| format!("{of:?}"));
+    let address = |name: &str| PictureOf::Address(format!("https://host.test/{name}").into());
+    assert_eq!(asked, [address("ada"), address("bob")], "each once, and nobody else");
+    let pictures = ui.cx.read(pictures::get).unwrap();
+    assert!(pictures.read_with(ui.cx, |pictures, _| pictures.picture(&address("ada")).is_some()));
+}
+
+/// Hosts are asked first, and a card that is gone is forgotten in the end.
+#[gpui_kit::test]
+fn a_few_pictures_are_asked_for_at_once(cx: &mut TestAppContext) {
+    let asked = asked_pictures(cx);
+    let pictures = cx.read(pictures::get).unwrap();
+    pictures.update(cx, |pictures, cx| {
+        for at in 0..200 {
+            pictures.ask(PictureOf::Address(format!("https://host.test/{at}").into()), cx);
+        }
+    });
+    assert_eq!(asked.borrow().len(), 6);
+    cx.executor().advance_clock(Duration::from_secs(10));
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(10));
+    cx.run_until_parked();
+    let asked = asked.borrow();
+    assert!(asked.len() > 6 && asked.len() <= 6 + 64, "{}", asked.len());
+    assert_eq!(asked[6], PictureOf::Address("https://host.test/199".into()), "the newest first");
+}
+
+// ---- comments ----
+
+fn comment(id: u64, body: &str) -> gud_integrations::Comment {
+    gud_integrations::Comment {
+        id,
+        author: gud_integrations::UserRef { login: "ada".into(), avatar_url: None },
+        body: body.into(),
+        created_at: "2001-09-09T12:00:00Z".into(),
+    }
+}
+
+/// Who waits for an answer.
+type Answer = futures::channel::oneshot::Sender<Result<gud_integrations::Comment, String>>;
+
+/// What was sent, and what it is still waiting for.
+type Said = (String, Option<Answer>);
+
+struct Talk {
+    comments: Option<Entity<Comments>>,
+    sent: Rc<RefCell<Vec<Said>>>,
+}
+
+impl Talk {
+    fn answer(&self, at: usize, answer: Result<gud_integrations::Comment, String>) {
+        self.sent.borrow_mut()[at].1.take().unwrap().send(answer).unwrap();
+    }
+
+    fn texts(&self) -> Vec<String> {
+        self.sent.borrow().iter().map(|(text, _)| text.clone()).collect()
+    }
+}
+
+fn comments(
+    sent: &Rc<RefCell<Vec<Said>>>,
+    about: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<Comments> {
+    let (sent, key) = (sent.clone(), DraftKey::new("C:/a", about, cx));
+    let texts = CommentTexts { empty: "None".into(), placeholder: "Say it".into(), send: "Comment".into() };
+    let send = move |text: String, cx: &mut App| {
+        let (answer, wait) = futures::channel::oneshot::channel();
+        sent.borrow_mut().push((text, Some(answer)));
+        cx.background_executor().spawn(async move { wait.await.unwrap() })
+    };
+    cx.new(|cx| Comments::new("comments", key, texts, send, window, cx))
+}
+
+fn talk(cx: &mut TestAppContext) -> (Ui<'_>, Entity<Page<Talk>>) {
+    open(
+        cx,
+        |window, cx| {
+            let sent = Rc::default();
+            let view = comments(&sent, "pull 1", window, cx);
+            view.update(cx, |view, cx| view.set(vec![comment(1, "first")], cx));
+            (Talk { comments: Some(view), sent }, Vec::new())
+        },
+        |talk, _, _| div().w(px(400.)).children(talk.comments.clone()).into_any_element(),
+    )
+}
+
+fn written(ui: &mut Ui, about: &str) -> String {
+    ui.with(|_, cx| {
+        let key = DraftKey::new("C:/a", about, cx);
+        unsent(cx).read(cx).text(&key).to_string()
+    })
+}
+
+#[gpui_kit::test]
+fn a_comment_stays_until_it_was_sent(cx: &mut TestAppContext) {
+    let (mut ui, page) = talk(cx);
+    assert_eq!(labels(&mut ui, Role::Paragraph), ["first"]);
+    ui.click("Say it");
+    ui.press("ctrl-enter");
+    ui.write("  ");
+    ui.press("ctrl-enter");
+    assert!(page.read_with(ui.cx, |page, _| page.thing.texts().is_empty()), "nothing to say");
+    ui.write("so _it_ is\n");
+    ui.press("ctrl-enter");
+    assert_eq!(page.read_with(ui.cx, |page, _| page.thing.texts()), ["so _it_ is"]);
+    ui.write("more");
+    assert_eq!(written(&mut ui, "pull 1"), "  so _it_ is\n", "not while it is on its way");
+    page.read_with(ui.cx, |page, _| page.thing.answer(0, Err("The server is asleep.".into())));
+    ui.wait(10);
+    assert!(ui.has("The server is asleep."));
+    assert_eq!(written(&mut ui, "pull 1"), "  so _it_ is\n");
+    assert_eq!(labels(&mut ui, Role::Paragraph), ["first"]);
+    // Again, and with more, without touching the mouse.
+    ui.write("more");
+    ui.press("ctrl-enter");
+    page.read_with(ui.cx, |page, _| page.thing.answer(1, Ok(comment(2, "so _it_ is\nmore"))));
+    ui.wait(10);
+    assert_eq!(page.read_with(ui.cx, |page, _| page.thing.texts()), ["so _it_ is", "so _it_ is\nmore"]);
+    assert_eq!(labels(&mut ui, Role::Paragraph), ["first", "so it is more"]);
+    assert_eq!(written(&mut ui, "pull 1"), "");
+    ui.write("next");
+    assert_eq!(written(&mut ui, "pull 1"), "next", "the keyboard is still there");
+}
+
+#[gpui_kit::test]
+fn a_comment_is_sent_once(cx: &mut TestAppContext) {
+    let (mut ui, page) = talk(cx);
+    ui.click("Say it");
+    ui.write("once");
+    let button = ui.find("Comment").bounds().center();
+    ui.click_at(button);
+    ui.click_at(button);
+    ui.press("ctrl-enter");
+    ui.press("enter");
+    assert_eq!(page.read_with(ui.cx, |page, _| page.thing.texts()), ["once"]);
+    page.read_with(ui.cx, |page, _| page.thing.answer(0, Ok(comment(2, "once"))));
+    ui.wait(10);
+    ui.click_at(button);
+    ui.press("ctrl-enter");
+    assert_eq!(page.read_with(ui.cx, |page, _| page.thing.texts()), ["once"]);
+    // The list was read again with it, before or after.
+    let view = page.read_with(ui.cx, |page, _| page.thing.comments.clone().unwrap());
+    view.update(ui.cx, |view, cx| view.set(vec![comment(1, "first"), comment(2, "once")], cx));
+    assert_eq!(labels(&mut ui, Role::Paragraph), ["first", "once"]);
+}
+
+#[gpui_kit::test]
+fn a_comment_survives_another_tab(cx: &mut TestAppContext) {
+    let (mut ui, page) = talk(cx);
+    let show = |ui: &mut Ui, about: Option<&'static str>| {
+        let page = page.clone();
+        ui.with(|window, cx| {
+            let sent = page.read(cx).thing.sent.clone();
+            let view = about.map(|about| comments(&sent, about, window, cx));
+            page.update(cx, |page, cx| {
+                page.thing.comments = view;
+                cx.notify();
+            });
+        });
+    };
+    ui.click("Say it");
+    ui.write("not done");
+    show(&mut ui, None);
+    show(&mut ui, Some("pull 2"));
+    assert_eq!(ui.find("Say it").value(), Some(""), "another one has its own");
+    show(&mut ui, Some("pull 1"));
+    assert_eq!(ui.find("Say it").value(), Some("not done"));
+    // It arrives also when nobody looks, and cannot be sent again meanwhile.
+    ui.click("Say it");
+    ui.press("ctrl-enter");
+    show(&mut ui, None);
+    show(&mut ui, Some("pull 1"));
+    ui.click("Say it");
+    ui.press("ctrl-enter");
+    ui.write("x");
+    assert_eq!(page.read_with(ui.cx, |page, _| page.thing.texts()), ["not done"]);
+    show(&mut ui, None);
+    page.read_with(ui.cx, |page, _| page.thing.answer(0, Ok(comment(2, "not done"))));
+    ui.wait(10);
+    show(&mut ui, Some("pull 1"));
+    assert_eq!(ui.find("Say it").value(), Some(""));
+}
+
+// ---- settings and others ----
+
+#[gpui_kit::test]
+fn a_setting_is_saved_when_it_changed(cx: &mut TestAppContext) {
+    type Both = (Option<Entity<SettingText>>, Entity<SettingText>);
+    let (mut ui, page) = open(
+        cx,
+        |window, cx| {
+            let of = cx.weak_entity();
+            let save = move |name: &'static str| {
+                let page = of.clone();
+                move |text: String, cx: &mut App| {
+                    let _ =
+                        page.update(cx, |page: &mut Page<Both>, _| page.log.push(format!("{name}={text}")));
+                }
+            };
+            let one = cx.new(|cx| SettingText::new("One", "a", save("one"), window, cx));
+            let area = cx.new(|cx| SettingText::area("Area", "", save("area"), window, cx));
+            ((Some(one), area), Vec::new())
+        },
+        |(one, area), _, _| div().children(one.clone()).child(area.clone()).into_any_element(),
+    );
+    ui.tab_to("One");
+    ui.press("tab");
+    assert_eq!(log(&mut ui, &page), [""; 0], "it is the same");
+    ui.write(" x ");
+    ui.press("enter");
+    assert_eq!(log(&mut ui, &page), [""; 0], "Enter is part of the text");
+    ui.press("shift-tab");
+    assert_eq!(log(&mut ui, &page), ["area=x"]);
+    ui.write(" b ");
+    ui.press("enter");
+    assert_eq!(log(&mut ui, &page), ["one=b"]);
+    ui.press("tab");
+    assert_eq!(log(&mut ui, &page), [""; 0], "once is enough");
+    // Another one comes from elsewhere.
+    let one = page.read_with(ui.cx, |page, _| page.thing.0.clone().unwrap());
+    ui.with(|window, cx| one.update(cx, |one, cx| one.set("c", window, cx)));
+    assert_eq!(ui.find("One").value(), Some("c"));
+    assert_eq!(log(&mut ui, &page), [""; 0]);
+    // The page goes while something is typed.
+    ui.press("shift-tab");
+    ui.write("d");
+    drop(one);
+    page.update(ui.cx, |page, cx| {
+        page.thing.0 = None;
+        cx.notify();
+    });
+    ui.wait(10);
+    assert_eq!(log(&mut ui, &page), ["one=d"]);
+}
+
+#[gpui_kit::test]
+fn the_button_for_the_ai_keeps_the_keyboard(cx: &mut TestAppContext) {
+    let (mut ui, page) = open(
+        cx,
+        |_, _| (Writing::SetUp, Vec::new()),
+        |writing, _, cx| {
+            let press = cx.listener(|page: &mut Page<Writing>, press: &WritePress, _, _| {
+                page.log.push(format!("{press:?}"));
+            });
+            let on_press = move |what, window: &mut Window, cx: &mut App| press(&what, window, cx);
+            WriteButton::new("ai", *writing, "With Claude", on_press, cx).into_any_element()
+        },
+    );
+    ui.press("tab");
+    let states = [
+        (Writing::SetUp, "Set up AI messages", "SetUp"),
+        (Writing::Ready { can_undo: false }, "Write with AI", "Write"),
+        (Writing::Running, "Stop writing", "Stop"),
+        (Writing::Ready { can_undo: true }, "Write with AI", "Write"),
+    ];
+    for (writing, label, says) in states {
+        page.update(ui.cx, |page, cx| {
+            page.thing = writing;
+            cx.notify();
+        });
+        ui.with(|_, _| ());
+        assert_eq!(ui.focused(), [label]);
+        ui.press("enter");
+        assert_eq!(log(&mut ui, &page), [says]);
+    }
+    ui.press("shift-tab");
+    ui.press("enter");
+    assert_eq!(log(&mut ui, &page), ["Undo"]);
+}
+
+#[gpui_kit::test]
+fn a_card_cuts_what_is_too_long(cx: &mut TestAppContext) {
+    let (mut ui, _) = open(
+        cx,
+        |_, _| ((), Vec::new()),
+        |(), window, cx| {
+            let text = "[link](https://a.test) word\n\n".repeat(200);
+            let body = DetailCard::body("card".into(), &text, window, cx);
+            let label = Chip::label(&"long ".repeat(500), Some("ff0000")).into_any_element();
+            let card = DetailCard {
+                title: "title ".repeat(300).into(),
+                number: "#1".into(),
+                facts: vec![("status".into(), "Open".into_any_element()), ("labels".into(), label)],
+                body,
+            };
+            let measure = div().id("card").test_support().role(Role::Group).aria_label("Card");
+            measure.w(DetailCard::WIDTH).child(card).into_any_element()
+        },
+    );
+    let card = ui.find("Card").bounds();
+    assert!(card.size.width == DetailCard::WIDTH && card.size.height < px(690.), "{card:?}");
+    assert!(labels(&mut ui, Role::Link).is_empty(), "the mouse cannot reach it");
+    assert!(labels(&mut ui, Role::Paragraph).len() < 30, "only what is seen is drawn");
 }

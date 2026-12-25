@@ -16,6 +16,7 @@ mod profile;
 mod repo;
 mod stores;
 mod sync;
+mod unsent;
 mod update;
 
 use std::collections::{HashMap, VecDeque};
@@ -40,6 +41,7 @@ pub use dragged::{DraggedRef, Ghost, Grip};
 pub use library::Library;
 pub use repo::{Data, RepoEvent, RepoState};
 pub use stores::{DraftStore, NoticeStore};
+pub use unsent::{unsent, DraftKey, Sent, Unsent};
 
 use crate::bridge::{Bridge, Epoch, Ticket};
 use crate::overlay::{show_toast, Toast};
@@ -72,6 +74,11 @@ pub fn drafts(cx: &App) -> Entity<DraftStore> {
 
 pub fn notices(cx: &App) -> Entity<NoticeStore> {
     cx.global::<Shared>().notices.clone()
+}
+
+/// Holds until another profile is chosen. Without a model there is only one.
+pub fn ticket(cx: &App) -> Ticket {
+    cx.try_global::<Shared>().map_or_else(Ticket::always, |shared| shared.model.read(cx).ticket())
 }
 
 /// A message in the corner.

@@ -77,11 +77,12 @@ pub struct Button {
     press: Press,
     kind: ButtonKind,
     icon: Option<IconName>,
+    busy: bool,
 }
 
 impl Button {
     pub fn new(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
-        Self { press: Press::new(id, label), kind: ButtonKind::Plain, icon: None }
+        Self { press: Press::new(id, label), kind: ButtonKind::Plain, icon: None, busy: false }
     }
 
     pub fn kind(mut self, kind: ButtonKind) -> Self {
@@ -92,6 +93,12 @@ impl Button {
     /// Before the text.
     pub fn icon(mut self, icon: IconName) -> Self {
         self.icon = Some(icon);
+        self
+    }
+
+    /// Something is going on, which the button may end.
+    pub fn busy(mut self) -> Self {
+        self.busy = true;
         self
     }
 
@@ -140,6 +147,7 @@ impl RenderOnce for Button {
         }
         let hovered = kind.paint(&tokens, Shown::Hovered);
         let pressed = kind.paint(&tokens, Shown::Pressed);
+        let spinner = self.busy.then(|| Spinner::new((self.press.id.clone(), "busy")));
         self.press
             .element(1., tokens.radius_sm)
             .justify_center()
@@ -158,6 +166,7 @@ impl RenderOnce for Button {
                 style.bg(hovered.bg).border_color(hovered.border).text_color(hovered.text)
             }))
             .when(!disabled, |this| this.active(|style| style.bg(pressed.bg).border_color(pressed.border)))
+            .children(spinner)
             .children(self.icon.map(|icon| Icon::new(icon).size(px(15.))))
             .child(label)
     }

@@ -20,6 +20,9 @@ A file without a folder is in `app/native/tests`; `src/` is that of `app/native`
 | `icons.glyphs` | The icons are those of `Icon.tsx` | `src/ui/icon.rs`: `the_glyphs_are_those_of_the_web_interface` |
 | `controls.look` | Buttons, segments, toggles, boxes and badges: normal, under the mouse, pressed, with the keyboard, disabled | look: `controls` |
 | `field.look` | Fields, also those of a dialog, a password and several lines | look: `fields` |
+| `markdown.look` | Descriptions, comments and answers of the AI | look: `markdown` |
+| `host.look` | States, labels, people and cards of issues and pull requests | look: `hosts` |
+| `settings.look` | Rows of settings, the button for the AI, comments | look: `settings` |
 | `overlay.look` | Menus, dialogs, forms and messages | look: `menus`, `confirm`, `prompt`, `form`, `toasts` |
 
 ## Controls
@@ -47,6 +50,20 @@ A file without a folder is in `app/native/tests`; `src/` is that of `app/native`
 | `tree.order` | Folders before files, both in the order of `localeCompare`; a folder counts all its files | `src/ui/order.rs`: `names_are_in_the_order_of_the_web_interface`; `src/ui/file_tree.rs` |
 | `tree.collapse` | A press or Enter on a folder closes and opens it | `components.rs`: `a_tree_makes_only_the_lines_in_view` |
 | `hovercard.show` | Details come 300 ms after the mouse, beside the row, and go when it leaves, presses or scrolls | `components.rs`: `details_come_after_a_moment_and_go_at_once` |
+
+## What servers and the AI write
+
+| Id | Behaviour | Checked by |
+|---|---|---|
+| `markdown.shows` | Headings, lists, tables, quotes and code of a text are shown as on the web page | `components.rs`: `markdown_shows_headings_lists_tables_and_code`; `src/ui/markdown/lines.rs`; what is read: `crates/gud-markdown/tests/samples.rs` |
+| `markdown.link` | A link opens in the browser, only when it is pressed and only an address of the web; its tooltip says where it leads | `components.rs`: `a_link_opens_with_mouse_and_keyboard_and_only_web_addresses` |
+| `markdown.copy` | Text can be selected and copied, over several paragraphs too | `components.rs`: `text_of_a_description_can_be_selected_and_copied` |
+| `markdown.large` | A text of any length or form does not hold up the window | `components.rs`: `a_megabyte_of_markdown_does_not_hold_up_the_window` |
+| `card.fades` | A long description fades out at the end of its card | `components.rs`: `a_card_cuts_what_is_too_long`; look: `hosts` |
+| `picture.host` | Users of a host have their picture there, and their first letter without one; the setting for authors has nothing to do with it | `components.rs`: `pictures_of_hosts_do_not_depend_on_the_setting_for_authors` |
+| `comment.kept` | A comment stays in its field until the server has it, also when sending it fails | `components.rs`: `a_comment_stays_until_it_was_sent` |
+| `comment.once` | It is sent once, however often it is pressed | `components.rs`: `a_comment_is_sent_once` |
+| `setting.saved` | A text in the settings is saved when it is left or with Enter, and only when it changed | `components.rs`: `a_setting_is_saved_when_it_changed` |
 
 ## Menus, dialogs and messages
 

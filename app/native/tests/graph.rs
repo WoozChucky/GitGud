@@ -12,9 +12,10 @@ use common::place::{commit, commits, git, many_commits, until, wait, write, Plac
 use common::Ui;
 use gitgud_native::app::{settings, AppModel, Grip, RepoEvent, RepoState};
 use gitgud_native::dates;
-use gitgud_native::graph::{avatars, Frame, GraphView, Part, Row};
+use gitgud_native::graph::{Frame, GraphView, Part, Row};
 use gitgud_native::memory;
 use gitgud_native::shell::Shell;
+use gitgud_native::ui::pictures::{self, PictureOf};
 use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
 use gpui_kit::{
     point, px, AccessibleAction, App, Entity, Focusable as _, Image, ImageFormat, Modifiers, MouseButton,
@@ -1218,14 +1219,15 @@ fn pictures(cx: &mut TestAppContext) -> Rc<RefCell<Vec<String>>> {
     let asked = Rc::new(RefCell::new(Vec::new()));
     let list = asked.clone();
     cx.update(|cx| {
-        let load = move |email: String, cx: &mut App| {
+        let load = move |of: PictureOf, cx: &mut App| {
+            let PictureOf::Mail(email) = of else { panic!("{of:?}") };
             let picture =
                 Image::from_bytes(ImageFormat::Png, PIXEL.to_vec()).to_image_data(cx.svg_renderer());
             let picture = picture.ok().filter(|_| email == "ada@example.com");
-            list.borrow_mut().push(email);
+            list.borrow_mut().push(email.to_string());
             Task::ready(picture)
         };
-        avatars::start(load, cx);
+        pictures::start(load, cx);
     });
     asked
 }
@@ -1289,15 +1291,16 @@ fn many_people(path: &str, count: usize, cx: &mut TestAppContext) -> Rc<RefCell<
     let asked = Rc::new(RefCell::new(Vec::new()));
     let list = asked.clone();
     cx.update(|cx| {
-        let load = move |email: String, cx: &mut App| {
-            list.borrow_mut().push(email);
+        let load = move |of: PictureOf, cx: &mut App| {
+            let PictureOf::Mail(email) = of else { panic!("{of:?}") };
+            list.borrow_mut().push(email.to_string());
             let answer = cx.background_executor().timer(Duration::from_secs(10));
             cx.background_executor().spawn(async move {
                 answer.await;
                 None
             })
         };
-        avatars::start(load, cx);
+        pictures::start(load, cx);
     });
     asked
 }

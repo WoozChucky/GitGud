@@ -61,6 +61,8 @@ struct Moves {
     by_keyboard: bool,
     /// The user moved the focus with the mouse the last time, not with Tab.
     with_mouse: bool,
+    /// The last Tab was one with Shift.
+    backwards: bool,
     /// What got the focus from a dialog that opened, and shows it although the
     /// last thing pressed was the mouse.
     placed: Option<FocusHandle>,
@@ -77,7 +79,9 @@ pub(super) fn init(cx: &mut App) {
         // A shortcut is not for what has the focus.
         if !(with.control || with.alt || with.platform) {
             moves.by_keyboard = true;
-            moves.with_mouse &= event.keystroke.key != "tab";
+            if event.keystroke.key == "tab" {
+                (moves.with_mouse, moves.backwards) = (false, with.shift);
+            }
             in_sight::key_pressed(cx);
         }
         // It ends dragging, whatever has the focus, and is not for that then.
@@ -92,6 +96,11 @@ pub(super) fn init(cx: &mut App) {
 /// after any key but a shortcut, until the mouse is pressed somewhere.
 pub fn is_by_keyboard(cx: &App) -> bool {
     cx.global::<Moves>().by_keyboard
+}
+
+/// Whether the keyboard came from below, for what has several places for it.
+pub(super) fn is_backwards(cx: &App) -> bool {
+    cx.global::<Moves>().backwards
 }
 
 /// Puts the focus into what has just opened. A browser shows it there, unless

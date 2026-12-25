@@ -2,9 +2,13 @@
 //! the same name does in `app/ui`; numbers in the code are those of its CSS.
 
 mod anchor;
+mod avatar;
 mod button;
 mod caps;
+mod cards;
 mod check;
+mod chip;
+mod comments;
 mod empty_state;
 mod field;
 mod file_tree;
@@ -12,13 +16,17 @@ mod hover_card;
 mod icon;
 mod in_sight;
 mod live;
+mod markdown;
 mod order;
+pub mod pictures;
 mod placed;
 mod press;
 mod select;
+mod setting;
 mod splitter;
 mod tab_list;
 mod type_ahead;
+mod write_button;
 
 use gpui::{
     canvas, div, prelude::*, px, relative, App, Bounds, Context, Div, FontWeight, Pixels, SharedString,
@@ -27,9 +35,16 @@ use gpui::{
 use gpui_base::{ScrollbarMode, ScrollbarStyles, ScrollbarTheme};
 
 pub use anchor::Anchor;
+pub use avatar::Avatar;
 pub use button::{Button, ButtonKind, IconButton, Segment, Spinner, ToggleRow, Tool};
 pub use caps::{caps, spaced};
+pub use cards::{
+    capital, card_head, card_labels, card_user, card_value, day_and_time_ago, label_chips, time_ago,
+    DetailCard,
+};
 pub use check::Checkbox;
+pub use chip::{Chip, ChipKind};
+pub use comments::{draft_row, CommentTexts, Commented, Comments, DraftArea};
 pub use empty_state::EmptyState;
 pub use field::{FieldEvent, ReadText, TextArea, TextField};
 pub use file_tree::{FileTree, SortedFiles, TreeRow};
@@ -38,6 +53,7 @@ pub(crate) use icon::Logo;
 pub use icon::{Assets, Icon, IconName};
 pub use in_sight::in_sight;
 pub use live::Live;
+pub use markdown::{one_line, visible, Markdown};
 pub use order::Order;
 pub use placed::{fit, placed, Placed};
 pub(crate) use press::{focus_in_view, hush, place_focus, tooltips_only_in, watch_mouse};
@@ -46,9 +62,11 @@ pub use press::{
     Shown,
 };
 pub use select::{Select, SelectEvent, SelectOption};
+pub use setting::{SettingRow, SettingSection, SettingText};
 pub use splitter::{PaneSize, PaneSizeEvent, Side, Splitter};
 pub use tab_list::{tab_list, TabRows};
 pub use type_ahead::{letter, TypeAhead};
+pub use write_button::{WriteButton, WritePress, Writing};
 
 use crate::theme::{tokens, LINE, LINE_MONO};
 
@@ -101,6 +119,7 @@ pub fn init(cx: &mut App) {
     let styles = ScrollbarStyles::default().thumb(thumb).thumb_hover(thumb).thumb_active(thumb);
     theme.scrollbar = ScrollbarTheme::new().with_mode(ScrollbarMode::Always).with_styles(styles);
     field::init(cx);
+    markdown::init(cx);
     press::init(cx);
 }
 

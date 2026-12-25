@@ -40,7 +40,8 @@ pub fn date_and_time(seconds: i64) -> String {
     parts.join(" ").trim().to_owned()
 }
 
-fn date(seconds: i64) -> String {
+/// The day alone.
+pub fn date(seconds: i64) -> String {
     let Some(date) = local(seconds) else { return String::new() };
     written(|buffer, length| {
         // SAFETY: as above.

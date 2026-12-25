@@ -5,8 +5,10 @@
 pub mod place;
 pub mod whole;
 
+use std::cell::RefCell;
 use std::time::Duration;
 
+use gitgud_native::app::actions::Browser;
 use gitgud_native::{frame::Frame, overlay, texts, ui};
 use gpui_kit::test::{ClickOptions, ElementSnapshot, TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
@@ -14,6 +16,11 @@ use gpui_kit::{
     MouseButton, Pixels, PlatformInput, Point, Render, ScrollDelta, ScrollEvent, TestAppContext,
     VisualTestContext, Window,
 };
+
+thread_local! {
+    /// The pages that the test on this thread has opened. None gets further.
+    static OPENED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
 
 pub struct Ui<'a> {
     pub cx: &'a mut TestAppContext,
@@ -32,7 +39,12 @@ impl<'a> Ui<'a> {
         cx.update(|cx| {
             ui::init(cx);
             texts::init(Some("en"), cx);
+            cx.set_global(Browser(|url| {
+                OPENED.with_borrow_mut(|opened| opened.push(url));
+                Ok(())
+            }));
         });
+        OPENED.take();
         let window = cx.open_window(size(px(1000.), px(700.)), |window, cx| {
             let content = cx.new(|cx| content(window, cx));
             view = Some(content.clone());
@@ -189,6 +201,11 @@ impl<'a> Ui<'a> {
             self.press("tab");
         }
         panic!("Tab does not reach {label}");
+    }
+
+    /// The pages that were opened in the browser since the last time.
+    pub fn opened(&mut self) -> Vec<String> {
+        OPENED.take()
     }
 
     pub fn is_open(&mut self) -> bool {

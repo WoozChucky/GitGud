@@ -51,6 +51,11 @@ pub(super) fn mark() -> impl IntoElement {
     canvas(mark, |_, _, _, _| ()).absolute().inset_0()
 }
 
+/// The same for what is laid out by itself and may not even be drawn yet.
+pub(super) fn want(place: Bounds<Pixels>, cx: &mut App) {
+    cx.default_global::<Sight>().ring = Some(place);
+}
+
 /// Belongs behind something that scrolls and has controls in it, and not into
 /// it. Scrolls to the one that has got the keyboard.
 pub fn in_sight(scroll: &ScrollHandle) -> impl IntoElement {

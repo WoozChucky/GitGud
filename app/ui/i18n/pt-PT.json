@@ -23,6 +23,7 @@
     "messageOptional": "mensagem (opcional)",
     "refreshTitle": "Atualizar a lista",
     "loadError": "Não foi possível carregar",
+    "shortened": "O resto é demasiado longo para ser mostrado aqui.",
     "retry": "Tentar novamente",
     "save": "Guardar",
     "actions": "Mais ações",
