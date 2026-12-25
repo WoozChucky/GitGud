@@ -2759,7 +2759,7 @@ describe('notifications', () => {
   const bell = () => $('#notice-bell > button');
   const count = () => $('.notice-count')?.textContent ?? null;
   const show = async () => { await click(bell()); };
-  const pull = (number: number) => ({ number, title: 'Fix it', state: 'open', draft: false, author: { login: 'ann', avatar_url: null }, body: '', source_branch: 'fix/bug', target_branch: 'main', created_at: '', updated_at: '', url: 'https://x/' + number, labels: [] });
+  const pull = (number: number) => ({ number, title: 'Fix it', state: 'open', draft: false, author: { login: 'ann', avatar_url: null }, body: '', source_branch: 'fix/bug', target_branch: 'main', created_at: '', updated_at: '', url: 'https://x/' + number, labels: [], head_commit: 'abc' });
   const about = { path: '/src/alpha', repo: 'alpha' };
 
   it('are listed under the bell, kept over a restart, and can be read, filtered and deleted', async () => {
@@ -2951,7 +2951,7 @@ describe('going back and forward', () => {
 });
 
 describe('what is sent with an account', () => {
-  const pull = { number: 7, title: 'Seven', state: 'open', draft: false, author: { login: 'ann', avatar_url: null }, body: '', source_branch: 'x', target_branch: 'main', created_at: '', updated_at: '', url: 'https://x/7', labels: [] };
+  const pull = { number: 7, title: 'Seven', state: 'open', draft: false, author: { login: 'ann', avatar_url: null }, body: '', source_branch: 'x', target_branch: 'main', created_at: '', updated_at: '', url: 'https://x/7', labels: [], head_commit: 'abc' };
   const ticket = { key: 'GUD-1', title: 'One', state: 'open', status: 'To Do', status_category: 'new', issue_type: 'Bug', project_key: 'GUD', project_name: 'GitGud', author: pull.author, assignee: null, created_at: '', updated_at: '', url: 'https://x/1', labels: [], description: null, transitions: [{ id: '1', name: 'Start', to_status: 'Doing' }] };
   const OTHER = 'Nothing was sent or changed, because another profile is active by now.';
   /** Both profiles have the repository open and accounts of their own. */
