@@ -3,13 +3,14 @@
 use std::rc::Rc;
 
 use gpui::{
-    div, prelude::*, px, App, ElementId, Entity, EventEmitter, FocusHandle, Focusable, Role, SharedString,
-    Subscription, Task, Window,
+    div, prelude::*, px, AnyElement, App, ElementId, Entity, EventEmitter, FocusHandle, Focusable, Role,
+    SharedString, Subscription, Task, Window,
 };
 use gpui_base::TestSupportExt as _;
 use gud_integrations::{Comment, Discussion};
 use gud_markdown::Breaks;
 
+use super::comment_rows::{CommentRows, Frames};
 use super::{one_line, time_ago, Button, FieldEvent, Markdown, TextArea};
 use crate::app::{unsent, DraftKey, Moment, Unsent};
 use crate::texts::{texts, Translate as _};
@@ -135,6 +136,7 @@ pub struct Comments {
     sent: Vec<(Moment, Comment, Entity<Markdown>)>,
     error: Option<SharedString>,
     is_plain: bool,
+    frames: Frames,
     draft: Entity<DraftArea>,
     send: Send,
     _changes: [Subscription; 2],
@@ -177,6 +179,7 @@ impl Comments {
             sent: Vec::new(),
             error: None,
             is_plain: false,
+            frames: Frames::default(),
             draft,
             send: Rc::new(send),
             _changes: changes,
@@ -228,6 +231,13 @@ impl Comments {
         }
     }
 
+    /// Those of the server, and below them what was sent since.
+    fn shown(&self) -> impl Iterator<Item = (&Comment, &Entity<Markdown>)> {
+        let sent = self.sent.iter().filter(|(_, comment, _)| !self.has_come(comment));
+        let all = self.comments.iter().flatten().map(|(comment, text)| (comment, text));
+        all.chain(sent.map(|(_, comment, text)| (comment, text)))
+    }
+
     /// The server may not say which one it is.
     fn has_come(&self, sent: &Comment) -> bool {
         let mut known = self.comments.iter().flatten();
@@ -268,30 +278,39 @@ impl Comments {
     }
 }
 
+fn hint(id: &'static str, text: SharedString, cx: &App) -> gpui::Div {
+    let line = div().id(id).test_support().role(Role::Label).aria_label(text.clone());
+    div().text_color(tokens(cx).fg_dim).child(line.child(text))
+}
+
+/// Known by its place, for the server may give several the same id.
+fn row(at: usize, (comment, text): (&Comment, &Entity<Markdown>), cx: &App) -> AnyElement {
+    let tokens = tokens(cx);
+    let head = format!("{} · {}", one_line(&comment.author.login), time_ago(&comment.created_at, cx));
+    div()
+        .id(("comment", at))
+        .px(px(10.))
+        .py(px(6.))
+        .border_1()
+        .border_color(tokens.border)
+        .rounded(tokens.radius_sm)
+        .child(hint("head", head.into(), cx).mb(px(4.)).text_size(px(12.)))
+        .child(text.clone())
+        .into_any_element()
+}
+
 impl Render for Comments {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow(cx);
-        let tokens = tokens(cx);
-        let hint = |id: &'static str, text: SharedString| {
-            let line = div().id(id).test_support().role(Role::Label).aria_label(text.clone());
-            line.text_color(tokens.fg_dim).child(text)
-        };
         let is_empty = self.comments.as_ref().is_some_and(Vec::is_empty) && self.sent.is_empty();
-        let sent = self.sent.iter().filter(|(_, comment, _)| !self.has_come(comment));
-        let all = self.comments.iter().flatten().map(|(comment, text)| (comment, text));
-        let all = all.chain(sent.map(|(_, comment, text)| (comment, text)));
-        // By their place, for the server may give several the same id.
-        let comments = all.enumerate().map(|(at, (comment, text))| {
-            let head = format!("{} · {}", one_line(&comment.author.login), time_ago(&comment.created_at, cx));
-            div()
-                .id(("comment", at))
-                .px(px(10.))
-                .py(px(6.))
-                .border_1()
-                .border_color(tokens.border)
-                .rounded(tokens.radius_sm)
-                .child(hint("head", head.into()).mb(px(4.)).text_size(px(12.)))
-                .child(text.clone())
+        let bodies: Vec<_> = self.shown().map(|(_, text)| text.clone()).collect();
+        let this = cx.weak_entity();
+        let comments = (!bodies.is_empty()).then(|| {
+            CommentRows::new(bodies, self.frames.clone(), move |at, cx| {
+                let this = this.upgrade();
+                let row = this.and_then(|this| this.read(cx).shown().nth(at).map(|one| row(at, one, cx)));
+                row.unwrap_or_else(|| gpui::Empty.into_any_element())
+            })
         });
         let count = self.comments.as_ref().filter(|_| self.has_more).map(Vec::len);
         let more = count.map(|count| {
@@ -299,7 +318,7 @@ impl Render for Comments {
                 0 => cx.t("common.olderComments"),
                 _ => texts(cx).with("common.moreComments", &[("n", &count)]).into(),
             };
-            hint("more", text)
+            hint("more", text, cx)
         });
         let is_sending = self.draft.read(cx).is_sending(cx);
         let send = Button::new("send", self.texts.send.clone())
@@ -310,9 +329,9 @@ impl Render for Comments {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .children(self.error.clone().map(|error| hint("error", error)))
+            .children(self.error.clone().map(|error| hint("error", error, cx)))
             .children(more)
-            .when(is_empty && !self.has_more, |this| this.child(hint("empty", self.texts.empty.clone())))
+            .when(is_empty && !self.has_more, |this| this.child(hint("empty", self.texts.empty.clone(), cx)))
             .children(comments)
             .child(draft_row(&self.draft).child(send))
     }

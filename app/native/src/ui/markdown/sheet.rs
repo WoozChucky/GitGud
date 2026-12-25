@@ -137,7 +137,7 @@ impl Sheet {
     // ---- what is selected ----
 
     /// Also of what is not in view.
-    fn selected(&self) -> String {
+    pub fn selected(&self) -> String {
         let (selected, heights) = (self.selected.borrow(), self.heights.borrow());
         let Some(Selected { from, to, known }) = &*selected else { return String::new() };
         let mut copied = String::new();
@@ -189,7 +189,7 @@ impl Sheet {
 
     /// The height of all lines for this width. Of a long text only the first
     /// ones are measured; about the others it is a guess until they are in view.
-    fn measure(&self, width: Pixels, window: &mut Window, cx: &mut App) -> Pixels {
+    pub fn measure(&self, width: Pixels, window: &mut Window, cx: &mut App) -> Pixels {
         let is_same = {
             let heights = self.heights.borrow();
             heights.width == width && heights.scale == window.scale_factor()

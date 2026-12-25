@@ -8,6 +8,7 @@ mod caps;
 mod cards;
 mod check;
 mod chip;
+mod comment_rows;
 mod comments;
 mod empty_state;
 mod field;

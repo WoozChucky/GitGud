@@ -1207,6 +1207,135 @@ fn a_screen_reader_hears_who_wrote_a_comment_and_what_went_wrong(cx: &mut TestAp
     assert_eq!(labels(&mut ui, Role::Label), ["The server is asleep.", "None"]);
 }
 
+#[gpui_kit::test]
+#[ignore = "only prints how long it takes"]
+fn a_picture_of_many_comments_takes(cx: &mut TestAppContext) {
+    for count in [10, 100, 500] {
+        let scroll = gpui_kit::ScrollHandle::new();
+        let (mut ui, page) = long_talk(count, &scroll, cx);
+        for far in [0., 0.5, 1.] {
+            let mut took = Vec::new();
+            for step in 0..30 {
+                let down = scroll.max_offset().y * far - px(step as f32 * 3.);
+                scroll.set_offset(point(px(0.), -down.max(px(0.))));
+                let start = std::time::Instant::now();
+                ui.with(|window, _| window.refresh());
+                took.push(start.elapsed().as_micros());
+            }
+            took.sort_unstable();
+            println!("{count} comments, {far} down: half {} us, most {} us", took[15], took[29]);
+        }
+        drop(page);
+    }
+}
+
+/// As many as are read at most would take too long.
+#[gpui_kit::test]
+fn only_the_comments_in_view_are_drawn(cx: &mut TestAppContext) {
+    let scroll = gpui_kit::ScrollHandle::new();
+    let (mut ui, page) = long_talk(500, &scroll, cx);
+    let shown = |ui: &mut Ui| -> Vec<u32> {
+        let texts = labels(ui, Role::Paragraph).into_iter();
+        texts.filter_map(|text| text.strip_prefix("number ")?.split(' ').next()?.parse().ok()).collect()
+    };
+    let begin = shown(&mut ui);
+    assert!(begin.starts_with(&[1, 2]) && begin.len() < 12, "{begin:?}");
+    let far = |ui: &mut Ui, part: f32| {
+        for _ in 0..3 {
+            // The first picture there may know better how high they are.
+            scroll.set_offset(point(px(0.), -scroll.max_offset().y * part));
+            ui.with(|window, _| window.refresh());
+        }
+    };
+    far(&mut ui, 0.5);
+    let middle = shown(&mut ui);
+    assert!(middle.len() < 12 && middle.iter().any(|id| (200..300).contains(id)), "{middle:?}");
+    assert!(middle.windows(2).all(|two| two[0] + 1 == two[1]), "none is missing: {middle:?}");
+    far(&mut ui, 1.);
+    assert_eq!(shown(&mut ui).last(), Some(&500));
+    assert!(ui.has("Say it"), "the field is below the last one");
+    let field = ui.find("Say it").bounds();
+    let frame = page.read_with(ui.cx, |page, _| page.thing.1.bounds());
+    assert!(field.bottom() <= frame.bottom() + px(1.) && field.top() > frame.top(), "{field:?} {frame:?}");
+}
+
+/// A long name takes two lines where there is little room.
+#[gpui_kit::test]
+fn comments_with_long_names_do_not_cover_the_next_one(cx: &mut TestAppContext) {
+    let scroll = gpui_kit::ScrollHandle::new();
+    let (mut ui, page) = long_talk(6, &scroll, cx);
+    let view = page.read_with(ui.cx, |page, _| page.thing.0.clone());
+    let mut all: Vec<_> = (1..=6).map(|id| comment(id, &format!("number {id}"))).collect();
+    all[1].author.login = "somebody with a very long name ".repeat(4);
+    all[4].author.login = "somebody with a very long name ".repeat(6);
+    view.update(ui.cx, |view, cx| view.set(Moment::now(), all, cx));
+    ui.wait(10);
+    for _ in 0..3 {
+        ui.with(|window, _| window.refresh());
+    }
+    let tops: Vec<_> = (1..=6).map(|id| ui.find(&format!("number {id}")).bounds().top()).collect();
+    let steps: Vec<_> = tops.windows(2).map(|two| f32::from(two[1] - two[0])).collect();
+    assert!((steps[2] - steps[1]).abs() < 1., "the short ones are as far from each other: {steps:?}");
+    assert!(steps[0] > steps[2] + 10. && steps[3] > steps[0] + 10., "{steps:?}");
+}
+
+/// Also those far away from what is in view, in both directions.
+#[gpui_kit::test]
+fn tab_finds_the_links_of_comments_out_of_view(cx: &mut TestAppContext) {
+    let scroll = gpui_kit::ScrollHandle::new();
+    let (mut ui, page) = long_talk(500, &scroll, cx);
+    let view = page.read_with(ui.cx, |page, _| page.thing.0.clone());
+    let link = |id: u64| comment(id, &format!("Look [to {id}](https://one.test/{id}) here"));
+    let plain = |id: u64| comment(id, "Nothing to press.\n\nNothing at all.");
+    let all: Vec<_> = (1..=500).map(|id| if id % 200 == 0 { link(id) } else { plain(id) }).collect();
+    view.update(ui.cx, |view, cx| view.set(Moment::now(), all, cx));
+    ui.wait(10);
+    let is_seen = |ui: &mut Ui, name: &str| {
+        for _ in 0..3 {
+            ui.with(|window, _| window.refresh());
+        }
+        let link = ui.find(name).bounds();
+        let page = scroll.bounds();
+        link.top() >= page.top() && link.bottom() <= page.bottom()
+    };
+    ui.press("tab");
+    assert!(is_seen(&mut ui, "to 200"));
+    ui.press("tab");
+    assert!(is_seen(&mut ui, "to 400"));
+    ui.press("tab");
+    assert!(is_seen(&mut ui, "Say it"));
+    ui.press("shift-tab");
+    assert!(is_seen(&mut ui, "to 400"));
+    // The wheel takes it out of view, and the keyboard is still there.
+    scroll.set_offset(point(px(0.), px(0.)));
+    ui.press("shift-tab");
+    assert!(is_seen(&mut ui, "to 200"));
+}
+
+/// In something that scrolls, as in the sidebar.
+fn long_talk<'a>(
+    count: u64,
+    scroll: &gpui_kit::ScrollHandle,
+    cx: &'a mut TestAppContext,
+) -> (Ui<'a>, Entity<Page<(Entity<Comments>, gpui_kit::ScrollHandle)>>) {
+    let scroll = scroll.clone();
+    let text =
+        |id: u64| format!("number {id} with `code`\n\n- one\n- two\n\n{}", "Some more words. ".repeat(20));
+    open(
+        cx,
+        move |window, cx| {
+            let view = comments(&Rc::default(), "pull 1", window, cx);
+            let all: Vec<_> = (1..=count).map(|id| comment(id, &text(id))).collect();
+            view.update(cx, |view, cx| view.set(Moment::now(), all, cx));
+            ((view, scroll), Vec::new())
+        },
+        |(view, scroll), _, _| {
+            let page = div().id("page").w(px(400.)).h(px(600.)).overflow_y_scroll().track_scroll(scroll);
+            div().child(page.child(view.clone())).child(in_sight(scroll)).into_any_element()
+        },
+    )
+}
+
 /// The server gives the newest ones only.
 #[gpui_kit::test]
 fn a_long_discussion_says_that_there_is_more(cx: &mut TestAppContext) {

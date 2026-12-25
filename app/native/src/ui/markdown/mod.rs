@@ -8,7 +8,8 @@ mod sheet;
 use std::rc::Rc;
 
 use gpui::{
-    actions, div, prelude::*, px, App, FocusHandle, Focusable, KeyBinding, Pixels, SharedString, Task, Window,
+    actions, div, prelude::*, px, App, Entity, FocusHandle, Focusable, KeyBinding, Pixels, SharedString,
+    Task, Window,
 };
 use gud_markdown::{parse, Breaks, Document};
 
@@ -28,6 +29,8 @@ const CONTEXT: &str = "Markdown";
 
 /// A longer text is read beside the interface, and is there a moment later.
 const SHORT: usize = 4096;
+/// Above the line that says that a text is shortened.
+const SHORTENED: Pixels = px(10.);
 
 pub(super) fn init(cx: &mut App) {
     cx.bind_keys([
@@ -113,7 +116,7 @@ impl Markdown {
         window: &mut Window,
         cx: &mut App,
         make: impl FnOnce(SharedString, &mut Context<Self>) -> Self,
-    ) -> gpui::Entity<Self> {
+    ) -> Entity<Self> {
         let given: SharedString = text.to_owned().into();
         let view = window.use_keyed_state(id, cx, |_, cx| make(given, cx));
         if view.read(cx).text != text {
@@ -144,6 +147,27 @@ impl Markdown {
     /// How high it was in the last picture, whatever of it could be seen.
     pub fn height(&self) -> Pixels {
         self.sheet.as_ref().map_or(px(0.), |sheet| sheet.height())
+    }
+
+    /// How high it is in this width. Of a long text it is a guess until all of
+    /// it was in view.
+    pub(super) fn measured(this: &Entity<Self>, width: Pixels, window: &mut Window, cx: &mut App) -> Pixels {
+        let view = this.read(cx);
+        let Some(sheet) = view.sheet.clone() else { return px(0.) };
+        let below = if sheet.lines.shortened { SHORTENED + view.look.size * view.look.line } else { px(0.) };
+        sheet.measure(width, window, cx) + below
+    }
+
+    pub(super) fn has_links(&self) -> bool {
+        self.count() > 0
+    }
+
+    pub(super) fn has_keyboard(&self, window: &Window) -> bool {
+        self.focus.is_focused(window)
+    }
+
+    pub(super) fn has_selection(&self) -> bool {
+        self.sheet.as_ref().is_some_and(|sheet| !sheet.selected().is_empty())
     }
 
     fn read(&mut self, cx: &mut Context<Self>) {
@@ -263,7 +287,7 @@ impl Render for Markdown {
             .text_color(tokens.fg_soft)
             .children(body.map(|(_, body)| body))
             .when(is_shortened, |this| {
-                this.child(div().mt(px(10.)).text_color(tokens.fg_faint).child(cx.t("common.shortened")))
+                this.child(div().mt(SHORTENED).text_color(tokens.fg_faint).child(cx.t("common.shortened")))
             })
     }
 }
