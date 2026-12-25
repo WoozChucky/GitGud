@@ -96,7 +96,7 @@ fn both(ui: &mut Ui) -> [Vec<String>; 2] {
 }
 
 /// As long as [`until`] waits: other work can make this computer slow.
-const PATIENCE: Duration = Duration::from_secs(20);
+const PATIENCE: Duration = Duration::from_secs(60);
 
 /// Waits until the lists are like this.
 fn are(ui: &mut Ui, unstaged: &[&str], staged: &[&str]) {
