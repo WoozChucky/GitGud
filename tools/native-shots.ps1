@@ -14,6 +14,11 @@
 # before is put back at the end, or by the next run if this one is killed, so no
 # other debug build may be started meanwhile.
 #
+# A host of repositories runs on this computer (native-shots/host.mjs, with Node).
+# Both programs have an account there, whose made-up token is in the Credential
+# Manager under a name that only this folder has, and is removed at the end. A
+# state that wants it gives `shop` its address, $Hosted, as `origin`.
+#
 # The web interface goes first and says where things are. The native one then gets
 # the same clicks at the same places, so it also shows when something moved. The
 # mouse and the keyboard of the user are never used.
@@ -24,7 +29,8 @@ param(
     [string]$Out = (Join-Path ([IO.Path]::GetTempPath()) "gitgud-shots-$(Split-Path (Split-Path $PSScriptRoot) -Leaf)"),
     [string]$Web = (Join-Path $PSScriptRoot '..\target\debug\gitgud.exe'),
     [string]$Native = (Join-Path $PSScriptRoot '..\target\debug\gitgud-native.exe'),
-    [int]$Port = 9333
+    [int]$Port = 9333,
+    [int]$HostPort = 9444
 )
 
 $ErrorActionPreference = 'Stop'
@@ -363,10 +369,33 @@ function New-World([string]$Root) {
 
     $settings = Join-Path $Root 'config'
     [void](New-Item -ItemType Directory $settings)
-    $text = "[ui]`nlocale = `"en`"`n`n[session]`nactive = '$shop'`n"
+    $text = "[ui]`nlocale = `"en`"`n`n[ui.display]`ngraph_avatars = false`n`n[hosting]`ngithub_base_url = 'http://127.0.0.1:$HostPort'`n`n[session]`nactive = '$shop'`n"
     foreach ($path in $stopped, $empty, $shop, $gone) { $text += "`n[[session.tabs]]`npath = '$path'`n" }
     [IO.File]::WriteAllText((Join-Path $settings 'settings.toml'), $text)
     $settings
+}
+
+# ---- the host ----
+
+$Hosted = "http://127.0.0.1:$HostPort/example/shop.git"
+
+# As the vault of GitGud calls it for a config folder of its own.
+function Get-TokenName([string]$Folder) {
+    $hash = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($Folder))
+    $start = [Convert]::ToHexString($hash).ToLower().Substring(0, 8)
+    "test-$start/int:github.GitGud"
+}
+
+function Start-Hosting {
+    $script:Token = Get-TokenName (Join-Path $Out 'world\config')
+    & cmdkey.exe /generic:$Token /user:int:github /pass:made-up *> $null
+    if ($LASTEXITCODE -ne 0) { throw 'The token for the host could not be saved' }
+    $script:Hosting = Start-Process node -ArgumentList "`"$(Join-Path $PSScriptRoot 'native-shots/host.mjs')`"", $HostPort -PassThru -WindowStyle Hidden
+}
+
+function Stop-Hosting {
+    if ($Hosting -and -not $Hosting.HasExited) { Stop-Process -Id $Hosting.Id -Force }
+    if ($Token) { & cmdkey.exe /delete:$Token *> $null }
 }
 
 # ---- a run ----
@@ -388,6 +417,7 @@ function Start-Program([string]$Which) {
     }
     # Nothing here may reach the network.
     $env:HTTP_PROXY = $env:HTTPS_PROXY = 'http://127.0.0.1:9'
+    $env:NO_PROXY = '127.0.0.1'
     $script:Process = Start-Process $file -WorkingDirectory $root -PassThru -RedirectStandardError (Join-Path $Out "$Which.log") -RedirectStandardOutput (Join-Path $Out "$Which.out")
     $script:Window = Wait-For "the window of the $Which interface" { $found = [Shots]::Find($Process.Id); if ($found -ne [IntPtr]::Zero) { $found } }
     if ($Which -eq 'web') {
@@ -466,12 +496,13 @@ try {
 $placesFile = Join-Path $Out 'places.json'
 $Places = @{}
 if (Test-Path $placesFile) { $Places = Get-Content -Raw $placesFile | ConvertFrom-Json -AsHashtable }
-$names = 'GUD_CONFIG_DIR', 'GUD_SOCKET_PORT', 'WEBVIEW2_USER_DATA_FOLDER', 'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS', 'HTTP_PROXY', 'HTTPS_PROXY', 'GIT_AUTHOR_DATE', 'GIT_COMMITTER_DATE'
+$names = 'GUD_CONFIG_DIR', 'GUD_SOCKET_PORT', 'WEBVIEW2_USER_DATA_FOLDER', 'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'GIT_AUTHOR_DATE', 'GIT_COMMITTER_DATE'
 $before = @{}
 foreach ($name in $names) { $before[$name] = [Environment]::GetEnvironmentVariable($name) }
 $env:GUD_SOCKET_PORT = $null
 
 try {
+    Start-Hosting
     foreach ($which in $(if ($Only -eq 'both') { 'web', 'native' } else { $Only })) {
         if ($which -eq 'web') { $hadLinks = Save-Links }
         try {
@@ -497,6 +528,7 @@ try {
         }
     }
 } finally {
+    Stop-Hosting
     foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $before[$name]) }
     $turn.ReleaseMutex()
 }
