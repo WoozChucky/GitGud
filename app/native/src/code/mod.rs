@@ -7,6 +7,7 @@
 //! window. `pane` scrolls and selects, and `surface` draws.
 
 mod bars;
+mod caret;
 mod colours;
 mod finder;
 mod line;

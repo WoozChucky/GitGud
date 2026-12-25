@@ -641,7 +641,7 @@ mod tests {
     fn compare(old: &str, new: &str) -> Sheet {
         let (old, new) = (Text::new(old), Text::new(new));
         let diff = gud_diff::diff(&old, &new, &Default::default(), &AtomicBool::new(false)).unwrap();
-        Sheet::diff(old, new, diff)
+        Sheet::diff("a.ts", old, new, diff)
     }
 
     fn search(

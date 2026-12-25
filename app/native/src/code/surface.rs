@@ -63,6 +63,9 @@ pub const CURRENT_MATCH: u32 = 0x515c6aff;
 const CURRENT_LINE: u32 = 0x282828ff;
 pub const CARET: u32 = 0xaeafad;
 const GUIDE: u32 = 0x404040ff;
+const GUIDE_OF_CARET: u32 = 0x707070ff;
+const PAIR: u32 = 0x0064001a;
+const PAIR_FRAME: u32 = 0x888888;
 const HIDDEN_CHARACTER: u32 = 0xc80000ff;
 const MISLEADING: u32 = 0xcca700;
 const BRACKETS: [u32; 3] = [0xffd700, 0xda70d6, 0x179fff];
@@ -482,6 +485,19 @@ impl Layer {
         Self { clip, under: Vec::new(), texts: Vec::new(), over: Vec::new() }
     }
 
+    /// One pixel wide, within the bounds.
+    fn frame(&mut self, Bounds { origin, size: all }: Bounds<Pixels>, colour: u32) {
+        let (dot, far) = (px(1.), origin + point(all.width, all.height));
+        for (at, size) in [
+            (origin, size(all.width, dot)),
+            (point(origin.x, far.y - dot), size(all.width, dot)),
+            (origin, size(dot, all.height)),
+            (point(far.x - dot, origin.y), size(dot, all.height)),
+        ] {
+            self.over.push((Bounds::new(at, size), rgb(colour).into()));
+        }
+    }
+
     fn paint(self, window: &mut Window, cx: &mut App) {
         window.with_content_mask(Some(ContentMask { bounds: self.clip }), |window| {
             for (bounds, colour) in self.under {
@@ -650,6 +666,7 @@ pub struct Link {
 struct Line<'a> {
     flat: u32,
     side: Side,
+    number: u32,
     line: &'a str,
     is_head: bool,
     is_changed: bool,
@@ -749,6 +766,7 @@ impl Brush<'_> {
         let one = Line {
             flat,
             side,
+            number,
             line,
             is_head,
             selection,
@@ -810,10 +828,12 @@ impl Brush<'_> {
                 }
             }
             if n == 0 && self.pane.has_caret() {
-                for level in 0..sheet.guides(side, number) {
+                let of_caret = self.pane.around.guide(side, number);
+                for level in 0..sheet.blocks(side).level(number) {
                     let x = start + px((level * sheet.indent()) as f32 * advance);
                     let bounds = Bounds::new(point(x, origin.y), size(px(1.), px(height)));
-                    text.under.push((bounds, hsla(GUIDE).into()));
+                    let colour = if of_caret == Some(level) { GUIDE_OF_CARET } else { GUIDE };
+                    text.under.push((bounds, hsla(colour).into()));
                 }
             }
             for (link, part_of) in links.into_iter().zip(parts) {
@@ -945,16 +965,16 @@ impl Brush<'_> {
             let after = colours.partition_point(|token| token.start as usize <= byte);
             let token = after.checked_sub(1).and_then(|token| colours.get(token));
             if !token.is_some_and(|token| is_comment(token.style)) {
-                let Bounds { origin, size: all } = part.between(from as usize, to as usize);
-                let (dot, far) = (px(1.), origin + point(all.width, all.height));
-                for (at, size) in [
-                    (origin, size(all.width, dot)),
-                    (point(origin.x, far.y - dot), size(all.width, dot)),
-                    (origin, size(dot, all.height)),
-                    (point(far.x - dot, origin.y), size(dot, all.height)),
-                ] {
-                    text.over.push((Bounds::new(at, size), rgb(MISLEADING).into()));
-                }
+                text.frame(part.between(from as usize, to as usize), MISLEADING);
+            }
+        }
+        for byte in self.pane.around.in_line(one.side, one.number).filter(|_| self.is_focused) {
+            let range = &part.piece.range;
+            if range.contains(&(byte as usize)) {
+                let inside = |byte: usize| part.piece.drawn.to_drawn(byte - range.start);
+                let bounds = part.between(inside(byte as usize), inside(byte as usize + 1));
+                text.under.push((bounds, hsla(PAIR).into()));
+                text.frame(bounds, PAIR_FRAME);
             }
         }
         let selected = one.selection.map(|selection| selection.range());

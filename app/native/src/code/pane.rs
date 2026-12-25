@@ -17,7 +17,7 @@ use gud_diff::{Edge, Layout, Side};
 use super::colours::Colours;
 use super::sheet::{Arranged, Content, Kind, Place, Sheet, HUNK_GAP, NONE, ROW};
 use super::surface::{self, Lanes, Surface};
-use super::{finder, motion, ruler};
+use super::{caret, finder, motion, ruler};
 use crate::ui::SCROLLBAR;
 
 /// Room above the first line, as in the web interface.
@@ -195,6 +195,7 @@ pub struct Pane {
     focused_row: Option<usize>,
     pub finder: finder::Search,
     pub(super) ruler: ruler::Ruler,
+    pub(super) around: caret::Around,
     _blur: Subscription,
 }
 
@@ -231,6 +232,7 @@ impl Pane {
             focused_row: None,
             finder: finder::Search::default(),
             ruler: ruler::Ruler::default(),
+            around: caret::Around::default(),
             _blur: blur,
         }
     }
@@ -514,6 +516,7 @@ impl Pane {
         }
         self.keep_dragging(window, cx);
         self.fit_ruler();
+        self.fit_around();
     }
 
     /// The rows that are seen, with some of the next one.
@@ -922,6 +925,7 @@ impl Pane {
             ("f", true, false) if !shift => self.open_finder(window, cx),
             ("g", true, false) if self.has_caret() => self.open_go_to(window, cx),
             ("f3", _, false) => self.next_match(!shift, window, cx),
+            ("\\" | "|", true, false) if (shift || key == "|") && self.has_caret() => self.go_to_bracket(cx),
             ("f7", false, false) => self.go_to_change(!shift, cx),
             ("a", true, false) => self.select_all(cx),
             ("c", true, false) | ("insert", true, false) => self.copy(false, cx),
@@ -1082,7 +1086,7 @@ mod tests {
     #[gpui_kit::test]
     fn ctrl_and_a_click_open_a_web_address(cx: &mut TestAppContext) {
         let url = "https://example.com/a";
-        let (window, pane) = open(Sheet::file(Text::new(format!("see {url}, or not"))), cx);
+        let (window, pane) = open(Sheet::file("a.ts", Text::new(format!("see {url}, or not"))), cx);
         let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let of = opened.clone();
         let _events = cx.update(|cx| {
@@ -1162,7 +1166,7 @@ mod tests {
         let (old, new) = (Text::new(old), Text::new(new));
         let go_on = std::sync::atomic::AtomicBool::new(false);
         let diff = gud_diff::diff(&old, &new, &Default::default(), &go_on).unwrap();
-        Sheet::diff(old, new, diff)
+        Sheet::diff("a.ts", old, new, diff)
     }
 
     fn lines(range: Range<u32>, changed: &[u32], word: &str) -> String {
@@ -1386,7 +1390,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_search_in_a_part_ends_with_its_box(cx: &mut TestAppContext) {
-        let (window, _) = open_as_wide(1000., Sheet::file(Text::new(lines(0..8, &[], ""))), cx);
+        let (window, _) = open_as_wide(1000., Sheet::file("a.ts", Text::new(lines(0..8, &[], ""))), cx);
         after(window, cx, |pane, window, cx| {
             let place = |flat, byte| Place { flat, byte };
             pane.selection = Some(Selection { anchor: place(1, 0), head: place(2, 5), side: None });
@@ -1442,7 +1446,7 @@ mod tests {
     #[gpui_kit::test]
     fn the_box_for_searching_fits(cx: &mut TestAppContext) {
         for (width, field, has_count) in [(290., 70., false), (400., 111., true), (1000., 200., true)] {
-            let (window, _) = open_as_wide(width, Sheet::file(Text::new("let a\n")), cx);
+            let (window, _) = open_as_wide(width, Sheet::file("a.ts", Text::new("let a\n")), cx);
             after(window, cx, |pane, window, cx| look_for(pane, "let", window, cx));
             let all = cx.update_window(window.into(), |_, window, cx| {
                 window.render_frame(cx);
@@ -1471,7 +1475,7 @@ mod tests {
             Arc::new(match n {
                 0..=4 => compare(&old, &new),
                 5 => compare("", "let a\nlet b\n"),
-                6 => Sheet::file(Text::new(new.clone())),
+                6 => Sheet::file("a.ts", Text::new(new.clone())),
                 7 => Sheet::message("let it be\nfatal"),
                 _ => {
                     let hunk = |n: u32| gud_app::diffs::HunkView {
@@ -1653,10 +1657,73 @@ mod tests {
 
         // A whole file has no changes, only what is found, and where the caret is.
         after(window, cx, |pane, _, cx| {
-            pane.show("b".into(), Arc::new(Sheet::file(Text::new(lines(0..5000, &[7], "new")))), cx);
+            pane.show("b".into(), Arc::new(Sheet::file("a.ts", Text::new(lines(0..5000, &[7], "new")))), cx);
         });
         let marks = after(window, cx, |pane, _, _| pane.ruler.marks().to_vec());
         assert!(marks.is_empty(), "{marks:?}");
         assert_eq!(after(window, cx, |pane, _, _| pane.ruler.one()), Some((false, 0..2)));
+    }
+
+    /// Code with its colours, as a file or as something that changed.
+    fn coloured(sheet: Sheet, cx: &mut TestAppContext) -> WindowHandle<Holder> {
+        let of = |side| {
+            let go_on = std::sync::atomic::AtomicBool::new(false);
+            crate::code::colours::whole_with_brackets("a.ts", sheet.text(side), &go_on)
+        };
+        let (old, new) = (of(Side::Old), of(Side::New));
+        let (window, _) = open(sheet, cx);
+        after(window, cx, |pane, window, cx| {
+            pane.add_colours(Side::Old, old, cx);
+            pane.add_colours(Side::New, new, cx);
+            window.focus(&pane.focus, cx);
+        });
+        window
+    }
+
+    fn put(pane: &mut Pane, flat: u32, byte: u32, cx: &mut Context<Pane>) {
+        let place = Place { flat, byte };
+        pane.go_to(place..place, pane.side(), cx);
+    }
+
+    const CODE: &str = "class A {\n  one(a) {\n    b(')');\n  }\n\n  two() {}\n}\nend\n";
+
+    #[gpui_kit::test]
+    fn the_matching_bracket_has_a_frame(cx: &mut TestAppContext) {
+        let window = coloured(Sheet::file("a.ts", Text::new(CODE)), cx);
+        let framed = |pane: &Pane| {
+            let of = |line| pane.around.in_line(Side::New, line).map(move |byte| (line, byte));
+            (0..9).flat_map(of).collect::<Vec<_>>()
+        };
+        after(window, cx, |pane, _, cx| put(pane, 1, 9, cx));
+        assert_eq!(after(window, cx, |pane, _, _| framed(pane)), [(1, 9), (3, 2)]);
+        // Ctrl+Shift+\\ goes to the other one and back.
+        for there in [(3, 2), (1, 9)] {
+            cx.update_window(window.into(), |_, window, cx| window.press("ctrl-shift-\\", cx)).unwrap();
+            let head = after(window, cx, |pane, _, _| pane.selection().unwrap().head);
+            assert_eq!((head.flat, head.byte), there);
+        }
+        // Not while something is selected.
+        after(window, cx, |pane, _, cx| pane.select_all(cx));
+        assert_eq!(after(window, cx, |pane, _, _| framed(pane)), []);
+    }
+
+    #[gpui_kit::test]
+    fn the_block_of_the_caret_is_brighter(cx: &mut TestAppContext) {
+        let window = coloured(compare(CODE, &CODE.replace("b(", "c(")), cx);
+        let bright = |pane: &Pane, side| {
+            let of = |line| Some((line, pane.around.guide(side, line)?));
+            (0..9).filter_map(of).collect::<Vec<_>>()
+        };
+        after(window, cx, |pane, _, cx| put(pane, 5, 0, cx));
+        let seen = after(window, cx, |pane, _, _| (bright(pane, Side::New), bright(pane, Side::Old)));
+        assert_eq!(seen, ([1, 2, 3, 4, 5].map(|line| (line, 0)).to_vec(), vec![]));
+        // A removed line is one of the old file.
+        after(window, cx, |pane, _, cx| put(pane, 2, 5, cx));
+        let seen = after(window, cx, |pane, _, _| (bright(pane, Side::New), bright(pane, Side::Old)));
+        assert_eq!(seen, (vec![], vec![(2, 1)]));
+
+        let count = after(window, cx, |pane, _, _| pane.around.count);
+        after(window, cx, |pane, _, cx| pane.scroll_by(1., cx));
+        assert_eq!(after(window, cx, |pane, _, _| pane.around.count), count, "nothing for scrolling");
     }
 }

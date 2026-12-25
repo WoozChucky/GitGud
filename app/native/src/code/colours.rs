@@ -66,9 +66,9 @@ impl Colours {
         self.tokens.get(start as usize..end as usize).unwrap_or(&[])
     }
 
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.ends.len()
+    /// How many lines have their colours.
+    pub fn len(&self) -> u32 {
+        self.ends.len() as u32
     }
 }
 
@@ -215,6 +215,12 @@ pub fn whole(path: &str, text: &Text, bytes: usize, cancel: &AtomicBool) -> Opti
     }
     let language = language(path, text, bytes)?;
     Painter::new(language, false).next(text, cancel, || true)
+}
+
+#[cfg(test)]
+pub fn whole_with_brackets(path: &str, text: &Text, cancel: &AtomicBool) -> Colours {
+    let language = language(path, text, 0).unwrap();
+    Painter::new(language, true).next(text, cancel, || true).unwrap()
 }
 
 /// The colours of the lines of hunks. They come from the whole files, because a

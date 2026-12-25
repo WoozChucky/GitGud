@@ -318,7 +318,7 @@ mod tests {
     fn compare(old: &str, new: &str, layout: Layout) -> Arranged {
         let (old, new) = (Text::new(old), Text::new(new));
         let diff = gud_diff::diff(&old, &new, &Default::default(), &AtomicBool::new(false)).unwrap();
-        Arranged::new(Arc::new(Sheet::diff(old, new, diff)), layout, [u32::MAX; 2])
+        Arranged::new(Arc::new(Sheet::diff("a.ts", old, new, diff)), layout, [u32::MAX; 2])
     }
 
     fn all_shown(rows: &mut Arranged) {
@@ -387,7 +387,7 @@ mod tests {
     #[test]
     fn a_hundred_thousand_matches_are_at_most_as_many_marks_as_pixels() {
         let rows = Arranged::new(
-            Arc::new(Sheet::file(Text::new(lines(200_000, &[], "")))),
+            Arc::new(Sheet::file("a.ts", Text::new(lines(200_000, &[], "")))),
             Layout::Inline,
             [u32::MAX; 2],
         );
@@ -403,8 +403,11 @@ mod tests {
 
     #[test]
     fn a_match_over_several_lines_is_in_each_of_them() {
-        let rows =
-            Arranged::new(Arc::new(Sheet::file(Text::new(lines(100, &[], "")))), Layout::Inline, [80; 2]);
+        let rows = Arranged::new(
+            Arc::new(Sheet::file("a.ts", Text::new(lines(100, &[], "")))),
+            Layout::Inline,
+            [80; 2],
+        );
         let place = |flat, byte| Place { flat, byte };
         // The last one ends before the first character of line 30.
         let search = Search::of(vec![place(10, 1)..place(12, 1), place(28, 0)..place(30, 0)], None);

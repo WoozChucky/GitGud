@@ -12,6 +12,7 @@ use std::sync::Arc;
 use gud_app::diffs::HunkView;
 use gud_diff::{Change, Diff, Layout, Reveal, Row, Rows, Side, Span, Text};
 use gud_git::BlameLine;
+use gud_ui_core::blocks::Blocks;
 
 use super::line;
 
@@ -97,6 +98,8 @@ pub struct Sheet {
     pub widest: u32,
     pub tab: u32,
     indent: u32,
+    old_blocks: Blocks,
+    new_blocks: Blocks,
 }
 
 /// A tab in Monaco, and one on a web page.
@@ -120,6 +123,15 @@ fn indent_of(text: &Text) -> u32 {
     let count = |indent: u32| found.get(indent as usize).copied().unwrap_or(0);
     // Four unless another is more frequent.
     [4, 2, 8, 3, 6].into_iter().rev().max_by_key(|&indent| count(indent)).unwrap_or(TAB)
+}
+
+/// Whether the blank lines after a block are not part of it, because nothing
+/// closes it: the languages that Monaco has as `offSide`.
+fn ends_early(path: &str) -> bool {
+    let extension = path.rsplit_once('.').map_or("", |(_, extension)| extension);
+    ["py", "pyi", "pyw", "yaml", "yml", "coffee", "pug", "jade", "fs", "fsi", "fsx", "rst"]
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(extension))
 }
 
 fn widths(text: &Text, tab: u32) -> Vec<u32> {
@@ -216,6 +228,8 @@ impl Sheet {
             widest: new_columns.iter().copied().max().unwrap_or(0),
             new_columns,
             tab,
+            old_blocks: Blocks::default(),
+            new_blocks: Blocks::default(),
         }
     }
 
@@ -274,7 +288,7 @@ impl Sheet {
         sheet
     }
 
-    pub fn diff(old: Text, new: Text, diff: Diff) -> Self {
+    pub fn diff(path: &str, old: Text, new: Text, diff: Diff) -> Self {
         let rows = Rows::new(&diff, Layout::Inline, &{
             let mut all = Reveal::new(&diff);
             (0..all.regions().len() as u32).for_each(|region| all.show_all(region));
@@ -311,11 +325,14 @@ impl Sheet {
             new_columns,
             widest,
             tab: TAB,
+            old_blocks: Blocks::default(),
+            new_blocks: Blocks::default(),
         }
+        .with_blocks(path)
     }
 
-    pub fn file(text: Text) -> Self {
-        Self::plain(Kind::File, text, TAB)
+    pub fn file(path: &str, text: Text) -> Self {
+        Self::plain(Kind::File, text, TAB).with_blocks(path)
     }
 
     pub fn blame(lines: Vec<BlameLine>) -> Self {
@@ -350,26 +367,25 @@ impl Sheet {
         self.indent
     }
 
-    /// How deep a line is moved in. A blank line is as deep as what is around it.
-    pub fn guides(&self, side: Side, line: u32) -> u32 {
-        let text = self.text(side);
-        let depth = |line: u32| {
-            let line = text.line(line);
-            let blanks = line.len() - line.trim_start_matches([' ', '\t']).len();
-            (blanks < line.len()).then(|| line::columns_in(line, 0..blanks, self.tab))
-        };
-        if let Some(depth) = depth(line) {
-            return depth.div_ceil(self.indent);
+    /// Which lines belong together. Only code that has a caret knows.
+    pub fn blocks(&self, side: Side) -> &Blocks {
+        if side == Side::Old {
+            &self.old_blocks
+        } else {
+            &self.new_blocks
         }
-        // Blank lines come in small groups.
-        let above = (0..line).rev().take(20).find_map(depth);
-        let below = (line + 1..text.len()).take(20).find_map(depth);
-        match (above, below) {
-            (Some(above), Some(below)) if above < below => 1 + above / self.indent,
-            (Some(above), Some(below)) if above == below => below.div_ceil(self.indent),
-            (Some(_), Some(below)) => 1 + below / self.indent,
-            _ => 0,
-        }
+    }
+
+    /// Finds the blocks of both texts. `path` tells whether the language closes
+    /// them with brackets.
+    fn with_blocks(mut self, path: &str) -> Self {
+        let ends_early = ends_early(path);
+        let of =
+            |text: &Text| Blocks::new(|line| text.line(line), text.len(), self.tab, self.indent, ends_early);
+        // There the old text is that of an empty file.
+        let old = if self.is_diff() && !self.diff.is_new { of(&self.old) } else { Blocks::default() };
+        (self.new_blocks, self.old_blocks) = (of(&self.new), old);
+        self
     }
 
     pub fn is_diff(&self) -> bool {
@@ -841,7 +857,7 @@ mod tests {
     fn compare(old: &str, new: &str) -> Arc<Sheet> {
         let (old, new) = (Text::new(old), Text::new(new));
         let diff = gud_diff::diff(&old, &new, &Default::default(), &AtomicBool::new(false)).unwrap();
-        Arc::new(Sheet::diff(old, new, diff))
+        Arc::new(Sheet::diff("a.ts", old, new, diff))
     }
 
     fn lines(count: usize, changed: &[usize]) -> String {
@@ -996,14 +1012,14 @@ mod tests {
 
     #[test]
     fn guides_follow_the_steps_of_the_file() {
-        let sheet = Sheet::file(Text::new("a {\n  b {\n    c\n\n    d\n  }\n\n}\n"));
+        let sheet = Sheet::file("a.ts", Text::new("a {\n  b {\n    c\n\n    d\n  }\n\n}\n"));
         assert_eq!(sheet.indent(), 2);
         assert_eq!(
-            [0, 1, 2, 3, 4, 5, 6, 7].map(|line| sheet.guides(Side::New, line)),
+            [0, 1, 2, 3, 4, 5, 6, 7].map(|line| sheet.blocks(Side::New).level(line)),
             [0, 1, 2, 2, 2, 1, 1, 0]
         );
-        assert_eq!(Sheet::file(Text::new("a\n\tb\n")).indent(), 4);
-        assert_eq!(Sheet::file(Text::new("a\n\tb\n")).guides(Side::New, 1), 1);
+        assert_eq!(Sheet::file("a.ts", Text::new("a\n\tb\n")).indent(), 4);
+        assert_eq!(Sheet::file("a.ts", Text::new("a\n\tb\n")).blocks(Side::New).level(1), 1);
     }
 
     #[test]

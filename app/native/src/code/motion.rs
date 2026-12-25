@@ -183,7 +183,7 @@ mod tests {
 
     #[test]
     fn steps_go_over_lines_and_characters() {
-        let sheet = Sheet::file(Text::new("ab cd\ne\u{301}👩\u{200d}🚀f\n\nx"));
+        let sheet = Sheet::file("a.ts", Text::new("ab cd\ne\u{301}👩\u{200d}🚀f\n\nx"));
         let place = |flat, byte| Place { flat, byte };
         let go = |from, step| moved(&sheet, from, None, step);
         assert_eq!(go(place(0, 5), Step::Right), place(1, 0));

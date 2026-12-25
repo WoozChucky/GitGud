@@ -165,12 +165,12 @@ async fn run(
                 let bytes = [sides.old.len(), sides.new.len()];
                 let new = Text::new(sides.new);
                 let sheet = if whole {
-                    Sheet::file(new)
+                    Sheet::file(&file, new)
                 } else {
                     let old = Text::new(sides.old);
                     let options = gud_diff::Options { time: LONGEST };
                     let Some(diff) = gud_diff::diff(&old, &new, &options, &cancel) else { return };
-                    Sheet::diff(old, new, diff)
+                    Sheet::diff(&file, old, new, diff)
                 };
                 paint(&file, Arc::new(sheet), bytes, &cancel, &to);
             })
