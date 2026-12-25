@@ -270,6 +270,7 @@ fn an_account_goes_to_the_profile_it_was_asked_for() {
     let command = Command::new(env!("CARGO_BIN_EXE_gud"))
         .args(["jira", "connect", "made-up", "--url", &address])
         .env("GUD_CONFIG_DIR", config.path())
+        .env("GUD_TEST_SECRETS", "memory")
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -289,6 +290,16 @@ fn an_account_goes_to_the_profile_it_was_asked_for() {
         settings.jira.site_url
     };
     assert_eq!((site("default"), site("work")), (Some(address), None));
+
+    // This one looks in Windows, where the token of a test has no place.
+    list("default");
+    let status = Command::new(env!("CARGO_BIN_EXE_gud"))
+        .args(["jira", "status", "--json"])
+        .env("GUD_CONFIG_DIR", config.path())
+        .output()
+        .expect("spawn gud");
+    let status: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(status["connected"], false, "the token is in the Credential Manager");
 }
 
 #[test]

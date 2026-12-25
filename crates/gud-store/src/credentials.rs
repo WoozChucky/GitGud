@@ -72,6 +72,10 @@ mod memory {
     pub static ENTRIES: OnceLock<Mutex<Entries>> = OnceLock::new();
 
     pub fn entries() -> Option<MutexGuard<'static, Entries>> {
+        // For a program that a test starts, which cannot call `use_memory`.
+        if std::env::var_os("GUD_TEST_SECRETS").is_some() {
+            super::use_memory();
+        }
         Some(ENTRIES.get()?.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
