@@ -315,6 +315,8 @@ fn a_long_discussion_does_not_hold_up_the_window() {
                     view
                 }));
             });
+            // Most are read beside the window, for which a test has no thread.
+            bench.ui.cx.run_until_parked();
             let first = bench.shows(view);
             let below = bench.scrolls_to(0.5);
             for _ in 0..4 {
