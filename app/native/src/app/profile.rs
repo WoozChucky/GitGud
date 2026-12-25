@@ -216,6 +216,10 @@ impl AppModel {
             let error = self.unread.clone().unwrap_or_default();
             return tell_error(texts(cx).with("toasts.settingsUnread", &[("error", &error)]), cx);
         }
+        if self.is_switching {
+            // They still show, but nobody knows whose they are in a moment.
+            return tell_error(OTHER_PROFILE, cx);
+        }
         let mut changed = UiSettings::clone(&settings(cx));
         change(&mut changed);
         let sent = apply_settings(changed.clone(), cx);
