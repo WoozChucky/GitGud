@@ -1128,12 +1128,14 @@ describe('changes', () => {
       read();
       await changed(false, 60_000);
       expect(read()).toEqual(ALL);
+      fake.handlers.repo_lists = lists;
+      await act(() => app.workspace.refresh('/src/alpha'));
       fake.handlers.repo_files = () => { throw 'gone'; };
       await changed(true);
       expect($('#repo-view').textContent).toContain('gone');
       read();
-      await changed(false, 60_000);
-      expect(read()).toEqual(ALL);
+      await changed(true, 60_000);
+      expect(read()).toEqual(['repo_files']);
     });
 
     it('once when the window gets the focus, however often it is told', async () => {
@@ -1145,6 +1147,12 @@ describe('changes', () => {
       await focus();
       expect(read()).toEqual(ALL);
       clock += 5000;
+      await focus();
+      expect(read()).toEqual(ALL);
+      // Somebody was elsewhere in between, however short.
+      clock += 50;
+      await act(async () => { window.dispatchEvent(new Event('blur')); });
+      clock += 50;
       await focus();
       expect(read()).toEqual(ALL);
       now.mockRestore();

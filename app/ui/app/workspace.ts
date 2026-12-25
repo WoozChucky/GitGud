@@ -131,6 +131,14 @@ export type Scope = 'files' | 'all';
  * `performance.now()` counts. A refresh that began later has seen it. */
 type Wanted = { scope: Scope; changed: number };
 
+/** A refresh, what is asked for after it, and when both are done. */
+type Running = { scope: Scope; again: Wanted | null; done: Promise<void> };
+
+/** After so long a change of files is a reason to read everything again: not all
+ * that is shown has a file that is watched, such as the folder of another
+ * worktree. In milliseconds. */
+const FULL_AGAIN = 5 * 60_000;
+
 export type Notify = (message: string, isError?: boolean) => void;
 export type OperationOptions = {
   /** Shown when the operation succeeds. */
@@ -177,6 +185,9 @@ function newRepo(path: string): RepoState {
 
 const isOutput = (value: unknown): value is OpOutput => typeof value === 'object' && value !== null && 'stderr' in value;
 
+const settled = <T,>(answer: Promise<T>): Promise<{ value: T } | { error: string }> =>
+  answer.then(value => ({ value }), error => ({ error: String(error) }));
+
 /** The line of git's output that says what went wrong. */
 export function failureReason(text: string): string {
   const lines = text.split('\n').map(line => line.trim()).filter(line => line && !line.startsWith('hint:'));
@@ -187,7 +198,7 @@ export function failureReason(text: string): string {
  * it works on, so a late answer can only ever land in its own repository. */
 export class Workspace {
   readonly store = new Store<WorkspaceState>({ tabs: [], active: null, repos: {}, revealTab: null, log: null });
-  private refreshing = new Map<string, { again: Wanted | null; done: Promise<void> }>();
+  private refreshing = new Map<string, Running>();
   /** When the last refresh began that could read everything it was for. */
   private read = new Map<string, Partial<Record<Scope, number>>>();
   private activation = 0;
@@ -330,11 +341,11 @@ export class Workspace {
       return running.done;
     }
     if (this.hasRead(path, wanted)) return Promise.resolve();
-    const entry: { again: Wanted | null; done: Promise<void> } = { again: null, done: Promise.resolve() };
+    const entry: Running = { scope, again: null, done: Promise.resolve() };
     entry.done = (async () => {
       try {
         for (let next: Wanted | null = wanted; next && this.repo(path) && !this.hasRead(path, next); next = entry.again) {
-          entry.again = null;
+          Object.assign(entry, { scope: next.scope, again: null });
           const began = performance.now(), all = next.scope === 'all';
           const well = await (all ? this.load(path) : this.loadFiles(path));
           const time = well ? began : undefined;
@@ -346,6 +357,17 @@ export class Workspace {
     })();
     this.refreshing.set(path, entry);
     return entry.done;
+  }
+
+  /** The file watcher has heard of a change `ago` milliseconds ago. GitGud's own
+   * commands are heard of as well, but are followed by a refresh of their own,
+   * which mostly has seen it. */
+  changed(path: string, onlyFiles: boolean, ago: number): Promise<void> {
+    const now = performance.now(), read = this.read.get(path)?.all;
+    const isRunning = this.refreshing.get(path)?.scope === 'all';
+    // Also when something is missing since the last time.
+    const isDue = path === this.store.get().active && !isRunning && (read === undefined || now - read > FULL_AGAIN);
+    return this.refresh(path, onlyFiles && !isDue ? 'files' : 'all', now - ago);
   }
 
   private hasRead(path: string, { scope, changed }: Wanted): boolean {
@@ -366,24 +388,8 @@ export class Workspace {
   }
 
   private async load(path: string): Promise<boolean> {
-    const repo = this.repo(path);
-    if (!repo) return false;
     const { invoke } = this.backend;
-    const limit = repo.window;
-
-    const core = Promise.all([
-      invoke<Overview>('repo_overview', { path }),
-      invoke<GraphFeed>('repo_graph', { path, limit, exclude: repo.hidden }),
-    ]).then(([{ status, branches, conflicts, rebase, cherry_pick: cherryPick, complete }, feed]) => {
-      this.update(path, current => ({
-        status, branches, conflicts, rebase, cherryPick, error: null,
-        // Loading more commits meanwhile already brought a longer feed.
-        ...(current.window === limit ? { feed, maybeMore: feed.rows.length >= limit } : {}),
-        selection: reselect(current.selection, feed),
-        changedFile: current.changedFile && locate(status, current.changedFile),
-      }));
-      return complete;
-    }, error => { this.update(path, { error: String(error) }); return false; });
+    const core = this.loadCore(path);
     if (path !== this.store.get().active) return core;
 
     const nothing: Lists = { remotes: [], remote_branches: [], tags: [], stashes: [], worktrees: [], complete: false };
@@ -397,14 +403,48 @@ export class Workspace {
     return (await Promise.all([core, lists, submodules])).every(Boolean);
   }
 
+  /** Status, branches and history together, so that the graph never shows a
+   * branch that the rest does not know. */
+  private async loadCore(path: string): Promise<boolean> {
+    const { invoke } = this.backend;
+    const overview = settled(invoke<Overview>('repo_overview', { path }));
+    for (let repo = this.repo(path); repo;) {
+      const limit = repo.window;
+      const [read, history] = await Promise.all([overview, settled(invoke<GraphFeed>('repo_graph', { path, limit, exclude: repo.hidden }))]);
+      repo = this.repo(path);
+      if ('error' in read) {
+        this.update(path, { error: read.error });
+        return false;
+      }
+      const { status, branches, conflicts, rebase, cherry_pick: cherryPick, complete } = read.value;
+      const error = 'error' in history ? history.error : null, feed = 'error' in history ? null : history.value;
+      // More was loaded meanwhile, perhaps before what this one has seen.
+      if (feed && repo && repo.window !== limit) continue;
+      this.update(path, current => ({
+        status, branches, conflicts, rebase, cherryPick, error,
+        ...(feed && { feed, maybeMore: feed.rows.length >= limit, selection: reselect(current.selection, feed) }),
+        changedFile: current.changedFile && locate(status, current.changedFile),
+      }));
+      return complete && error === null;
+    }
+    return false;
+  }
+
   async loadMore(path: string): Promise<void> {
     const repo = this.repo(path);
     if (!repo || repo.loadingMore || !repo.maybeMore) return;
     const limit = repo.window * 2;
     this.update(path, { loadingMore: true });
     try {
-      const feed = await this.backend.invoke<GraphFeed>('repo_graph', { path, limit, exclude: repo.hidden });
-      this.update(path, { feed, window: limit, maybeMore: feed.rows.length >= limit });
+      for (let now = this.repo(path); now;) {
+        const before = now.feed;
+        const feed = await this.backend.invoke<GraphFeed>('repo_graph', { path, limit, exclude: now.hidden });
+        now = this.repo(path);
+        // A refresh meanwhile can have seen something newer.
+        if (now && now.feed !== before) continue;
+        this.update(path, { feed, window: limit, maybeMore: feed.rows.length >= limit });
+        break;
+      }
     } catch (error) {
       this.notify(String(error), true);
     } finally {

@@ -31,15 +31,16 @@ export function Shell() {
   useEffect(() => terminals.endAllExcept(tabs.map(tab => tab.path)), [tabs]);
 
   useEffect(() => {
-    let focused = -Infinity;
+    let focused: number | null = null;
     const onFocus = () => {
       const { active: path } = workspace.store.get();
       // The window and the page in it both get the focus, one after the other.
       // What was done elsewhere was done before the first of them.
       const now = performance.now();
-      if (now - focused > 1000) focused = now;
+      if (focused === null || now - focused > 1000) focused = now;
       if (path) void workspace.refresh(path, 'all', focused - 1);
     };
+    const onBlur = () => { focused = null; };
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || overlayOpen()) return;
       const inTerminal = event.target instanceof Element && event.target.closest('#terminal-panel') !== null;
@@ -86,11 +87,13 @@ export function Shell() {
     window.addEventListener('mousedown', onMouse, true);
     window.addEventListener('mouseup', onMouse, true);
     window.addEventListener('focus', onFocus);
+    window.addEventListener('blur', onBlur);
     window.addEventListener('keydown', onKey);
     return () => {
       window.removeEventListener('mousedown', onMouse, true);
       window.removeEventListener('mouseup', onMouse, true);
       window.removeEventListener('focus', onFocus);
+      window.removeEventListener('blur', onBlur);
       window.removeEventListener('keydown', onKey);
     };
   }, [app]);
