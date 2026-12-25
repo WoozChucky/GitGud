@@ -11,7 +11,9 @@ pub mod diff;
 pub mod discard;
 pub mod graph;
 pub mod history;
+pub mod lists;
 pub mod log;
+pub mod overview;
 pub mod rebase;
 pub mod reflog;
 pub mod staging;
@@ -34,8 +36,9 @@ pub use cherry::{
 pub use clone::{clone, CloneProgress};
 pub use conflicts::{conflict_files, has_conflict_markers, resolve_conflict, ConflictFile, ResolveStrategy};
 pub use diff::{
-    commit_file_list, commit_file_sides, commit_file_statuses, commit_message, diff_text, parse_file_diff,
-    patch_for_hunk, working_file_sides, CommitFileSides, CommitFileStatus, DiffTarget, FileDiff, Hunk,
+    commit_details, commit_file_list, commit_file_sides, commit_file_statuses, commit_message, diff_text,
+    parse_file_diff, patch_for_hunk, working_file_sides, CommitDetails, CommitFileSides, CommitFileStatus,
+    DiffTarget, FileDiff, Hunk,
 };
 pub use discard::discard;
 pub use graph::{
@@ -43,7 +46,9 @@ pub use graph::{
     GraphSource, HeadState, RawRef, RefInfo,
 };
 pub use history::{merge_commit, reset_to, revert_commit};
+pub use lists::{lists, RepoLists};
 pub use log::{log, LogEntry};
+pub use overview::{files, overview, Overview, RepoFiles};
 pub use rebase::{
     apply_edits, parse_todo, rebase_abort, rebase_continue, rebase_plain, rebase_start, rebase_status,
     serialize_todo, RebaseStatus, TodoAction, TodoLine,

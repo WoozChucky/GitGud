@@ -299,23 +299,16 @@ pub async fn commit_file_statuses(
     repo: &Path,
     oid: &str,
 ) -> Result<Vec<CommitFileStatus>, GitError> {
-    let run = exec
-        .run_ok(
-            repo,
-            &[
-                "-c",
-                "core.quotepath=false",
-                "show",
-                "--name-status",
-                "--format=",
-                "--first-parent",
-                "-M",
-                oid,
-            ],
-        )
-        .await?;
+    let run = exec.run_ok(repo, &[&STATUSES[..], &["--format=", oid]].concat()).await?;
+    Ok(parse_statuses(&run.stdout))
+}
+
+const STATUSES: [&str; 7] =
+    ["-c", "core.quotepath=false", "show", "--no-show-signature", "--name-status", "--first-parent", "-M"];
+
+fn parse_statuses(printed: &str) -> Vec<CommitFileStatus> {
     let mut out = Vec::new();
-    for line in run.stdout.split('\n') {
+    for line in printed.split('\n') {
         let line = line.strip_suffix('\r').unwrap_or(line);
         if line.is_empty() {
             continue;
@@ -333,7 +326,24 @@ pub async fn commit_file_statuses(
             status: status.chars().next().map(String::from).unwrap_or_default(),
         });
     }
-    Ok(out)
+    out
+}
+
+/// What is shown of a commit next to the graph.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct CommitDetails {
+    /// As [`commit_message`] has it.
+    pub message: String,
+    /// As [`commit_file_statuses`] has them.
+    pub files: Vec<CommitFileStatus>,
+}
+
+/// Message and files of a commit with one command.
+pub async fn commit_details(exec: &GitExecutor, repo: &Path, oid: &str) -> Result<CommitDetails, GitError> {
+    // A message cannot contain the NUL that ends it.
+    let run = exec.run_ok(repo, &[&STATUSES[..], &["--format=%B%x00", oid]].concat()).await?;
+    let (message, files) = run.stdout.split_once('\0').unwrap_or((&run.stdout, ""));
+    Ok(CommitDetails { message: message.trim_end().to_string(), files: parse_statuses(files) })
 }
 
 /// C-quoted paths (quotes, control chars) are unescaped; anything else

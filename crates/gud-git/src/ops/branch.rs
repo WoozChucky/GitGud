@@ -40,13 +40,12 @@ pub struct RemoteBranchInfo {
 // NOTE: for-each-ref does not interpret `%xHH` escapes (git log does); the
 // separators must be real control bytes, which git passes through literally.
 const BRANCH_FORMAT: &str =
-    "--format=%(refname:short)\x1f%(objectname)\x1f%(upstream:short)\x1f%(upstream:track)\x1f%(subject)\x1e";
+    "--format=%(refname:short)\x1f%(objectname)\x1f%(upstream:short)\x1f%(upstream:track)\x1f%(HEAD)\x1f%(subject)\x1e";
 
 /// Local branches with upstream tracking info.
 pub async fn branches(exec: &GitExecutor, repo: &Path) -> Result<Vec<BranchInfo>, GitError> {
     // Lossy for the subject, which may be in an undeclared encoding.
-    let run = exec.run_ok_lossy(repo, &["for-each-ref", BRANCH_FORMAT, "refs/heads"]).await?;
-    let current = super::graph::head_branch(exec, repo).await?.unwrap_or_default();
+    let run = exec.plain().await.run_ok_lossy(repo, &["for-each-ref", BRANCH_FORMAT, "refs/heads"]).await?;
     let mut out = Vec::new();
     for rec in run.stdout.split('\x1e') {
         let rec = rec.trim();
@@ -54,7 +53,7 @@ pub async fn branches(exec: &GitExecutor, repo: &Path) -> Result<Vec<BranchInfo>
             continue;
         }
         let f: Vec<&str> = rec.split('\x1f').collect();
-        if f.len() != 5 {
+        if f.len() != 6 {
             continue;
         }
         let (ahead, behind) = parse_track(f[3]);
@@ -64,8 +63,8 @@ pub async fn branches(exec: &GitExecutor, repo: &Path) -> Result<Vec<BranchInfo>
             upstream: if f[2].is_empty() { None } else { Some(f[2].to_string()) },
             ahead,
             behind,
-            is_current: f[0] == current,
-            subject: f[4].to_string(),
+            is_current: f[4] == "*",
+            subject: f[5].to_string(),
         });
     }
     out.sort_by_key(|r| r.name.to_lowercase());
@@ -141,7 +140,7 @@ pub async fn checkout(exec: &GitExecutor, repo: &Path, target: &str) -> Result<G
 
 /// Configured remotes with their fetch URLs.
 pub async fn remotes(exec: &GitExecutor, repo: &Path) -> Result<Vec<RemoteInfo>, GitError> {
-    let run = exec.run_ok(repo, &["remote", "-v"]).await?;
+    let run = exec.plain().await.run_ok(repo, &["remote", "-v"]).await?;
     Ok(parse_remotes(&run.stdout))
 }
 
@@ -180,39 +179,11 @@ pub async fn remove_remote(exec: &GitExecutor, repo: &Path, name: &str) -> Resul
     exec.run_ok(repo, &["remote", "remove", "--", name]).await
 }
 
-const REMOTE_BRANCH_FORMAT: &str = "--format=%(refname:short)\x1f%(objectname)\x1f%(subject)\x1e";
-
 /// Remote-tracking branches (`refs/remotes/**`), Phase 7c sidebar REMOTE
 /// section. `%(refname:short)` keeps the remote prefix; split at
 /// the first `/`. The symbolic `origin/HEAD` alias is skipped (not a branch).
 pub async fn remote_branches(exec: &GitExecutor, repo: &Path) -> Result<Vec<RemoteBranchInfo>, GitError> {
-    // Lossy for the subject, like the local ones.
-    let run = exec.run_ok_lossy(repo, &["for-each-ref", REMOTE_BRANCH_FORMAT, "refs/remotes"]).await?;
-    let mut out = Vec::new();
-    for rec in run.stdout.split('\x1e') {
-        let rec = rec.trim();
-        if rec.is_empty() {
-            continue;
-        }
-        let f: Vec<&str> = rec.split('\x1f').collect();
-        if f.len() != 3 {
-            continue;
-        }
-        let Some((remote, name)) = f[0].split_once('/') else {
-            continue; // unexpected shape without a remote prefix; ignore
-        };
-        if name == "HEAD" {
-            continue; // symbolic alias, not a branch
-        }
-        out.push(RemoteBranchInfo {
-            name: name.to_string(),
-            oid: f[1].to_string(),
-            remote: remote.to_string(),
-            subject: f[2].to_string(),
-        });
-    }
-    out.sort_by_key(|r| (r.remote.to_lowercase(), r.name.to_lowercase()));
-    Ok(out)
+    super::lists::read_refs(exec, repo, &["refs/remotes"]).await.map(|refs| refs.remote_branches)
 }
 
 /// `git fetch <remote|origin>` (empty = all remotes: `git fetch --all`).
@@ -225,8 +196,9 @@ pub async fn fetch(exec: &GitExecutor, repo: &Path, remote: &str) -> Result<GitR
 
 /// Fetches every remote without anybody waiting for it: nothing may ask for a
 /// password, and git is stopped after `limit`. A remote that needs one fails,
-/// and an ordinary [`fetch`] can ask.
-pub async fn fetch_quietly(exec: &GitExecutor, repo: &Path, limit: Duration) -> Result<(), GitError> {
+/// and an ordinary [`fetch`] can ask. Tells whether it brought anything: Git
+/// names each ref it changes, and says nothing when it changes none.
+pub async fn fetch_quietly(exec: &GitExecutor, repo: &Path, limit: Duration) -> Result<bool, GitError> {
     let mut exec = exec
         .clone()
         .with_env("GIT_ASKPASS", "")
@@ -243,7 +215,7 @@ pub async fn fetch_quietly(exec: &GitExecutor, repo: &Path, limit: Duration) -> 
         .run_streaming(repo, &args, |line| lines.push(line.to_string()), tokio::time::sleep(limit))
         .await?;
     match code {
-        Some(Some(0)) => Ok(()),
+        Some(Some(0)) => Ok(!lines.is_empty()),
         Some(code) => Err(GitError::Failed { code, stderr: lines.join("\n") }),
         None => Err(GitError::Failed {
             code: None,
@@ -260,7 +232,10 @@ async fn batch_ssh(exec: &GitExecutor, repo: &Path) -> Result<Option<String>, Gi
     }
     let command = match std::env::var("GIT_SSH_COMMAND") {
         Ok(command) => command,
-        Err(_) => exec.run(repo, &["config", "--get", "core.sshCommand"]).await?.stdout.trim().to_string(),
+        Err(_) => {
+            let run = exec.plain().await.run(repo, &["config", "--get", "core.sshCommand"]).await?;
+            run.stdout.trim().to_string()
+        }
     };
     Ok(match command.as_str() {
         "" => Some("ssh -oBatchMode=yes".to_string()),

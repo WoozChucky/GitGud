@@ -38,8 +38,20 @@ const STASH_FORMAT: &str = "--pretty=format:%gd\x1f%H\x1f%s\x1e";
 /// `git stash list` parsed into entries. Empty list = `Ok(vec![])`.
 pub async fn stash_list(exec: &GitExecutor, repo: &Path) -> Result<Vec<StashEntry>, GitError> {
     let run = exec.run_ok(repo, &["stash", "list", STASH_FORMAT]).await?;
+    Ok(parse_list(&run.stdout))
+}
+
+/// The same when it is known that there is a stash: what `git stash list` itself
+/// asks then, which is a process of its own.
+pub(super) async fn stash_entries(exec: &GitExecutor, repo: &Path) -> Result<Vec<StashEntry>, GitError> {
+    let args =
+        ["log", "--no-show-signature", STASH_FORMAT, "--walk-reflogs", "--first-parent", "refs/stash", "--"];
+    exec.plain().await.run_ok(repo, &args).await.map(|run| parse_list(&run.stdout))
+}
+
+fn parse_list(printed: &str) -> Vec<StashEntry> {
     let mut out = Vec::new();
-    for rec in run.stdout.split('\x1e') {
+    for rec in printed.split('\x1e') {
         let rec = rec.trim();
         if rec.is_empty() {
             continue;
@@ -54,7 +66,7 @@ pub async fn stash_list(exec: &GitExecutor, repo: &Path) -> Result<Vec<StashEntr
         }
         out.push(StashEntry { index, oid, subject });
     }
-    Ok(out)
+    out
 }
 
 /// `git stash push [-u] [-m msg]`. "No local changes to save" exits 0 with

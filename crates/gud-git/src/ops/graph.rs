@@ -182,10 +182,11 @@ impl<'a> CliGraphSource<'a> {
     ) -> Result<Vec<LogEntry>, GitError> {
         let Walk { args, input } = self.walk(repo, limit, exclude, head_oid, &[LOG_FORMAT]).await?;
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let exec = self.exec.plain().await;
         // Lossy: one commit in an undeclared encoding must not hide the rest.
         let run = match input {
-            Some(input) => self.exec.run_lossy_with_stdin(repo, &refs, input.as_bytes()).await?,
-            None => self.exec.run_lossy(repo, &refs).await?,
+            Some(input) => exec.run_lossy_with_stdin(repo, &refs, input.as_bytes()).await?,
+            None => exec.run_lossy(repo, &refs).await?,
         };
         if run.code != Some(0) {
             return Err(GitError::Failed { code: run.code, stderr: run.stderr });
@@ -238,7 +239,7 @@ impl<'a> CliGraphSource<'a> {
     /// tag `v1` as well.
     async fn visible_branches(&self, repo: &Path, exclude: &[String]) -> Result<Vec<String>, GitError> {
         let format = "--format=%(refname:short) %(refname)";
-        let run = self.exec.run_ok(repo, &["for-each-ref", format, "refs/heads"]).await?;
+        let run = self.exec.plain().await.run_ok(repo, &["for-each-ref", format, "refs/heads"]).await?;
         Ok(run
             .stdout
             .lines()
@@ -260,10 +261,7 @@ impl GraphSource for CliGraphSource<'_> {
         // HEAD state first: unborn branches (no commits yet) short-circuit to
         // an empty feed — `git log` fails there, but an empty repo
         // is not an error.
-        let head = HeadState {
-            oid: head_commit_oid(self.exec, repo).await?,
-            branch: head_branch(self.exec, repo).await?,
-        };
+        let head = head(self.exec, repo).await?;
         if head.oid.is_none() {
             return Ok(FeedData { head, refs: vec![], entries: vec![] });
         }
@@ -412,7 +410,7 @@ async fn fetch_refs(exec: &GitExecutor, repo: &Path) -> Result<Vec<RawRef>, GitE
 /// Also has the refs that replace one commit by another, which are not shown.
 async fn list_refs(exec: &GitExecutor, repo: &Path) -> Result<String, GitError> {
     let args = ["for-each-ref", REF_FORMAT, "refs/heads", "refs/tags", "refs/remotes", "refs/replace"];
-    exec.run_ok(repo, &args).await.map(|run| run.stdout)
+    exec.plain().await.run_ok(repo, &args).await.map(|run| run.stdout)
 }
 
 fn parse_refs(listed: &str) -> Vec<RawRef> {
@@ -505,6 +503,7 @@ pub async fn stream_if_changed(
     mut on_model: impl FnMut(HistoryState, Arc<GraphModel>),
 ) -> Result<Streamed, GitError> {
     let mut cancel = pin!(cancel);
+    let exec = &exec.plain().await;
     // One more than wanted shows whether there are more.
     let ask = limit.map(|n| n.saturating_add(1));
     let start = async {
@@ -652,10 +651,9 @@ impl Start {
         hidden: &[String],
         limit: Option<usize>,
     ) -> Result<Self, GitError> {
-        let (head, branch, refs) =
-            tokio::join!(head_commit_oid(exec, repo), head_branch(exec, repo), list_refs(exec, repo));
+        let (head, refs) = tokio::join!(head(exec, repo), list_refs(exec, repo));
         // Refs can be read without any commit, but not without a repository.
-        let (head, branch, refs) = (head?, branch?, refs?);
+        let (HeadState { oid: head, branch }, refs) = (head?, refs?);
         let mut hidden: Vec<&String> = hidden.iter().collect();
         hidden.sort_unstable();
         let mut hasher = DefaultHasher::new();
@@ -814,6 +812,20 @@ impl Records {
         self.seen = self.rest.len();
         self.ends.iter_mut().for_each(|end| *end -= start);
     }
+}
+
+/// Both of the following with one command, except before the first commit.
+async fn head(exec: &GitExecutor, repo: &Path) -> Result<HeadState, GitError> {
+    let exec = &exec.plain().await;
+    // `loose` shortens the name as `symbolic-ref --short` does.
+    let run = exec.run(repo, &["rev-parse", "HEAD", "--abbrev-ref=loose", "HEAD"]).await?;
+    let mut said = run.stdout.lines();
+    if let (Some(0), Some(oid), Some(branch), None) = (run.code, said.next(), said.next(), said.next()) {
+        // Of a detached one it can only say the same again.
+        let branch = Some(branch).filter(|&name| name != "HEAD").map(String::from);
+        return Ok(HeadState { oid: Some(oid.to_string()), branch });
+    }
+    Ok(HeadState { oid: head_commit_oid(exec, repo).await?, branch: head_branch(exec, repo).await? })
 }
 
 /// Branch name at HEAD, or None when detached. Empty output = unborn branch.

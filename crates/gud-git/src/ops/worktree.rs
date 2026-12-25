@@ -74,7 +74,7 @@ fn parse_porcelain(text: &str) -> Vec<WorktreeInfo> {
 
 /// `git worktree list --porcelain` parsed into entries.
 pub async fn worktree_list(exec: &GitExecutor, repo: &Path) -> Result<Vec<WorktreeInfo>, GitError> {
-    let run = exec.run_ok(repo, &["worktree", "list", "--porcelain"]).await?;
+    let run = exec.plain().await.run_ok(repo, &["worktree", "list", "--porcelain"]).await?;
     Ok(parse_porcelain(&run.stdout))
 }
 

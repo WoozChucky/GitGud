@@ -5,12 +5,14 @@
 //! Phase 0 scope: run-to-completion + env contract. Cancellation, progress
 //! streaming and askpass env wiring arrive in Phase 2.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use serde::Serialize;
 use tokio::process::Command;
+use tokio::sync::OnceCell;
 
 /// Environment variables the git executor sets for the helper processes.
 pub mod env {
@@ -172,7 +174,21 @@ pub struct GitExecutor {
     watcher: Option<Arc<dyn CommandWatcher>>,
     /// See [`for_reading`](GitExecutor::for_reading).
     is_for_reading: bool,
+    /// See [`plain`](GitExecutor::plain). None when there is only `bin`.
+    real: Arc<OnceCell<Option<PathBuf>>>,
+    is_plain: bool,
+    /// See [`once`](GitExecutor::once).
+    answers: Option<Arc<Answers>>,
 }
+
+/// What git has said, by the folder it was asked in and the question.
+#[derive(Debug, Default)]
+struct Answers(Mutex<HashMap<Question, Arc<OnceCell<Answer>>>>);
+
+type Question = (PathBuf, Vec<String>);
+
+/// The id of the command, and how it ended.
+type Answer = (String, std::process::Output);
 
 /// Result of one git invocation, correlated by `command_id`.
 #[derive(Debug, Clone, Serialize)]
@@ -234,6 +250,9 @@ impl GitExecutor {
             scope: Arc::default(),
             watcher: None,
             is_for_reading: false,
+            real: Arc::default(),
+            is_plain: false,
+            answers: None,
         }
     }
 
@@ -248,6 +267,9 @@ impl GitExecutor {
             scope: Arc::default(),
             watcher: None,
             is_for_reading: false,
+            real: Arc::default(),
+            is_plain: false,
+            answers: None,
         }
     }
 
@@ -305,6 +327,52 @@ impl GitExecutor {
         Self { is_for_reading: true, ..self.clone() }
     }
 
+    /// A copy that asks git the same thing only once, and gives the same answer
+    /// again. Only for reading what belongs together, such as one refresh, and
+    /// to be dropped after it: what changes meanwhile is not seen. Holds for
+    /// [`run`](Self::run) and its variants without input.
+    pub fn once(&self) -> Self {
+        Self { answers: Some(Arc::default()), ..self.clone() }
+    }
+
+    /// A copy for questions that git answers by itself, from its refs, commits
+    /// and settings: `rev-parse`, `for-each-ref`, `log` without changes, and
+    /// the like.
+    ///
+    /// The `git` that is found first on Windows is a small program that sets up
+    /// PATH and more for what git may start, then starts the real one and waits;
+    /// and each comes with a `conhost`. Here the real one is started, without
+    /// any console: one process in place of three. So this is not for anything
+    /// that can start a hook, a filter, a helper, ssh or a program of the user.
+    /// That is also any command which looks at files in the folder or at what
+    /// changed in them, such as `status`, `diff` and `show`.
+    pub async fn plain(&self) -> Self {
+        let mut plain = self.clone();
+        let real = self.real.get_or_init(|| self.find_real()).await;
+        // An update of Git may have taken it away since.
+        if let Some(real) = real.as_ref().filter(|real| real.is_file()) {
+            (plain.bin, plain.is_plain) = (real.clone(), true);
+        }
+        plain
+    }
+
+    /// Where git says that it is itself. On Windows only.
+    async fn find_real(&self) -> Option<PathBuf> {
+        const PLACE: &str = "GIT_EXEC_PATH"; // it would say what this says
+        let is_told = std::env::var_os(PLACE).is_some() || self.extra_env.iter().any(|(key, _)| key == PLACE);
+        let is_git = self.bin.file_stem().is_some_and(|name| name.eq_ignore_ascii_case("git"));
+        if !cfg!(windows) || is_told || !is_git {
+            return None;
+        }
+        let id = self.command_id();
+        let mut ask = self.build_command(&std::env::temp_dir(), &["--exec-path"], &id, Stdio::null());
+        let said = ask.output().await.ok().filter(|said| said.status.success())?;
+        // C:/Program Files/Git/mingw64/libexec/git-core
+        let folder = PathBuf::from(String::from_utf8(said.stdout).ok()?.trim());
+        let real = folder.ancestors().nth(2)?.join("bin").join("git.exe");
+        (real.is_absolute() && real.is_file()).then_some(real)
+    }
+
     /// Applies to every git command started from now on, by this executor
     /// and its clones.
     pub fn set_scope(&self, scope: GitScope) {
@@ -353,7 +421,9 @@ impl GitExecutor {
             // Same flag the app's tool/updater/cli
             // spawns already use; it does not touch the piped I/O.
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
+            // None at all, for what starts nothing that could want one.
+            const DETACHED_PROCESS: u32 = 0x0000_0008;
+            cmd.creation_flags(if self.is_plain { DETACHED_PROCESS } else { CREATE_NO_WINDOW });
         }
         cmd.args(args)
             .current_dir(cwd)
@@ -465,6 +535,21 @@ impl GitExecutor {
         Ok(std::process::Output { status, stdout, stderr })
     }
 
+    /// Runs git to its end without input, or repeats what it said: see
+    /// [`once`](Self::once). A command that could not run is tried again.
+    async fn answer(&self, cwd: &Path, args: &[&str]) -> Result<Answer, GitError> {
+        let ask = || async {
+            let command_id = self.command_id();
+            let output = self.output(cwd, args, &command_id, None).await?;
+            Ok((command_id, output))
+        };
+        let Some(answers) = &self.answers else { return ask().await };
+        let question = (cwd.to_path_buf(), args.iter().map(|arg| arg.to_string()).collect());
+        let answer =
+            answers.0.lock().unwrap_or_else(PoisonError::into_inner).entry(question).or_default().clone();
+        answer.get_or_try_init(ask).await.cloned()
+    }
+
     /// Decode a finished run into [`GitRun`]. `lossy` swaps invalid bytes
     /// for U+FFFD instead of failing — display-only ops use it (Phase 6
     /// part 6b: `git blame` emits raw file bytes).
@@ -497,8 +582,7 @@ impl GitExecutor {
     /// stderr separately; a non-zero exit is not an error here (see
     /// [`run_ok`](Self::run_ok)).
     pub async fn run(&self, cwd: &Path, args: &[&str]) -> Result<GitRun, GitError> {
-        let command_id = self.command_id();
-        let output = self.output(cwd, args, &command_id, None).await?;
+        let (command_id, output) = self.answer(cwd, args).await?;
         self.finish(command_id, args, output, false)
     }
 
@@ -508,8 +592,7 @@ impl GitExecutor {
     /// in an undeclared encoding. Never use for patches or file
     /// contents that are written back.
     pub async fn run_lossy(&self, cwd: &Path, args: &[&str]) -> Result<GitRun, GitError> {
-        let command_id = self.command_id();
-        let output = self.output(cwd, args, &command_id, None).await?;
+        let (command_id, output) = self.answer(cwd, args).await?;
         self.finish(command_id, args, output, true)
     }
 
@@ -673,8 +756,7 @@ impl GitExecutor {
         cwd: &Path,
         args: &[&str],
     ) -> Result<(Option<i32>, Vec<u8>, String), GitError> {
-        let command_id = self.command_id();
-        let output = self.output(cwd, args, &command_id, None).await?;
+        let (_, output) = self.answer(cwd, args).await?;
         Ok((output.status.code(), output.stdout, String::from_utf8_lossy(&output.stderr).into_owned()))
     }
 }
