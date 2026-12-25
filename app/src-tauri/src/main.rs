@@ -766,6 +766,11 @@ async fn repo_kept(state: State<'_, Core>, path: String) -> Result<Vec<ops::Kept
 }
 
 #[tauri::command]
+async fn repo_kept_delete(state: State<'_, Core>, path: String, id: String) -> Result<(), String> {
+    state.repo_kept_delete(path, id).await
+}
+
+#[tauri::command]
 async fn repo_kept_bring_back(
     state: State<'_, Core>,
     path: String,
@@ -1817,6 +1822,7 @@ fn main() {
             repo_stopped_skip,
             repo_stopped_abort,
             repo_kept,
+            repo_kept_delete,
             repo_kept_bring_back,
             repo_cherry_pick,
             repo_cherry_pick_continue,

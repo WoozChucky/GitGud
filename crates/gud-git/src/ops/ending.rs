@@ -20,6 +20,11 @@
 //!   that it went well.
 //! - With `submodule.recurse`, changes inside of submodules go too. Hence it is
 //!   switched off here.
+//! - Where a file comes back and there is a folder now, the folder goes with all
+//!   that Git ignores in it, also when it is a repository of its own or a submodule
+//!   that the operation has brought.
+//! - A file that a filter makes equal to what is staged counts as unchanged, and
+//!   is replaced with all that the filter takes out of it.
 //! - What `--autostash` put away comes back. When it does not fit, Git says so
 //!   and keeps it in the list of stashes.
 //!
@@ -27,15 +32,26 @@
 //! Git's own merge is nobody's work, and everything else is named. [`abort`] and
 //! [`skip`] want consent for exactly that, make a [copy](super::kept), take own
 //! files out of the index where that saves them, and only then run Git.
+//!
+//! They go on only when everything that Git takes away is in the copy or was
+//! agreed to. A copy takes a moment, in which somebody can go on working. So
+//! everything is looked at again right before Git runs, and when anything is
+//! different, it begins anew. **What stays open** is the time from the last look at
+//! the status and at the files until Git replaces them: 0.1 to 0.4 seconds in a
+//! small repository, more in a large one. Git has no way to be told what it should
+//! find.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::executor::{GitError, GitExecutor, GitRun};
-use crate::ops::kept::{bytes_of, keep, Precious, Stored, MOST, MOST_OF_ONE};
+use crate::ops::kept::{
+    bytes_of, delete, is_device, keep, without_a_name, write_out, Precious, Stored, TempFolder, DAYS, MOST,
+    MOST_OF_ONE,
+};
 use crate::ops::stopped::{checked_out, find, is_still, Found, Named, StoppedKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -58,8 +74,27 @@ pub enum Work {
     /// Only the index has it: the file is gone, or has other text by now.
     Staged,
     Deleted,
-    /// Git ignores the file, and would write another one in its place.
+    /// Git ignores the file or the folder, and would write something else in its
+    /// place.
     InTheWay,
+}
+
+/// Why something is not in the copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Why {
+    TooLarge,
+    /// A folder that is a repository of its own, with a history that is nowhere
+    /// else, or a submodule.
+    Repository,
+    /// Git allows no such name.
+    Name,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+pub struct NotKept {
+    pub path: String,
+    pub why: Why,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
@@ -75,8 +110,8 @@ pub struct Losses {
     pub files: Vec<LostFile>,
     /// The newest one first.
     pub commits: Vec<Named>,
-    /// Changed files that are too large for the copy.
-    pub not_kept: Vec<String>,
+    /// Changed files that cannot be in the copy.
+    pub not_kept: Vec<NotKept>,
     /// Stands for the contents of all that. To agree is to give it back.
     pub seen: String,
 }
@@ -91,13 +126,14 @@ impl Losses {
 pub struct Ended {
     pub run: GitRun,
     /// The id of the copy, see [`kept`](super::kept). `None` when there was
-    /// nothing to keep.
+    /// nothing to keep, or when nothing was ended.
     pub kept: Option<String>,
 }
 
 enum Consent<'a> {
     To(Option<&'a str>),
-    /// For the commands that cannot ask yet. There is the copy.
+    /// For the commands that cannot ask yet. What is in the copy may go, and
+    /// nothing else.
     NotAsked,
 }
 
@@ -147,45 +183,138 @@ async fn end(
     let command = kind.command();
     let step = if how == How::Abort { "--abort" } else { "--skip" };
     let args = ["-c", "submodule.recurse=false", command, step];
-    let Some(mut seen) = look(exec, repo, kind, how).await? else {
-        // Git says so itself.
-        return Ok(Ended { run: exec.run(repo, &args).await?, kept: None });
-    };
-    if let Consent::To(agreed) = consent {
-        if !seen.losses.is_nothing() && agreed != Some(&*seen.losses.seen) {
-            return Err(GitError::InvalidArg(would_be_lost(&seen.losses)));
+    for _ in 0..3 {
+        let Some(mut seen) = look(exec, repo, kind, how).await? else {
+            // Git says so itself.
+            return Ok(Ended { run: exec.run(repo, &args).await?, kept: None });
+        };
+        match consent {
+            Consent::To(agreed) if !seen.losses.is_nothing() && agreed != Some(&*seen.losses.seen) => {
+                return Err(GitError::InvalidArg(would_be_lost(&seen.losses)));
+            }
+            Consent::NotAsked if !seen.gone_for_good.is_empty() => {
+                // Some places show only the first line.
+                let paths: Vec<_> = seen.gone_for_good.iter().map(|one| &*one.path).collect();
+                let mut text =
+                    format!("Nothing was ended, this would be gone for good: {}", paths.join(", "));
+                add_not_kept(&mut text, &seen.gone_for_good);
+                text.push_str("\nMove it to another place first.");
+                return Err(GitError::InvalidArg(text));
+            }
+            _ => {}
         }
-    }
-    let branch = match seen.found.of_rebase("head-name") {
-        Some(name) => name.strip_prefix("refs/heads/").map(String::from),
-        None => checked_out(exec, repo).await?.branch,
-    };
-    let precious = read_all(repo, std::mem::take(&mut seen.precious))?;
-    let kept = keep(exec, repo, kind, branch.as_deref(), &precious).await?;
-    drop(precious); // it can be large
+        let branch = match seen.found.of_rebase("head-name") {
+            Some(name) => name.strip_prefix("refs/heads/").map(String::from),
+            None => checked_out(exec, repo).await?.branch,
+        };
+        let what = std::mem::take(&mut seen.precious);
+        let kept = match what.is_own {
+            true => {
+                let precious = read_all(repo, what)?;
+                let id = keep(exec, repo, kind, branch.as_deref(), &precious).await?;
+                Some((id, precious))
+            }
+            false => None,
+        };
+        let is_ready = match is_ready(exec, repo, how, &seen, kept.as_ref().map(|(_, what)| what)).await {
+            Ok(is_ready) => is_ready,
+            Err(error) => {
+                forget(exec, repo, kept.map(|(id, _)| id)).await;
+                return Err(error);
+            }
+        };
+        let kept = kept.map(|(id, _)| id);
+        if !is_ready {
+            forget(exec, repo, kept).await;
+            continue;
+        }
 
-    unstage(exec, repo, &seen).await?;
-    let mut run = match &seen.by_hand {
-        // Git would only warn that somebody has made a commit.
-        Some(start) => {
+        let run = async {
+            // Git would only warn that somebody has made a commit.
+            let Some(start) = &seen.by_hand else { return exec.run(repo, &args).await };
             let reset = ["-c", "submodule.recurse=false", "reset", "--merge", start];
             let run = exec.run(repo, &reset).await?;
             if run.code == Some(0) {
                 exec.run_ok(repo, &[command, "--quit"]).await?;
             }
-            run
+            Ok(run)
+        };
+        let mut run = match run.await {
+            Ok(run) => run,
+            Err(error) => {
+                stage_again(exec, repo, &seen).await?;
+                return Err(error);
+            }
+        };
+        let still = find(exec, repo).await?;
+        if run.code == Some(0) && how == How::Abort && still.is_some() {
+            run.code = Some(1);
+            run.stderr.push_str("\nIt is still in progress.\n");
         }
-        None => exec.run(repo, &args).await?,
+        if run.code != Some(0) && still.is_some_and(|still| still.is_same(&seen.found)) {
+            stage_again(exec, repo, &seen).await?;
+            // Git can fail half way. Only when all is as it was, no copy is needed.
+            let now = look(exec, repo, kind, how).await;
+            if now.is_ok_and(|now| now.is_some_and(|now| now.state == seen.state)) {
+                forget(exec, repo, kept).await;
+                return Ok(Ended { run, kept: None });
+            }
+        }
+        return Ok(Ended { run, kept });
+    }
+    Err(GitError::InvalidArg("Files change all the time: nothing was ended".into()))
+}
+
+/// A copy of something that is still there. If that fails, there is one too many.
+async fn forget(exec: &GitExecutor, repo: &Path, id: Option<String>) {
+    if let Some(id) = id {
+        let _ = delete(exec, repo, &id).await;
+    }
+}
+
+/// Takes own files out of the index, and looks at everything for the last time.
+/// When something is not as it was `seen` and kept, the index is as before.
+async fn is_ready(
+    exec: &GitExecutor,
+    repo: &Path,
+    how: How,
+    seen: &Seen,
+    kept: Option<&Precious>,
+) -> Result<bool, GitError> {
+    if !seen.own.is_empty() && bytes_of(exec, repo, &LISTED, b"").await? != seen.listed {
+        return Ok(false);
+    }
+    unstage(exec, repo, seen).await?;
+    let own: HashSet<&[u8]> = seen.own.iter().map(|own| &*own.path).collect();
+    let others = |state: &State| {
+        let files = state.files.iter().filter(|(path, _)| !own.contains(&***path));
+        (state.commits.clone(), files.map(|(path, file)| (path.clone(), file.clone())).collect::<Vec<_>>())
     };
-    let still = find(exec, repo).await?;
-    if run.code != Some(0) && still.as_ref().is_some_and(|still| still.is_same(&seen.found)) {
-        stage_again(exec, repo, &seen).await?;
+    let last = async || {
+        let Some(now) = look(exec, repo, seen.found.kind, how).await? else { return Ok(false) };
+        // The slow ones first, so that the last look is as late as it can be.
+        Ok::<_, GitError>(
+            // Somebody could have staged one of them again.
+            now.own.is_empty()
+                && others(&now.state) == others(&seen.state)
+                && bytes_of(exec, repo, &STATUS, b"").await? == now.status
+                && kept.map_or(Ok(true), |kept| is_as_kept(repo, kept))?,
+        )
+    };
+    let is_same = last().await;
+    if !matches!(is_same, Ok(true)) {
+        stage_again(exec, repo, seen).await?;
     }
-    if run.code == Some(0) && how == How::Abort && still.is_some() {
-        run.code = Some(1);
-        run.stderr.push_str("\nIt is still in progress.\n");
+    is_same
+}
+
+fn is_as_kept(repo: &Path, kept: &Precious) -> Result<bool, GitError> {
+    for (path, _, content) in &kept.files {
+        if read_file(repo, path)?.is_none_or(|(_, now)| now != *content) {
+            return Ok(false);
+        }
     }
-    Ok(Ended { run, kept })
+    Ok(true)
 }
 
 fn would_be_lost(losses: &Losses) -> String {
@@ -196,15 +325,30 @@ fn would_be_lost(losses: &Losses) -> String {
     });
     let mut text = String::from("This would be lost:");
     files.chain(commits).for_each(|line| text.extend(["\n", &line]));
-    if !losses.not_kept.is_empty() {
-        text.push_str("\nToo large for a copy:");
-        losses.not_kept.iter().for_each(|line| text.extend(["\n", line]));
+    if losses.files.iter().any(|file| file.work == Work::InTheWay) {
+        text.push_str(&format!(
+            "\nFiles that Git ignores are among them. The copy of them stays in this repository for {DAYS} days."
+        ));
     }
+    add_not_kept(&mut text, &losses.not_kept);
     text
 }
 
+fn add_not_kept(text: &mut String, not_kept: &[NotKept]) {
+    for (why, words) in [
+        (Why::TooLarge, "Too large for a copy:"),
+        (Why::Repository, "A repository of its own, which is in no copy:"),
+        (Why::Name, "In no copy because of its name:"),
+    ] {
+        let paths: Vec<_> = not_kept.iter().filter(|one| one.why == why).map(|one| &*one.path).collect();
+        if !paths.is_empty() {
+            text.extend(["\n", words, "\n", &paths.join("\n")]);
+        }
+    }
+}
+
 /// Mode and id of a content.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct Content {
     mode: String,
     oid: String,
@@ -220,7 +364,7 @@ impl Content {
 }
 
 /// All that is known about a path. A content of `None` means that it has none.
-#[derive(Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct File {
     head: Option<Content>,
     /// `None` also when it is in conflict.
@@ -234,13 +378,18 @@ struct File {
     /// Git was told not to look at it, with the flag for that.
     hidden: Option<&'static str>,
     /// Contents that come from a commit or from Git's own merge.
-    known: HashSet<Option<Content>>,
+    known: BTreeSet<Option<Content>>,
     /// What an abort puts there, when that is not what HEAD has.
     target: Option<Option<Content>>,
     /// The operation has written or deleted it.
     is_touched: bool,
     /// There was a conflict, which is solved.
     was_in_conflict: bool,
+    /// A filter makes the file equal to the index, and what it takes out is
+    /// nowhere else.
+    is_stripped: bool,
+    /// Only its line ends differ from the index.
+    has_other_ends: bool,
 }
 
 impl File {
@@ -250,6 +399,13 @@ impl File {
 
     fn target(&self) -> &Option<Content> {
         self.target.as_ref().unwrap_or(&self.head)
+    }
+
+    /// Whether the ending could do something with it.
+    fn is_in_question(&self, resets_files: bool) -> bool {
+        let is_moved = self.is_touched || self.target.is_some() || !self.stages.is_empty();
+        let is_left = !is_moved && self.index == self.head;
+        !is_left || (resets_files && self.hidden != Some("--skip-worktree"))
     }
 }
 
@@ -268,11 +424,27 @@ struct ToKeep {
     stored: Vec<Stored>,
     files: Vec<Vec<u8>>,
     commits: Vec<String>,
+    /// Something in it is in no commit and not from Git's own merge.
+    is_own: bool,
+}
+
+/// To compare what is there at two times.
+#[derive(Debug, PartialEq, Eq)]
+struct State {
+    /// HEAD, where it goes back to, and commits that would be gone.
+    commits: Vec<String>,
+    files: BTreeMap<Vec<u8>, String>,
 }
 
 struct Seen {
     found: Found,
     losses: Losses,
+    /// Those of `not_kept` that would not be there any more.
+    gone_for_good: Vec<NotKept>,
+    state: State,
+    /// What Git printed for [`STATUS`] and [`LISTED`].
+    status: Vec<u8>,
+    listed: Vec<u8>,
     own: Vec<Own>,
     precious: ToKeep,
     /// The commit to go back to, when Git would not do it.
@@ -303,6 +475,12 @@ fn text(path: &[u8]) -> String {
     String::from_utf8_lossy(path).into_owned()
 }
 
+/// Windows would take some names for something else, unless it is told not to.
+fn is_odd(path: &str) -> bool {
+    let is_odd = |name: &str| name.ends_with(['.', ' ']) || is_device(name);
+    cfg!(windows) && path.split('/').any(is_odd)
+}
+
 /// `None` for a name that this system cannot have.
 fn in_folder(repo: &Path, path: &[u8]) -> Option<PathBuf> {
     #[cfg(unix)]
@@ -311,7 +489,10 @@ fn in_folder(repo: &Path, path: &[u8]) -> Option<PathBuf> {
         Some(repo.join(std::ffi::OsStr::from_bytes(path)))
     }
     #[cfg(not(unix))]
-    std::str::from_utf8(path).ok().map(|path| repo.join(path))
+    std::str::from_utf8(path).ok().map(|path| match is_odd(path) && repo.is_absolute() {
+        true => PathBuf::from(format!(r"\\?\{}\{path}", repo.display()).replace('/', "\\")),
+        false => repo.join(path),
+    })
 }
 
 /// Only "not there" means that. A file that cannot be read is an error, or it
@@ -364,13 +545,22 @@ async fn look(
 
     let has_modes = exec.run(repo, &["config", "--type=bool", "core.fileMode"]).await?;
     let has_modes = has_modes.stdout.trim() != "false";
-    let files = read_files(exec, repo, &found, &target, has_modes).await?;
+    let Read { files, status, listed } = read_files(exec, repo, &found, &target, has_modes).await?;
     let is_in_conflict = found.oid.is_some() && found.of_rebase("amend").is_none();
 
     let mut lost: BTreeMap<Vec<u8>, (Work, String)> = BTreeMap::new();
     let mut own = Vec::new();
     let mut precious = ToKeep::default();
+    // What would be lost if it did not fit, and what is only better to have.
+    let mut in_question = HashSet::new();
+    let mut only_ends = HashSet::new();
     for (path, file) in &files {
+        if file.hidden.is_some() && !file.is_in_question(resets_files) {
+            continue;
+        }
+        if file.is_in_question(resets_files) {
+            in_question.insert(path.clone());
+        }
         // Everything goes into the copy that differs from HEAD, also what is no
         // loss by the rules below: they could be wrong.
         for (stage, content) in &file.stages {
@@ -381,11 +571,18 @@ async fn look(
         if let Some(content) = file.index.as_ref().filter(|_| file.index != file.head && !file.is_only_name) {
             precious.stored.push(stored("index", path, content));
         }
+        if file.has_other_ends {
+            only_ends.insert(path.clone());
+            precious.files.push(path.clone());
+        }
         if let Some(Some(content)) = &file.folder {
             if content.mode != SUBMODULE {
                 precious.files.push(path.clone());
             }
         }
+        let is_own = |content: &Option<Content>| content.is_some() && !file.is_known(content);
+        precious.is_own |= is_own(&file.index) && !file.is_only_name;
+        precious.is_own |= file.folder.as_ref().is_some_and(is_own) || file.is_only_name;
 
         let is_conflict = !file.stages.is_empty();
         let is_staged = !is_conflict && file.index != file.head;
@@ -395,7 +592,8 @@ async fn look(
         // Whether the file stays as it is when it is not staged any more.
         let stays_unstaged = if resets_files { is_new } else { !file.is_touched && file.target.is_none() };
         let is_unstaged = stays_unstaged
-            && (file.is_only_name || (is_own_index && !is_gone && (resets_files || file.folder.is_none())));
+            && (file.is_only_name
+                || (is_own_index && !is_gone && (resets_files || file.folder.is_none() || file.is_stripped)));
         if is_unstaged {
             let (index, head) = (file.index.clone(), file.head.clone());
             let (is_only_name, hidden) = (file.is_only_name, file.hidden);
@@ -422,7 +620,8 @@ async fn look(
         let work = if is_unstaged {
             // What the folder has is safe. The index can have had something else,
             // or the only note that the file can be executed.
-            let is_lost = |content: &Content| folder.is_some() || is_only_mode(content);
+            let has_other = folder.is_some() && !file.is_stripped;
+            let is_lost = |content: &Content| has_other || is_only_mode(content);
             (!file.is_only_name && file.index.as_ref().is_some_and(is_lost)).then_some(Work::Staged)
         } else if is_own_index && is_only_in_index {
             Some(Work::Staged)
@@ -436,6 +635,8 @@ async fn look(
             match () {
                 () if is_reset => Some(work_of(&file.index)),
                 () if is_back => Some(Work::Deleted),
+                // To Git it looks as if nobody had changed it.
+                () if file.is_stripped && file.is_in_question(false) => Some(Work::Changed),
                 // Only its name is staged, but the operation has done something here.
                 () if file.is_only_name => Some(Work::Changed),
                 () => None,
@@ -446,14 +647,44 @@ async fn look(
         }
     }
     let stay: HashSet<&[u8]> = own.iter().map(|own| &*own.path).collect();
-    for InTheWay { path, instead_of, content, is_ignored } in in_the_way(exec, repo, &files).await? {
+    let in_the_way = in_the_way(exec, repo, &files, &stay).await?;
+    let mut state = State {
+        commits: Vec::new(),
+        files: files.iter().map(|(path, file)| (path.clone(), format!("{file:?}"))).collect(),
+    };
+    let mut not_kept: Vec<(Vec<u8>, Why)> = Vec::new();
+    let mut strangers = Vec::new();
+    for InTheWay { path, instead_of, what, is_ignored } in in_the_way {
         let file = &files[&instead_of];
+        state.files.entry(path.clone()).or_default().push_str(&format!("{what:?} {is_ignored}"));
         let is_back = resets_files || (file.index != *file.target() && !stay.contains(&*instead_of));
-        // When Git knows nothing of a file, it refuses.
-        if is_ignored && is_back && !file.is_known(&content) {
-            lost.insert(path.clone(), (Work::InTheWay, format!("{content:?}")));
+        if !is_back {
+            continue;
         }
-        precious.files.push(path);
+        // When Git knows nothing of a file, it refuses.
+        let is_lost = match &what {
+            Stranger::Repository => true,
+            Stranger::File(content) => is_ignored && !file.is_known(content),
+        };
+        if is_lost {
+            lost.insert(path.clone(), (Work::InTheWay, format!("{what:?}")));
+            in_question.insert(path.clone());
+        }
+        match what {
+            Stranger::Repository => not_kept.push((path, Why::Repository)),
+            Stranger::File(_) => {
+                precious.is_own |= is_lost;
+                strangers.push(path);
+            }
+        }
+    }
+    let no_oid = "0".repeat(head.len());
+    if !strangers.is_empty() {
+        let paths: Vec<&[u8]> = strangers.iter().map(|path| &**path).collect();
+        let nameless = without_a_name(exec, repo, &paths, &"1".repeat(head.len())).await?;
+        strangers.retain(|path| !nameless.contains(path));
+        not_kept.extend(nameless.into_iter().map(|path| (path, Why::Name)));
+        precious.files.extend(strangers);
     }
     precious.files.sort_unstable();
     precious.files.dedup();
@@ -462,19 +693,26 @@ async fn look(
     precious.commits = commits.iter().filter_map(|(named, _)| named.oid.clone()).collect();
     let commits: Vec<Named> =
         commits.into_iter().filter(|(_, is_copy)| !is_copy).map(|(named, _)| named).collect();
+    precious.is_own |= !commits.is_empty();
+    state.commits.extend([head.clone(), target.clone()]);
+    state.commits.extend(precious.commits.iter().cloned());
 
-    let not_kept = leave_out_large(repo, &mut precious.files)?;
+    let mut large = leave_out_large(repo, &mut precious.files, &only_ends)?;
+    large.retain(|path| !only_ends.contains(path));
+    not_kept.extend(large.into_iter().map(|path| (path, Why::TooLarge)));
+    not_kept.sort_unstable();
     let mut seen = DefaultHasher::new();
     let oids: Vec<_> = commits.iter().map(|commit| &commit.oid).collect();
     (kind.command(), how, &head, &target, &lost, oids, &not_kept).hash(&mut seen);
+    let named = |(path, why): &(Vec<u8>, Why)| NotKept { path: text(path), why: *why };
+    let gone_for_good = not_kept.iter().filter(|(path, _)| in_question.contains(path)).map(named).collect();
     let losses = Losses {
         files: lost.iter().map(|(path, (work, _))| LostFile { path: text(path), work: *work }).collect(),
         commits,
-        not_kept: not_kept.iter().map(|path| text(path)).collect(),
+        not_kept: not_kept.iter().map(named).collect(),
         seen: format!("{:016x}", seen.finish()),
     };
-    let no_oid = "0".repeat(head.len());
-    Ok(Some(Seen { found, losses, own, precious, by_hand, no_oid }))
+    Ok(Some(Seen { found, losses, gone_for_good, state, status, listed, own, precious, by_hand, no_oid }))
 }
 
 fn stored(part: &'static str, path: &[u8], content: &Content) -> Stored {
@@ -482,6 +720,25 @@ fn stored(part: &'static str, path: &[u8], content: &Content) -> Stored {
 }
 
 type Files = BTreeMap<Vec<u8>, File>;
+
+struct Read {
+    files: Files,
+    status: Vec<u8>,
+    listed: Vec<u8>,
+}
+
+/// With the commit and the branch, so that it differs after a commit too.
+const STATUS: [&str; 8] = [
+    "status",
+    "--porcelain=v2",
+    "--branch",
+    "--no-ahead-behind",
+    "-z",
+    "--no-renames",
+    "--untracked-files=no",
+    "--ignore-submodules=dirty",
+];
+const LISTED: [&str; 4] = ["ls-files", "-v", "-s", "-z"];
 
 /// Every file for which the index, the folder, the target or something that was
 /// merged is not as HEAD.
@@ -491,21 +748,21 @@ async fn read_files(
     found: &Found,
     target: &str,
     has_modes: bool,
-) -> Result<Files, GitError> {
-    let status = [
-        "status",
-        "--porcelain=v2",
-        "-z",
-        "--no-renames",
-        "--untracked-files=no",
-        "--ignore-submodules=dirty",
-    ];
-    let flags = ["ls-files", "-v", "-s", "-z"];
+) -> Result<Read, GitError> {
     let solved = ["ls-files", "--resolve-undo", "-z"];
-    let (status, flags, solved, theirs) = tokio::try_join!(
-        bytes_of(exec, repo, &status, b""),
-        bytes_of(exec, repo, &flags, b""),
+    // Only a rebase writes files again that nobody has committed anything in, when
+    // their time is another one.
+    let rewritten = async {
+        match found.kind {
+            StoppedKind::Rebase => bytes_of(exec, repo, &["diff-files", "-z", "--name-only"], b"").await,
+            _ => Ok(Vec::new()),
+        }
+    };
+    let (status, listed, solved, rewritten, theirs) = tokio::try_join!(
+        bytes_of(exec, repo, &STATUS, b""),
+        bytes_of(exec, repo, &LISTED, b""),
         bytes_of(exec, repo, &solved, b""),
+        rewritten,
         theirs(exec, repo, found),
     )?;
     let mut files = Files::new();
@@ -585,7 +842,7 @@ async fn read_files(
         }
     }
 
-    for record in records(&flags) {
+    for record in records(&listed) {
         // <flag> <mode> <oid> <stage>\t<path>
         let Some((about, path)) = about_and_path(record) else { continue };
         let [flag, mode, oid, _] = about.split(' ').collect::<Vec<_>>()[..] else { continue };
@@ -622,13 +879,120 @@ async fn read_files(
             content.mode = same.map_or(mode, |same| &same.mode).clone();
         }
         let is_as_index = content.is_some() && content == file.index && !file.is_only_name;
+        file.has_other_ends = is_as_index;
         file.folder = (!is_as_index).then_some(content);
     }
+    add_stripped(exec, repo, &mut files, &listed, &rewritten).await?;
     for path in moved_modules {
         let Some(file) = files.get_mut(&path).filter(|file| !file.is_known(&file.index)) else { continue };
         file.folder = Some(Content::new(SUBMODULE, "another"));
     }
-    Ok(files)
+    Ok(Read { files, status, listed })
+}
+
+/// Finds files that count as something Git has, although a filter has taken
+/// something out of them. Git would replace them without a word.
+async fn add_stripped(
+    exec: &GitExecutor,
+    repo: &Path,
+    files: &mut Files,
+    listed: &[u8],
+    rewritten: &[u8],
+) -> Result<(), GitError> {
+    let mut to_compare = Vec::new();
+    for (path, file) in &*files {
+        let content = file.folder.as_ref().unwrap_or(&file.index);
+        if let Some(content) = content.as_ref().filter(|_| file.is_known(content) || file.folder.is_none()) {
+            to_compare.push((path.clone(), content.clone()));
+        }
+    }
+    let rewritten: HashSet<&[u8]> = records(rewritten).filter(|path| !files.contains_key(*path)).collect();
+    for record in records(listed).filter(|_| !rewritten.is_empty()) {
+        let Some((about, path)) = about_and_path(record).filter(|(_, path)| rewritten.contains(path)) else {
+            continue;
+        };
+        if let [_, mode, oid, _] = about.split(' ').collect::<Vec<_>>()[..] {
+            to_compare.push((path.to_vec(), Content { mode: mode.into(), oid: oid.into() }));
+        }
+    }
+    let stripped = with_more_text(exec, repo, &to_compare).await?;
+    for ((path, content), own) in to_compare.into_iter().zip(stripped) {
+        let Some(oid) = own else { continue };
+        let as_head =
+            || File { head: Some(content.clone()), index: Some(content.clone()), ..File::default() };
+        let file = files.entry(path).or_insert_with(as_head);
+        file.is_stripped = file.index.as_ref() == Some(&content);
+        file.has_other_ends = false;
+        file.folder = Some(Some(Content { mode: content.mode, oid }));
+    }
+    Ok(())
+}
+
+/// For each of these files, which look the same to Git as this content: something
+/// that stands for its real text when Git would not write that text, apart from
+/// how lines end.
+async fn with_more_text(
+    exec: &GitExecutor,
+    repo: &Path,
+    files: &[(Vec<u8>, Content)],
+) -> Result<Vec<Option<String>>, GitError> {
+    let mut all = vec![None; files.len()];
+    let is_text = |content: &Content| content.mode.starts_with("100") && !content.oid.starts_with("own ");
+    let asked: Vec<&[u8]> =
+        files.iter().filter(|(_, content)| is_text(content)).map(|(path, _)| &**path).collect();
+    if asked.is_empty() {
+        return Ok(all);
+    }
+    let args = ["check-attr", "-z", "--stdin", "filter", "ident", "working-tree-encoding"];
+    let printed = bytes_of(exec, repo, &args, &[asked.join(&0), vec![0]].concat()).await?;
+    // <path> NUL <attribute> NUL <value> NUL
+    let parts: Vec<&[u8]> = printed.split(|byte| *byte == 0).collect();
+    let converted: HashSet<&[u8]> = parts
+        .as_chunks()
+        .0
+        .iter()
+        // For LFS, Git has a number that stands for each byte of the file.
+        .filter(|[_, _, value]| !matches!(*value, b"unspecified" | b"unset" | b"lfs"))
+        .map(|[path, ..]| *path)
+        .collect();
+    let mut some = Vec::new();
+    for (at, (path, content)) in files.iter().enumerate() {
+        if converted.contains(&**path) && is_text(content) {
+            // With a submodule or a link in its place, there is no such file.
+            if let Some((_, text)) = read_file(repo, path)?.filter(|(mode, _)| mode.starts_with("100")) {
+                some.push((at, path, content, text));
+            }
+        }
+    }
+    if some.is_empty() {
+        return Ok(all);
+    }
+    let temp = TempFolder::new()?;
+    let folder = PathBuf::from(temp.file("files"));
+    let contents = some.iter().map(|(_, path, content, _)| ("100644", &*content.oid, &***path));
+    // When the filter does not work, nothing is proven.
+    let is_written = write_out(exec, repo, &folder, contents).await.is_ok();
+    for (at, path, _, text) in some {
+        let written =
+            in_folder(&folder, path).filter(|_| is_written).and_then(|file| std::fs::read(file).ok());
+        if written.is_none_or(|written| without_ends(&written) != without_ends(&text)) {
+            all[at] = Some(own_oid(&text));
+        }
+    }
+    Ok(all)
+}
+
+/// Stands for a content that Git has nowhere.
+fn own_oid(content: &[u8]) -> String {
+    let mut hasher = DefaultHasher::new();
+    content.hash(&mut hasher);
+    format!("own {:016x}", hasher.finish())
+}
+
+/// Lines end the same in all of them.
+fn without_ends(text: &[u8]) -> Vec<u8> {
+    let followed = text.iter().zip(text[1.min(text.len())..].iter().chain([&0]));
+    followed.filter(|(byte, next)| (**byte, **next) != (b'\r', b'\n')).map(|(byte, _)| *byte).collect()
 }
 
 fn no_target() -> GitError {
@@ -682,6 +1046,10 @@ async fn contents(exec: &GitExecutor, repo: &Path, paths: &[&[u8]]) -> Result<Ve
         all.push(match metadata {
             None => None,
             Some(metadata) if metadata.is_dir() => None,
+            // Git cannot open it.
+            Some(_) if std::str::from_utf8(path).is_ok_and(is_odd) => {
+                read_file(repo, path)?.map(|(_, content)| own_oid(&content))
+            }
             // Git would read the file that it leads to.
             Some(metadata) if metadata.is_symlink() => {
                 let to = in_folder(repo, path).map(std::fs::read_link).transpose().map_err(GitError::Io)?;
@@ -707,32 +1075,55 @@ async fn contents(exec: &GitExecutor, repo: &Path, paths: &[&[u8]]) -> Result<Ve
     Ok(all)
 }
 
-/// A file that Git does not have, where it would write one.
+/// Something that Git does not have, where it would write a file.
 struct InTheWay {
     path: Vec<u8>,
     /// The same path, or it is a folder with a file in it, or the other way round.
     instead_of: Vec<u8>,
-    content: Option<Content>,
+    what: Stranger,
     is_ignored: bool,
 }
 
-async fn in_the_way(exec: &GitExecutor, repo: &Path, files: &Files) -> Result<Vec<InTheWay>, GitError> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Stranger {
+    File(Option<Content>),
+    /// A folder with a history of its own. What is in it is not looked at.
+    Repository,
+}
+
+/// `unstaged` are new files that are not in the index any more by then.
+async fn in_the_way(
+    exec: &GitExecutor,
+    repo: &Path,
+    files: &Files,
+    unstaged: &HashSet<&[u8]>,
+) -> Result<Vec<InTheWay>, GitError> {
     let mut all: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-    let is_in_index =
-        |path: &[u8]| files.get(path).is_some_and(|file| file.index.is_some() || !file.stages.is_empty());
+    let mut repositories = Vec::new();
+    let is_in_index = |path: &[u8]| {
+        files.get(path).is_some_and(|file| {
+            let is_out = unstaged.contains(path) && file.head.is_none();
+            !is_out && (file.index.is_some() || !file.stages.is_empty())
+        })
+    };
     for (path, file) in files {
         let Some(target) = file.target() else { continue };
         let is_missing = matches!(file.folder, Some(None));
-        if target.mode == SUBMODULE || (is_in_index(path) && !is_missing) {
+        // The operation has brought it, and a file comes back in its place.
+        let is_module = file.index.as_ref().is_some_and(|content| content.mode == SUBMODULE);
+        if target.mode == SUBMODULE || (is_in_index(path) && !is_missing && !is_module) {
             continue;
         }
         match metadata(repo, path)? {
             Some(metadata) if metadata.is_dir() => {
                 let mut inside = Vec::new();
-                files_in(repo, path, &mut inside)?;
-                all.extend(
-                    inside.into_iter().filter(|inside| !is_in_index(inside)).map(|at| (at, path.clone())),
-                );
+                files_in(repo, path, &mut inside, &mut repositories)?;
+                let own = inside.into_iter().filter(|inside| !is_in_index(inside));
+                all.extend(own.map(|at| (at, path.clone())));
+                repositories
+                    .iter_mut()
+                    .filter(|(_, of)| of.is_empty())
+                    .for_each(|(_, of)| of.clone_from(path));
             }
             Some(_) => all.push((path.clone(), path.clone())),
             // One of its folders could be a file.
@@ -747,37 +1138,63 @@ async fn in_the_way(exec: &GitExecutor, repo: &Path, files: &Files) -> Result<Ve
             }
         }
     }
+    let repositories = repositories.into_iter().map(|(path, instead_of)| InTheWay {
+        path,
+        instead_of,
+        what: Stranger::Repository,
+        is_ignored: true,
+    });
+    let mut found: Vec<InTheWay> = repositories.collect();
     if all.is_empty() {
-        return Ok(Vec::new());
+        return Ok(found);
     }
     let paths: Vec<&[u8]> = all.iter().map(|(path, _)| &**path).collect();
-    let contents = contents(exec, repo, &paths).await?;
+    let oids = contents(exec, repo, &paths).await?;
     let asked = [paths.join(&0), vec![0]].concat();
     let ignored = match bytes_of(exec, repo, &["check-ignore", "--no-index", "-z", "--stdin"], &asked).await {
         Err(GitError::Failed { code: Some(1), .. }) => Vec::new(), // none of them
+        // Git says nothing about files in a submodule, for example. So all count.
+        Err(GitError::Failed { .. }) => asked,
         ignored => ignored?,
     };
     let ignored: HashSet<&[u8]> = records(&ignored).collect();
-    let all = all.iter().zip(contents).map(|((path, instead_of), oid)| {
-        let mode = files[instead_of].target().as_ref().map_or("100644", |target| &target.mode);
-        InTheWay {
-            path: path.clone(),
-            instead_of: instead_of.clone(),
-            content: oid.map(|oid| Content { mode: mode.into(), oid }),
-            is_ignored: ignored.contains(&**path),
-        }
-    });
-    Ok(all.collect())
+    let mut some = Vec::new();
+    for ((path, instead_of), oid) in all.iter().zip(oids) {
+        let target = files[instead_of].target().as_ref();
+        let mode = target.map(|target| &*target.mode).filter(|mode| *mode != SUBMODULE).unwrap_or("100644");
+        let oid = oid.unwrap_or_default();
+        some.push((path.clone(), Content { mode: mode.into(), oid }));
+    }
+    let own = with_more_text(exec, repo, &some).await?;
+    for (((path, mut content), own), (_, instead_of)) in some.into_iter().zip(own).zip(&all) {
+        content.oid = own.unwrap_or(content.oid);
+        let is_ignored = ignored.contains(&*path);
+        let what = Stranger::File((!content.oid.is_empty()).then_some(content));
+        found.push(InTheWay { path, instead_of: instead_of.clone(), what, is_ignored });
+    }
+    Ok(found)
 }
 
-fn files_in(repo: &Path, folder: &[u8], all: &mut Vec<Vec<u8>>) -> Result<(), GitError> {
+/// Repositories are listed with an empty second part.
+fn files_in(
+    repo: &Path,
+    folder: &[u8],
+    all: &mut Vec<Vec<u8>>,
+    repositories: &mut Vec<(Vec<u8>, Vec<u8>)>,
+) -> Result<(), GitError> {
     let Some(at) = in_folder(repo, folder) else { return Ok(()) };
-    for entry in std::fs::read_dir(at).map_err(GitError::Io)? {
-        let entry = entry.map_err(GitError::Io)?;
+    let entries = std::fs::read_dir(at).and_then(Iterator::collect::<Result<Vec<_>, _>>);
+    let entries = entries.map_err(GitError::Io)?;
+    // A file with that name leads to the history of a submodule or a worktree.
+    if entries.iter().any(|entry| entry.file_name().eq_ignore_ascii_case(".git")) {
+        repositories.push((folder.to_vec(), Vec::new()));
+        return Ok(());
+    }
+    for entry in entries {
         let path = [folder, b"/", entry.file_name().as_encoded_bytes()].concat();
         // A link is a file, whatever it leads to.
         match entry.file_type().map_err(GitError::Io)?.is_dir() {
-            true => files_in(repo, &path, all)?,
+            true => files_in(repo, &path, all, repositories)?,
             false => all.push(path),
         }
     }
@@ -834,17 +1251,24 @@ async fn own_commits(
         .collect())
 }
 
-/// Takes the largest ones out until the rest fits, and gives them.
-fn leave_out_large(repo: &Path, files: &mut Vec<Vec<u8>>) -> Result<Vec<Vec<u8>>, GitError> {
+/// Takes the largest ones out until the rest fits, and gives them. First of all
+/// those that are only better to have.
+fn leave_out_large(
+    repo: &Path,
+    files: &mut Vec<Vec<u8>>,
+    less: &HashSet<Vec<u8>>,
+) -> Result<Vec<Vec<u8>>, GitError> {
     let mut sizes = Vec::new();
     for path in files.iter() {
-        sizes.push((metadata(repo, path)?.map_or(0, |metadata| metadata.len()), path.clone()));
+        let size = metadata(repo, path)?.map_or(0, |metadata| metadata.len());
+        sizes.push((less.contains(path), size, path.clone()));
     }
     sizes.sort_unstable();
     let mut sum = 0;
-    let large = sizes.into_iter().filter_map(|(size, path)| {
-        sum += size;
-        (size > MOST_OF_ONE || sum > MOST).then_some(path)
+    let large = sizes.into_iter().filter_map(|(_, size, path)| {
+        let is_large = size > MOST_OF_ONE || sum + size > MOST;
+        sum += if is_large { 0 } else { size };
+        is_large.then_some(path)
     });
     let mut large: Vec<_> = large.collect();
     large.sort_unstable();
@@ -855,17 +1279,24 @@ fn leave_out_large(repo: &Path, files: &mut Vec<Vec<u8>>) -> Result<Vec<Vec<u8>>
 fn read_all(repo: &Path, what: ToKeep) -> Result<Precious, GitError> {
     let mut files = Vec::new();
     for path in what.files {
-        let Some(metadata) = metadata(repo, &path)? else { continue };
-        let Some(at) = in_folder(repo, &path).filter(|_| !metadata.is_dir()) else { continue };
-        let (mode, content) = if metadata.is_symlink() {
-            let to = std::fs::read_link(at).map_err(GitError::Io)?;
-            ("120000", to.into_os_string().into_encoded_bytes())
-        } else {
-            (mode_of(&metadata), std::fs::read(at).map_err(GitError::Io)?)
-        };
-        files.push((path, mode, content));
+        if let Some((mode, content)) = read_file(repo, &path)? {
+            files.push((path, mode, content));
+        }
     }
     Ok(Precious { stored: what.stored, files, commits: what.commits })
+}
+
+/// The mode and the bytes of a file, or where a link leads to. `None` when there
+/// is neither.
+fn read_file(repo: &Path, path: &[u8]) -> Result<Option<(&'static str, Vec<u8>)>, GitError> {
+    let Some(metadata) = metadata(repo, path)?.filter(|metadata| !metadata.is_dir()) else { return Ok(None) };
+    let Some(at) = in_folder(repo, path) else { return Ok(None) };
+    let read = match metadata.is_symlink() {
+        true => std::fs::read_link(at).map(|to| ("120000", to.into_os_string().into_encoded_bytes())),
+        false => std::fs::read(at).map(|content| (mode_of(&metadata), content)),
+    };
+    let named = |error: std::io::Error| std::io::Error::new(error.kind(), format!("{}: {error}", text(path)));
+    read.map(Some).map_err(|error| GitError::Io(named(error)))
 }
 
 #[cfg(unix)]

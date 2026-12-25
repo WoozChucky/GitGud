@@ -11,18 +11,18 @@ use gud_git::ops::ending::{abort, loses, skip, How, Losses, Work};
 use gud_git::ops::kept::{bring_back, kept};
 use gud_git::ops::stopped::go_on;
 use gud_git::{GitExecutor, StoppedKind};
-use stops::{commit, exec, git, read, run, run_with, write, World, KINDS};
+use stops::{commit, exec, git, read, run, run_with, state, write, World, KINDS};
 use How::{Abort, Skip};
 use StoppedKind::{CherryPick, Merge, Rebase, Revert};
 use Work::{Changed, Deleted, InTheWay, Solution, Staged};
 
 /// Where a text is, outside of the copy.
 fn is_there(repo: &Path, text: &str) -> bool {
-    fn is_in(folder: &Path, text: &str) -> bool {
+    fn is_in(folder: &Path, text: &str, is_top: bool) -> bool {
         std::fs::read_dir(folder).unwrap().any(|entry| {
             let path = entry.unwrap().path();
             match path.is_dir() {
-                true => !path.ends_with(".git") && is_in(&path, text),
+                true => !(is_top && path.ends_with(".git")) && is_in(&path, text, false),
                 false => std::fs::read(&path)
                     .is_ok_and(|bytes| bytes.windows(text.len()).any(|part| part == text.as_bytes())),
             }
@@ -30,16 +30,15 @@ fn is_there(repo: &Path, text: &str) -> bool {
     }
     let found = |args: &[&str]| run(repo, &[&["grep", "-q", "-F", text], args].concat()).0;
     let is_stashed = || run(repo, &["rev-parse", "-q", "--verify", "refs/stash"]).0 && found(&["stash"]);
-    is_in(repo, text) || found(&["--cached"]) || found(&["HEAD"]) || is_stashed()
+    // In this form, any name is only a name.
+    is_in(&repo.canonicalize().unwrap(), text, true)
+        || found(&["--cached"])
+        || found(&["HEAD"])
+        || is_stashed()
 }
 
 fn names(losses: &Losses) -> Vec<(&str, Work)> {
     losses.files.iter().map(|file| (&*file.path, file.work)).collect()
-}
-
-fn state(repo: &Path) -> [String; 3] {
-    let status = git(repo, &["status", "--porcelain=v2", "--untracked-files=all", "--ignored"]);
-    [status, git(repo, &["ls-files", "-s", "-v"]), git(repo, &["rev-parse", "HEAD"])]
 }
 
 /// Ends it as an interface does: ask, show, agree. `own` is what somebody has
@@ -369,18 +368,17 @@ async fn an_ignored_file_in_the_way_is_named() {
             std::fs::remove_file(repo.join(file)).unwrap();
             write(repo, &format!("{file}/folder.txt"), &format!("in {file}\n"));
         }
-        let own = [
-            ("mine, and ignored", gone),
-            ("in clean.txt", "clean.txt/folder.txt"),
-            ("in other.txt", "other.txt/folder.txt"),
-        ];
+        let own = [("mine, and ignored", gone), ("in clean.txt", "clean.txt/folder.txt")];
         let mut losses = names(&end(repo, kind, Abort, &own).await)
             .into_iter()
             .map(|(at, work)| (at.to_owned(), work))
             .collect::<Vec<_>>();
         losses.retain(|(_, work)| *work != Deleted);
         assert_eq!(losses, [("clean.txt/folder.txt".into(), InTheWay), (gone.to_owned(), InTheWay)]);
+        // This one stays, so the copy does not need it: it could have a password.
         assert_eq!(read(repo, "other.txt/folder.txt").as_deref(), Some("in other.txt\n"));
+        let copy = &kept(&exec(), repo).await.unwrap()[0];
+        assert!(!copy.files.contains(&"other.txt/folder.txt".to_owned()));
     }
 }
 
@@ -726,7 +724,7 @@ impl Random {
     }
 }
 
-const FILES: [&str; 9] = [
+const FILES: [&str; 12] = [
     "a.txt",
     "clean.txt",
     "gone.txt",
@@ -736,25 +734,31 @@ const FILES: [&str; 9] = [
     "mine [1].txt",
     "ignored.txt",
     "dir/é.txt",
+    // A filter takes some lines out of this one, and `lib` is a file on one side.
+    "x.nb",
+    "lib/in.txt",
+    "lib/deep/x.txt",
 ];
 
-/// Does something somebody could do while an operation waits.
-fn do_something(
-    random: &mut Random,
-    repo: &Path,
-    count: usize,
-    own: &mut BTreeMap<String, String>,
-) -> String {
+/// What somebody has made: a text that is nowhere else, and the file it is in.
+type Texts = BTreeMap<String, String>;
+
+/// Does something somebody could do while an operation waits, or ends.
+fn do_something(random: &mut Random, repo: &Path, count: usize, own: &mut Texts) -> String {
     let file = FILES[random.below(FILES.len())];
     let text = format!("own-{count}-");
+    let can_have = |file: &str| {
+        !repo.join(file).is_dir() && !file.match_indices('/').any(|(at, _)| repo.join(&file[..at]).is_file())
+    };
     // What of Git's commands does not work here says so, and nothing happened.
-    match random.below(12) {
+    match random.below(17) {
         0..=4 => {
-            if repo.join(file).is_dir() {
+            if !can_have(file) {
                 return "nothing".into();
             }
             let before = read(repo, file).filter(|_| random.below(2) == 0).unwrap_or_default();
-            write(repo, file, &format!("{before}{text}\n"));
+            let line = if file == "x.nb" { "output " } else { "" };
+            write(repo, file, &format!("{before}{line}{text}\n"));
             own.insert(text, file.into());
             format!("write {file}")
         }
@@ -770,70 +774,283 @@ fn do_something(
             }
             format!("delete {file}")
         }
-        _ => format!("hide {file}: {}", run(repo, &["update-index", "--assume-unchanged", "--", file]).0),
+        11 => format!("hide {file}: {}", run(repo, &["update-index", "--assume-unchanged", "--", file]).0),
+        12 => format!("skip {file}: {}", run(repo, &["update-index", "--skip-worktree", "--", file]).0),
+        13 => {
+            if !can_have(file) {
+                return "nothing".into();
+            }
+            write(repo, file, &format!("{text}{}\n", "x".repeat(17 * 1024 * 1024)));
+            own.insert(text, file.into());
+            format!("write {file}, large")
+        }
+        14 => {
+            // A repository of its own where a file can come back.
+            let folder = ["lib/inner", "lib", "dir"][random.below(3)];
+            let has_file = |part: &str| repo.join(part).is_file();
+            let is_free = !folder.split('/').next().is_some_and(has_file) && !has_file(folder);
+            if !is_free || repo.join(folder).join(".git").exists() {
+                return "nothing".into();
+            }
+            std::fs::create_dir_all(repo.join(folder)).unwrap();
+            git(repo, &["init", "-q", folder]);
+            write(repo, &format!("{folder}/.git/{text}.txt"), &format!("{text}\n"));
+            own.insert(text, format!("{folder}/.git"));
+            format!("init {folder}")
+        }
+        15 => {
+            // Windows needs to be told that this is only a name.
+            let name = ["aux", "con.txt", "end.", "git~1", ".gitmodules"][random.below(5)];
+            if !can_have("lib/x") {
+                return "nothing".into();
+            }
+            std::fs::create_dir_all(repo.join("lib")).unwrap();
+            std::fs::write(repo.join("lib").canonicalize().unwrap().join(name), format!("{text}\n")).unwrap();
+            own.insert(text, format!("lib/{name}"));
+            format!("write lib/{name}")
+        }
+        _ => {
+            let is_committed = run(repo, &["commit", "-q", "-m", &text]).0;
+            format!("commit {text}: {is_committed}")
+        }
     }
 }
 
-#[tokio::test]
-async fn whatever_somebody_does_meanwhile_nothing_goes_without_a_word() {
-    let runs = std::env::var("RUNS").ok().and_then(|runs| runs.parse().ok()).unwrap_or(24);
-    let first: u64 = std::env::var("FIRST").ok().and_then(|first| first.parse().ok()).unwrap_or(0);
-    for seed in first..first + runs {
-        let mut random = Random((seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
-        let world = World::new();
-        let repo = &world.repo;
-        std::fs::write(repo.join(".git/info/exclude"), "ignored.txt\ngone.txt\nnew.txt\n").unwrap();
-        let kind = match random.below(6) {
-            0 => {
-                two_picks(&world);
-                CherryPick
+/// While an ending runs its commands, something is done right before one of them.
+/// Gives what it was.
+#[cfg(windows)]
+fn meanwhile<T>(
+    repo: &Path,
+    before: &str,
+    what: impl FnOnce() -> T + Send,
+    ends: impl FnOnce(GitExecutor, &std::sync::atomic::AtomicBool) + Send,
+) -> Option<T>
+where
+    T: Send,
+{
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let [stops, goes_on] = ["stops", "goes on"].map(|name| repo.with_file_name(name));
+    let script = format!(
+        "@echo off\r\necho %* | findstr /c:\"{before}\" >nul || goto run\r\n\
+         if exist \"{0}\" goto run\r\necho x>\"{0}\"\r\n\
+         :wait\r\nif not exist \"{1}\" goto wait\r\n:run",
+        stops.display(),
+        goes_on.display()
+    );
+    let exec = stops::odd_git(repo, &script);
+    let is_over = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let somebody = scope.spawn(|| {
+            while !stops.exists() {
+                if is_over.load(Ordering::SeqCst) {
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
             }
-            1 => {
-                world.topic();
-                world.rebase_with("edit topic~2\npick topic~1\npick topic\n");
-                Rebase
-            }
-            at => {
-                world.stop(KINDS[at - 2]);
-                KINDS[at - 2]
-            }
-        };
-        if random.below(4) == 0 {
-            let _ = std::fs::remove_file(repo.join(".git/AUTO_MERGE"));
+            let done = what();
+            std::fs::write(&goes_on, "").unwrap();
+            Some(done)
+        });
+        ends(exec, &is_over);
+        is_over.store(true, Ordering::SeqCst);
+        somebody.join().unwrap()
+    })
+}
+
+/// The commands before the last look at everything. What is done in the short time
+/// after that can be lost, as `ending.rs` says.
+#[cfg(windows)]
+const COMMANDS: [&str; 13] = [
+    "rev-parse HEAD",
+    "status",
+    "ls-files -v",
+    "diff-tree",
+    "hash-object",
+    "check-attr",
+    "check-ignore",
+    "fast-import",
+    "write-tree",
+    "ls-tree",
+    "update-ref",
+    "update-index -z --index-info",
+    "--refresh",
+];
+
+fn random_world(random: &mut Random) -> (World, StoppedKind) {
+    let world = World::with(|repo| {
+        write(repo, ".gitattributes", "*.nb filter=strip\n");
+        write(repo, "x.nb", "code\n");
+        write(repo, "lib", "a file\n");
+        git(repo, &["config", "filter.strip.clean", "sed /^output/d"]);
+        git(repo, &["config", "core.compression", "0"]);
+    });
+    let repo = &world.repo;
+    // Now a folder can be there, and a file comes back.
+    git(repo, &["checkout", "-q", "feature"]);
+    write(repo, "x.nb", "code 2\n");
+    git(repo, &["rm", "-q", "lib"]);
+    git(repo, &["commit", "-q", "-a", "--amend", "-m", "Change it all"]);
+    git(repo, &["checkout", "-q", "main"]);
+    let ignored = "ignored.txt\ngone.txt\nnew.txt\nlib/\n";
+    std::fs::write(repo.join(".git/info/exclude"), ignored).unwrap();
+    let kind = match random.below(7) {
+        0 => {
+            two_picks(&world);
+            CherryPick
         }
-        let mut own = BTreeMap::new();
-        let did: Vec<_> =
-            (0..1 + random.below(9)).map(|count| do_something(&mut random, repo, count, &mut own)).collect();
-        // What was replaced by somebody's own hand is not there to be lost.
-        own.retain(|text, _| is_there(repo, text));
-        let how = if kind == CherryPick && random.below(3) == 0 { Skip } else { Abort };
-        let losses = loses(&exec(), repo, kind, how).await.unwrap();
-        let before = state(repo);
-        let ended = match how {
-            Abort => abort(&exec(), repo, kind, Some(&losses.seen)).await,
-            Skip => skip(&exec(), repo, kind, Some(&losses.seen)).await,
-        };
-        let ended = ended.unwrap();
-        let what = format!("run {seed}: {kind:?} {how:?} {did:?}\n{losses:?}\n{:?}", ended.run);
-        let still = gud_git::stopped(&exec(), repo).await.unwrap();
-        if ended.run.code != Some(0) && how == Abort {
-            assert_eq!(state(repo), before, "Git refused, and something is different: {what}");
+        1 => {
+            world.topic();
+            world.rebase_with("edit topic~2\npick topic~1\npick topic\n");
+            Rebase
         }
-        assert!(ended.run.code != Some(0) || how == Skip || still.is_none(), "{what}");
-        for (text, file) in &own {
-            let is_named = losses.files.iter().any(|lost| lost.path == *file);
-            assert!(is_named || is_there(repo, text), "{text} of {file} went without a word: {what}");
+        2 => {
+            // Goes back to a branch that has the file.
+            git(repo, &["checkout", "-q", "-b", "own"]);
+            assert!(!run(repo, &["rebase", "feature"]).0);
+            Rebase
         }
-        // One that is only untracked and in nobody's way is in no copy.
-        own.retain(|text, _| !is_there(repo, text));
-        if !own.is_empty() {
-            let to = repo.with_file_name("back");
-            bring_back(&exec(), repo, &ended.kept.unwrap(), &to).await.unwrap();
-            for (text, file) in &own {
-                assert!(is_in_folder(&to, text), "{text} of {file} is not in the copy: {what}");
-            }
+        at => {
+            world.stop(KINDS[at - 3]);
+            KINDS[at - 3]
+        }
+    };
+    if random.below(4) == 0 {
+        let _ = std::fs::remove_file(repo.join(".git/AUTO_MERGE"));
+    }
+    (world, kind)
+}
+
+/// Whether the copy has the text.
+fn is_kept(repo: &Path, kept: Option<&String>, text: &str) -> bool {
+    kept.is_some_and(|id| run(repo, &["grep", "-q", "-F", text, &format!("refs/gitgud/kept/{id}")]).0)
+}
+
+async fn whatever_somebody_does(seed: u64) {
+    let mut random = Random((seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    let (world, kind) = random_world(&mut random);
+    let repo = &world.repo;
+    let mut own = Texts::new();
+    let mut did: Vec<_> =
+        (0..1 + random.below(9)).map(|count| do_something(&mut random, repo, count, &mut own)).collect();
+    // What was replaced by somebody's own hand is not there to be lost.
+    own.retain(|text, _| is_there(repo, text));
+    let how = if kind == CherryPick && random.below(3) == 0 { Skip } else { Abort };
+    let losses = loses(&exec(), repo, kind, how).await.unwrap();
+    let before = state(repo);
+    // The commands of now do not ask.
+    let is_asked = how == Skip || !matches!(kind, CherryPick | Rebase) || random.below(3) > 0;
+    let end = async |exec: &GitExecutor| match how {
+        _ if !is_asked && kind == Rebase => gud_git::rebase_abort(exec, repo).await,
+        _ if !is_asked => gud_git::cherry_pick_abort(exec, repo).await,
+        Abort => abort(exec, repo, kind, Some(&losses.seen)).await,
+        Skip => skip(exec, repo, kind, Some(&losses.seen)).await,
+    };
+    let mut is_disturbed = false;
+    #[cfg(windows)]
+    let ended = if random.below(3) > 0 {
+        let at = COMMANDS[random.below(COMMANDS.len())];
+        let mut ended = None;
+        let runtime = tokio::runtime::Handle::current();
+        let (random, texts) = (&mut random, &mut own);
+        let done = tokio::task::block_in_place(|| {
+            let what = move || {
+                let did: Vec<_> = (0..1 + random.below(3))
+                    .map(|count| do_something(random, repo, 100 + count, texts))
+                    .collect();
+                texts.retain(|text, _| is_there(repo, text));
+                did
+            };
+            meanwhile(repo, at, what, |odd, _| ended = Some(runtime.block_on(end(&odd))))
+        });
+        is_disturbed = done.is_some();
+        did.extend(done.into_iter().flatten().map(|what| format!("before {at}: {what}")));
+        ended.unwrap()
+    } else {
+        end(&exec()).await
+    };
+    #[cfg(not(windows))]
+    let ended = end(&exec()).await;
+
+    let what = format!("run {seed}: {kind:?} {how:?} asked: {is_asked} {did:?}\n{losses:?}\n{ended:?}");
+    let unkept: Vec<_> = losses.not_kept.iter().map(|one| &*one.path).collect();
+    let is_below = |file: &str, of: &str| {
+        file.strip_prefix(of).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    };
+    let copies = kept(&exec(), repo).await.unwrap();
+    let ended = match ended {
+        Ok(ended) => ended,
+        Err(error) => {
+            // A new question, or something that is in no copy and nobody was asked
+            // about. Nothing has gone.
+            let is_right = is_disturbed || (!is_asked && !unkept.is_empty());
+            assert!(is_right, "{error} {what}");
+            assert!(is_disturbed || state(repo) == before, "{what}");
+            own.keys().for_each(|text| assert!(is_there(repo, text), "{text} is gone: {what}"));
+            assert!(gud_git::stopped(&exec(), repo).await.unwrap().is_some(), "{what}");
+            assert_eq!(copies, [], "{what}");
+            return;
+        }
+    };
+    assert_eq!(copies.first().map(|copy| &copy.id), ended.kept.as_ref(), "{what}");
+    let still = gud_git::stopped(&exec(), repo).await.unwrap();
+    if ended.run.code != Some(0) && how == Abort && ended.kept.is_none() && !is_disturbed {
+        assert_eq!(state(repo), before, "Git refused, and something is different: {what}");
+    }
+    assert!(ended.run.code != Some(0) || how == Skip || still.is_none(), "{what}");
+    for (text, file) in &own {
+        if is_there(repo, text) {
+            continue;
+        }
+        let is_unkept = unkept.iter().any(|path| is_below(file, path));
+        let is_named = losses.files.iter().any(|lost| is_below(file, &lost.path))
+            || losses
+                .commits
+                .iter()
+                .any(|commit| run(repo, &["grep", "-q", "-F", text, commit.oid.as_ref().unwrap()]).0);
+        assert!(is_named || !is_asked, "{text} of {file} went without a word: {what}");
+        let is_kept = is_kept(repo, ended.kept.as_ref(), text);
+        assert!(is_kept || (is_asked && is_unkept), "{text} of {file} is not in the copy: {what}");
+    }
+    if let Some(id) = &ended.kept {
+        let to = repo.with_file_name("back");
+        let back = bring_back(&exec(), repo, id, &to).await.unwrap();
+        for (text, file) in own.iter().filter(|(text, _)| is_kept(repo, Some(id), text)) {
+            let is_committed =
+                |branch: &String| !git(repo, &["log", "--format=%H", "-S", text, branch]).is_empty();
+            let is_back = is_in_folder(&to, text) || back.branch.as_ref().is_some_and(is_committed);
+            assert!(is_back, "{text} of {file} does not come back: {what}");
         }
     }
+}
+
+async fn whatever_somebody_does_meanwhile(part: u64) {
+    let of = |name: &str| std::env::var(name).ok().and_then(|value| value.parse().ok());
+    let first = part * 1_000_000 + of("FIRST").unwrap_or(0);
+    for seed in first..first + of("RUNS").unwrap_or(5) {
+        whatever_somebody_does(seed).await;
+    }
+}
+
+// In parts, as each run takes some seconds.
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whatever_somebody_does_meanwhile_nothing_goes_without_a_word_1() {
+    whatever_somebody_does_meanwhile(1).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whatever_somebody_does_meanwhile_nothing_goes_without_a_word_2() {
+    whatever_somebody_does_meanwhile(2).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whatever_somebody_does_meanwhile_nothing_goes_without_a_word_3() {
+    whatever_somebody_does_meanwhile(3).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whatever_somebody_does_meanwhile_nothing_goes_without_a_word_4() {
+    whatever_somebody_does_meanwhile(4).await;
 }
 
 #[tokio::test]

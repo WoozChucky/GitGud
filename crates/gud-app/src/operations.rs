@@ -182,8 +182,14 @@ impl Core {
         ops::kept::kept(&exec, std::path::Path::new(&path)).await.map_err(|e| e.to_string())
     }
 
+    /// Removes one of them, for example because of a password in it.
+    pub async fn repo_kept_delete(&self, path: String, id: String) -> Result<(), String> {
+        let _running = self.runs(RunningKind::Change, &path);
+        ops::kept::delete(self.executor(), std::path::Path::new(&path), &id).await.map_err(|e| e.to_string())
+    }
+
     /// Writes one of them into a new or empty folder, and names its commits by a
-    /// new branch. Nothing else is changed.
+    /// new branch. Nothing else is changed. `to` is a full path.
     pub async fn repo_kept_bring_back(
         &self,
         path: String,
@@ -203,7 +209,8 @@ fn noted(ended: Result<ops::Ended, GitError>) -> Result<RemoteOpOutput, String> 
         // No path: these notes are added to bug reports.
         crate::problems::note(&format!(
             "not a problem: before something was ended, the work that is in no commit was copied. To get \
-             it, in the repository: git archive --format=zip -o kept.zip refs/gitgud/kept/{id}"
+             it, in the repository: {}",
+            ops::kept::way_back(&id).replace('\n', " and then: ")
         ));
     }
     Ok(remote_out(run))

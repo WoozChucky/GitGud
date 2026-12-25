@@ -981,6 +981,14 @@
       "kind": "async",
       "returns": "Result<BroughtBack, String>"
     },
+    "repo_kept_delete": {
+      "args": {
+        "id": "String",
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<(), String>"
+    },
     "repo_lists": {
       "args": {
         "path": "String"
@@ -1709,7 +1717,8 @@
     },
     "BroughtBack": {
       "fields": {
-        "branch": "Option<String>"
+        "branch": "Option<String>",
+        "renamed": "Vec<Renamed>"
       }
     },
     "CherryPickStatus": {
@@ -1991,7 +2000,7 @@
       "fields": {
         "commits": "Vec<Named>",
         "files": "Vec<LostFile>",
-        "not_kept": "Vec<String>",
+        "not_kept": "Vec<NotKept>",
         "seen": "String"
       }
     },
@@ -2044,6 +2053,12 @@
         "NotBoth": {},
         "Submodule": {},
         "TooLarge": {}
+      }
+    },
+    "NotKept": {
+      "fields": {
+        "path": "String",
+        "why": "Why"
       }
     },
     "NotifySettings": {
@@ -2286,6 +2301,12 @@
         "code": "Option<i32>",
         "stderr": "String",
         "stdout": "String"
+      }
+    },
+    "Renamed": {
+      "fields": {
+        "path": "String",
+        "to": "String"
       }
     },
     "RepoFiles": {
@@ -2656,6 +2677,16 @@
       "fields": {
         "avatar_url": "Option<String>",
         "login": "String"
+      }
+    },
+    "Why": {
+      "serde": [
+        "rename_all = \"snake_case\""
+      ],
+      "variants": {
+        "Name": {},
+        "Repository": {},
+        "TooLarge": {}
       }
     },
     "Work": {

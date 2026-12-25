@@ -63,6 +63,28 @@ pub fn exec() -> GitExecutor {
     GitExecutor::system().with_env("GIT_EDITOR", "false").with_env("GIT_SEQUENCE_EDITOR", ":")
 }
 
+/// A Git with something that happens before its commands, in the words of `cmd`.
+#[cfg(windows)]
+pub fn odd_git(repo: &Path, before: &str) -> GitExecutor {
+    let file = repo.with_file_name("odd git.cmd");
+    std::fs::write(&file, format!("{before}\r\n@git %*\r\n")).unwrap();
+    GitExecutor::with_bin(file).with_env("GIT_EDITOR", ":")
+}
+
+/// Does this once, right before the first command with `at` in it.
+#[cfg(windows)]
+pub fn once_before(repo: &Path, at: &str, what: &str) -> GitExecutor {
+    let _ = std::fs::remove_file(repo.with_file_name("done"));
+    let is_it = format!("@echo %* | findstr /c:\"{at}\" >nul && if not exist ..\\done");
+    odd_git(repo, &format!("{is_it} (echo x>..\\done& {what})"))
+}
+
+/// All that Git and the folder say, to see that nothing was changed.
+pub fn state(repo: &Path) -> [String; 3] {
+    let status = git(repo, &["status", "--porcelain=v2", "--untracked-files=all", "--ignored"]);
+    [status, git(repo, &["ls-files", "-s", "-v"]), git(repo, &["rev-parse", "HEAD"])]
+}
+
 /// `main` and `feature` both change `a.txt`. `feature` also changes
 /// `clean.txt`, deletes `gone.txt` and adds `new.txt`, which merge without a
 /// conflict; `other.txt` and `b.txt` are the same everywhere.

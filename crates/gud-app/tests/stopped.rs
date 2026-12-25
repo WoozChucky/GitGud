@@ -45,10 +45,10 @@ async fn a_stopped_merge_is_solved_or_ended() {
     core.repo_kept_bring_back(path.clone(), kept[0].id.clone(), text(&to)).await.unwrap();
     assert_eq!(std::fs::read_to_string(to.join("index/clean.txt")).unwrap().trim_end(), "changed further");
     let noted = gud_app::problems::recent_problems();
-    let command = format!("git archive --format=zip -o kept.zip refs/gitgud/kept/{}", kept[0].id);
-    assert!(noted.contains(&command) && !noted.contains(&path), "{noted}");
-    git(&repo, &command.split(' ').skip(1).collect::<Vec<_>>());
-    std::fs::remove_file(repo.join("kept.zip")).unwrap();
+    let commands = gud_git::ops::kept::way_back(&kept[0].id);
+    assert!(commands.lines().all(|command| noted.contains(command)) && !noted.contains(&path), "{noted}");
+    core.repo_kept_delete(path.clone(), kept[0].id.clone()).await.unwrap();
+    assert_eq!(core.repo_kept(path.clone()).await.unwrap(), []);
 
     core.repo_merge(path.clone(), "side".into(), None).await.unwrap();
     let opened = core.repo_to_merge(path.clone(), "src/a.txt".into(), false).await.unwrap();
