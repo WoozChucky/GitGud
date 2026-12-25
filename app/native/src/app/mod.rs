@@ -49,6 +49,7 @@ pub use library::Library;
 pub use page::Page;
 pub use repo::{Data, RepoEvent, RepoState};
 pub use stores::{DraftStore, NoticeStore};
+pub(crate) use unsent::is_same;
 pub use unsent::{unsent, DraftKey, Moment, Sent, Unsent};
 pub(crate) use update::refuse;
 

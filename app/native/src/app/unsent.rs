@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use gpui::{prelude::*, App, Entity, EventEmitter, Global, SharedString, Task};
 
@@ -59,6 +60,23 @@ impl Moment {
     }
 }
 
+/// A list that is asked for so long after a comment was sent has it, or it was
+/// deleted since. Some servers need a moment.
+const LAG: Duration = Duration::from_secs(60);
+
+/// Whether these are the same comment, of which one was just sent. Not every
+/// server says which one it is.
+pub(crate) fn is_same(one: &Comment, other: &Comment) -> bool {
+    if !one.id.is_empty() && !other.id.is_empty() {
+        return one.id == other.id;
+    }
+    let lines = |text: &str| text.trim().replace("\r\n", "\n");
+    let (at, was) = (&one.created_at, &other.created_at);
+    one.author.login == other.author.login
+        && (at == was || at.is_empty() || was.is_empty())
+        && lines(&one.body) == lines(&other.body)
+}
+
 #[derive(Default)]
 pub struct Unsent {
     texts: HashMap<DraftKey, SharedString>,
@@ -66,6 +84,8 @@ pub struct Unsent {
     sending: HashMap<DraftKey, Task<()>>,
     /// Comments that the server has, and no list with them was seen yet.
     arrived: HashMap<DraftKey, Vec<(Moment, Comment)>>,
+    /// Those that arrived until then are in every list by now: see [`LAG`].
+    settled: Option<Moment>,
 }
 
 /// This one has arrived, and its text is gone.
@@ -155,17 +175,28 @@ impl Unsent {
     }
 
     pub(crate) fn has_arrived(&mut self, key: DraftKey, comment: Comment, cx: &mut Context<Self>) {
-        self.arrived.entry(key).or_default().push((Moment::now(), comment));
+        let at = Moment::now();
+        self.arrived.entry(key).or_default().push((at, comment));
         cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LAG).await;
+            let _ = this.update(cx, |this, _| this.settled = this.settled.max(Some(at)));
+        })
+        .detach();
+    }
+
+    /// Whether a list that was asked for at a moment says all there is to say
+    /// about a comment that arrived at another one.
+    pub(crate) fn is_told_by(&self, asked: Moment, list: &[Comment], at: Moment, sent: &Comment) -> bool {
+        at <= asked && (Some(at) <= self.settled || list.iter().any(|one| is_same(one, sent)))
     }
 
     /// A list that was asked for at that moment is there.
-    pub(crate) fn forget_arrived(&mut self, key: &DraftKey, asked: Moment) {
-        if let Some(arrived) = self.arrived.get_mut(key) {
-            arrived.retain(|(at, _)| *at > asked);
-            if arrived.is_empty() {
-                self.arrived.remove(key);
-            }
+    pub(crate) fn forget_arrived(&mut self, key: &DraftKey, asked: Moment, list: &[Comment]) {
+        let Some(mut arrived) = self.arrived.remove(key) else { return };
+        arrived.retain(|(at, comment)| !self.is_told_by(asked, list, *at, comment));
+        if !arrived.is_empty() {
+            self.arrived.insert(key.clone(), arrived);
         }
     }
 

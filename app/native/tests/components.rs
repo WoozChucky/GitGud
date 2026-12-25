@@ -1191,6 +1191,56 @@ fn what_was_sent_shows_without_a_number(cx: &mut TestAppContext) {
     assert_eq!(labels(&mut ui, Role::Paragraph), ["first", "second", "third"]);
 }
 
+/// The same text can be there from before, or be sent twice.
+#[gpui_kit::test]
+fn what_has_no_number_is_told_apart(cx: &mut TestAppContext) {
+    let (mut ui, page) = talk(cx);
+    let bare = |body: &str, at: &str| gud_integrations::Comment {
+        id: String::new(),
+        created_at: format!("2001-09-{at}T12:00:00Z"),
+        ..comment(0, body)
+    };
+    list(&mut ui, &page, Moment::now(), vec![bare("ok", "09")]);
+    let before = Moment::now();
+    say(&mut ui, "ok");
+    let meanwhile = Moment::now();
+    page.read_with(ui.cx, |page, _| page.thing.answer(0, Ok(bare("ok", "10"))));
+    ui.wait(10);
+    assert_eq!(labels(&mut ui, Role::Paragraph), ["ok"; 2]);
+    list(&mut ui, &page, before, vec![bare("ok", "09")]);
+    assert_eq!(labels(&mut ui, Role::Paragraph), ["ok"; 2]);
+    // This one had reached the server already. It writes lines its own way.
+    list(&mut ui, &page, meanwhile, vec![bare("ok", "09"), bare("ok\r\n", "10")]);
+    assert_eq!(labels(&mut ui, Role::Paragraph), ["ok"; 2]);
+    list(&mut ui, &page, Moment::now(), vec![bare("ok", "09"), bare("ok", "10")]);
+    assert_eq!(labels(&mut ui, Role::Paragraph), ["ok"; 2]);
+}
+
+/// Some servers need a moment until their list has it.
+#[gpui_kit::test]
+fn what_was_sent_stays_until_a_list_has_it(cx: &mut TestAppContext) {
+    let (mut ui, page) = talk(cx);
+    say(&mut ui, "new");
+    page.read_with(ui.cx, |page, _| page.thing.answer(0, Ok(comment(2, "new"))));
+    ui.wait(10);
+    for _ in 0..3 {
+        list(&mut ui, &page, Moment::now(), vec![comment(1, "first")]);
+        assert_eq!(labels(&mut ui, Role::Paragraph), ["first", "new"]);
+    }
+    // Nor does the next view lose it, which has a list before it is drawn.
+    ui.with(|window, cx| {
+        let view = comments(&Rc::default(), "pull 1", window, cx);
+        view.update(cx, |view, cx| view.set(Moment::now(), vec![comment(1, "first")], cx));
+        page.update(cx, |page, _| page.thing.comments = Some(view));
+    });
+    assert_eq!(labels(&mut ui, Role::Paragraph), ["first", "new"]);
+    // After a while it is gone there: somebody has deleted it.
+    ui.cx.executor().advance_clock(Duration::from_secs(61));
+    assert_eq!(labels(&mut ui, Role::Paragraph), ["first", "new"]);
+    list(&mut ui, &page, Moment::now(), vec![comment(1, "first")]);
+    assert_eq!(labels(&mut ui, Role::Paragraph), ["first"]);
+}
+
 #[gpui_kit::test]
 fn what_was_sent_stays_until_a_later_list_is_there(cx: &mut TestAppContext) {
     let (mut ui, page) = talk(cx);
@@ -1204,7 +1254,8 @@ fn what_was_sent_stays_until_a_later_list_is_there(cx: &mut TestAppContext) {
     assert_eq!(labels(&mut ui, Role::Paragraph), ["first", "new"], "it was asked for before");
     list(&mut ui, &page, meanwhile, vec![comment(1, "first"), comment(2, "new"), comment(3, "answer")]);
     assert_eq!(labels(&mut ui, Role::Paragraph), ["first", "new", "answer"], "once");
-    // From now on the server knows best: it may have been deleted there.
+    // From now on the server knows best: it may be deleted there later.
+    list(&mut ui, &page, Moment::now(), vec![comment(1, "first"), comment(2, "new")]);
     list(&mut ui, &page, Moment::now(), vec![comment(1, "first")]);
     assert_eq!(labels(&mut ui, Role::Paragraph), ["first"]);
     list(&mut ui, &page, meanwhile, vec![comment(1, "first"), comment(2, "new")]);
@@ -1666,4 +1717,102 @@ fn a_choice_can_get_other_options_and_have_none_chosen(cx: &mut TestAppContext) 
     ui.click("Number");
     assert!(!ui.is_open());
     assert!(log(&mut ui, &page).is_empty(), "nobody is told of what the program does");
+}
+
+/// What can happen while a comment is sent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Step {
+    Press,
+    /// The server has it, and has not answered.
+    Reached,
+    Answered,
+    Ask(usize),
+    List(usize),
+}
+
+/// Every order of these steps that can be. Of the three lists the last one is
+/// asked for after the answer.
+fn orders(so_far: &[Step], all: &mut Vec<Vec<Step>>) {
+    use Step::*;
+    const STEPS: [Step; 9] = [Press, Reached, Answered, Ask(0), Ask(1), Ask(2), List(0), List(1), List(2)];
+    if so_far.len() == STEPS.len() {
+        return all.push(so_far.to_vec());
+    }
+    let has = |step| so_far.contains(&step);
+    for step in STEPS.into_iter().filter(|step| !has(*step)) {
+        let can_be = match step {
+            Press | Ask(0) => true,
+            Reached => has(Press),
+            Answered => has(Reached),
+            Ask(2) => has(Answered) && has(Ask(1)),
+            Ask(at) => has(Ask(at - 1)),
+            List(at) => has(Ask(at)),
+        };
+        if can_be {
+            orders(&[so_far, &[step]].concat(), all);
+        }
+    }
+}
+
+/// However it comes: with a number or without, in the view that sent it or in
+/// the next one, and from a server that needs a moment.
+#[gpui_kit::test]
+fn a_comment_shows_once_in_every_order(cx: &mut TestAppContext) {
+    let (mut ui, page) = talk(cx);
+    let mut all = Vec::new();
+    orders(&[], &mut all);
+    assert!(all.len() > 200, "{}", all.len());
+    let mut wrong = Vec::new();
+    for (number, order) in all.iter().enumerate() {
+        // All orders in all four ways take minutes.
+        let ways = [("2", false, false), ("2", true, true), ("", false, true), ("", true, false)];
+        let (id, is_reopened, is_slow) = ways[number % ways.len()];
+        let about = format!("{number} {id} {is_reopened}");
+        let show = |ui: &mut Ui| {
+            ui.with(|window, cx| {
+                let sent = Rc::default();
+                let view = comments(&sent, &about, window, cx);
+                page.update(cx, |page, cx| {
+                    page.thing.comments = Some(view);
+                    cx.notify();
+                    std::mem::replace(&mut page.thing.sent, sent)
+                })
+            })
+        };
+        show(&mut ui);
+        let sent = page.read_with(ui.cx, |page, _| page.thing.sent.clone());
+        let mine = gud_integrations::Comment { id: id.into(), ..comment(2, "mine") };
+        let (mut server, mut asked) = (vec![comment(1, "old")], Vec::new());
+        let mut has_come = false;
+        for step in order {
+            match *step {
+                Step::Press => say(&mut ui, "mine"),
+                Step::Reached if !is_slow => server.push(mine.clone()),
+                Step::Reached => {}
+                Step::Answered => {
+                    sent.borrow_mut()[0].1.take().unwrap().send(Ok(mine.clone())).unwrap();
+                    ui.cx.run_until_parked();
+                    if is_reopened {
+                        show(&mut ui);
+                    }
+                    has_come = true;
+                }
+                Step::Ask(_) => asked.push((Moment::now(), server.clone())),
+                Step::List(at) => {
+                    let (at, comments) = asked[at].clone();
+                    // Not `list`, which waits.
+                    let view = page.read_with(ui.cx, |page, _| page.thing.comments.clone().unwrap());
+                    view.update(ui.cx, |view, cx| view.set(at, comments, cx));
+                    ui.cx.run_until_parked();
+                }
+            }
+            let shown = labels(&mut ui, Role::Paragraph).iter().filter(|text| *text == "mine").count();
+            if has_come && shown != 1 {
+                wrong.push(format!(
+                    "{id:?} {is_reopened} {is_slow}: {shown} times after {step:?} of {order:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} times, such as {}", wrong.len(), wrong[0]);
 }

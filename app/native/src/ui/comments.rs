@@ -12,7 +12,7 @@ use gud_markdown::Breaks;
 
 use super::comment_rows::{CommentRows, Frames};
 use super::{one_line, time_ago, Button, FieldEvent, Markdown, TextArea};
-use crate::app::{unsent, DraftKey, Moment, Unsent};
+use crate::app::{is_same, unsent, DraftKey, Moment, Unsent};
 use crate::texts::{texts, Translate as _, Words};
 use crate::theme::tokens;
 
@@ -114,7 +114,7 @@ type Send = Rc<dyn Fn(String, &mut App) -> Task<Result<Comment, String>>>;
 pub struct Commented;
 
 /// The comments and the field for a new one. What was sent shows until a list
-/// is there that was asked for afterwards: an older one may not have it.
+/// has it, which may take a moment. When none does after a while it was deleted.
 pub struct Comments {
     id: &'static str,
     texts: CommentTexts,
@@ -126,6 +126,8 @@ pub struct Comments {
     asked: Option<Moment>,
     /// Sent from here or from another view of the same thing.
     sent: Vec<(Moment, Comment, Entity<Markdown>)>,
+    /// The last one of them, also when a list has it by now.
+    last_sent: Option<Moment>,
     error: Option<SharedString>,
     is_plain: bool,
     frames: Frames,
@@ -169,6 +171,7 @@ impl Comments {
             has_more: false,
             asked: None,
             sent: Vec::new(),
+            last_sent: None,
             error: None,
             is_plain: false,
             frames: Frames::default(),
@@ -191,35 +194,38 @@ impl Comments {
         if self.asked.is_some_and(|last| last > asked) {
             return;
         }
+        self.follow(cx);
         let Discussion { comments, has_more } = comments.into();
         self.asked = Some(asked);
         self.has_more = has_more;
         self.error = None;
-        let before = self.comments.take().unwrap_or_default().into_iter();
-        let mut before =
-            before.chain(self.sent.iter().map(|(_, comment, text)| (comment.clone(), text.clone())));
+        let mut before = self.comments.take().unwrap_or_default();
+        before.extend(self.sent.iter().map(|(_, comment, text)| (comment.clone(), text.clone())));
+        let mut before = before.into_iter();
+        let draft = self.draft.read(cx);
+        let (unsent, key) = (draft.unsent.clone(), draft.key.clone());
+        unsent.update(cx, |unsent, _| {
+            unsent.forget_arrived(&key, asked, &comments);
+            self.sent.retain(|(at, sent, _)| !unsent.is_told_by(asked, &comments, *at, sent));
+        });
         let shown = comments.into_iter().map(|comment| {
             let text = before.next().filter(|(old, _)| old.id == comment.id && old.body == comment.body);
             let text = text.map(|(_, text)| text).unwrap_or_else(|| self.read(&comment, cx));
             (comment, text)
         });
         self.comments = Some(shown.collect());
-        self.sent.retain(|(at, ..)| *at > asked);
-        let draft = self.draft.read(cx);
-        let (unsent, key) = (draft.unsent.clone(), draft.key.clone());
-        unsent.update(cx, |unsent, _| unsent.forget_arrived(&key, asked));
         cx.notify();
     }
 
     /// Takes over what arrived since.
     fn follow(&mut self, cx: &mut Context<Self>) {
-        let last = self.sent.last().map(|(at, ..)| *at).max(self.asked);
         let draft = self.draft.read(cx);
         let arrived = draft.unsent.read(cx).arrived(&draft.key).iter();
-        let new: Vec<_> = arrived.filter(|(at, _)| Some(*at) > last).cloned().collect();
+        let new: Vec<_> = arrived.filter(|(at, _)| Some(*at) > self.last_sent).cloned().collect();
         for (at, comment) in new {
             let text = self.read(&comment, cx);
             self.sent.push((at, comment, text));
+            self.last_sent = Some(at);
         }
     }
 
@@ -230,10 +236,8 @@ impl Comments {
         all.chain(sent.map(|(_, comment, text)| (comment, text)))
     }
 
-    /// The server may not say which one it is.
     fn has_come(&self, sent: &Comment) -> bool {
-        let mut known = self.comments.iter().flatten();
-        !sent.id.is_empty() && known.any(|(comment, _)| comment.id == sent.id)
+        self.comments.iter().flatten().any(|(comment, _)| is_same(comment, sent))
     }
 
     /// They could not be read. Those that are there stay.
