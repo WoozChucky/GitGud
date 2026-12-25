@@ -1,44 +1,373 @@
 //! The pull requests of a repository, in the sidebar.
 
-use gpui::{prelude::*, App, Context, Entity, Subscription, Window};
-use gud_integrations::PullRequest;
-use gud_ui_core::hosting::Why;
+use std::cell::Cell;
+use std::rc::Rc;
 
-use super::{loading, not_yet, notice, HostList, Panel};
-use crate::app::RepoState;
+use gpui::{
+    div, prelude::*, px, AnyElement, App, Context, Entity, FocusHandle, Hsla, Role, SharedString,
+    Subscription, Window,
+};
+use gpui_base::TestSupportExt as _;
+use gud_app::hosting::Host;
+use gud_app::Core;
+use gud_integrations::{PrState, PullRequest};
+use gud_ui_core::hosting::{matches, Why};
+use gud_ui_core::repo::Scope;
+
+use super::pull_detail::{PullDetail, Wanted};
+use super::{loading, notice, HostList, Panel};
+use crate::app::{settings, ticket, AppModel, RepoState};
 use crate::texts::{texts, Translate as _};
-use crate::ui::{EmptyState, IconName};
+use crate::theme::{tokens, Tokens};
+use crate::ui::{
+    day_and_time_ago, is_ringed, label_chips, one_line, row_ring, to_top, with_focus, Chip, ChipKind,
+    DetailCard, EmptyState, FieldEvent, HoverCard, Icon, IconButton, IconName, Sticky, TextField, ToggleRow,
+};
 
 /// How many the host is asked for.
 const LIMIT: u32 = 50;
 
+/// What stays above the list while it is scrolled: the heading of the section.
+const HEADING: f32 = 30.;
+
+/// Which of them are listed.
+pub const STATES: [PrState; 3] = [PrState::Open, PrState::Merged, PrState::Closed];
+
+pub fn state_key(state: PrState) -> &'static str {
+    match state {
+        PrState::Open => "tabs.pulls.stateOpen",
+        PrState::Merged => "tabs.pulls.stateMerged",
+        PrState::Closed => "tabs.pulls.stateClosed",
+    }
+}
+
+/// The buttons that choose one of [`STATES`].
+pub fn state_row(state: PrState, on_choose: impl Fn(PrState, &mut App) + 'static, cx: &App) -> ToggleRow {
+    let chosen = STATES.iter().position(|one| *one == state).unwrap_or_default();
+    let choose = move |at: usize, _: &mut Window, cx: &mut App| {
+        if let Some(state) = STATES.get(at) {
+            on_choose(*state, cx);
+        }
+    };
+    ToggleRow::new("state", STATES.map(|state| cx.t(state_key(state)))).chosen(chosen).on_choose(choose)
+}
+
+/// As the core calls it.
+pub fn state_name(state: PrState) -> &'static str {
+    match state {
+        PrState::Open => "open",
+        PrState::Merged => "merged",
+        PrState::Closed => "closed",
+    }
+}
+
+fn glyph(pull: &PullRequest, tokens: &Tokens) -> (IconName, Hsla) {
+    match pull.state {
+        PrState::Merged => (IconName::Check, tokens.green_bright),
+        PrState::Closed => (IconName::Cross, tokens.red),
+        PrState::Open if pull.draft => (IconName::Ring, tokens.fg_dim),
+        PrState::Open => (IconName::Ring, tokens.amber),
+    }
+}
+
+/// A line of the list, with its texts as they are shown.
+struct Row {
+    pull: PullRequest,
+    number: SharedString,
+    title: SharedString,
+}
+
+impl Row {
+    fn new(pull: PullRequest) -> Self {
+        Self { number: format!("#{}", pull.number).into(), title: one_line(&pull.title), pull }
+    }
+
+    fn is(&self, query: &str) -> bool {
+        matches(query, [self.number.as_str(), &self.pull.title, &self.pull.author.login])
+    }
+
+    fn card(&self, window: &mut Window, cx: &mut App) -> AnyElement {
+        let pull = &self.pull;
+        let is_draft = pull.state == PrState::Open && pull.draft;
+        let status = if is_draft { "tooltip.draft" } else { state_key(pull.state) };
+        let chip = |branch: &str| Chip::state(ChipKind::Branch, branch).wide().into_any_element();
+        let mut facts = vec![(cx.t("tooltip.status"), cx.t(status).into_any_element())];
+        if !pull.labels.is_empty() {
+            let chips = div().flex().flex_wrap().gap(px(4.)).children(label_chips(&pull.labels));
+            facts.push((cx.t("tooltip.labels"), chips.into_any_element()));
+        }
+        facts.extend([
+            (cx.t("tooltip.merge"), chip(&pull.source_branch)),
+            (cx.t("tooltip.into"), chip(&pull.target_branch)),
+            (cx.t("tooltip.author"), one_line(&pull.author.login).into_any_element()),
+            (cx.t("tooltip.opened"), day_and_time_ago(&pull.created_at, cx).into_any_element()),
+            (cx.t("tooltip.updated"), day_and_time_ago(&pull.updated_at, cx).into_any_element()),
+        ]);
+        let body = DetailCard::body(self.number.clone(), &pull.body, window, cx);
+        DetailCard { title: pull.title.clone().into(), number: self.number.clone(), facts, body }
+            .into_any_element()
+    }
+}
+
+/// The one that is open below its row.
+struct Open {
+    row: Rc<Row>,
+    /// None until it is known which account sees it.
+    detail: Option<Detail>,
+}
+
+struct Detail {
+    view: Entity<PullDetail>,
+    /// It was read before the list has come.
+    is_ahead: bool,
+    _wanted: Subscription,
+}
+
 pub struct PullsPanel {
+    repo: Entity<RepoState>,
     pulls: Entity<HostList<PullRequest>>,
-    /// The one whose detail is open.
-    shown: Option<PullRequest>,
-    _changes: Subscription,
+    state: PrState,
+    search: Entity<TextField>,
+    /// Of the list that `rows` are from.
+    revision: u64,
+    rows: Vec<Rc<Row>>,
+    open: Option<Open>,
+    /// Somebody was led to the open one, which has to come into view.
+    is_led: Rc<Cell<bool>>,
+    /// The same once the list is there: it moves the row.
+    is_led_later: bool,
+    /// Nobody waits for the list that is on its way.
+    is_quiet: bool,
+    /// Around everything. The keyboard comes here when what had it is gone.
+    focus: FocusHandle,
+    has_gone: bool,
+    _changes: [Subscription; 2],
+}
+
+fn fetch(
+    state: PrState,
+) -> impl Fn(Core, Host) -> futures::future::BoxFuture<'static, Result<Vec<PullRequest>, String>> {
+    move |core, host| {
+        Box::pin(async move { core.repo_pulls(host, state_name(state).to_owned(), Some(LIMIT)).await })
+    }
 }
 
 impl PullsPanel {
-    pub fn new(repo: &Entity<RepoState>, _: &mut Window, cx: &mut Context<Self>) -> Self {
-        let pulls = cx.new(|_| {
-            HostList::new(repo, |core, host| async move {
-                core.repo_pulls(host, "open".to_owned(), Some(LIMIT)).await
-            })
+    pub fn new(repo: &Entity<RepoState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let state = PrState::Open;
+        let pulls = cx.new(|_| HostList::new(repo, fetch(state)));
+        let search = cx.new(|cx| {
+            let label = cx.t("tabs.pulls.searchPh");
+            TextField::new(label.clone(), window, cx).placeholder(label, window, cx)
         });
-        let changes = cx.observe(&pulls, |_, _, cx| cx.notify());
-        Self { pulls, shown: None, _changes: changes }
+        let changes = [
+            cx.observe_in(&pulls, window, |this, _, window, cx| this.follow(window, cx)),
+            cx.subscribe(&search, |_, _, event, cx| {
+                if *event == FieldEvent::Change {
+                    cx.notify();
+                }
+            }),
+        ];
+        Self {
+            repo: repo.clone(),
+            pulls,
+            state,
+            search,
+            revision: 0,
+            rows: Vec::new(),
+            open: None,
+            is_led: Rc::default(),
+            is_led_later: false,
+            is_quiet: false,
+            focus: cx.focus_handle(),
+            has_gone: false,
+            _changes: changes,
+        }
     }
 
     /// Opens the detail of one, also of one that is not in the list. It comes
     /// from the focus view, the bell, and whoever has just made one.
-    pub fn show(&mut self, pull: PullRequest, _: &mut Window, cx: &mut Context<Self>) {
-        self.shown = Some(pull);
+    pub fn show(&mut self, pull: PullRequest, window: &mut Window, cx: &mut Context<Self>) {
+        self.is_led.set(true);
+        self.is_led_later = self.pulls.read(cx).list().items().is_none();
+        if !self.is_open(pull.number) {
+            self.select(Some(pull), window, cx);
+        }
         cx.notify();
     }
 
     pub fn shown(&self) -> Option<&PullRequest> {
-        self.shown.as_ref()
+        self.open.as_ref().map(|open| &open.row.pull)
+    }
+
+    fn is_open(&self, number: u64) -> bool {
+        self.shown().is_some_and(|pull| pull.number == number)
+    }
+
+    fn select(&mut self, pull: Option<PullRequest>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = pull.map(|pull| {
+            let known = self.rows.iter().find(|row| row.pull.number == pull.number);
+            Open { row: known.cloned().unwrap_or_else(|| Rc::new(Row::new(pull))), detail: None }
+        });
+        self.show_detail(window, cx);
+        cx.notify();
+    }
+
+    /// Makes the detail once the host is known, and drops one of another
+    /// account. What was written there stays.
+    fn show_detail(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        let pulls = self.pulls.read(cx);
+        let Some(open) = &mut self.open else { return };
+        let Some((host, provider)) = pulls.host().zip(pulls.provider()) else {
+            open.detail = None;
+            return;
+        };
+        // Also after a new login: the core refuses what was meant for the old one.
+        if open.detail.as_ref().is_some_and(|detail| detail.view.read(cx).host() == host) {
+            return;
+        }
+        // It is read already, so the list that comes now or later need not do it.
+        let is_ahead = pulls.list().is_loading() || pulls.list().revision() != self.revision;
+        let host = host.clone();
+        let on_merged = move |number: u64, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| this.merged(number, cx));
+        };
+        let (repo, pull) = (self.repo.clone(), open.row.pull.clone());
+        let view = cx.new(|cx| PullDetail::new(&repo, provider, host, pull, on_merged, window, cx));
+        let wanted = cx.subscribe_in(&view, window, |this, _, Wanted(pull), window, cx| {
+            this.show(pull.clone(), window, cx);
+            this.focus.focus(window, cx);
+        });
+        open.detail = Some(Detail { view, is_ahead, _wanted: wanted });
+    }
+
+    fn merged(&mut self, number: u64, cx: &mut Context<Self>) {
+        if self.is_open(number) {
+            self.open = None;
+            self.has_gone = true;
+        }
+        self.ask(Why::Refresh, true, cx);
+        look_for_it(&self.repo, cx);
+        cx.notify();
+    }
+
+    fn choose(&mut self, state: PrState, cx: &mut Context<Self>) {
+        if self.state != state {
+            self.state = state;
+            self.open = None;
+            self.pulls.update(cx, |pulls, cx| pulls.ask_for(fetch(state), cx));
+            cx.notify();
+        }
+    }
+
+    /// The list has changed.
+    fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_detail(window, cx);
+        let list = self.pulls.read(cx).list();
+        if self.revision != list.revision() {
+            self.revision = list.revision();
+            let (items, has_come) = (list.items().unwrap_or_default(), list.items().is_some());
+            self.rows = items.iter().map(|pull| Rc::new(Row::new(pull.clone()))).collect();
+            if has_come && std::mem::take(&mut self.is_led_later) {
+                self.is_led.set(true);
+            }
+            if let Some(open) = self.open.as_mut().filter(|_| has_come) {
+                // Its state or its title may be another one.
+                if let Some(row) = self.rows.iter().find(|row| row.pull.number == open.row.pull.number) {
+                    open.row = row.clone();
+                }
+                if let Some(detail) = &mut open.detail {
+                    let is_known = std::mem::take(&mut detail.is_ahead);
+                    let (pull, is_quiet) = (open.row.pull.clone(), self.is_quiet);
+                    detail.view.update(cx, |view, cx| {
+                        view.follow(pull, cx);
+                        if !is_known {
+                            view.load(is_quiet, cx);
+                        }
+                    });
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn head(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.weak_entity();
+        let choose = move |state, cx: &mut App| {
+            let _ = this.update(cx, |this, cx| this.choose(state, cx));
+        };
+        let refresh = IconButton::new("refresh", IconName::Fetch, cx.t("common.refreshTitle"));
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x(px(4.))
+            .gap_y(px(6.))
+            .px(px(14.))
+            .py(px(8.))
+            .border_b_1()
+            .border_color(tokens(cx).border)
+            .child(state_row(self.state, choose, cx).small())
+            .child(div().flex_1())
+            .child(refresh.on_click(cx.listener(|this, _, _, cx| this.ask(Why::Refresh, true, cx))))
+    }
+
+    fn row(&self, row: &Rc<Row>, cx: &mut Context<Self>) -> AnyElement {
+        let tokens = tokens(cx);
+        let is_open = self.is_open(row.pull.number);
+        let is_led = is_open.then(|| self.is_led.clone());
+        let press = {
+            let row = row.clone();
+            cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
+                let pull = (!this.is_open(row.pull.number)).then(|| row.pull.clone());
+                this.select(pull, window, cx);
+            })
+        };
+        let (icon, colour) = glyph(&row.pull, &tokens);
+        let id = SharedString::from(format!("pull:{}", row.pull.number));
+        let line = div()
+            .id(id.clone())
+            .test_support()
+            .role(Role::Button)
+            .aria_label(format!("{} {}", row.number, row.title))
+            .aria_expanded(is_open)
+            .relative()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .px(px(14.))
+            .py(px(5.))
+            .border_b_1()
+            .border_color(tokens.border)
+            .cursor_pointer()
+            // It covers what is scrolled below it.
+            .when(is_open, |this| this.bg(tokens.bg_alt.blend(tokens.wash_active)))
+            .when(!is_open, |this| this.hover(|style| style.bg(tokens.wash_row)))
+            .on_click(press)
+            .child(Icon::new(icon).size(px(15.)).colour(colour))
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(tokens.semibold)
+                    .text_color(tokens.fg_dim)
+                    .child(row.number.clone()),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(row.title.clone()))
+            .children(is_led.map(|is_led| to_top(&is_led)));
+        let row = row.clone();
+        with_focus(id.clone(), move |focus, window, cx| {
+            let line = line
+                .when(is_ringed(&focus, window, cx), |this| this.child(row_ring(cx)))
+                .track_focus(&focus.tab_stop(true));
+            if is_open {
+                return line;
+            }
+            let card = HoverCard::new(id, move |window, cx| row.card(window, cx));
+            card.width(DetailCard::WIDTH).on(line, window, cx)
+        })
+        .into_any_element()
     }
 }
 
@@ -48,27 +377,89 @@ impl Panel for PullsPanel {
     }
 
     fn ask(&mut self, why: Why, is_visible: bool, cx: &mut Context<Self>) {
+        self.is_quiet = why != Why::Refresh;
         self.pulls.update(cx, |pulls, cx| pulls.ask(why, is_visible, cx));
     }
 }
 
+/// What was merged at the host is a new commit there. It is fetched as by
+/// itself, if the user lets GitGud do that.
+fn look_for_it(repo: &Entity<RepoState>, cx: &mut App) {
+    let (core, path) = (repo.read(cx).bridge().core().clone(), repo.read(cx).path().to_owned());
+    let (of, fetches, profile) = (path.clone(), settings(cx).sync.minutes > 0, ticket(cx));
+    cx.spawn(async move |cx| {
+        if fetches {
+            // Without the network it comes the next time.
+            let _ = core.run(move |core| async move { core.fetch_in_background(of).await }).await;
+        }
+        if profile.holds() {
+            cx.update(|cx| {
+                AppModel::get(cx).update(cx, |model, cx| model.refresh(&path, Scope::All, cx));
+            });
+        }
+    })
+    .detach();
+}
+
 impl Render for PullsPanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.has_gone)
+            && window.focused(cx).is_none_or(|focus| !focus.is_rendered(window))
+        {
+            cx.defer_in(window, |this, window, cx| this.focus.focus(window, cx));
+        }
+        let query = self.search.read(cx).text(cx);
         let list = self.pulls.read(cx).list();
-        if let Some(problem) = list.problem() {
-            let again = self.pulls.clone();
+        let (count, is_loading) = (list.count(), list.is_loading());
+        let problem = list.problem().map(|problem| {
+            let again = cx.weak_entity();
             let retry = move |_: &mut Window, cx: &mut App| {
-                again.update(cx, |list, cx| list.ask(Why::Refresh, true, cx))
+                let _ = again.update(cx, |this, cx| this.ask(Why::Refresh, true, cx));
             };
-            return notice(problem, IconName::Pulls, retry, cx);
-        }
-        match list.count() {
-            None => loading(cx),
-            Some(0) => {
-                let title = texts(cx).with("tabs.pulls.noPrs", &[("state", &cx.t("tabs.pulls.stateOpen"))]);
-                EmptyState::new(IconName::Pulls, title).compact().into_any_element()
+            notice(problem, IconName::Pulls, retry, cx)
+        });
+        let has_none = (count == Some(0)).then(|| {
+            let title = texts(cx).with("tabs.pulls.noPrs", &[("state", &cx.t(state_key(self.state)))]);
+            EmptyState::new(IconName::Pulls, title).compact()
+        });
+        let has_no_match = count > Some(0) && !self.rows.iter().any(|row| row.is(&query));
+        let has_no_match = has_no_match.then(|| {
+            let state = EmptyState::new(IconName::Search, cx.t("tabs.pulls.noMatch"));
+            state.hint(cx.t("tabs.pulls.noMatchHint")).compact()
+        });
+        let open = self.open.as_ref().map(|open| open.row.clone());
+        // The open one stays, with what is being written in it, wherever it came
+        // from.
+        let is_listed = |open: &Rc<Row>| self.rows.iter().any(|row| Rc::ptr_eq(row, open));
+        let first = open.iter().filter(|open| !is_listed(open));
+        let seen: Vec<_> = first
+            .chain(self.rows.iter().filter(|row| self.is_open(row.pull.number) || row.is(&query)))
+            .cloned()
+            .collect();
+        let rows = seen.iter().map(|row| {
+            let line = self.row(row, cx);
+            if self.is_open(row.pull.number) {
+                let detail = self.open.as_ref().and_then(|open| open.detail.as_ref());
+                let detail = div().w_full().children(detail.map(|detail| detail.view.clone()));
+                Sticky::new(line, detail).top(px(HEADING)).into_any_element()
+            } else {
+                line
             }
-            Some(_) => not_yet(IconName::Pulls),
-        }
+        });
+        let rows: Vec<_> = rows.collect();
+        let search = div().pt(px(6.)).pb(px(2.)).px(px(14.)).child(self.search.clone());
+        div()
+            .id("pulls-panel")
+            .track_focus(&self.focus)
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(self.head(cx))
+            .when(count > Some(0), |this| this.child(search))
+            .children(problem)
+            .children(has_none)
+            .when(is_loading, |this| this.child(loading(cx)))
+            .children(rows)
+            .children(has_no_match)
     }
 }

@@ -4,6 +4,7 @@
 pub mod create_pull;
 mod issue_dialog;
 pub mod issues;
+pub mod pull_detail;
 pub mod pulls;
 mod ticket;
 pub mod trackers;

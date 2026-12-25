@@ -36,8 +36,7 @@ differs is a mistake.
 - **When another program keeps the clipboard**, GitGud says that nothing was copied. The web interface says nothing.
 
 Not there yet, so disabled or left out: the focus feed, the settings,
-repositories of an account when cloning, pull requests in the sidebar (it says so in
-English until then), and checking the spelling of a commit message.
+repositories of an account when cloning, and checking the spelling of a commit message.
 
 ## What servers and the AI write
 
@@ -137,3 +136,10 @@ English until then), and checking the spelling of a commit message.
 - **What is in view in the sidebar** stays where it is when branches come or go above it.
 - **The line whose menu is open** stays marked, and has the focus again when the menu is closed.
 - **The arrow of a heading in the sidebar** turns at once.
+
+## Pull requests
+
+- **A pull request that is jumped to** scrolls into view, and so does everything in the sections for servers that the keyboard reaches.
+- **An open pull request stays open** when the list cannot be read again. What is read in the background and fails leaves what was there.
+- **After a merge** GitGud fetches quietly, so that the graph has it. Not when looking for new commits is switched off.
+- **When the question about a merge is closed**, the keyboard is back on its button.

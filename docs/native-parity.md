@@ -44,6 +44,7 @@ A file without a folder is in `app/native/tests`; `src/` is that of `app/native`
 | `select.choose` | Arrows, Home and End choose; Space opens the options | `components.rs`: `a_select_is_used_with_both` |
 | `select.type` | Letters go to the option that begins with them, the same letter again to the next | `components.rs`: `a_choice_is_found_by_its_first_letters` |
 | `select.open` | A long list opens at what is chosen | `components.rs`: `a_long_choice_opens_at_what_is_chosen` |
+| `select.fill` | A choice can get other options, and can have none chosen until somebody chooses | `components.rs`: `a_choice_can_get_other_options_and_have_none_chosen` |
 | `checkbox.toggle` | A press on box or text, or Space, ticks it | `components.rs`: `a_box_is_ticked` |
 | `splitter.drag` | Panes follow the mouse within their limits; the size is saved once, at the end | `components.rs`: `a_pane_is_made_wider`, `a_pane_on_the_right_grows_to_the_left` |
 | `splitter.keys` | Arrows change it by 8 pixels or 2 percent, with Shift four times that; a double click resets it | `components.rs`: `a_pane_is_made_wider`, `a_share_is_changed_in_percent` |
@@ -131,7 +132,6 @@ Tests are in `overlay.rs`.
 | `page.keyboard` | A page has the keyboard and gives it back; Escape closes the settings, and Ctrl+Tab does nothing there | `shell.rs`: `escape_closes_the_settings`, `ctrl_tab_does_nothing_in_the_settings` |
 | `page.profile` | Another profile brings its own settings and leaves Focus | `shell.rs`: `the_settings_of_the_next_profile_take_the_place_of_these` |
 | `page.behind` | Behind a page a terminal goes on, and is there again as it was | `terminal.rs`: `the_terminal_keeps_running_behind_a_page` |
-| `focus.offered` | Focus can be opened when there are repositories | `shell.rs`: `focus_is_not_offered_without_repositories` |
 | `clone.url` | A clone takes the name from the address and opens when it is done; in another profile it only says so; a press beside the dialog does not lose what is typed for it | `shell.rs`: `a_clone_opens_when_it_is_done`, `how_a_clone_ended_is_told_in_the_next_profile_too`, `a_press_beside_the_dialog_only_loses_what_was_not_typed`; `src/shell/clone.rs`; pair: `clone`, `clone-typed` |
 
 ## A repository
@@ -433,3 +433,17 @@ filled, and the web interface. All three are for the gate.
 | `ai.writes` | A message is written for what will be committed, arrives in its repository and takes nothing away that was typed; it waits for files that are being staged, an empty one replaces nothing, and an endless one is refused | `assist.rs`: `a_message_is_written_for_what_will_be_committed`, `typing_while_it_is_written_is_not_replaced`, `a_message_arrives_in_its_repository_also_from_another_tab`, `another_profile_ends_what_was_asked`; pair: `ai-writes`, `a_message_waits_for_the_files_that_are_staged`, `nothing_is_sent_after_the_profile_changed`, `an_empty_message_replaces_nothing`; `gud-ai`: `an_answer_without_end_is_refused`, `a_server_that_never_stops_is_left`, `it_is_told_how_long_was_waited` |
 | `ai.rewords` | Another wording for a commit opens the form for its message | `assist.rs`: `another_wording_opens_the_amend_form` |
 | `ai.asks` | Without a provider the settings open, and nothing is sent unless a button is pressed | `assist.rs`: `without_a_provider_the_settings_open` |
+
+## Pull requests
+
+| Id | Behaviour | Checked by |
+|---|---|---|
+| `pulls.list` | Open, merged and closed ones, at most 50, each with its number, its state and a card after 300 ms; they are found by number, title and author; without a list it says why, and what to do | `pulls.rs`: `pull_requests_are_listed_by_state`, `they_are_found_by_number_title_and_author`, `each_state_without_a_list_says_what_to_do`, `the_card_comes_after_300_ms_and_goes_with_the_list`; pair: `pulls-list` |
+| `pulls.states` | An answer for a state that is not shown any more does not count | `pulls.rs`: `an_answer_of_the_last_state_does_not_count` |
+| `pulls.keys` | Tab reaches every one, and it is in view then | `pulls.rs`: `what_the_keyboard_reaches_is_in_view` |
+| `pulls.jump` | One from Focus or the bell opens once, also when it is not in the list | `pulls.rs`: `a_jump_opens_the_pull_request_once_also_when_it_is_not_in_the_list` |
+| `pulls.detail` | Text, branches, reviews and comments under its line. A part that does not load leaves the others | `pulls.rs`: `a_part_that_does_not_load_leaves_the_others`; pair: `pulls-detail`, `pulls-whole` |
+| `pulls.host` | Only what the host can do is offered: rebasing, reviews and stacks are not everywhere | `pulls.rs`: `only_what_the_host_can_do_is_offered` |
+| `pulls.review` | Approve, ask for changes, which needs a text, or comment. It is sent once and its text is kept until the host has it | `pulls.rs`: `a_review_that_asks_for_changes_needs_a_text`, `leaving_the_tab_while_a_review_is_sent_sends_it_once_and_loses_nothing`, `another_profile_never_sees_the_draft` |
+| `pulls.merge` | Asks, merges once in the way that was chosen, and reads the list and the repository again. It goes to the account and the repository that were shown | `pulls.rs`: `merging_asks_and_reloads_list_and_repository`, `a_merge_that_fails_keeps_the_card_open_and_says_why`, `a_merge_goes_to_the_account_and_repository_that_were_shown`; pair: `pulls-merge` |
+| `pulls.stack` | What it is based on and what is based on it, each a press away | `pulls.rs`: `a_stack_leads_to_the_others` |
