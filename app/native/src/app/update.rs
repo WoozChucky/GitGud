@@ -16,6 +16,7 @@ use crate::alive;
 use crate::memory;
 use crate::overlay::ConfirmDialog;
 use crate::soon::{self, After};
+use crate::start;
 use crate::texts::texts;
 
 #[derive(Default)]
@@ -195,23 +196,18 @@ async fn install(
         return Err(None);
     }
 
-    // The core knows what of Git runs right now, but not of what follows it.
-    let is_busy = |this: &WeakEntity<AppModel>, cx: &mut AsyncWindowContext| match this
-        .read_with(cx, |this, cx| this.is_at_work(cx))
-    {
-        Ok(false) => Ok(()),
-        Ok(true) => Err(Some(updates::busy())),
-        Err(_) => Err(None),
-    };
-    is_busy(this, cx)?;
     this.update(cx, |this, _| this.save_rest()).map_err(gone)?;
-    let _ = core.run_ordered(|_| Ok(())).await; // settings and tabs, saved one after the other
-    is_busy(this, cx)?;
+    // Settings and tabs are saved one after the other; this is behind them.
+    let _ = core.run_ordered(|_| Ok(())).await;
+    // The core knows what of Git runs right now, but not of what follows it.
+    if this.read_with(cx, |this, cx| this.is_at_work(cx)).map_err(gone)? {
+        return Err(Some(updates::busy()));
+    }
     // On this thread, so that nothing can be typed or started before the end.
     cx.update(|_, cx| {
-        core.install_update(|| ()).map_err(failed)?;
-        alive::end(); // the installer may end this process now, which is no crash
-        cx.quit();
+        // The installer may end this process at once, which is no crash.
+        core.install_update(alive::end).map_err(failed)?;
+        start::quit(cx);
         Ok(())
     })
     .map_err(|_| None)?

@@ -32,7 +32,7 @@ async fn turn() -> MutexGuard<'static, ()> {
 
 fn updating(feed: &Feed, current: &str) -> (Core, Arc<Events>) {
     let (core, events) = common::core();
-    core.use_updater(feed.updater(current), None);
+    core.use_updater(feed.updater(current), |info| info); // as it is
     (core, events)
 }
 
@@ -47,13 +47,23 @@ async fn installer_saw() -> Value {
     serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap()
 }
 
+/// Its arguments.
+#[cfg(windows)]
+fn installer_heard() -> Vec<String> {
+    serde_json::from_slice(&std::fs::read(common::config().join("installer-heard.json")).unwrap()).unwrap()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_new_version_is_found_and_downloaded() {
     let _turn = turn().await;
     let feed = Feed::serve().unwrap();
     let (core, events) = updating(&feed, "1.2.3");
-    let expected =
-        UpdateInfo { current: "1.2.3".into(), latest: Some(VERSION.into()), url: None, installable: true };
+    let expected = UpdateInfo {
+        current: "1.2.3".into(),
+        latest: Some(VERSION.into()),
+        url: Some("https://github.com/WoozChucky/GitGud/releases/tag/v2.0.0".into()),
+        installable: false,
+    };
     assert_eq!(core.check_for_updates().await, Ok(expected));
     assert_eq!(core.install_update(|| panic!("GitGud must stay")), Err("update: notDownloaded".into()));
 
@@ -73,6 +83,23 @@ async fn a_new_version_is_found_and_downloaded() {
     assert!(error.starts_with("update: unreachable: "), "{error}");
 }
 
+/// What was built from source must not be replaced: the installer would put
+/// another GitGud beside it.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_an_installed_copy_is_installable() {
+    let _turn = turn().await;
+    let feed = Feed::serve().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    for is_installed in [false, true] {
+        if is_installed {
+            std::fs::write(folder.path().join("uninstall.exe"), "").unwrap();
+        }
+        let (core, _) = common::core_on(tokio::runtime::Handle::current(), folder.path().into());
+        core.use_updater(feed.updater("1.2.3"), |info| info);
+        assert_eq!(core.check_for_updates().await.unwrap().installable, is_installed);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_newest_version_has_nothing_to_download() {
     let _turn = turn().await;
@@ -88,7 +115,7 @@ async fn the_newest_version_has_nothing_to_download() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_that_was_not_committed_is_on_the_disk_before_the_installer_starts() {
     let _turn = turn().await;
-    let (core, _) = common::core();
+    let (core, _) = common::core_opened_with(vec![common::config().into()]);
     core.use_update(installer());
     let draft = json!({ "summary": "half done" });
     core.ui_state_set("gg.draft.C:\\a".into(), draft.clone()).unwrap();
@@ -96,6 +123,9 @@ async fn a_message_that_was_not_committed_is_on_the_disk_before_the_installer_st
     core.install_update(|| left.set(true)).unwrap();
     assert!(left.get());
     assert_eq!(installer_saw().await["values"]["gg.draft.C:\\a"], draft);
+    // The new version opens what this one was started with.
+    let folder = common::config().display().to_string();
+    assert_eq!(installer_heard(), ["/P", "/UPDATE", "/R", "/ARGS", "--updated", &folder]);
     let again = core.install_update(|| panic!("a second one started"));
     assert_eq!(again, Err("update: notDownloaded".into()));
 }

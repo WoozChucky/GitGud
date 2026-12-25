@@ -146,6 +146,19 @@ mod tests {
             std::fs::write(&file, &whole[..length]).unwrap();
             assert_eq!(native_in(folder, &version), Err(NotInstalled::Damaged), "{length} bytes");
         }
+        // With a signature, which is behind all else. No program of Windows can
+        // be counted on to carry one.
+        let mut signed = whole.clone();
+        let optional = u32::from_le_bytes(whole[0x3c..0x40].try_into().unwrap()) as usize + 24;
+        let place = [whole.len() as u32, 100].map(u32::to_le_bytes).concat();
+        signed[optional + 144..optional + 152].copy_from_slice(&place);
+        signed.resize(whole.len() + 100, 1);
+        std::fs::write(&file, &signed).unwrap();
+        assert_eq!(native_in(folder, &version), Ok(()));
+        for length in [whole.len(), signed.len() - 1] {
+            std::fs::write(&file, &signed[..length]).unwrap();
+            assert_eq!(native_in(folder, &version), Err(NotInstalled::Damaged), "signature cut at {length}");
+        }
         // As long as it should be, but never written.
         for from in [0, 4096] {
             let mut empty = whole.clone();

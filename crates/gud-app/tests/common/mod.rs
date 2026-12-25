@@ -2,6 +2,7 @@
 //! and events that can be looked at.
 #![allow(dead_code)] // no test file needs all of it
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
@@ -44,6 +45,15 @@ pub fn core() -> (Core, Arc<Events>) {
 
 /// The same, on a runtime of its own and with a folder for helpers.
 pub fn core_on(runtime: tokio::runtime::Handle, helpers: PathBuf) -> (Core, Arc<Events>) {
+    make(runtime, helpers, Vec::new())
+}
+
+/// `core` of a GitGud that was started with these arguments.
+pub fn core_opened_with(opened: Vec<OsString>) -> (Core, Arc<Events>) {
+    make(tokio::runtime::Handle::current(), PathBuf::new(), opened)
+}
+
+fn make(runtime: tokio::runtime::Handle, helpers: PathBuf, opened: Vec<OsString>) -> (Core, Arc<Events>) {
     config();
     let events = Arc::new(Events::default());
     let core = Core::new(CoreOptions {
@@ -52,7 +62,7 @@ pub fn core_on(runtime: tokio::runtime::Handle, helpers: PathBuf) -> (Core, Arc<
         helpers,
         version: "1.2.3",
         interface: Interface::Native,
-        opened: Vec::new(),
+        opened,
     });
     (core, events)
 }

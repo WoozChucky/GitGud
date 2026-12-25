@@ -17,6 +17,7 @@ use gpui::{
 };
 use gud_app::problems::note;
 
+use crate::alive;
 use crate::app::AppModel;
 use crate::problems::exit;
 use crate::texts::Translate as _;
@@ -88,7 +89,9 @@ fn end_if_stuck(cx: &mut App) {
     let works = still_works(cx);
     cx.spawn(async move |cx| {
         if !works.await {
-            note("the window cannot go on after this panic");
+            let reason = "the window cannot go on after a panic";
+            note(reason);
+            alive::failed(reason);
             cx.update(|cx| AppModel::get(cx).read(cx).bridge().core().shutdown());
             std::process::exit(exit::STUCK);
         }

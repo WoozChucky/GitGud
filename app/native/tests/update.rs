@@ -6,25 +6,33 @@ mod common;
 use common::place::{until, wait, write, Place};
 use common::whole::{shows, start};
 use common::Ui;
+use gitgud_native::alive;
 use gitgud_native::app::{notices, AppModel};
-use gpui_kit::{Entity, TestAppContext};
+use gitgud_native::start::Quit;
+use gpui_kit::{Entity, Global, TestAppContext};
+use gud_app::updating::UpdateInfo;
 use gud_app::Core;
 use gud_ui_core::notices::Facts;
 use gud_update::testing::Feed;
 use gud_update::Ready;
-use serde_json::json;
+use tokio::sync::oneshot;
 
 const AVAILABLE: &str = "Update available: v2.0.0.";
 const READY: &str = "GitGud v2.0.0 is ready";
 const INSTALL: &str = "Install and restart";
+const BUSY: &str = "Git is still working. Install the update when it is done.";
 
 /// GitGud with a repository open, and a server with version 2.0.0.
 fn updating<'a>(place: &Place, cx: &'a mut TestAppContext) -> (Ui<'a>, Entity<AppModel>, Feed, String) {
     let path = place.repo("a");
     let feed = Feed::serve().unwrap();
     let (mut ui, model) = start(place, &[&path], cx);
-    core(&mut ui, &model).use_updater(feed.updater("1.5.0"), None);
+    core(&mut ui, &model).use_updater(feed.updater("1.5.0"), installed);
     (ui, model, feed, path)
+}
+
+fn installed(info: UpdateInfo) -> UpdateInfo {
+    UpdateInfo { installable: true, ..info }
 }
 
 fn core(ui: &mut Ui, model: &Entity<AppModel>) -> Core {
@@ -106,7 +114,7 @@ fn who_asks_gets_an_answer(cx: &mut TestAppContext) {
     let path = place.repo("a");
     let feed = Feed::serve().unwrap();
     let (mut ui, model) = start(&place, &[&path], cx);
-    core(&mut ui, &model).use_updater(feed.updater("2.0.0"), None);
+    core(&mut ui, &model).use_updater(feed.updater("2.0.0"), installed);
     assert!(look(&mut ui, &model, true));
     let version = env!("CARGO_PKG_VERSION");
     assert!(ui.has(&format!("You're on the latest version (v{version}).")));
@@ -150,6 +158,44 @@ fn it_is_downloaded_first_and_asked_then(cx: &mut TestAppContext) {
     shows(&mut ui, "it can be tried again", |ui| ui.has(READY));
 }
 
+/// The button is off meanwhile, but the notice behind the bell is there.
+#[gpui_kit::test]
+fn a_second_press_does_not_start_a_second_download(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (mut ui, model, feed, _) = updating(&place, cx);
+    look(&mut ui, &model, false);
+    feed.hold(true);
+    ui.click(AVAILABLE);
+    shows(&mut ui, "half of it is there", |ui| ui.has("Downloading update… 48%"));
+    ui.click("Notifications, 1 unread");
+    ui.click("GitGud 2.0.0 is available.");
+    wait(ui.cx, 300);
+    feed.hold(false);
+    shows(&mut ui, "it is there", |ui| ui.has(READY));
+    assert_eq!(feed.asked()[1], 1);
+}
+
+#[gpui_kit::test]
+fn an_older_download_is_not_installed_when_there_is_a_newer_version(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let feed = Feed::serve().unwrap();
+    let (mut ui, model) = start(&place, &[&path], cx);
+    core(&mut ui, &model).use_updater(feed.updater("0.5.0"), installed);
+    feed.go_back(true);
+    look(&mut ui, &model, false);
+    ui.click("Update available: v1.0.0.");
+    shows(&mut ui, "the old one is there", |ui| ui.has("GitGud v1.0.0 is ready"));
+    ui.click("Cancel");
+
+    feed.go_back(false);
+    look(&mut ui, &model, false);
+    ui.click(AVAILABLE);
+    shows(&mut ui, "it asks", |ui| ui.is_open());
+    assert!(ui.has(READY));
+    assert_eq!(feed.asked()[1], 2);
+}
+
 #[gpui_kit::test]
 fn a_download_that_fails_can_be_tried_again(cx: &mut TestAppContext) {
     let place = Place::new(cx);
@@ -180,6 +226,48 @@ fn harmless_installer() -> Ready {
     Ready::unverified("2.0.0", std::fs::read(program).unwrap())
 }
 
+/// GitGud with an update that is downloaded, and an installer that can start.
+/// Instead of ending GitGud it is noted what the disk has at that moment.
+fn downloaded<'a>(place: &Place, open: &[&str], cx: &'a mut TestAppContext) -> (Ui<'a>, Entity<AppModel>) {
+    let feed = Feed::serve().unwrap();
+    let (mut ui, model) = start(place, open, cx);
+    ui.with(|_, cx| cx.set_global(Quit(|cx| cx.set_global(AtTheEnd::now()))));
+    let core = core(&mut ui, &model);
+    core.use_updater(feed.updater("1.5.0"), installed);
+    look(&mut ui, &model, false);
+    ui.click(AVAILABLE);
+    shows(&mut ui, "it is downloaded", |ui| ui.has(READY));
+    ui.click("Cancel");
+    core.use_update(harmless_installer());
+    (ui, model)
+}
+
+struct AtTheEnd {
+    /// The tab in front.
+    active: Option<String>,
+    drafts: String,
+    /// The length of what the next start would find out about this run; nobody
+    /// else can read it while it goes on.
+    mark: u64,
+}
+
+impl Global for AtTheEnd {}
+
+impl AtTheEnd {
+    fn now() -> Self {
+        let file = |name| gud_store::Settings::dir().join(name);
+        let drafts = std::fs::read_to_string(file("ui-state.json")).unwrap_or_default();
+        let mark = file("native-alive.json").metadata().map_or(0, |mark| mark.len());
+        let session = gud_store::Settings::load().unwrap().session;
+        let active = session.and_then(|session| session.active);
+        Self { active, drafts, mark }
+    }
+}
+
+fn has_quit(ui: &mut Ui) -> bool {
+    ui.with(|_, cx| cx.has_global::<AtTheEnd>())
+}
+
 /// Goes on with an update that is downloaded.
 fn install(ui: &mut Ui) {
     ui.click(AVAILABLE);
@@ -187,50 +275,89 @@ fn install(ui: &mut Ui) {
     ui.click(INSTALL);
 }
 
+/// Keeps the core busy with settings, until the answer is used.
+fn slow_disk(core: &Core) -> oneshot::Sender<()> {
+    let (go, wait) = oneshot::channel();
+    drop(core.run_ordered(|_| wait.blocking_recv().map_err(|e| e.to_string())));
+    go
+}
+
 #[gpui_kit::test]
 fn it_waits_for_git(cx: &mut TestAppContext) {
     let place = Place::new(cx);
-    let (mut ui, model, _, path) = updating(&place, cx);
-    look(&mut ui, &model, false);
-    ui.click(AVAILABLE);
-    shows(&mut ui, "it is downloaded", |ui| ui.has(READY));
-    ui.click("Cancel");
+    let path = place.repo("a");
+    let (mut ui, model) = downloaded(&place, &[&path], cx);
     let core = core(&mut ui, &model);
-    core.use_update(harmless_installer());
 
-    // A commit whose hook waits for a file.
-    write(&path, ".git/hooks/pre-commit", "#!/bin/sh\nwhile [ ! -e go ]; do sleep 0.1; done\n");
+    // A commit whose hook waits for a file, but not for ever.
+    let hook = "#!/bin/sh\nn=0\nwhile [ ! -e go ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done\n";
+    write(&path, ".git/hooks/pre-commit", hook);
     let of = path.clone();
     let commit = core
         .run(move |core| async move { core.commit(of, "Second".into(), Some(true), None, None, None).await });
     until(ui.cx, "it runs", |_| !core.busy().is_empty());
     install(&mut ui);
-    shows(&mut ui, "it says so", |ui| ui.has("Git is still working. Install the update when it is done."));
+    shows(&mut ui, "it says so", |ui| ui.has(BUSY));
     assert!(ui.has(AVAILABLE), "it can be tried again");
     write(&path, "go", "");
     let mut commit = commit;
     until(ui.cx, "it ends", |_| futures::FutureExt::now_or_never(&mut commit).is_some());
 }
 
+/// The button was pressed while settings were saved, and by the time that is
+/// done a commit asks whether it should go on. Git itself does not run then.
+#[gpui_kit::test]
+fn it_waits_for_a_commit_that_still_asks(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let (mut ui, model) = downloaded(&place, &[&path], cx);
+    let core = core(&mut ui, &model);
+    let repo = model.read_with(ui.cx, |model, _| model.active().unwrap().clone());
+    let commits = |ui: &mut Ui, on| ui.with(|_, cx| repo.update(cx, |repo, cx| repo.set_committing(on, cx)));
+
+    let go = slow_disk(&core);
+    install(&mut ui);
+    commits(&mut ui, true);
+    go.send(()).unwrap();
+    shows(&mut ui, "it says so", |ui| ui.has(BUSY));
+    assert!(!has_quit(&mut ui));
+
+    commits(&mut ui, false);
+    ui.click("Close"); // the message lies on the button
+    install(&mut ui);
+    shows(&mut ui, "it is installed", has_quit);
+}
+
+/// Everything is on the disk before the installer starts, and this run ends as
+/// one that went well, even if the installer ends it.
 #[gpui_kit::test]
 fn a_message_that_was_not_committed_is_there_after_the_update(cx: &mut TestAppContext) {
     let place = Place::new(cx);
-    let (mut ui, model, ..) = updating(&place, cx);
-    look(&mut ui, &model, false);
-    ui.click(AVAILABLE);
-    shows(&mut ui, "it is downloaded", |ui| ui.has(READY));
-    ui.click("Cancel");
-    core(&mut ui, &model).use_update(harmless_installer());
+    let paths = ["a", "b", "c"].map(|name| place.repo(name));
+    let (mut ui, model) = downloaded(&place, &[&paths[0], &paths[1], &paths[2]], cx);
+    let core = core(&mut ui, &model);
+    alive::begin();
+    assert!(AtTheEnd::now().mark > 0);
     ui.click("Commit summary");
     ui.write("Half done");
+
+    // The first tab is on its way to the disk, and the second waits for that.
+    let go = slow_disk(&core);
+    ui.click("a");
+    ui.click("b");
     install(&mut ui);
-    until(ui.cx, "the installer starts", |_| {
-        // `gud-app` tests that it is there before the installer starts.
-        let file = std::fs::read(gud_store::Settings::dir().join("ui-state.json")).unwrap_or_default();
-        serde_json::from_slice::<serde_json::Value>(&file).is_ok_and(|file| {
-            let values = file["values"].as_object();
-            values.is_some_and(|all| all.values().any(|value| value["summary"] == json!("Half done")))
-        })
+    wait(ui.cx, 300);
+    assert!(!has_quit(&mut ui), "not everything is saved yet");
+    go.send(()).unwrap();
+    shows(&mut ui, "GitGud does not end", has_quit);
+
+    let again = core.install_update(|| panic!("the installer was not started"));
+    assert_eq!(again, Err("update: notDownloaded".into()));
+    ui.with(|_, cx| {
+        let AtTheEnd { active, drafts, mark } = cx.global();
+        assert_eq!(active.as_ref(), Some(&paths[1]));
+        assert!(drafts.contains("Half done"), "{drafts}");
+        assert_eq!(*mark, 0, "it would count as a crash");
     });
 }
 
@@ -241,7 +368,8 @@ fn without_an_installer_the_page_opens(cx: &mut TestAppContext) {
     let feed = Feed::serve().unwrap();
     let (mut ui, model) = start(&place, &[&path], cx);
     // GitGud opens nothing but web pages, so no browser starts here.
-    core(&mut ui, &model).use_updater(feed.updater("1.5.0"), Some("the page of 2.0.0".into()));
+    let page = |info| UpdateInfo { url: Some("the page of 2.0.0".into()), ..info };
+    core(&mut ui, &model).use_updater(feed.updater("1.5.0"), page);
     look(&mut ui, &model, false);
     ui.click(AVAILABLE);
     shows(&mut ui, "it tries to", |ui| {

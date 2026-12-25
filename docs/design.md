@@ -253,7 +253,9 @@ of a repository or the id of a profile where it is about one.
 - To try an update, build with the feature `test-feed`. It accepts another key
   and a feed at `http://127.0.0.1`, given to `tauri build` with `--config`, or in
   the variable `TAURI_CONFIG` when Cargo builds a program alone. CI and the
-  release workflow refuse a program that has it.
+  release workflow check that no dependency turns it on by itself. They do not
+  look at the finished program, so nothing may be built for a release with
+  `--features`.
 - A copy without `uninstall.exe` next to it was built from source. It opens the
   release page instead.
 - The installer never asks about the bundled Git during an update: it refreshes

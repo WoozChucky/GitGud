@@ -18,6 +18,10 @@ const UNSAVED_TEXT: &str = "update: unsavedText";
 
 const RELEASES: &str = "https://github.com/WoozChucky/GitGud/releases";
 
+/// See [`Core::use_updater`].
+#[cfg(feature = "test-feed")]
+pub type Pretend = fn(UpdateInfo) -> UpdateInfo;
+
 pub(crate) struct Updates {
     updater: Updater,
     /// What GitGud was started with. The new version gets it too.
@@ -26,7 +30,7 @@ pub(crate) struct Updates {
     ready: Mutex<Option<Ready>>,
     /// See [`Core::use_updater`].
     #[cfg(feature = "test-feed")]
-    pretended: std::sync::OnceLock<(Updater, Option<String>)>,
+    pretended: std::sync::OnceLock<(Updater, Pretend)>,
 }
 
 impl Updates {
@@ -91,9 +95,7 @@ impl Core {
             installable: is_installed(self.helpers()),
         };
         #[cfg(feature = "test-feed")]
-        if let Some((_, page)) = self.updates().pretended.get() {
-            return Ok(UpdateInfo { installable: page.is_none(), url: page.clone(), ..info });
-        }
+        let info = self.updates().pretended.get().map_or(info.clone(), |(_, pretend)| pretend(info));
         Ok(info)
     }
 
@@ -135,11 +137,11 @@ impl Core {
         Ok(())
     }
 
-    /// Stands in for the feed of the releases. With a `page` GitGud counts as
-    /// not installed, and that one belongs to the new version.
+    /// Stands in for the feed of the releases. `pretend` may change what is
+    /// known about a version, where a test cannot have it as it is.
     #[cfg(feature = "test-feed")]
-    pub fn use_updater(&self, updater: Updater, page: Option<String>) {
-        assert!(self.updates().pretended.set((updater, page)).is_ok(), "there is one already");
+    pub fn use_updater(&self, updater: Updater, pretend: Pretend) {
+        assert!(self.updates().pretended.set((updater, pretend)).is_ok(), "there is one already");
     }
 
     /// Stands in for a download.
@@ -190,8 +192,8 @@ fn hand_over(
     Ok(())
 }
 
-/// Why GitGud cannot end now. The interfaces know these words and has a text for
-/// them in each language.
+/// Why GitGud cannot end now. The interfaces know these words, and have a text
+/// for them in each language.
 fn refusal(busy: &[Running]) -> Option<&'static str> {
     if busy.iter().any(|running| running.kind != RunningKind::SignIn) {
         return Some("busy: git");

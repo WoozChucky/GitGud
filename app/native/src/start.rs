@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use futures::future::select;
 use gpui::{
-    prelude::*, App, Application, AsyncApp, CursorHideMode, Entity, GraphicalEnvironment, QuitMode,
+    prelude::*, App, Application, AsyncApp, CursorHideMode, Entity, Global, GraphicalEnvironment, QuitMode,
     WindowingRequest,
 };
 use gpui_platform_windows::WindowsPlatform;
@@ -130,6 +130,19 @@ fn start_core(runtime: &Runtime, args: Vec<String>) -> Result<Bridge, String> {
     Ok(bridge)
 }
 
+/// In the place of the end of the program, for a test of what leads to it.
+pub struct Quit(pub fn(&mut App));
+
+impl Global for Quit {}
+
+/// Ends the program, after everything that `on_app_quit` was told.
+pub fn quit(cx: &mut App) {
+    match cx.try_global::<Quit>().map(|quit| quit.0) {
+        Some(instead) => instead(cx),
+        None => cx.quit(),
+    }
+}
+
 /// Runs the application until it quits. `open` opens its window.
 fn show(app: Application, open: impl FnOnce(&mut App) -> gpui::Task<Result<(), String>> + 'static) -> i32 {
     let code = Rc::new(Cell::new(0));
@@ -149,7 +162,7 @@ fn show(app: Application, open: impl FnOnce(&mut App) -> gpui::Task<Result<(), S
                 note(&format!("the window is not shown: {problem}"));
                 alive::failed(&problem);
                 failed.set(exit::CANNOT_DRAW);
-                cx.update(|cx| cx.quit());
+                cx.update(quit);
             }
         })
         .detach();
@@ -181,7 +194,7 @@ fn close_with(window: MainWindow, bridge: Bridge, model: Entity<AppModel>, cx: &
                     let timer = cx.background_executor().timer(LAST_WORK);
                     select(last, Box::pin(timer)).await;
                     core.shutdown();
-                    cx.update(|cx| cx.quit());
+                    cx.update(quit);
                 })
                 .detach();
             }

@@ -11,10 +11,14 @@ use serde_json::json;
 use crate::Updater;
 
 pub const VERSION: &str = "2.0.0";
+/// The one before it, see [`Feed::go_back`].
+pub const OLD_VERSION: &str = "1.0.0";
 const KEY: &str = include_str!("../tests/fixtures/key.pub");
 /// No program, although it begins like one: Windows does not start it.
 const FILE: &[u8] = include_bytes!("../tests/fixtures/new.bin");
 const SIGNATURE: &str = include_str!("../tests/fixtures/new.sig");
+const OLD_FILE: &[u8] = include_bytes!("../tests/fixtures/old.bin");
+const OLD_SIGNATURE: &str = include_str!("../tests/fixtures/old.sig");
 /// A test that forgets to let go must not hang.
 const LIMIT: Duration = Duration::from_secs(20);
 
@@ -23,6 +27,7 @@ struct State {
     asked: Vec<String>,
     is_held: bool,
     is_offline: bool,
+    is_old: bool,
 }
 
 #[derive(Clone)]
@@ -68,6 +73,11 @@ impl Feed {
         self.state().is_offline = offline;
     }
 
+    /// As it was before the version 2.0.0 came out.
+    pub fn go_back(&self, back: bool) {
+        self.state().is_old = back;
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -80,9 +90,13 @@ impl Feed {
         if self.state().is_offline {
             return Ok(());
         }
-        let file = json!({ "url": format!("{}/file", self.base), "signature": SIGNATURE });
-        let feed = json!({ "version": VERSION, "platforms": { "windows-x86_64": file } }).to_string();
-        let body = if path == "/file" { FILE } else { feed.as_bytes() };
+        let (version, content, signature) = match self.state().is_old {
+            false => (VERSION, FILE, SIGNATURE),
+            true => (OLD_VERSION, OLD_FILE, OLD_SIGNATURE),
+        };
+        let file = json!({ "url": format!("{}/file", self.base), "signature": signature });
+        let feed = json!({ "version": version, "platforms": { "windows-x86_64": file } }).to_string();
+        let body = if path == "/file" { content } else { feed.as_bytes() };
         let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
         connection.write_all(head.as_bytes())?;
         let (first, rest) = body.split_at(body.len() / 2);
