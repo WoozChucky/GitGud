@@ -14,7 +14,12 @@
     'settings-ai'       = { Click 'AI'; See 'Providers'; Wait 500 }
     'settings-ai-form'  = { Click 'Ollama'; See 'Separated by commas' }
     'settings-ai-one'   = { Click 'Save'; See 'http://localhost:11434/v1'; Wait 500 }
-    'settings-accounts' = { Click 'Integrations'; See 'Trello'; Wait 500 }
+    'settings-ai-taken' = {
+        Click 'Add provider'; Enter-Text 'OLLAMA'; Press Tab; Enter-Text 'http://localhost:9/v1'; Press Enter
+        See 'apart from capital letters'; Wait 500
+    }
+    'settings-accounts' = { Press Escape; Click 'Integrations'; See 'Trello'; Wait 500 }
     'settings-token'    = { Click 'Server…'; Wait 300; Press Escape; Click 'Sign in with browser'; See 'OAuth client ID' }
+    # Not further: with a client ID, GitLab's page opens in the browser of whoever runs this.
     'clone-account'     = { Press Escape; Press Escape; Click 'Clone…'; Click 'GitLab'; See 'Connect to GitLab'; Wait 300 }
 }
