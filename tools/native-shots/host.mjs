@@ -1,5 +1,6 @@
 // A host of repositories on this computer, for the pictures: it answers as
-// GitHub does and always has the same. ../native-shots.ps1 starts it with a port.
+// GitHub does, and as Jira and a provider of an AI, and always has the same.
+// ../native-shots.ps1 starts it with a port.
 import { createServer } from 'node:http';
 
 const person = login => ({ login, avatar_url: '' });
@@ -40,6 +41,44 @@ const comments = [
   { id: 1, body: 'Tried it with a cart of `200` parts, and it is quick.', user: person('linus'), created_at: day(4) },
 ];
 
+const issue = (number, title, more = {}) => ({
+  number, title, state: 'OPEN', body: '', user: person('ada'), labels: { nodes: [] }, assignees: { nodes: [] },
+  html_url: `http://127.0.0.1/example/shop/issues/${number}`, created_at: day(3), updated_at: day(number % 28 + 1), ...more,
+});
+const issues = [
+  issue(31, 'A voucher is taken twice', {
+    body: 'It happens **every second time**:\n\n1. Put something in the cart\n2. Pay with the voucher `TEN`',
+    labels: { nodes: [label('bug', 'd73a4a'), label('payment', '0e8a16')] }, assignees: { nodes: [person('grace'), person('linus')] },
+  }),
+  issue(29, 'Say when a part is there again, so that nobody has to look at the page every day'),
+  issue(12, 'Dark colours', { labels: { nodes: [label('wish', 'a2eeef')] } }),
+];
+
+const state = (name, key) => ({ name, statusCategory: { key } });
+const ticket = (number, title, status, more = {}) => ({
+  key: `SHOP-${number}`,
+  fields: {
+    summary: title, status, issuetype: { name: 'Task' }, project: { key: 'SHOP', name: 'Shop' }, labels: ['mail'],
+    creator: { displayName: 'Ada Example' }, assignee: null, description: null,
+    created: '2026-01-02T09:30:00.000+0000', updated: '2026-01-05T09:30:00.000+0000', ...more,
+  },
+  transitions: [
+    { id: '1', name: 'Finish', to: state('Done', 'done') },
+    { id: '2', name: 'Put back', to: state('To do', 'new') },
+  ],
+});
+const tickets = [
+  ticket(7, 'Send a mail when it is sent', state('In progress', 'indeterminate'), {
+    description: 'Customers ask where their order is.\nOne mail is enough.', assignee: { displayName: 'Grace' },
+  }),
+  ticket(5, 'Count what is left of each part and order it in time', state('To do', 'new')),
+  ticket(2, 'Print the bill', state('Done', 'done')),
+];
+
+const written = `Take what each part costs from one place
+
+The price stood in two files, and **only one of them** was changed.`;
+
 const repo = '/api/v3/repos/example/shop';
 const answers = {
   [`GET ${repo}`]: () => ({ default_branch: 'main', parent: { full_name: 'market/shop' } }),
@@ -52,6 +91,14 @@ const answers = {
       : query.get('base') === 'keep-cart' ? [above] : [],
   [`GET ${repo}/pulls/24/reviews`]: () => reviews,
   [`GET ${repo}/issues/24/comments`]: () => comments,
+  'POST /api/graphql': () => ({ data: { repository: { list: { nodes: issues } } } }),
+  [`GET ${repo}/issues/31/comments`]: () => comments,
+  'GET /rest/api/2/search': () => ({ issues: tickets }),
+  'GET /rest/api/2/issue/SHOP-7': () => tickets[0],
+  'GET /rest/api/2/issue/SHOP-7/comment': () => ({
+    comments: [{ id: '1', body: 'Tried with two carts, *both* came.', author: { displayName: 'Linus' }, created: '2026-01-05T09:30:00.000+0000' }],
+  }),
+  'POST /ai/chat/completions': () => ({ choices: [{ message: { role: 'assistant', content: written } }] }),
 };
 for (const one of pulls) answers[`GET ${repo}/pulls/${one.number}`] = () => one;
 

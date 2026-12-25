@@ -221,7 +221,7 @@ function Find-Place([string]$Name) {
 (name => {
   const names = e => [e.getAttribute('aria-label'), e.title, e.placeholder, e.textContent.trim(), e.querySelector?.('.repo-tab-name')?.textContent];
   const middle = e => { const box = e.getBoundingClientRect(); return [box.x + box.width / 2, box.y + box.height / 2]; };
-  const all = [...document.querySelectorAll('button, input, textarea, [role]:not([role=tablist]), .change-row, .change-path')].filter(e => e.getClientRects().length && names(e).includes(name));
+  const all = [...document.querySelectorAll('button, input, textarea, [role]:not([role=tablist]), .change-row, .change-path, .pulls-row')].filter(e => e.getClientRects().length && names(e).includes(name));
   const free = all.findLast(e => e.contains(document.elementFromPoint(...middle(e))));
   return free ? middle(free) : null;
 })(NAME)
@@ -371,6 +371,13 @@ function New-World([string]$Root) {
     [void](New-Item -ItemType Directory $settings)
     $text = "[ui]`nlocale = `"en`"`n`n[ui.display]`ngraph_avatars = false`n`n[hosting]`ngithub_base_url = 'http://127.0.0.1:$HostPort'`n`n[session]`nactive = '$shop'`n"
     foreach ($path in $stopped, $empty, $shop, $gone) { $text += "`n[[session.tabs]]`npath = '$path'`n" }
+    # Only there, so that the pictures of the other views stay as they are.
+    & cmdkey.exe /delete:$(Get-TokenName (Join-Path $Root 'config') jira) *> $null
+    if ($View -eq 'issues') {
+        Save-Token jira
+        $text += "`n[jira]`nsite_url = 'http://127.0.0.1:$HostPort'`n`n[ai]`nactive = 'Example AI'`nuser_instructions = ''`n"
+        $text += "`n[[ai.providers]]`nname = 'Example AI'`nbase_url = 'http://127.0.0.1:$HostPort/ai'`nmodels = ['one']`n"
+    }
     [IO.File]::WriteAllText((Join-Path $settings 'settings.toml'), $text)
     $settings
 }
@@ -380,22 +387,27 @@ function New-World([string]$Root) {
 $Hosted = "http://127.0.0.1:$HostPort/example/shop.git"
 
 # As the vault of GitGud calls it for a config folder of its own.
-function Get-TokenName([string]$Folder) {
+function Get-TokenName([string]$Folder, [string]$Of) {
     $hash = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($Folder))
     $start = [Convert]::ToHexString($hash).ToLower().Substring(0, 8)
-    "test-$start/int:github.GitGud"
+    "test-$start/int:$Of.GitGud"
+}
+
+function Save-Token([string]$Of) {
+    $name = Get-TokenName (Join-Path $Out 'world\config') $Of
+    $script:Tokens += @($name)
+    & cmdkey.exe /generic:$name /user:int:$Of /pass:made-up *> $null
+    if ($LASTEXITCODE -ne 0) { throw 'The token for the host could not be saved' }
 }
 
 function Start-Hosting {
-    $script:Token = Get-TokenName (Join-Path $Out 'world\config')
-    & cmdkey.exe /generic:$Token /user:int:github /pass:made-up *> $null
-    if ($LASTEXITCODE -ne 0) { throw 'The token for the host could not be saved' }
+    Save-Token github
     $script:Hosting = Start-Process node -ArgumentList "`"$(Join-Path $PSScriptRoot 'native-shots/host.mjs')`"", $HostPort -PassThru -WindowStyle Hidden
 }
 
 function Stop-Hosting {
     if ($Hosting -and -not $Hosting.HasExited) { Stop-Process -Id $Hosting.Id -Force }
-    if ($Token) { & cmdkey.exe /delete:$Token *> $null }
+    foreach ($name in $Tokens) { & cmdkey.exe /delete:$name *> $null }
 }
 
 # ---- a run ----
