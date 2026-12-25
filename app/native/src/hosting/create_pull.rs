@@ -10,6 +10,7 @@ use gpui::{
 use gpui_base::TestSupportExt as _;
 use gud_app::hosting::Host;
 use gud_app::pulls::{PullCommits, PullTarget, PullTargets};
+use gud_app::remotes::BackgroundFetch;
 use gud_app::{Core, CoreTask};
 use gud_integrations::PullRequest;
 use gud_ui_core::create_pull::{Commented, Fetched, Missing, NewPull, PullForm, PullText, Range, Target};
@@ -242,11 +243,13 @@ impl CreatePull {
 
     fn fetch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let fetched = AppModel::get(cx).read(cx).fetch_in_background(self.path.clone());
-        let done =
-            |this: &mut Self, done: Result<bool, String>, window: &mut Window, cx: &mut Context<Self>| {
-                let fetched = if done == Ok(true) { Fetched::Done } else { Fetched::Failed };
-                this.route(|form| form.set_fetched(fetched), window, cx);
-            };
+        let done = |this: &mut Self,
+                    done: Result<BackgroundFetch, String>,
+                    window: &mut Window,
+                    cx: &mut Context<Self>| {
+            let fetched = if done.is_ok_and(|done| done.ran) { Fetched::Done } else { Fetched::Failed };
+            this.route(|form| form.set_fetched(fetched), window, cx);
+        };
         self.wait_for(fetched, Ticket::always(), done, window, cx);
     }
 

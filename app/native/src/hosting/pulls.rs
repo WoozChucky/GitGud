@@ -525,7 +525,7 @@ fn look_for_it(repo: &Entity<RepoState>, cx: &mut App) {
             for _ in 0..TRIES {
                 let of = path.clone();
                 let fetched = cx.update(|cx| AppModel::get(cx).read(cx).fetch_in_background(of));
-                if fetched.await != Ok(false) {
+                if fetched.await.map_or(true, |fetched| fetched.ran) {
                     break;
                 }
                 cx.background_executor().timer(BETWEEN).await;
