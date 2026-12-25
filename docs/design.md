@@ -207,7 +207,25 @@ of a repository or the id of a profile where it is about one.
 - A refresh comes half a second after the last change. While changes do not end,
   as during a build, it comes after 2 s, then 4, 8 and 16 s.
 - Staging, unstaging and discarding reread status and conflicts only
-  (`changes: 'files'`); everything else rereads the whole repository.
+  (`changes: 'files'`), and so does a change of files or of what is staged that
+  the watcher tells of (`is_only_files` in `gud-watch`); everything else rereads
+  the whole repository. In doubt it is everything else: names that begin with
+  `.git`, folders that come or go where there are worktrees or submodules, and
+  events that do not say what has changed. A settings file with another name that
+  Git includes from the folder is read again when the window gets the focus.
+- The watcher also tells when the last change was. A refresh that began after it
+  and could read everything has seen it, so nothing is read again (`Refresh` in
+  `gud-ui-core`, `refresh` in `workspace.ts`). That is how a command of GitGud is
+  followed by one refresh and not by two.
+- On Windows every start of a program costs time, and the `git` in the `PATH` is
+  a wrapper: a question costs three processes, the wrapper, a console and Git.
+  `GitExecutor::plain` starts Git itself and without a console, but Git then
+  misses what the wrapper sets up (`PATH`, `HOME`), so it is only for questions
+  that start nothing else. `status` can run filters, a fetch needs helpers, and
+  whatever changes something runs hooks: those keep the wrapper.
+- What a refresh reads is asked together (`repo_files`, `repo_overview`,
+  `repo_lists`), so that nothing is asked twice. They do not keep answers for the
+  next time: which files an answer comes from is Git's business.
 - Settings, integrations included, belong to the profile, never to a repository.
   No tab is highlighted while they are open; choosing one leaves settings.
 - "Write with AI" describes what the commit button would commit: the staged

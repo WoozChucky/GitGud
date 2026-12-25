@@ -6,7 +6,7 @@ mod common;
 use std::time::Duration;
 
 use common::{git, init_repo, text, until, SlowPush};
-use gud_app::remotes::RemoteOpOutput;
+use gud_app::remotes::{BackgroundFetch, RemoteOpOutput};
 use gud_app::{Core, Event};
 use gud_git::ops::graph::Streamed;
 use tempfile::TempDir;
@@ -30,7 +30,7 @@ async fn opening_twice_keeps_one_watcher() {
     until("the change was not noticed", || changes() > 0).await;
     tokio::time::sleep(gud_watch::DEFAULT_QUIET * 2).await; // a second watcher is no slower
     assert!(
-        matches!(&events.0.lock().unwrap()[..], [Event::FsChanged { path }] if *path == opened.path),
+        matches!(&events.0.lock().unwrap()[..], [Event::FsChanged { path, .. }] if *path == opened.path),
         "one change is told once"
     );
 
@@ -120,9 +120,10 @@ async fn a_background_fetch_gives_way() {
         fetched
     };
     let (push, fetched) = tokio::join!(push, fetch);
-    assert_eq!(fetched, Ok(false));
+    assert_eq!(fetched, Ok(BackgroundFetch { ran: false, has_news: false }));
     push.unwrap();
-    assert_eq!(core.fetch_in_background(repo.path.clone()).await, Ok(true), "nobody else is at it");
+    let fetched = core.fetch_in_background(repo.path.clone()).await;
+    assert!(fetched.unwrap().ran, "nobody else is at it");
 }
 
 /// Git goes on when nobody waits for its answer, so the next command must
@@ -137,7 +138,11 @@ async fn a_dropped_caller_keeps_the_turn() {
         }
         _ = repo.started() => {} // drops the push
     }
-    assert_eq!(core.fetch_in_background(repo.path.clone()).await, Ok(false), "git still pushes");
+    assert_eq!(
+        core.fetch_in_background(repo.path.clone()).await,
+        Ok(BackgroundFetch { ran: false, has_news: false }),
+        "git still pushes"
+    );
     // One that is dropped before its turn has come gets it all the same.
     tokio::select! {
         _ = core.repo_push_head_to(repo.path.clone(), "origin".into(), "copy".into()) => {

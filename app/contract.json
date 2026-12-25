@@ -270,6 +270,14 @@
       "kind": "async",
       "returns": "Result<(), String>"
     },
+    "commit_details": {
+      "args": {
+        "oid": "String",
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<CommitDetails, String>"
+    },
     "commit_file_sides": {
       "args": {
         "file": "String",
@@ -278,22 +286,6 @@
       },
       "kind": "async",
       "returns": "Result<CommitFileSides, String>"
-    },
-    "commit_file_statuses": {
-      "args": {
-        "oid": "String",
-        "path": "String"
-      },
-      "kind": "async",
-      "returns": "Result<Vec<CommitFileStatus>, String>"
-    },
-    "commit_files": {
-      "args": {
-        "oid": "String",
-        "path": "String"
-      },
-      "kind": "async",
-      "returns": "Result<Vec<String>, String>"
     },
     "commit_message": {
       "args": {
@@ -408,7 +400,7 @@
         "profile": "Option<ProfileId>"
       },
       "kind": "async",
-      "returns": "Result<bool, String>"
+      "returns": "Result<BackgroundFetch, String>"
     },
     "fetch_remote": {
       "args": {
@@ -621,13 +613,6 @@
       "kind": "async",
       "returns": "Result<Vec<AccountRepo>, String>"
     },
-    "list_branches": {
-      "args": {
-        "path": "String"
-      },
-      "kind": "async",
-      "returns": "Result<Vec<BranchInfo>, String>"
-    },
     "list_favorites": {
       "args": {},
       "kind": "sync",
@@ -642,20 +627,6 @@
       "args": {},
       "kind": "sync",
       "returns": "Result<Vec<String>, String>"
-    },
-    "list_remote_branches": {
-      "args": {
-        "path": "String"
-      },
-      "kind": "async",
-      "returns": "Result<Vec<RemoteBranchInfo>, String>"
-    },
-    "list_remotes": {
-      "args": {
-        "path": "String"
-      },
-      "kind": "async",
-      "returns": "Result<Vec<RemoteInfo>, String>"
     },
     "list_repos": {
       "args": {},
@@ -927,13 +898,6 @@
       "kind": "async",
       "returns": "Result<RemoteOpOutput, String>"
     },
-    "repo_cherry_pick_status": {
-      "args": {
-        "path": "String"
-      },
-      "kind": "async",
-      "returns": "Result<CherryPickStatus, String>"
-    },
     "repo_conflicts": {
       "args": {
         "path": "String"
@@ -958,6 +922,13 @@
       },
       "kind": "async",
       "returns": "Result<HunkDiffView, String>"
+    },
+    "repo_files": {
+      "args": {
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<RepoFiles, String>"
     },
     "repo_graph": {
       "args": {
@@ -994,6 +965,13 @@
       "kind": "async",
       "returns": "Result<Vec<Issue>, String>"
     },
+    "repo_lists": {
+      "args": {
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<RepoLists, String>"
+    },
     "repo_merge": {
       "args": {
         "ffOnly": "Option<bool>",
@@ -1003,6 +981,13 @@
       },
       "kind": "async",
       "returns": "Result<RemoteOpOutput, String>"
+    },
+    "repo_overview": {
+      "args": {
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<Overview, String>"
     },
     "repo_pr_comment": {
       "args": {
@@ -1117,13 +1102,6 @@
       },
       "kind": "async",
       "returns": "Result<RemoteOpOutput, String>"
-    },
-    "repo_rebase_status": {
-      "args": {
-        "path": "String"
-      },
-      "kind": "async",
-      "returns": "Result<RebaseStatus, String>"
     },
     "repo_reflog": {
       "args": {
@@ -1253,13 +1231,6 @@
       "kind": "async",
       "returns": "Result<RemoteOpOutput, String>"
     },
-    "repo_tags": {
-      "args": {
-        "path": "String"
-      },
-      "kind": "async",
-      "returns": "Result<Vec<TagInfo>, String>"
-    },
     "repo_worktree_add": {
       "args": {
         "base": "Option<String>",
@@ -1271,13 +1242,6 @@
       },
       "kind": "async",
       "returns": "Result<RemoteOpOutput, String>"
-    },
-    "repo_worktree_list": {
-      "args": {
-        "path": "String"
-      },
-      "kind": "async",
-      "returns": "Result<Vec<WorktreeInfo>, String>"
     },
     "repo_worktree_prune": {
       "args": {
@@ -1567,6 +1531,8 @@
       "session_id": "String"
     },
     "gud://fs-changed": {
+      "ago": "u64",
+      "only_files": "bool",
       "path": "String"
     },
     "gud://prompt": {
@@ -1644,6 +1610,12 @@
         "user_instructions": "String"
       }
     },
+    "BackgroundFetch": {
+      "fields": {
+        "has_news": "bool",
+        "ran": "bool"
+      }
+    },
     "BlameLine": {
       "fields": {
         "author": "String",
@@ -1680,6 +1652,12 @@
         "body": "String",
         "created_at": "String",
         "id": "String"
+      }
+    },
+    "CommitDetails": {
+      "fields": {
+        "files": "Vec<CommitFileStatus>",
+        "message": "String"
       }
     },
     "CommitFileSides": {
@@ -1952,6 +1930,16 @@
         "Tried": {}
       }
     },
+    "Overview": {
+      "fields": {
+        "branches": "Vec<BranchInfo>",
+        "cherry_pick": "Option<CherryPickStatus>",
+        "complete": "bool",
+        "conflicts": "Vec<ConflictFile>",
+        "rebase": "Option<RebaseStatus>",
+        "status": "StatusReport"
+      }
+    },
     "PrStack": {
       "fields": {
         "anchor": "PullRequest",
@@ -2139,10 +2127,26 @@
         "stdout": "String"
       }
     },
+    "RepoFiles": {
+      "fields": {
+        "conflicts": "Vec<ConflictFile>",
+        "status": "StatusReport"
+      }
+    },
     "RepoInfo": {
       "fields": {
         "name": "String",
         "path": "PathBuf"
+      }
+    },
+    "RepoLists": {
+      "fields": {
+        "complete": "bool",
+        "remote_branches": "Vec<RemoteBranchInfo>",
+        "remotes": "Vec<RemoteInfo>",
+        "stashes": "Vec<StashEntry>",
+        "tags": "Vec<TagInfo>",
+        "worktrees": "Vec<WorktreeInfo>"
       }
     },
     "RepoRef": {

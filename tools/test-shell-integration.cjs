@@ -19,8 +19,8 @@ const { window } = dom;
 const { document } = window;
 
 const oid = '1'.repeat(40);
-const lists = ['list_recent', 'list_remotes', 'list_remote_branches', 'repo_tags', 'repo_stash_list', 'repo_worktree_list', 'repo_submodules',
-  'repo_conflicts', 'prompt_pending', 'rebase_todo_pending', 'editor_pending'];
+const lists = ['list_recent', 'repo_submodules', 'prompt_pending', 'rebase_todo_pending', 'editor_pending'];
+const status = { head_oid: oid, branch: 'main', upstream: null, ahead: 0, behind: 0, entries: [{ Untracked: { path: 'new.txt' } }] };
 const backend = {
   ...Object.fromEntries(lists.map(name => [name, () => []])),
   list_profiles: () => ({ active: 'default', profiles: [{ id: 'default', name: 'Default', color: '#45c4b0', git_name: '', git_email: '' }] }),
@@ -28,10 +28,13 @@ const backend = {
   list_repos: () => [{ path: '/src/b', name: 'b' }], list_favorites: () => ['/src/b'],
   open_repo: ({ path }) => ({ path, report: null }), take_pending_open: () => [], take_damaged_settings: () => [],
   ui_state_all: () => ({ version: 1, imported: true, values: {} }), ui_state_set: () => null, about: () => ({ version: '0.1.0', system: 'Windows 11' }),
-  repo_status: () => ({ head_oid: oid, branch: 'main', upstream: null, ahead: 0, behind: 0, entries: [{ Untracked: { path: 'new.txt' } }] }),
   repo_graph: () => ({ head_branch: 'main', head_oid: oid, edges: [], rows: [{ oid, lane: 0, parents: [], subject: 'First', author_name: 'n', author_email: 'e', author_time: 1, refs: [], is_head: true }] }),
-  list_branches: () => [{ name: 'main', oid, upstream: null, ahead: 0, behind: 0, is_current: true, subject: 's' }],
-  repo_rebase_status: () => ({ in_progress: false }), repo_cherry_pick_status: () => ({ in_progress: false }),
+  repo_files: () => ({ status, conflicts: [] }),
+  repo_overview: () => ({
+    status, branches: [{ name: 'main', oid, upstream: null, ahead: 0, behind: 0, is_current: true, subject: 's' }], conflicts: [],
+    rebase: { in_progress: false }, cherry_pick: { in_progress: false }, complete: true,
+  }),
+  repo_lists: () => ({ remotes: [], remote_branches: [], tags: [], stashes: [], worktrees: [], complete: true }),
   jira_token_status: () => false, trello_token_status: () => false, set_session: () => null,
   integrations_status: () => ({ provider: 'github', repo: { owner: 'o', name: 'a' }, has_token: false }),
 };

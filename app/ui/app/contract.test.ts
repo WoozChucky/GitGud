@@ -127,9 +127,9 @@ test('the interface tells every command that asks for it which profile shows', (
  * that of Git LFS may have to download them. */
 const FOR_ANY_PROFILE = [
   // Only read.
-  'commit_file_sides', 'commit_file_statuses', 'commit_files', 'commit_message', 'commits_only_on', 'list_branches', 'list_remote_branches', 'list_remotes',
-  'pull_commits', 'repo_blame', 'repo_cherry_pick_status', 'repo_conflicts', 'repo_diff', 'repo_diff_hunks', 'repo_graph', 'repo_rebase_status', 'repo_reflog',
-  'repo_stash_list', 'repo_status', 'repo_submodules', 'repo_tags', 'repo_worktree_list', 'working_file_sides',
+  'commit_details', 'commit_file_sides', 'commit_message', 'commits_only_on',
+  'pull_commits', 'repo_blame', 'repo_conflicts', 'repo_diff', 'repo_diff_hunks', 'repo_files', 'repo_graph', 'repo_lists', 'repo_overview', 'repo_reflog',
+  'repo_stash_list', 'repo_status', 'repo_submodules', 'working_file_sides',
   // Change what Git knows, and no files.
   'add_remote', 'create_branch', 'delete_branch', 'remove_remote', 'rename_branch', 'repo_stash_drop', 'repo_tag_delete', 'repo_worktree_prune', 'repo_worktree_remove',
   'set_remote_url', 'set_upstream', 'stage_files', 'stage_hunk', 'unstage_files', 'unstage_hunk',

@@ -2,6 +2,7 @@
 //! user looks at.
 
 use std::collections::HashSet;
+use std::time::Instant;
 
 use gud_git::{BranchInfo, GraphFeed, RemoteBranchInfo, RemoteInfo, StashEntry, StatusReport};
 use gud_i18n::Texts;
@@ -25,51 +26,106 @@ pub enum Scope {
     All,
 }
 
+/// What somebody wants to have read, and by when it had changed. A refresh that
+/// began later has seen it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Wanted {
+    pub scope: Scope,
+    pub changed: Instant,
+}
+
+impl Wanted {
+    /// Whatever there is now.
+    pub fn now(scope: Scope) -> Self {
+        Self { scope, changed: Instant::now() }
+    }
+}
+
+/// When the last refresh began that could read everything it was for.
+#[derive(Debug, Default)]
+struct Read {
+    files: Option<Instant>,
+    all: Option<Instant>,
+}
+
+impl Read {
+    fn has(&self, wanted: Wanted) -> bool {
+        let began = if wanted.scope == Scope::All { self.all } else { self.files };
+        began.is_some_and(|began| began > wanted.changed)
+    }
+}
+
 /// One refresh of a repository at a time. Requests that come in meanwhile
-/// share a single one after it. `W` is whatever wakes up who asked.
+/// share a single one after it, unless it has seen all they are about. `W` is
+/// whatever wakes up who asked.
 #[derive(Debug)]
 pub struct Refresh<W> {
-    /// Who waits for the one that runs; None when none does.
-    running: Option<Vec<W>>,
-    again: Option<Scope>,
+    /// What it reads, when it began, and who waits for it. None when none runs.
+    running: Option<(Scope, Instant, Vec<W>)>,
+    again: Option<Wanted>,
     waiting: Vec<W>,
+    read: Read,
 }
 
 impl<W> Default for Refresh<W> {
     fn default() -> Self {
-        Refresh { running: None, again: None, waiting: Vec::new() }
+        Refresh { running: None, again: None, waiting: Vec::new(), read: Read::default() }
     }
 }
 
 impl<W> Refresh<W> {
-    /// What to read now, unless a refresh is running.
-    pub fn ask(&mut self, scope: Scope, waiter: W) -> Option<Scope> {
+    /// What to read now. None when a refresh is running, and when the last one
+    /// has seen it already: then `waiter` is dropped.
+    pub fn ask(&mut self, wanted: Wanted, waiter: W) -> Option<Scope> {
         if self.running.is_none() {
-            self.running = Some(vec![waiter]);
-            return Some(scope);
+            if self.read.has(wanted) {
+                return None;
+            }
+            self.running = Some((wanted.scope, Instant::now(), vec![waiter]));
+            return Some(wanted.scope);
         }
-        self.again = self.again.max(Some(scope));
+        self.again = Some(self.again.map_or(wanted, |other| Wanted {
+            scope: other.scope.max(wanted.scope),
+            changed: other.changed.max(wanted.changed),
+        }));
         self.waiting.push(waiter);
         None
     }
 
-    /// The refresh is over, well or not. Who to wake up, and what to read next.
+    /// The refresh is over; `well` when nothing is missing because it could not
+    /// be read. Who to wake up, and what to read next.
     #[must_use]
-    pub fn done(&mut self) -> (Vec<W>, Option<Scope>) {
-        let finished = self.running.take().unwrap_or_default();
-        let again = self.again.take();
-        if again.is_some() {
-            self.running = Some(std::mem::take(&mut self.waiting));
+    pub fn done(&mut self, well: bool) -> (Vec<W>, Option<Scope>) {
+        let Some((scope, began, mut finished)) = self.running.take() else { return (Vec::new(), None) };
+        let began = well.then_some(began);
+        self.read.files = began;
+        if scope == Scope::All {
+            self.read.all = began;
         }
-        (finished, again)
+        let again = self.again.take();
+        if again.is_some_and(|wanted| self.read.has(wanted)) {
+            finished.append(&mut self.waiting);
+            return (finished, None);
+        }
+        if let Some(Wanted { scope, .. }) = again {
+            self.running = Some((scope, Instant::now(), std::mem::take(&mut self.waiting)));
+        }
+        (finished, again.map(|wanted| wanted.scope))
+    }
+
+    /// Something of what was read turned out not to be there: whoever asks gets
+    /// a refresh.
+    pub fn forget(&mut self) {
+        self.read = Read::default();
     }
 
     /// The repository is closed: wakes up everybody.
     #[must_use]
     pub fn stop(&mut self) -> Vec<W> {
-        let mut all = self.running.take().unwrap_or_default();
+        let mut all = self.running.take().map_or(Vec::new(), |(.., waiting)| waiting);
         all.append(&mut self.waiting);
         self.again = None;
+        self.forget();
         all
     }
 }

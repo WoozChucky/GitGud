@@ -9,7 +9,7 @@ use crate::Core;
 impl Core {
     /// `git rebase -i <base>`; the todo editor modal appears via the
     /// `gud-seqeditor` helper. A conflict stop exits non-zero and stays in
-    /// progress — inspect with `repo_rebase_status`, then resolve + continue
+    /// progress — inspect with `repo_overview`, then resolve + continue
     /// or abort.
     pub async fn repo_rebase_start(&self, path: String, base: String) -> Result<RemoteOpOutput, String> {
         let _running = self.runs(RunningKind::Change, &path);
@@ -28,12 +28,6 @@ impl Core {
             .await
             .map_err(|e| e.to_string())?;
         Ok(remote_out(run))
-    }
-
-    pub async fn repo_rebase_status(&self, path: String) -> Result<ops::rebase::RebaseStatus, String> {
-        ops::rebase::rebase_status(self.executor(), std::path::Path::new(&path))
-            .await
-            .map_err(|e| e.to_string())
     }
 
     pub async fn repo_rebase_continue(&self, path: String) -> Result<RemoteOpOutput, String> {
@@ -63,15 +57,6 @@ impl Core {
             .await
             .map_err(|e| e.to_string())?;
         Ok(remote_out(run))
-    }
-
-    pub async fn repo_cherry_pick_status(
-        &self,
-        path: String,
-    ) -> Result<ops::cherry::CherryPickStatus, String> {
-        ops::cherry::cherry_pick_status(self.executor(), std::path::Path::new(&path))
-            .await
-            .map_err(|e| e.to_string())
     }
 
     pub async fn repo_cherry_pick_continue(&self, path: String) -> Result<RemoteOpOutput, String> {

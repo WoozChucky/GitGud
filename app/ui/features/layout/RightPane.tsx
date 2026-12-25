@@ -108,12 +108,9 @@ function Commit({ path, repo, row }: { path: string; repo: RepoState; row: Graph
   const { oid } = row;
   const showAvatars = useAppState(state => state.ui?.display.graph_avatars ?? false); // no request nobody may want
   const [collapsed, toggleFolder] = useFolders();
-  const message = useAsync(() => invoke<string>('commit_message', { path, oid }), [path, oid]);
-  const files = useAsync(() => Promise.all([
-    invoke<FileStatus[]>('commit_file_statuses', { path, oid }), invoke<string[]>('commit_files', { path, oid }),
-  ]), [path, oid]);
+  const details = useAsync(() => invoke<{ message: string; files: FileStatus[] }>('commit_details', { path, oid }), [path, oid]);
   useSyncExternalStore(avatars.subscribe, avatars.getVersion);
-  const [statuses, names] = files.data ?? [[], []];
+  const statuses = details.data?.files ?? [];
   const count = (letters: string) => statuses.filter(file => letters.includes(file.status)).length;
   const counts = ([['MCT', 'countModified'], ['A', 'countAdded'], ['D', 'countDeleted'], ['R', 'countRenamed']] as const)
     .flatMap(([letters, key]) => count(letters) ? [t('tabs.commits.' + key, { n: count(letters) })] : []);
@@ -132,9 +129,9 @@ function Commit({ path, repo, row }: { path: string; repo: RepoState; row: Graph
     </header>
     {dirty > 0 && <button id="rp-banner" onClick={() => workspace.select(path, { kind: 'wip' })}>{t('tabs.changes.bannerDirty', { n: dirty })}<span>{t('tabs.changes.viewChange')}</span></button>}
     <div id="rp-detail-scroll">
-      <CommitDetail row={row} message={message.data ?? row.subject} counts={files.error ?? (files.data ? counts.join(' · ') || t('tabs.commits.noFiles') : t('common.loading'))}
+      <CommitDetail row={row} message={details.data?.message ?? row.subject} counts={details.error ?? (details.data ? counts.join(' · ') || t('tabs.commits.noFiles') : t('common.loading'))}
         avatarUrl={showAvatars ? avatars.get(row.author_email)?.url ?? null : null} authored={t('tabs.commits.authored') + ' ' + app.formatTime(row.author_time)}
-        statuses={statuses} files={names} selectedFile={repo.commitFile} viewMode={repo.viewMode} collapsed={collapsed} onToggleFolder={toggleFolder}
+        statuses={statuses} files={statuses.map(file => file.path)} selectedFile={repo.commitFile} viewMode={repo.viewMode} collapsed={collapsed} onToggleFolder={toggleFolder}
         toggle={<ViewToggle path={path} mode={repo.viewMode}/>}
         onSelect={file => workspace.update(path, { commitFile: repo.commitFile === file ? null : file })}
         onParent={parent => { if (!workspace.selectCommit(path, parent)) app.notify(t('tabs.commits.blameJumpMissing')); }}/>

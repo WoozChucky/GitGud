@@ -94,16 +94,23 @@ impl EventSink for Inbox {
 
 /// An event that says the same as a waiting one, only later, takes its place.
 /// All others stay, in order: nothing a shell prints may be lost.
-fn add(waiting: &mut Vec<Event>, event: Event) {
+fn add(waiting: &mut Vec<Event>, mut event: Event) {
     let same = |old: &Event| match (old, &event) {
-        (Event::FsChanged { path: old }, Event::FsChanged { path }) => old == path,
+        (Event::FsChanged { path: old, .. }, Event::FsChanged { path, .. }) => old == path,
         (Event::CloneProgress { id: old, .. }, Event::CloneProgress { id, .. }) => old == id,
         (Event::UpdateProgress { .. }, Event::UpdateProgress { .. }) => true,
         _ => false,
     };
     // Output of a shell comes in thousands and replaces nothing.
     if matches!(event, Event::FsChanged { .. } | Event::CloneProgress { .. } | Event::UpdateProgress { .. }) {
-        waiting.retain(|old| !same(old));
+        let old = waiting.iter().position(same).map(|at| waiting.remove(at));
+        if let (
+            Some(Event::FsChanged { only_files: old, last: before, .. }),
+            Event::FsChanged { only_files, last, .. },
+        ) = (old, &mut event)
+        {
+            (*only_files, *last) = (*only_files && old, before.max(*last));
+        }
     }
     waiting.push(event);
 }
@@ -219,6 +226,8 @@ fn answer<V: 'static, T: 'static>(
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use super::*;
 
     #[test]
@@ -240,7 +249,8 @@ mod tests {
 
     #[test]
     fn events_that_only_repeat_take_one_place() {
-        let changed = |path: &str| Event::FsChanged { path: path.into() };
+        let now = Instant::now();
+        let changed = |path: &str| Event::FsChanged { path: path.into(), only_files: true, last: now };
         let output = |byte| Event::TerminalOutput { id: "t".into(), data: vec![byte] };
         let clone = |id: &str, percent| Event::CloneProgress {
             id: id.into(),
@@ -267,6 +277,22 @@ mod tests {
         let wanted = wanted.iter().map(|event| event.payload().to_string());
         let last = Event::UpdateProgress { received: 2, total: None }.payload().to_string();
         assert_eq!(seen, wanted.chain([last]).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn two_changes_that_wait_are_one_with_all_that_either_says() {
+        let (sooner, later) = (Instant::now(), Instant::now() + Duration::from_secs(1));
+        let change = |only_files, last| Event::FsChanged { path: "a".into(), only_files, last };
+        for (one, other, both) in [
+            (change(false, sooner), change(true, later), (false, later)),
+            (change(true, later), change(false, sooner), (false, later)),
+            (change(true, sooner), change(true, later), (true, later)),
+        ] {
+            let mut waiting = vec![one];
+            add(&mut waiting, other);
+            let [Event::FsChanged { only_files, last, .. }] = waiting[..] else { panic!("{waiting:?}") };
+            assert_eq!((only_files, last), both);
+        }
     }
 
     #[test]

@@ -297,6 +297,21 @@ async fn repo_status(state: State<'_, Core>, path: String) -> Result<ops::Status
 // ---- Phase 1: graph feed, staging, branches, remotes ----
 
 #[tauri::command]
+async fn repo_files(state: State<'_, Core>, path: String) -> Result<ops::RepoFiles, String> {
+    state.repo_files(path).await
+}
+
+#[tauri::command]
+async fn repo_overview(state: State<'_, Core>, path: String) -> Result<ops::Overview, String> {
+    state.repo_overview(path).await
+}
+
+#[tauri::command]
+async fn repo_lists(state: State<'_, Core>, path: String) -> Result<ops::RepoLists, String> {
+    state.repo_lists(path).await
+}
+
+#[tauri::command]
 async fn repo_graph(
     state: State<'_, Core>,
     path: String,
@@ -353,11 +368,6 @@ async fn commit(
 }
 
 #[tauri::command]
-async fn commit_files(state: State<'_, Core>, path: String, oid: String) -> Result<Vec<String>, String> {
-    state.commit_files(path, oid).await
-}
-
-#[tauri::command]
 async fn commit_file_sides(
     state: State<'_, Core>,
     path: String,
@@ -368,17 +378,17 @@ async fn commit_file_sides(
 }
 
 #[tauri::command]
-async fn commit_message(state: State<'_, Core>, path: String, oid: String) -> Result<String, String> {
-    state.commit_message(path, oid).await
-}
-
-#[tauri::command]
-async fn commit_file_statuses(
+async fn commit_details(
     state: State<'_, Core>,
     path: String,
     oid: String,
-) -> Result<Vec<gud_git::CommitFileStatus>, String> {
-    state.commit_file_statuses(path, oid).await
+) -> Result<ops::CommitDetails, String> {
+    state.commit_details(path, oid).await
+}
+
+#[tauri::command]
+async fn commit_message(state: State<'_, Core>, path: String, oid: String) -> Result<String, String> {
+    state.commit_message(path, oid).await
 }
 
 #[tauri::command]
@@ -392,21 +402,8 @@ async fn repo_blame(
 }
 
 #[tauri::command]
-async fn list_branches(state: State<'_, Core>, path: String) -> Result<Vec<ops::BranchInfo>, String> {
-    state.list_branches(path).await
-}
-
-#[tauri::command]
 fn gravatar_url(email: String) -> String {
     commits::gravatar_url(email)
-}
-
-#[tauri::command]
-async fn list_remote_branches(
-    state: State<'_, Core>,
-    path: String,
-) -> Result<Vec<ops::RemoteBranchInfo>, String> {
-    state.list_remote_branches(path).await
 }
 
 #[tauri::command]
@@ -473,11 +470,6 @@ async fn set_upstream(
     upstream: String,
 ) -> Result<(), String> {
     state.set_upstream(path, name, upstream).await
-}
-
-#[tauri::command]
-async fn list_remotes(state: State<'_, Core>, path: String) -> Result<Vec<ops::RemoteInfo>, String> {
-    state.list_remotes(path).await
 }
 
 #[tauri::command]
@@ -569,7 +561,7 @@ async fn fetch_in_background(
     state: State<'_, Core>,
     profile: Option<ProfileId>,
     path: String,
-) -> Result<bool, String> {
+) -> Result<gud_app::remotes::BackgroundFetch, String> {
     state.of(profile.as_ref())?.fetch_in_background(path).await
 }
 
@@ -636,14 +628,6 @@ async fn repo_rebase_start(
     base: String,
 ) -> Result<RemoteOpOutput, String> {
     state.of(profile.as_ref())?.repo_rebase_start(path, base).await
-}
-
-#[tauri::command]
-async fn repo_rebase_status(
-    state: State<'_, Core>,
-    path: String,
-) -> Result<ops::rebase::RebaseStatus, String> {
-    state.repo_rebase_status(path).await
 }
 
 #[tauri::command]
@@ -754,14 +738,6 @@ async fn repo_cherry_pick(
     oids: Vec<String>,
 ) -> Result<RemoteOpOutput, String> {
     state.of(profile.as_ref())?.repo_cherry_pick(path, oids).await
-}
-
-#[tauri::command]
-async fn repo_cherry_pick_status(
-    state: State<'_, Core>,
-    path: String,
-) -> Result<ops::cherry::CherryPickStatus, String> {
-    state.repo_cherry_pick_status(path).await
 }
 
 #[tauri::command]
@@ -1494,14 +1470,6 @@ async fn repo_issue_comment(
 // ---- worktrees (Phase 3 part 6) ----
 
 #[tauri::command]
-async fn repo_worktree_list(
-    state: State<'_, Core>,
-    path: String,
-) -> Result<Vec<ops::worktree::WorktreeInfo>, String> {
-    state.repo_worktree_list(path).await
-}
-
-#[tauri::command]
 async fn repo_worktree_add(
     state: State<'_, Core>,
     profile: Option<ProfileId>,
@@ -1530,11 +1498,6 @@ async fn repo_worktree_prune(state: State<'_, Core>, path: String) -> Result<Rem
 }
 
 // ---- tags (Phase 3 part 7) ----
-
-#[tauri::command]
-async fn repo_tags(state: State<'_, Core>, path: String) -> Result<Vec<ops::tag::TagInfo>, String> {
-    state.repo_tags(path).await
-}
 
 #[tauri::command]
 async fn repo_tag_create(
@@ -1731,15 +1694,17 @@ fn main() {
             open_repo,
             close_repo,
             repo_status,
+            repo_files,
+            repo_overview,
+            repo_lists,
             repo_graph,
             gravatar_url,
             repo_diff,
             repo_diff_hunks,
             working_file_sides,
-            commit_files,
             commit_file_sides,
+            commit_details,
             commit_message,
-            commit_file_statuses,
             repo_blame,
             stage_hunk,
             unstage_hunk,
@@ -1748,14 +1713,11 @@ fn main() {
             apply_patch,
             pick_file,
             commit,
-            list_branches,
-            list_remote_branches,
             create_branch,
             delete_branch,
             checkout_branch,
             rename_branch,
             set_upstream,
-            list_remotes,
             fetch_remote,
             fetch_in_background,
             pull_repo,
@@ -1767,7 +1729,6 @@ fn main() {
             forget_credential,
             repo_rebase_start,
             repo_rebase_onto,
-            repo_rebase_status,
             repo_rebase_continue,
             repo_rebase_abort,
             rebase_todo_pending,
@@ -1779,7 +1740,6 @@ fn main() {
             repo_conflicts,
             repo_resolve_conflict,
             repo_cherry_pick,
-            repo_cherry_pick_status,
             repo_cherry_pick_continue,
             repo_cherry_pick_abort,
             repo_reset,
@@ -1859,11 +1819,9 @@ fn main() {
             repo_issues,
             repo_issue_comments,
             repo_issue_comment,
-            repo_worktree_list,
             repo_worktree_add,
             repo_worktree_remove,
             repo_worktree_prune,
-            repo_tags,
             repo_tag_create,
             repo_tag_delete,
             repo_push_tags,

@@ -1,5 +1,7 @@
 //! Names and payloads of all events, as the web interface expects them.
 
+use std::time::{Duration, Instant};
+
 use gud_app::editor::MessageInfo;
 use gud_app::prompts::PromptInfo;
 use gud_app::rebase::TodoInfo;
@@ -40,7 +42,16 @@ fn names_and_payloads() {
     let clone = |percent| Event::CloneProgress { id: "c".into(), line: "Receiving".into(), percent };
     let output = |data: &[u8]| Event::TerminalOutput { id: "term-1".into(), data: data.into() };
     for (event, name, payload) in [
-        (Event::FsChanged { path: r"C:\a".into() }, "gud://fs-changed", json!({ "path": r"C:\a" })),
+        (
+            // Not yet, as far as the test can be late.
+            Event::FsChanged {
+                path: r"C:\a".into(),
+                only_files: true,
+                last: Instant::now() + Duration::from_secs(60),
+            },
+            "gud://fs-changed",
+            json!({ "path": r"C:\a", "only_files": true, "ago": 0 }),
+        ),
         (Event::OpenRepo { path: r"C:\a".into() }, "cli://open-repo", json!({ "path": r"C:\a" })),
         (
             prompt(PromptKind::Password, Some("https://a.invalid"), Some("work/1")),

@@ -346,7 +346,8 @@ fn changes_on_the_disk_are_followed(cx: &mut TestAppContext) {
     // Git says the same about the file as before.
     let model = all.ui.with(|_, cx| AppModel::get(cx));
     let events = model.read_with(all.ui.cx, |model, _| model.bridge().core().events().clone());
-    events.send(gud_app::Event::FsChanged { path: path.clone() });
+    let last = std::time::Instant::now();
+    events.send(gud_app::Event::FsChanged { path: path.clone(), only_files: true, last });
     all.focus("a.txt");
     let mut text = String::new();
     for _ in 0..400 {

@@ -20,15 +20,20 @@ pub(crate) fn remote_out(run: gud_git::GitRun) -> RemoteOpOutput {
     RemoteOpOutput { code: run.code, stdout: run.stdout, stderr: run.stderr }
 }
 
+/// How a look for news ended that nobody asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct BackgroundFetch {
+    /// False when another command is talking to the remotes already.
+    pub ran: bool,
+    /// Something is another now than before it.
+    pub has_news: bool,
+}
+
 /// How long a background fetch may take, and with it how long a command the
 /// user gives meanwhile may have to wait for its turn.
 const BACKGROUND_FETCH_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 impl Core {
-    pub async fn list_remotes(&self, path: String) -> Result<Vec<ops::RemoteInfo>, String> {
-        ops::branch::remotes(self.executor(), std::path::Path::new(&path)).await.map_err(|e| e.to_string())
-    }
-
     pub async fn add_remote(&self, path: String, name: String, url: String) -> Result<(), String> {
         let _running = self.runs(RunningKind::Change, &path);
         ops::branch::add_remote(self.executor(), std::path::Path::new(&path), &name, &url)
@@ -67,20 +72,20 @@ impl Core {
         .await
     }
 
-    /// Fetches all remotes without ever asking for a password. Returns false when
-    /// another command is talking to them already.
-    pub async fn fetch_in_background(&self, path: String) -> Result<bool, String> {
+    /// Fetches all remotes without ever asking for a password.
+    pub async fn fetch_in_background(&self, path: String) -> Result<BackgroundFetch, String> {
         // Whose logins it uses is clear now, not when its turn comes.
         let (core, git) = (self.clone(), self.executor().as_now());
         self.to_the_end(async move {
             let Ok(_turn) = core.remote_turns(&path).try_lock_owned() else {
-                return Ok(false);
+                return Ok(BackgroundFetch { ran: false, has_news: false });
             };
             let _running = core.runs(RunningKind::BackgroundFetch, &path);
-            ops::branch::fetch_quietly(&git, std::path::Path::new(&path), BACKGROUND_FETCH_LIMIT)
+            let repo = std::path::Path::new(&path);
+            let has_news = ops::branch::fetch_quietly(&git, repo, BACKGROUND_FETCH_LIMIT)
                 .await
                 .map_err(|e| e.to_string())?;
-            Ok(true)
+            Ok(BackgroundFetch { ran: true, has_news })
         })
         .await
     }

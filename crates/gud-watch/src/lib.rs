@@ -4,7 +4,7 @@
 //! `spawn()` invokes `on_change` once `quiet` has elapsed with no further
 //! relevant events, or after [`LONGEST_WAIT`] when they do not end. Irrelevant
 //! events (access-only kinds, git's own bookkeeping, notify errors) never
-//! trigger it and never extend the window.
+//! trigger it and never extend the window. It is given a [`Change`].
 //!
 //! Why not `notify-debouncer-mini` (what notify 9's docs suggest)? Those
 //! pull in async runtimes; a small std-thread debounce keeps this crate
@@ -39,10 +39,29 @@ const MOST_PATIENT: Duration = Duration::from_secs(16);
 /// How often to look for a folder that is gone.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 
+/// What has happened by the time somebody is told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Change {
+    /// Only what `git status` tells can be another now: files in the folder, or
+    /// the index. When in doubt this is false.
+    pub only_files: bool,
+    /// When the last of it was heard of, and so by when all of it had happened.
+    /// Who has begun to read after this has seen it.
+    pub last: Instant,
+}
+
+impl Change {
+    /// Both together.
+    pub fn and(self, other: Self) -> Self {
+        Self { only_files: self.only_files && other.only_files, last: self.last.max(other.last) }
+    }
+}
+
 /// What the debounce thread waits for. It sleeps until something comes: a
 /// program that nobody uses should not be woken to ask whether it may stop.
 enum Message {
-    Event(notify::Result<Event>),
+    /// With the moment it came.
+    Event(Instant, notify::Result<Event>),
     Stop,
 }
 
@@ -99,6 +118,16 @@ impl Places {
         self.root != git && self.root.starts_with(git)
     }
 
+    /// Where in the folders of Git this is. Nothing for a file of the repository,
+    /// and for the Git folder of a repository in this one.
+    fn inside<'a>(&'a self, path: &'a Path) -> impl Iterator<Item = &'a Path> {
+        // Lexical comparison: event paths share the representation passed to
+        // `watch()` (notify 9).
+        let is_file = move |git: &Path| path.starts_with(&self.root) && self.is_worktree_in(git);
+        let git = self.git.iter().filter(move |git| !is_file(git));
+        git.filter_map(move |git| path.strip_prefix(git).ok())
+    }
+
     /// The folders to watch with all they contain, so none that is in another.
     fn folders(&self) -> Vec<PathBuf> {
         let mut folders = Vec::new();
@@ -123,12 +152,12 @@ impl Places {
 pub fn spawn(
     places: Places,
     quiet: Duration,
-    on_change: impl Fn() + Send + 'static,
+    on_change: impl Fn(Change) + Send + 'static,
 ) -> Result<FsWatcher, notify::Error> {
     let (messages, rx) = mpsc::channel();
     let events = messages.clone();
     let mut watcher = notify::recommended_watcher(move |event| {
-        let _ = events.send(Message::Event(event)); // nobody listens any more
+        let _ = events.send(Message::Event(Instant::now(), event)); // nobody listens any more
     })?;
     let folders = places.folders();
     watcher.watch(&folders[0], RecursiveMode::Recursive)?;
@@ -162,36 +191,34 @@ struct Debounce<F> {
 /// The watcher was stopped.
 struct Stopped;
 
-impl<F: Fn()> Debounce<F> {
+impl<F: Fn(Change)> Debounce<F> {
     /// Returns on stop.
     fn run(mut self) {
         let mut longest = LONGEST_WAIT;
-        while let Ok(is_change) = self.next(None) {
-            if !is_change {
-                continue;
-            }
-            match self.settle(longest) {
-                Ok(is_quiet) => longest = patience(longest, is_quiet),
-                Err(Stopped) => return,
-            }
-            (self.on_change)();
+        while let Ok(change) = self.next(None) {
+            let Some(change) = change else { continue };
+            let Ok((change, is_quiet)) = self.settle(longest, change) else { return };
+            longest = patience(longest, is_quiet);
+            (self.on_change)(change);
         }
     }
 
-    /// Waits until something comes, or not longer than `until`. True for a
-    /// relevant event, and for a folder that is back.
-    fn next(&mut self, until: Option<Instant>) -> Result<bool, Stopped> {
+    /// Waits until something comes, or not longer than `until`. Answers with a
+    /// relevant event, and with a folder that is back.
+    fn next(&mut self, until: Option<Instant>) -> Result<Option<Change>, Stopped> {
         let look_at = (!self.gone.is_empty()).then_some(self.look_at);
         let message = match until.into_iter().chain(look_at).min() {
             None => self.rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
             Some(end) => self.rx.recv_timeout(end.saturating_duration_since(Instant::now())),
         };
-        let is_change = match message {
+        let change = match message {
             Ok(message) => self.hear(message)?,
-            Err(RecvTimeoutError::Timeout) => false,
+            Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return Err(Stopped),
         };
-        Ok(self.is_one_back() || is_change)
+        // Anything may have happened while it was gone.
+        let back = self.is_one_back().then(|| Change { only_files: false, last: Instant::now() });
+        Ok(back.into_iter().chain(change).reduce(Change::and))
     }
 
     /// Looks for the folders that are gone when it is time to, however much goes
@@ -209,32 +236,36 @@ impl<F: Fn()> Debounce<F> {
     }
 
     /// Holds a deadline of `now + quiet`; each relevant event pushes it out,
-    /// but not further than `longest`. False when that has cut it short.
-    fn settle(&mut self, longest: Duration) -> Result<bool, Stopped> {
+    /// but not further than `longest`. False when that has cut it short. Also
+    /// answers with all that happened, `change` included.
+    fn settle(&mut self, longest: Duration, mut change: Change) -> Result<(Change, bool), Stopped> {
         let start = Instant::now();
         let (mut deadline, last) = (start + self.quiet, start + longest.max(self.quiet));
         loop {
             let now = Instant::now();
             if now >= deadline.min(last) {
-                return Ok(deadline <= last);
+                return Ok((change, deadline <= last));
             }
-            if self.next(Some(deadline.min(last)))? {
+            if let Some(more) = self.next(Some(deadline.min(last)))? {
+                change = change.and(more);
                 deadline = Instant::now() + self.quiet;
             }
         }
     }
 
-    /// Whether this is a relevant event.
-    fn hear(&mut self, message: Message) -> Result<bool, Stopped> {
-        let (is_change, paths, may_be_gone) = match message {
+    /// What a relevant event has changed.
+    fn hear(&mut self, message: Message) -> Result<Option<Change>, Stopped> {
+        let (change, paths, may_be_gone) = match message {
             Message::Stop => return Err(Stopped),
-            Message::Event(Ok(event)) => {
+            Message::Event(at, Ok(event)) => {
                 let may_be_gone = event.kind.is_remove();
-                (is_relevant(&self.places, &event), event.paths, may_be_gone)
+                let change = is_relevant(&self.places, &event)
+                    .then(|| Change { only_files: is_only_files(&self.places, &event), last: at });
+                (change, event.paths, may_be_gone)
             }
             // The watch of a folder has ended. (An overflow is no error, but an
             // event that says to look at everything again.)
-            Message::Event(Err(error)) => (false, error.paths, true),
+            Message::Event(_, Err(error)) => (None, error.paths, true),
         };
         if may_be_gone {
             let lost = |folder: &&PathBuf| paths.contains(folder) && !self.gone.contains(folder);
@@ -244,7 +275,7 @@ impl<F: Fn()> Debounce<F> {
             let lost: Vec<_> = self.folders.iter().filter(lost).cloned().collect();
             self.gone.extend(lost);
         }
-        Ok(is_change)
+        Ok(change)
     }
 }
 
@@ -279,15 +310,36 @@ fn is_relevant(places: &Places, event: &Event) -> bool {
     // and removes one beside the remote's HEAD each time, with news or without.
     let is_content = matches!(event.kind, EventKind::Modify(kind) if !matches!(kind, ModifyKind::Name(_)));
     event.paths.iter().any(|path| {
-        // Lexical comparison: event paths share the representation passed to
-        // `watch()` (notify 9).
-        let is_file = |git: &Path| path.starts_with(&places.root) && places.is_worktree_in(git);
-        let git = places.git.iter().filter(|git| !is_file(git));
-        let mut inside = git.filter_map(|git| path.strip_prefix(git).ok()).peekable();
+        let mut inside = places.inside(path).peekable();
         if inside.peek().is_none() {
-            return true; // a file, or the Git folder of a repository in this one
+            return true;
         }
         inside.any(is_state) && !(is_content && path.is_dir())
+    })
+}
+
+/// Whether a relevant event can have changed no more than what `git status`
+/// tells. Looks at the disk for what else could be: submodules, for which the
+/// index says what belongs to them, and other worktrees. Either can go with a
+/// folder that is moved or deleted, which has no event for what is in it.
+fn is_only_files(places: &Places, event: &Event) -> bool {
+    if event.need_rescan() || event.paths.is_empty() {
+        return false;
+    }
+    let has_submodules = || places.root.join(".gitmodules").exists();
+    let has_worktrees = || places.git.iter().any(|git| git.join("worktrees").exists());
+    let is_content = matches!(event.kind, EventKind::Modify(kind) if !matches!(kind, ModifyKind::Name(_)));
+    // Also `.gitmodules`, and `.gitconfig`, which the settings may include.
+    let is_of_git = |name: &str| name.get(..4).is_some_and(|start| start.eq_ignore_ascii_case(".git"));
+    event.paths.iter().all(|path| {
+        let mut inside = places.inside(path).peekable();
+        if inside.peek().is_some() {
+            return inside.all(|rest| !is_state(rest) || (rest == Path::new("index") && !has_submodules()));
+        }
+        let Ok(rest) = path.strip_prefix(&places.root) else { return false };
+        rest != Path::new("")
+            && !rest.components().any(|part| is_of_git(&part.as_os_str().to_string_lossy()))
+            && (is_content || !(has_submodules() || has_worktrees()))
     })
 }
 
@@ -504,12 +556,13 @@ mod tests {
             gone: Vec::new(),
             look_at: Instant::now(),
             quiet: Duration::from_millis(50),
-            on_change: move || told.send(()).unwrap(),
+            on_change: move |_| told.send(()).unwrap(),
         };
         let thread = std::thread::spawn(move || debounce.run());
-        messages.send(Message::Event(Err(notify::Error::generic("no longer")))).unwrap();
-        messages.send(Message::Event(Ok(create("/repo/a.txt")))).unwrap();
-        messages.send(Message::Event(Err(notify::Error::generic("again")))).unwrap();
+        let send = |event| messages.send(Message::Event(Instant::now(), event)).unwrap();
+        send(Err(notify::Error::generic("no longer")));
+        send(Ok(create("/repo/a.txt")));
+        send(Err(notify::Error::generic("again")));
         hears.recv_timeout(Duration::from_secs(5)).expect("the change after the error is told");
         assert!(hears.recv_timeout(Duration::from_millis(200)).is_err(), "an error is no change");
         messages.send(Message::Stop).unwrap();
@@ -520,12 +573,12 @@ mod tests {
     fn watching(
         folder: &Path,
         gone: Vec<PathBuf>,
-    ) -> (Debounce<impl Fn()>, mpsc::Sender<Message>, mpsc::Receiver<()>) {
+    ) -> (Debounce<impl Fn(Change)>, mpsc::Sender<Message>, mpsc::Receiver<Change>) {
         let (messages, rx) = mpsc::channel();
         let (told, hears) = mpsc::channel();
         let events = messages.clone();
         let watcher = notify::recommended_watcher(move |event| {
-            let _ = events.send(Message::Event(event));
+            let _ = events.send(Message::Event(Instant::now(), event));
         });
         let debounce = Debounce {
             rx,
@@ -535,8 +588,8 @@ mod tests {
             gone,
             look_at: Instant::now() + LOOK_AGAIN,
             quiet: Duration::from_millis(50),
-            on_change: move || {
-                let _ = told.send(());
+            on_change: move |change| {
+                let _ = told.send(change);
             },
         };
         (debounce, messages, hears)
@@ -549,8 +602,9 @@ mod tests {
         let (debounce, messages, hears) = watching(&folder, Vec::new());
         let thread = std::thread::spawn(move || debounce.run());
         let error = notify::Error::generic("no longer").add_path(folder.clone());
-        messages.send(Message::Event(Err(error))).unwrap();
-        hears.recv_timeout(LOOK_AGAIN * 3).expect("something may have changed meanwhile");
+        messages.send(Message::Event(Instant::now(), Err(error))).unwrap();
+        let change = hears.recv_timeout(LOOK_AGAIN * 3).expect("something may have changed meanwhile");
+        assert!(!change.only_files, "nobody knows what");
         std::fs::write(folder.join("a.txt"), "a").unwrap();
         hears.recv_timeout(Duration::from_secs(5)).expect("it is watched again");
         messages.send(Message::Stop).unwrap();
@@ -565,7 +619,7 @@ mod tests {
         let (mut debounce, messages, _) = watching(&folder, vec![folder.clone()]);
         let writer = std::thread::spawn(move || {
             // Until the other side has ended.
-            while messages.send(Message::Event(Ok(create("/elsewhere/a.txt")))).is_ok() {
+            while messages.send(Message::Event(Instant::now(), Ok(create("/elsewhere/a.txt")))).is_ok() {
                 std::thread::sleep(Duration::from_millis(20));
             }
         });
@@ -577,6 +631,83 @@ mod tests {
         assert!(start.elapsed() >= LOOK_AGAIN, "nor all the time");
         drop(debounce);
         writer.join().unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_change_is_only_of_files_when_nothing_else_can_be_another() {
+        let repo = std::env::temp_dir().join(format!("gud-watch-only-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        let git = repo.join(".git");
+        std::fs::create_dir_all(&git).unwrap();
+        let places = &Places::new(repo.clone());
+        let content = EventKind::Modify(ModifyKind::Any);
+        let renamed = EventKind::Modify(ModifyKind::Name(RenameMode::Any));
+        let removed = EventKind::Remove(RemoveKind::Any);
+        let is_only = |kind: EventKind, path: &str| {
+            let event = Event::new(kind).add_path(repo.join(path));
+            assert!(is_relevant(places, &event), "{path}");
+            is_only_files(places, &event)
+        };
+        let created = EventKind::Create(CreateKind::Any);
+        for kind in [content, created, renamed, removed] {
+            assert!(is_only(kind, "src/a.txt") && is_only(kind, ".git/index") && is_only(kind, "gitlike"));
+            for other in [
+                ".git/HEAD",
+                ".git/refs/heads/main",
+                ".git/config",
+                ".git/rebase-merge/done",
+                ".git/worktrees/other",
+                "sub/.git/index",
+                "sub/.git",
+                ".gitmodules",
+                ".GitConfig",
+                "",
+            ] {
+                assert!(!is_only(kind, other), "{other}");
+            }
+        }
+        // One of another worktree says nothing here, but comes along.
+        let staged = Event::new(renamed).add_path(git.join("index.lock")).add_path(git.join("index"));
+        assert!(is_only_files(places, &staged));
+        let both = Event::new(renamed).add_path(repo.join("a")).add_path(git.join("config"));
+        assert!(!is_only_files(places, &both));
+        assert!(!is_only_files(places, &create_no_path()));
+        let mut rescan = Event::new(content).add_path(repo.join("a"));
+        rescan.attrs.set_flag(notify::event::Flag::Rescan);
+        assert!(!is_only_files(places, &rescan));
+
+        // The folder of a worktree could be the one that went.
+        std::fs::create_dir(git.join("worktrees")).unwrap();
+        assert!(is_only(content, "src/a.txt") && is_only(renamed, ".git/index"));
+        assert!(!is_only(renamed, "src") && !is_only(removed, "src") && !is_only(created, "src"));
+        std::fs::remove_dir(git.join("worktrees")).unwrap();
+        assert!(is_only(removed, "src"));
+        std::fs::write(repo.join(".gitmodules"), "").unwrap();
+        assert!(is_only(content, "src/a.txt") && !is_only(removed, "src"));
+        assert!(!is_only(renamed, ".git/index"), "what a submodule should have is in it");
+        std::fs::remove_dir_all(&repo).unwrap();
+    }
+
+    #[test]
+    fn what_comes_together_is_told_together() {
+        let folder = std::env::temp_dir().join(format!("gud-watch-both-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (debounce, messages, hears) = watching(&folder, Vec::new());
+        let thread = std::thread::spawn(move || debounce.run());
+        let at = Instant::now() + Duration::from_secs(60);
+        let send = |at, path: &str| {
+            let event = create(&folder.join(path).to_string_lossy());
+            messages.send(Message::Event(at, Ok(event))).unwrap();
+        };
+        send(at, "a.txt");
+        send(at - Duration::from_secs(1), ".git/HEAD");
+        let hear = || hears.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(hear(), Change { only_files: false, last: at });
+        send(at, "b.txt");
+        assert_eq!(hear(), Change { only_files: true, last: at });
+        messages.send(Message::Stop).unwrap();
+        thread.join().unwrap();
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

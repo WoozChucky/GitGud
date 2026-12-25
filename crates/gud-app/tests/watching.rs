@@ -29,7 +29,7 @@ impl Watched {
         let events = self.events.0.lock().unwrap();
         assert!(events
             .iter()
-            .all(|event| matches!(event, Event::FsChanged { path } if *path == text(&self.path))));
+            .all(|event| matches!(event, Event::FsChanged { path, .. } if *path == text(&self.path))));
         events.len()
     }
 
@@ -239,4 +239,169 @@ async fn a_repository_that_comes_back_is_watched_again() {
         until("nobody noticed that it is back", || watched.told() > 0).await;
         watched.notices(&repo, &["branch", "outside"]).await;
     }
+}
+
+/// All that is shown of a repository but its files and what is staged.
+async fn all_but_files(core: &Core, repo: &Path) -> String {
+    let path = || text(repo);
+    let read = core.repo_overview(path()).await.unwrap();
+    let lists = core.repo_lists(path()).await.unwrap();
+    assert!(read.complete && lists.complete);
+    let submodules = core.repo_submodules(path()).await.unwrap();
+    let graph = core.repo_graph(path(), None, None).await.unwrap();
+    format!("{:#?}", (read.branches, read.rebase, read.cherry_pick, lists, submodules, graph))
+}
+
+/// Does something and answers whether only files are told to have changed. If
+/// so, everything else has to be as before, because nobody asks for it.
+async fn only_files(watched: &Watched, what: &str, action: impl FnOnce()) -> bool {
+    watched.rest().await;
+    let before = all_but_files(&watched._core, &watched.path).await;
+    action();
+    until(&format!("{what} was not noticed"), || watched.told() > 0).await;
+    tokio::time::sleep(gud_watch::DEFAULT_QUIET * 2).await;
+    let is_only = |event: &Event| matches!(event, Event::FsChanged { only_files: true, .. });
+    let only = watched.events.0.lock().unwrap().iter().all(is_only);
+    let after = all_but_files(&watched._core, &watched.path).await;
+    assert!(!only || before == after, "{what} is told as a change of files\n{before}\n{after}");
+    only
+}
+
+/// A repository and what is told about it.
+struct Told {
+    tmp: TempDir,
+    repo: PathBuf,
+    watched: Watched,
+}
+
+impl Told {
+    async fn new() -> Self {
+        let tmp = TempDir::new().unwrap();
+        let repo = init_repo(&tmp);
+        Self { watched: Watched::open(&repo).await, tmp, repo }
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.repo.join(name)
+    }
+
+    fn write(&self, name: &str, content: &str) {
+        std::fs::write(self.file(name), content).unwrap();
+    }
+
+    /// Whether a command is told as a change of files only.
+    async fn git(&self, args: &[&str]) -> bool {
+        only_files(&self.watched, &args.join(" "), || git(&self.repo, args)).await
+    }
+
+    async fn only_files(&self, what: &str, action: impl FnOnce()) -> bool {
+        only_files(&self.watched, what, action).await
+    }
+}
+
+#[tokio::test]
+async fn saved_files_are_told_as_files() {
+    let told = Told::new().await;
+    let (file, write) = (|name| told.file(name), |name, content| told.write(name, content));
+    assert!(told.only_files("a saved file", || write("src/a.txt", "two")).await);
+    // As many editors save.
+    let by_name = || {
+        write("src/a.tmp", "three");
+        std::fs::rename(file("src/a.txt"), file("src/a.old")).unwrap();
+        std::fs::rename(file("src/a.tmp"), file("src/a.txt")).unwrap();
+        std::fs::remove_file(file("src/a.old")).unwrap();
+    };
+    assert!(told.only_files("a file saved by its name", by_name).await);
+    assert!(told.only_files("a deleted folder", || std::fs::remove_dir_all(file("src")).unwrap()).await);
+}
+
+#[tokio::test]
+async fn staged_files_are_told_as_files() {
+    let told = Told::new().await;
+    assert!(told.only_files("a new file", || told.write("new.txt", "new")).await);
+    assert!(told.git(&["add", "-A"]).await);
+    assert!(told.git(&["reset", "-q", "--", "new.txt"]).await);
+    std::fs::remove_file(told.file("src/a.txt")).unwrap();
+    assert!(told.git(&["checkout", "-q", "--", "src"]).await);
+}
+
+#[tokio::test]
+async fn commits_and_branches_are_more_than_files() {
+    let told = Told::new().await;
+    assert!(!told.git(&["commit", "-q", "--allow-empty", "-m", "c2"]).await);
+    assert!(!told.git(&["branch", "topic"]).await);
+    assert!(!told.git(&["branch", "-D", "topic"]).await);
+    assert!(!told.git(&["checkout", "-q", "-b", "other"]).await);
+}
+
+#[tokio::test]
+async fn tags_remotes_and_stashes_are_more_than_files() {
+    let told = Told::new().await;
+    assert!(!told.git(&["tag", "v1"]).await);
+    assert!(!told.git(&["pack-refs", "--all"]).await);
+    assert!(!told.git(&["remote", "add", "origin", "https://a.invalid/x.git"]).await);
+    told.write("src/a.txt", "to stash");
+    assert!(!told.git(&["stash", "-q"]).await);
+    assert!(!told.git(&["stash", "drop", "-q"]).await);
+}
+
+#[tokio::test]
+async fn worktrees_and_shared_settings_are_more_than_files() {
+    let told = Told::new().await;
+    assert!(!told.git(&["worktree", "add", "-q", "inner", "-b", "inner"]).await);
+    assert!(told.only_files("a file with worktrees", || told.write("src/a.txt", "two")).await);
+    // The folder of the worktree says nothing about what is in it when it goes.
+    let away = told.tmp.path().join("away");
+    assert!(
+        !told.only_files("a worktree gone", || std::fs::rename(told.file("inner"), &away).unwrap()).await
+    );
+
+    // Settings the team shares in the folder.
+    git(&told.repo, &["config", "include.path", "../.gitconfig"]);
+    let shared = "[remote \"team\"]\n\turl = https://a.invalid/team.git\n";
+    assert!(!told.only_files("shared settings", || told.write(".gitconfig", shared)).await);
+}
+
+#[tokio::test]
+async fn what_a_submodule_has_is_more_than_files() {
+    let tmp = TempDir::new().unwrap();
+    let part = init_repo(&tmp);
+    commit(&part, "c2");
+    let whole = part.with_file_name("whole");
+    git(tmp.path(), &["init", "-q", "-b", "main", "whole"]);
+    let url = text(&part).replace('\\', "/");
+    let watched = Watched::open(&whole).await;
+    let add = ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", &url, "part"];
+    let run = |args: &[&str]| git(&whole, args);
+    let is_only = async |what: &str, action: &dyn Fn()| only_files(&watched, what, action).await;
+    let author = ["-c", "user.name=A", "-c", "user.email=a@test.invalid", "-c", "commit.gpgsign=false"];
+    run(&[&author[..], &["commit", "-q", "--allow-empty", "-m", "c1"]].concat());
+
+    assert!(!is_only("a submodule", &|| run(&add)).await);
+    assert!(
+        !is_only("a commit with it", &|| run(&[&author[..], &["commit", "-q", "-m", "x"]].concat())).await
+    );
+    let in_part = |args: &[&str]| git(&whole.join("part"), args);
+    assert!(!is_only("another commit in it", &|| in_part(&["checkout", "-q", "HEAD~1"])).await);
+    assert!(!is_only("that commit staged", &|| run(&["add", "part"])).await);
+    let write = || std::fs::write(whole.join("part/src/a.txt"), "changed").unwrap();
+    assert!(is_only("a saved file in it", &write).await);
+    let away = tmp.path().join("away");
+    assert!(!is_only("its folder gone", &|| std::fs::rename(whole.join("part"), &away).unwrap()).await);
+}
+
+/// Whoever has read after a change was over need not read again for it.
+#[tokio::test]
+async fn a_change_is_told_with_the_moment_it_was_over() {
+    let tmp = TempDir::new().unwrap();
+    let repo = init_repo(&tmp);
+    let watched = Watched::open(&repo).await;
+    watched.rest().await;
+    let before = std::time::Instant::now();
+    git(&repo, &["branch", "topic"]);
+    let after = std::time::Instant::now();
+    until("the branch was not noticed", || watched.told() > 0).await;
+    let events = watched.events.0.lock().unwrap();
+    let Event::FsChanged { last, .. } = events[0] else { panic!("something else") };
+    assert!(last >= before && last < after + gud_watch::DEFAULT_QUIET, "not when it was told");
 }

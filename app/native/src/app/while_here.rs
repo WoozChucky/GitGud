@@ -8,14 +8,17 @@ use std::future::Future;
 
 use gpui::prelude::*;
 use gud_app::account::OTHER_PROFILE;
+use gud_app::remotes::BackgroundFetch;
 use gud_app::Core;
 
 use super::{tell_error, AppModel};
 
 impl AppModel {
-    /// Fetches without asking for a password. False when somebody talks to the
-    /// remotes already.
-    pub fn fetch_in_background(&self, path: String) -> impl Future<Output = Result<bool, String>> + use<> {
+    /// Fetches without asking for a password.
+    pub fn fetch_in_background(
+        &self,
+        path: String,
+    ) -> impl Future<Output = Result<BackgroundFetch, String>> + use<> {
         self.begin(|core| async move { core.fetch_in_background(path).await })
     }
 

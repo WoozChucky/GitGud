@@ -7,17 +7,6 @@ use crate::run::RunningKind;
 use crate::Core;
 
 impl Core {
-    pub async fn list_branches(&self, path: String) -> Result<Vec<ops::BranchInfo>, String> {
-        ops::branch::branches(self.executor(), std::path::Path::new(&path)).await.map_err(|e| e.to_string())
-    }
-
-    /// Remote-tracking branches for the sidebar REMOTE section (Phase 7c).
-    pub async fn list_remote_branches(&self, path: String) -> Result<Vec<ops::RemoteBranchInfo>, String> {
-        ops::branch::remote_branches(self.executor(), std::path::Path::new(&path))
-            .await
-            .map_err(|e| e.to_string())
-    }
-
     pub async fn create_branch(
         &self,
         path: String,

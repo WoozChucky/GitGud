@@ -92,7 +92,7 @@ async fn told(events: &Events, repo: &Path) -> usize {
     std::fs::write(repo.join("src/a.txt"), format!("{:?}", std::time::Instant::now())).unwrap();
     tokio::time::sleep(gud_watch::DEFAULT_QUIET * 3).await;
     let events = events.0.lock().unwrap();
-    assert!(events.iter().all(|event| matches!(event, Event::FsChanged { path } if *path == text(repo))));
+    assert!(events.iter().all(|event| matches!(event, Event::FsChanged { path, .. } if *path == text(repo))));
     events.len()
 }
 

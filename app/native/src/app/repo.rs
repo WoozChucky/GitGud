@@ -14,6 +14,7 @@ use gud_app::{Core, ProfileId};
 use gud_git::ops::cherry::CherryPickStatus;
 use gud_git::ops::conflicts::ConflictFile;
 use gud_git::ops::rebase::RebaseStatus;
+use gud_git::ops::RepoFiles;
 use gud_git::{
     BranchInfo, GraphFeed, GraphRow, RemoteBranchInfo, RemoteInfo, StashEntry, StatusReport, SubmoduleInfo,
     TagInfo, WorktreeInfo,
@@ -21,7 +22,7 @@ use gud_git::{
 use gud_graph::GraphModel;
 use gud_ui_core::changes::OpenFile;
 use gud_ui_core::menus::Facts;
-use gud_ui_core::repo::{Failure, Operation, Operations, Refresh, Scope, View, Window as Loaded};
+use gud_ui_core::repo::{Failure, Operation, Operations, Refresh, Scope, View, Wanted, Window as Loaded};
 use gud_ui_core::tabs::repo_name;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
@@ -330,9 +331,18 @@ impl RepoState {
     /// Reads it again. The answer comes when that is done, well or not. One
     /// read runs at a time; who asks meanwhile gets the next one.
     pub fn refresh(&mut self, scope: Scope, cx: &mut Context<Self>) -> impl Future<Output = ()> + use<> {
+        self.refresh_for(Wanted::now(scope), cx)
+    }
+
+    /// The same, but nothing is read again that was read after the change.
+    pub fn refresh_for(
+        &mut self,
+        wanted: Wanted,
+        cx: &mut Context<Self>,
+    ) -> impl Future<Output = ()> + use<> {
         let (done, is_done) = oneshot::channel();
         if self.is_open {
-            if let Some(scope) = self.refresh.ask(scope, done) {
+            if let Some(scope) = self.refresh.ask(wanted, done) {
                 self.read(scope, cx);
             }
         }
@@ -348,8 +358,9 @@ impl RepoState {
                 let files = files.await;
                 let _ = this.update(cx, |this, cx| {
                     if ticket.holds() {
+                        let well = files.is_ok();
                         this.has_files(files, cx);
-                        this.has_read(cx);
+                        this.has_read(well, cx);
                     }
                 });
             })
@@ -360,13 +371,9 @@ impl RepoState {
         // until the others are there.
         let (known, is_known) = oneshot::channel();
         let history = self.read_history(Some(is_known), cx);
-        let commits = core.run({
+        let overview = core.run({
             let (path, old) = (path.clone(), old.clone());
-            |core| read_commits(core, path, old)
-        });
-        let state = core.run({
-            let (path, old) = (path.clone(), old.clone());
-            |core| read_state(core, path, old)
+            |core| read_overview(core, path, old)
         });
         let lists = is_shown.then(|| core.run(|core| read_lists(core, path, old)));
         cx.spawn(async move |this, cx| {
@@ -378,29 +385,24 @@ impl RepoState {
                     }
                 });
             };
-            let (mut one, mut two, mut three) = (cx.clone(), cx.clone(), cx.clone());
-            let commits = async {
-                let mut read = Some(commits.await);
+            let (mut one, mut two) = (cx.clone(), cx.clone());
+            let overview = async {
+                let read = overview.await;
+                let well = matches!(read, Ok((_, true)));
+                let mut read = Some(read);
                 update(&mut one, &mut |this, cx| {
                     if let Some(read) = read.take() {
-                        this.has_commits(read, cx);
+                        this.has_overview(read, cx);
                     }
                 });
                 let _ = known.send(());
                 let _ = history.await; // dropped when more commits were asked for
-            };
-            let state = async {
-                let Ok((conflicts, rebase, cherry_pick)) = state.await else { return };
-                update(&mut two, &mut |this, cx| {
-                    let (conflicts, rebase, cherry_pick) =
-                        (conflicts.clone(), rebase.clone(), cherry_pick.clone());
-                    this.set_data(Data { conflicts, rebase, cherry_pick, ..this.data.clone() }, cx);
-                });
+                well
             };
             let lists = async {
-                let Some(lists) = lists else { return };
-                let Ok(lists) = lists.await else { return };
-                update(&mut three, &mut |this, cx| {
+                let Some(lists) = lists else { return true };
+                let Ok((lists, well)) = lists.await else { return false };
+                update(&mut two, &mut |this, cx| {
                     let Data { remotes, remote_branches, tags, stashes, worktrees, submodules, .. } =
                         lists.clone();
                     let now = this.data.clone();
@@ -409,16 +411,21 @@ impl RepoState {
                         cx,
                     );
                 });
+                well
             };
-            futures::join!(commits, state, lists);
-            update(cx, &mut |this, cx| this.has_read(cx));
+            let (has_overview, has_lists) = futures::join!(overview, lists);
+            update(cx, &mut |this, cx| {
+                let well = has_overview && has_lists && this.reading.error.is_none();
+                this.has_read(well, cx);
+            });
         })
         .detach();
     }
 
-    fn has_read(&mut self, cx: &mut Context<Self>) {
+    /// `well` when nothing is missing because it could not be read.
+    fn has_read(&mut self, well: bool, cx: &mut Context<Self>) {
         cx.emit(RepoEvent::Refreshed);
-        let (waiting, next) = self.refresh.done();
+        let (waiting, next) = self.refresh.done(well);
         for waiting in waiting {
             let _ = waiting.send(()); // perhaps nobody waits any more
         }
@@ -438,12 +445,12 @@ impl RepoState {
         }
     }
 
-    fn has_commits(&mut self, read: Result<Commits, String>, cx: &mut Context<Self>) {
+    fn has_overview(&mut self, read: Result<(Data, bool), String>, cx: &mut Context<Self>) {
         match read {
-            Ok((status, branches)) => {
+            Ok((Data { status, branches, conflicts, rebase, cherry_pick, .. }, _)) => {
                 self.set_error(None, cx);
                 let now = self.data.clone();
-                self.set_data(Data { status: Some(status), branches: Some(branches), ..now }, cx);
+                self.set_data(Data { status, branches, conflicts, rebase, cherry_pick, ..now }, cx);
             }
             Err(error) => self.set_error(Some(error), cx),
         }
@@ -588,49 +595,39 @@ impl RepoState {
 }
 
 type Files = (Arc<StatusReport>, Arc<Vec<ConflictFile>>);
-type Commits = (Arc<StatusReport>, Arc<Vec<BranchInfo>>);
-type State = (Arc<Vec<ConflictFile>>, Option<Arc<RebaseStatus>>, Option<Arc<CherryPickStatus>>);
 
 async fn read_files(core: Core, path: String, old: Data) -> Result<Files, String> {
-    let read = tokio::try_join!(core.repo_status(path.clone()), core.repo_conflicts(path));
-    read.map(|(status, conflicts)| (kept(old.status, status), kept(Some(old.conflicts), conflicts)))
+    let RepoFiles { status, conflicts } = core.repo_files(path).await?;
+    Ok((kept(old.status, status), kept(Some(old.conflicts), conflicts)))
 }
 
-async fn read_commits(core: Core, path: String, old: Data) -> Result<Commits, String> {
-    let read = tokio::try_join!(core.repo_status(path.clone()), core.list_branches(path));
-    read.map(|(status, branches)| (kept(old.status, status), kept(old.branches, branches)))
+/// With whether nothing is missing because it could not be read.
+async fn read_overview(core: Core, path: String, old: Data) -> Result<(Data, bool), String> {
+    let new = core.repo_overview(path).await?;
+    let data = Data {
+        status: Some(kept(old.status, new.status)),
+        branches: Some(kept(old.branches, new.branches)),
+        conflicts: kept(Some(old.conflicts), new.conflicts),
+        rebase: new.rebase.map(|new| kept(old.rebase, new)),
+        cherry_pick: new.cherry_pick.map(|new| kept(old.cherry_pick, new)),
+        ..Data::default()
+    };
+    Ok((data, new.complete))
 }
 
-/// What cannot be read counts as not there.
-async fn read_state(core: Core, path: String, old: Data) -> Result<State, String> {
-    let (conflicts, rebase, cherry_pick) = tokio::join!(
-        core.repo_conflicts(path.clone()),
-        core.repo_rebase_status(path.clone()),
-        core.repo_cherry_pick_status(path),
-    );
-    Ok((
-        kept(Some(old.conflicts), conflicts.unwrap_or_default()),
-        rebase.ok().map(|new| kept(old.rebase, new)),
-        cherry_pick.ok().map(|new| kept(old.cherry_pick, new)),
-    ))
-}
-
-async fn read_lists(core: Core, path: String, old: Data) -> Result<Data, String> {
-    let (remotes, remote_branches, tags, stashes, worktrees, submodules) = tokio::join!(
-        core.list_remotes(path.clone()),
-        core.list_remote_branches(path.clone()),
-        core.repo_tags(path.clone()),
-        core.repo_stash_list(path.clone()),
-        core.repo_worktree_list(path.clone()),
-        core.repo_submodules(path),
-    );
-    Ok(Data {
-        remotes: Some(kept(old.remotes, remotes.unwrap_or_default())),
-        remote_branches: Some(kept(old.remote_branches, remote_branches.unwrap_or_default())),
-        tags: Some(kept(old.tags, tags.unwrap_or_default())),
-        stashes: Some(kept(old.stashes, stashes.unwrap_or_default())),
-        worktrees: Some(kept(old.worktrees, worktrees.unwrap_or_default())),
+/// The same. What cannot be read counts as not there.
+async fn read_lists(core: Core, path: String, old: Data) -> Result<(Data, bool), String> {
+    let (lists, submodules) = tokio::join!(core.repo_lists(path.clone()), core.repo_submodules(path));
+    let new = lists?;
+    let well = new.complete && submodules.is_ok();
+    let data = Data {
+        remotes: Some(kept(old.remotes, new.remotes)),
+        remote_branches: Some(kept(old.remote_branches, new.remote_branches)),
+        tags: Some(kept(old.tags, new.tags)),
+        stashes: Some(kept(old.stashes, new.stashes)),
+        worktrees: Some(kept(old.worktrees, new.worktrees)),
         submodules: Some(kept(old.submodules, submodules.unwrap_or_default())),
         ..Data::default()
-    })
+    };
+    Ok((data, well))
 }

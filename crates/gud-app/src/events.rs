@@ -1,5 +1,7 @@
 //! What an interface is told without asking.
 
+use std::time::Instant;
+
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use serde_json::{json, Value};
@@ -12,7 +14,9 @@ use crate::rebase::TodoInfo;
 #[derive(Clone)]
 pub enum Event {
     /// Files of an open repository changed; `path` as `open_repo` returned it.
-    FsChanged { path: String },
+    /// With `only_files`, `repo_files` has all that can be another now. Who began
+    /// to read after `last` has seen it.
+    FsChanged { path: String, only_files: bool, last: Instant },
     /// The `gud` command or a second start asks to open a repository.
     OpenRepo { path: String },
     /// Git needs a user name, a password or a passphrase.
@@ -65,7 +69,10 @@ impl Event {
     /// is base64, because it need not be whole characters.
     pub fn payload(&self) -> Value {
         match self {
-            Self::FsChanged { path } => json!({ "path": path }),
+            // `ago` is in milliseconds, as there is no clock both sides have.
+            Self::FsChanged { path, only_files, last } => json!({
+                "path": path, "only_files": only_files, "ago": last.elapsed().as_millis() as u64
+            }),
             Self::OpenRepo { path } => json!({ "path": path }),
             Self::Prompt(info) => serde_json::to_value(info).unwrap_or_default(),
             Self::RebaseTodo(info) => serde_json::to_value(info).unwrap_or_default(),
@@ -101,8 +108,9 @@ impl Event {
 /// 1. `send` may be called from any thread, returns at once and never fails.
 /// 2. `Prompt`, `RebaseTodo`, `EditorMessage`, `PromptGone`, `OpenRepo`,
 ///    `TerminalOutput` and `TerminalExit` are never dropped or merged. Of
-///    `FsChanged` with the same path, `CloneProgress` with the same id and
-///    `UpdateProgress`, the latest is enough.
+///    `CloneProgress` with the same id and of `UpdateProgress`, the latest is
+///    enough. Two `FsChanged` with the same path are one with the later `last`,
+///    and `only_files` if both are.
 /// 3. The prompts of one git command share their session id. A second one with
 ///    a known id is a new question, not a repetition.
 pub trait EventSink: Send + Sync + 'static {

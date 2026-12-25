@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use gpui::prelude::*;
+use gud_app::remotes::BackgroundFetch;
 use gud_git::StatusReport;
 use gud_ui_core::notices::Facts;
 use gud_ui_core::repo::Scope;
@@ -66,10 +67,11 @@ impl AppModel {
         let (core, ticket, of) = (self.bridge.core().clone(), self.ticket(), path.clone());
         let fetched = self.fetch_in_background(of.clone());
         let done = move |this: &mut Self,
-                         fetched: Result<bool, String>,
+                         fetched: Result<BackgroundFetch, String>,
                          after: Option<StatusReport>,
                          cx: &mut Context<Self>| {
-            this.schedule.finish(&path, now(), fetched.as_ref().copied().map_err(String::as_str));
+            let ran = fetched.as_ref().map(|fetched| fetched.ran).map_err(String::as_str);
+            this.schedule.finish(&path, now(), ran);
             cx.notify();
             // New commits reach the screen by the change of files too, but
             // that need not have come yet.
@@ -85,7 +87,9 @@ impl AppModel {
         cx.spawn(async move |this, cx| {
             let fetched = fetched.await;
             let after = match &fetched {
-                Ok(true) => core.run(|core| async move { core.repo_status(of).await }).await.ok(),
+                Ok(BackgroundFetch { has_news: true, .. }) => {
+                    core.run(|core| async move { core.repo_status(of).await }).await.ok()
+                }
                 _ => None,
             };
             let _ = this.update(cx, |this, cx| {

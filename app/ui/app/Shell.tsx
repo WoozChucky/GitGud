@@ -31,9 +31,14 @@ export function Shell() {
   useEffect(() => terminals.endAllExcept(tabs.map(tab => tab.path)), [tabs]);
 
   useEffect(() => {
+    let focused = -Infinity;
     const onFocus = () => {
       const { active: path } = workspace.store.get();
-      if (path) void workspace.refresh(path);
+      // The window and the page in it both get the focus, one after the other.
+      // What was done elsewhere was done before the first of them.
+      const now = performance.now();
+      if (now - focused > 1000) focused = now;
+      if (path) void workspace.refresh(path, 'all', focused - 1);
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || overlayOpen()) return;

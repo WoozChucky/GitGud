@@ -202,7 +202,9 @@ export class App {
 
   async start(): Promise<void> {
     const { listen, invoke } = this.backend;
-    void listen<{ path: string }>('gud://fs-changed', payload => { if (payload?.path) void this.workspace.refresh(payload.path); });
+    void listen<{ path: string; only_files: boolean; ago: number }>('gud://fs-changed', payload => {
+      if (payload?.path) void this.workspace.refresh(payload.path, payload.only_files ? 'files' : 'all', performance.now() - payload.ago);
+    });
     void listen<{ path: string }>('cli://open-repo', payload => { if (payload?.path) void this.openAsked([payload.path]); });
     void invoke<AppState['about']>('about').then(about => this.store.set({ about }), () => {});
     await this.load();

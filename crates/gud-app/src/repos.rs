@@ -8,7 +8,7 @@ use gud_git::ops;
 use gud_git::ops::graph::{HistoryState, Streamed};
 use gud_graph::GraphModel;
 use gud_repos::RepoInfo;
-use gud_watch::{FsWatcher, Places};
+use gud_watch::{Change, FsWatcher, Places};
 use serde::Serialize;
 use tokio::sync::watch;
 
@@ -125,8 +125,9 @@ impl<'a> Opening<'a> {
             return;
         }
         let (events, path) = (self.core.events().clone(), root.display().to_string());
-        let watcher = gud_watch::spawn(places, gud_watch::DEFAULT_QUIET, move || {
-            events.send(Event::FsChanged { path: path.clone() });
+        let watcher = gud_watch::spawn(places, gud_watch::DEFAULT_QUIET, move |change| {
+            let Change { only_files, last } = change;
+            events.send(Event::FsChanged { path: path.clone(), only_files, last });
         });
         match watcher {
             Ok(watcher) => {
@@ -330,6 +331,26 @@ impl Core {
 
     pub async fn repo_status(&self, path: String) -> Result<ops::StatusReport, String> {
         ops::status::status(self.executor(), std::path::Path::new(&path)).await.map_err(|e| e.to_string())
+    }
+
+    // What a refresh asks: these, and the history. Each reads everything that
+    // belongs to it at once, because Git's answers to one part have others in
+    // them.
+
+    /// All that a change of files or of the index can change.
+    pub async fn repo_files(&self, path: String) -> Result<ops::RepoFiles, String> {
+        ops::files(self.executor(), std::path::Path::new(&path)).await.map_err(|e| e.to_string())
+    }
+
+    /// Status, branches, conflicts, and what waits for them.
+    pub async fn repo_overview(&self, path: String) -> Result<ops::Overview, String> {
+        ops::overview(self.executor(), std::path::Path::new(&path)).await.map_err(|e| e.to_string())
+    }
+
+    /// Remotes, tags, stashes and worktrees. What cannot be read counts as not
+    /// there.
+    pub async fn repo_lists(&self, path: String) -> Result<ops::RepoLists, String> {
+        Ok(ops::lists(self.executor(), std::path::Path::new(&path)).await)
     }
 
     pub async fn repo_graph(

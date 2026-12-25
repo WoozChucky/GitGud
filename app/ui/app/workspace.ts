@@ -108,6 +108,11 @@ export type RepoState = {
   reveal: { oid: string } | null;
 };
 
+/** What `repo_overview` and `repo_lists` answer. `complete` is false when
+ * something could not be read, which then counts as not there. */
+type Overview = { status: Status; branches: Branch[]; conflicts: ConflictFile[]; rebase: RebaseStatus; cherry_pick: CherryPickStatus; complete: boolean };
+type Lists = { remotes: Remote[]; remote_branches: RemoteBranch[]; tags: Tag[]; stashes: StashEntry[]; worktrees: Worktree[]; complete: boolean };
+
 export type CommandLog = { title: string; output: string; failed: boolean };
 export type WorkspaceState = {
   tabs: RepoTab[];
@@ -121,6 +126,10 @@ export type WorkspaceState = {
 
 /** `files` is only the working tree and the index: far quicker to read. */
 export type Scope = 'files' | 'all';
+
+/** What somebody wants to have read, and by when it had changed, as
+ * `performance.now()` counts. A refresh that began later has seen it. */
+type Wanted = { scope: Scope; changed: number };
 
 export type Notify = (message: string, isError?: boolean) => void;
 export type OperationOptions = {
@@ -178,7 +187,9 @@ export function failureReason(text: string): string {
  * it works on, so a late answer can only ever land in its own repository. */
 export class Workspace {
   readonly store = new Store<WorkspaceState>({ tabs: [], active: null, repos: {}, revealTab: null, log: null });
-  private refreshing = new Map<string, { again: Scope | null; done: Promise<void> }>();
+  private refreshing = new Map<string, { again: Wanted | null; done: Promise<void> }>();
+  /** When the last refresh began that could read everything it was for. */
+  private read = new Map<string, Partial<Record<Scope, number>>>();
   private activation = 0;
   private operations: Operation[] = [];
   /** The profile's end, and the switch that may bring it. */
@@ -258,6 +269,7 @@ export class Workspace {
     const closing = new Set(paths.filter(path => repos[path]));
     if (!closing.size) return;
     for (const { closed } of this.opening) closing.forEach(path => closed.add(path));
+    closing.forEach(path => this.read.delete(path));
     const rest = tabs.filter(tab => !closing.has(tab.path));
     let next = active;
     if (active !== null && closing.has(active)) {
@@ -294,6 +306,7 @@ export class Workspace {
     const { tabs } = this.store.get();
     this.activation++;
     for (const meanwhile of this.opening) meanwhile.all = true;
+    this.read.clear();
     this.store.set({ tabs: [], active: null, repos: {}, revealTab: null, log: null });
     await Promise.all(tabs.map(({ path }) => this.backend.invoke('close_repo', { path }).catch(() => {})));
   }
@@ -305,20 +318,27 @@ export class Workspace {
   // ---- refresh ----
 
   /** One refresh per repository at a time. Requests that arrive meanwhile
-   * share a single follow-up pass, and resolve once that one is done. */
-  refresh(path: string, scope: Scope = 'all'): Promise<void> {
+   * share a single follow-up pass, and resolve once that one is done. Nothing is
+   * read again that was read after it had `changed`. */
+  refresh(path: string, scope: Scope = 'all', changed = performance.now()): Promise<void> {
     if (!this.repo(path)) return Promise.resolve(); // closed meanwhile
+    const wanted: Wanted = { scope, changed };
     const running = this.refreshing.get(path);
     if (running) {
-      if (running.again !== 'all') running.again = scope;
+      const { again } = running;
+      running.again = again ? { scope: again.scope === 'all' ? 'all' : scope, changed: Math.max(again.changed, changed) } : wanted;
       return running.done;
     }
-    const entry: { again: Scope | null; done: Promise<void> } = { again: null, done: Promise.resolve() };
+    if (this.hasRead(path, wanted)) return Promise.resolve();
+    const entry: { again: Wanted | null; done: Promise<void> } = { again: null, done: Promise.resolve() };
     entry.done = (async () => {
       try {
-        for (let next: Scope | null = scope; next && this.repo(path); next = entry.again) {
+        for (let next: Wanted | null = wanted; next && this.repo(path) && !this.hasRead(path, next); next = entry.again) {
           entry.again = null;
-          await (next === 'all' ? this.load(path) : this.loadFiles(path));
+          const began = performance.now(), all = next.scope === 'all';
+          const well = await (all ? this.load(path) : this.loadFiles(path));
+          const time = well ? began : undefined;
+          if (this.repo(path)) this.read.set(path, { ...this.read.get(path), files: time, ...(all && { all: time }) });
         }
       } finally {
         this.refreshing.delete(path);
@@ -328,50 +348,53 @@ export class Workspace {
     return entry.done;
   }
 
-  private async loadFiles(path: string): Promise<void> {
-    const { invoke } = this.backend;
+  private hasRead(path: string, { scope, changed }: Wanted): boolean {
+    const began = this.read.get(path)?.[scope];
+    return began !== undefined && began > changed;
+  }
+
+  /** Whether all of it could be read, as with the next. */
+  private async loadFiles(path: string): Promise<boolean> {
     try {
-      const [status, conflicts] = await Promise.all([invoke<Status>('repo_status', { path }), invoke<ConflictFile[]>('repo_conflicts', { path })]);
+      const { status, conflicts } = await this.backend.invoke<{ status: Status; conflicts: ConflictFile[] }>('repo_files', { path });
       this.update(path, current => ({ status, conflicts, error: null, changedFile: current.changedFile && locate(status, current.changedFile) }));
+      return true;
     } catch (error) {
       this.update(path, { error: String(error) });
+      return false;
     }
   }
 
-  private async load(path: string): Promise<void> {
+  private async load(path: string): Promise<boolean> {
     const repo = this.repo(path);
-    if (!repo) return;
+    if (!repo) return false;
     const { invoke } = this.backend;
     const limit = repo.window;
-    const optional = <K extends keyof RepoState>(key: K, command: string, fallback: RepoState[K]) =>
-      invoke<RepoState[K]>(command, { path }).then(value => value, () => fallback).then(value => this.update(path, { [key]: value } as Partial<RepoState>));
 
     const core = Promise.all([
-      invoke<Status>('repo_status', { path }),
+      invoke<Overview>('repo_overview', { path }),
       invoke<GraphFeed>('repo_graph', { path, limit, exclude: repo.hidden }),
-      invoke<Branch[]>('list_branches', { path }),
-    ]).then(([status, feed, branches]) => this.update(path, current => ({
-      status, branches, error: null,
-      // Loading more commits meanwhile already brought a longer feed.
-      ...(current.window === limit ? { feed, maybeMore: feed.rows.length >= limit } : {}),
-      selection: reselect(current.selection, feed),
-      changedFile: current.changedFile && locate(status, current.changedFile),
-    })), error => this.update(path, { error: String(error) }));
+    ]).then(([{ status, branches, conflicts, rebase, cherry_pick: cherryPick, complete }, feed]) => {
+      this.update(path, current => ({
+        status, branches, conflicts, rebase, cherryPick, error: null,
+        // Loading more commits meanwhile already brought a longer feed.
+        ...(current.window === limit ? { feed, maybeMore: feed.rows.length >= limit } : {}),
+        selection: reselect(current.selection, feed),
+        changedFile: current.changedFile && locate(status, current.changedFile),
+      }));
+      return complete;
+    }, error => { this.update(path, { error: String(error) }); return false; });
+    if (path !== this.store.get().active) return core;
 
-    await Promise.all([
-      core,
-      optional('conflicts', 'repo_conflicts', []),
-      optional('rebase', 'repo_rebase_status', null),
-      optional('cherryPick', 'repo_cherry_pick_status', null),
-      ...(path === this.store.get().active ? [
-        optional('remotes', 'list_remotes', []),
-        optional('remoteBranches', 'list_remote_branches', []),
-        optional('tags', 'repo_tags', []),
-        optional('stashes', 'repo_stash_list', []),
-        optional('worktrees', 'repo_worktree_list', []),
-        optional('submodules', 'repo_submodules', []),
-      ] : []),
-    ]);
+    const nothing: Lists = { remotes: [], remote_branches: [], tags: [], stashes: [], worktrees: [], complete: false };
+    const lists = invoke<Lists>('repo_lists', { path }).catch(() => nothing).then(({ remote_branches: remoteBranches, complete, ...others }) => {
+      this.update(path, { ...others, remoteBranches });
+      return complete;
+    });
+    // They take far longer.
+    const submodules = invoke<Submodule[]>('repo_submodules', { path }).then(found => ({ found, well: true }), () => ({ found: [], well: false }))
+      .then(({ found, well }) => { this.update(path, { submodules: found }); return well; });
+    return (await Promise.all([core, lists, submodules])).every(Boolean);
   }
 
   async loadMore(path: string): Promise<void> {

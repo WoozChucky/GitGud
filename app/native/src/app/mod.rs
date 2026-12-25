@@ -23,7 +23,7 @@ mod while_here;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use futures::channel::oneshot;
 use gpui::{prelude::*, App, Entity, EventEmitter, Global, SharedString, Subscription, Task};
@@ -36,7 +36,7 @@ use gud_store::{Profiles, SessionTab, UiSettings};
 use gud_ui_core::history::{History, Place, Step};
 use gud_ui_core::hosting::Jumps;
 use gud_ui_core::notices::Facts;
-use gud_ui_core::repo::Scope;
+use gud_ui_core::repo::{Scope, Wanted};
 use gud_ui_core::sync::Schedule;
 use gud_ui_core::tabs::{Closed, Saving, Tabs};
 use gud_ui_core::Millis;
@@ -239,7 +239,9 @@ impl AppModel {
     fn hear(&mut self, events: Vec<Event>, cx: &mut Context<Self>) {
         for event in events {
             match &event {
-                Event::FsChanged { path } => self.files_changed(path, cx),
+                Event::FsChanged { path, only_files, last } => {
+                    self.files_changed(path, *only_files, *last, cx)
+                }
                 Event::OpenRepo { path } => self.open_asked(path.clone(), cx),
                 Event::UpdateProgress { received, total } => self.update_progress(*received, *total, cx),
                 _ => {}
@@ -558,11 +560,16 @@ impl AppModel {
         }
     }
 
-    fn files_changed(&mut self, path: &str, cx: &mut Context<Self>) {
+    /// GitGud's own commands are heard of as well, but are followed by a refresh
+    /// of their own, which mostly has seen it.
+    fn files_changed(&mut self, path: &str, only_files: bool, last: Instant, cx: &mut Context<Self>) {
         // Of the others only the number at the tab is seen. The rest is read
         // when they come to the front.
-        let scope = if self.tabs.active() == Some(path) { Scope::All } else { Scope::Files };
-        self.refresh(path, scope, cx);
+        let is_behind = self.tabs.active() != Some(path);
+        let scope = if only_files || is_behind { Scope::Files } else { Scope::All };
+        if let Some(repo) = self.repo(path).cloned() {
+            repo.update(cx, |repo, cx| drop(repo.refresh_for(Wanted { scope, changed: last }, cx)));
+        }
     }
 
     fn repo_changed(&mut self, repo: &Entity<RepoState>, cx: &mut Context<Self>) {

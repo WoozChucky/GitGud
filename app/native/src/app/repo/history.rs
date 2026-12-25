@@ -170,6 +170,7 @@ impl RepoState {
             Err(error) => {
                 if is_new {
                     self.reading.state = None;
+                    self.refresh.forget();
                 }
                 self.reading.wanted = None; // nobody can say where it is
                 if was_growing {

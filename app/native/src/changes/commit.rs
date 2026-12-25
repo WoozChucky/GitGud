@@ -1,6 +1,6 @@
 //! A commit: its message, who wrote it, and the files it changes.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui::{
@@ -9,7 +9,8 @@ use gpui::{
     Window,
 };
 use gpui_base::{Scrollbar, SelectableText, TestSupportExt as _};
-use gud_git::GraphRow;
+use gud_git::ops::CommitDetails;
+use gud_git::{CommitFileStatus, GraphRow};
 use gud_ui_core::drafts::{split_message, Message};
 
 use super::files::{Cursor, Does, Files, Hand, Key, Paths, Pressed, Step, MANY};
@@ -28,15 +29,8 @@ use crate::ui::{is_by_keyboard, mono, room_for_bar, tooltip, TreeRow, SCROLLBAR}
 struct Changed(Vec<(String, char)>);
 
 impl Changed {
-    /// Git answers with the paths and with the letters apart.
-    fn new(paths: Vec<String>, letters: Vec<gud_git::CommitFileStatus>) -> Self {
-        let letters: HashMap<String, char> =
-            letters.into_iter().filter_map(|file| Some((file.path, file.status.chars().next()?))).collect();
-        let letter = |path: String| {
-            let letter = letters.get(&path).copied().unwrap_or('M');
-            (path, letter)
-        };
-        Self(paths.into_iter().map(letter).collect())
+    fn new(files: Vec<CommitFileStatus>) -> Self {
+        Self(files.into_iter().map(|file| (file.path, file.status.chars().next().unwrap_or('M'))).collect())
     }
 
     /// "2 modified · 1 added". What was copied or has another type now counts
@@ -140,27 +134,17 @@ impl CommitView {
     fn load(&mut self, cx: &mut Context<Self>) {
         let repo = self.repo.read(cx);
         let (ticket, bridge, path) = (repo.ticket(), repo.bridge().clone(), repo.path().to_owned());
-        let (of, oid) = (path.clone(), self.oid.clone());
-        let message = |core: gud_app::Core| async move { core.commit_message(of, oid).await };
-        let read = |this: &mut Self, message: Result<String, String>, cx: &mut Context<Self>| {
-            // The first line is there already, from the graph.
-            let Ok(message) = message else { return };
-            this.message = Some(split_message(&message)).filter(|message| !message.summary.is_empty());
-            this.list.remeasure_items(0..1);
-            cx.notify();
-        };
-        bridge.call(ticket.clone(), message, read, cx);
         let oid = self.oid.clone();
-        let files = |core: gud_app::Core| async move {
-            let (paths, letters) = tokio::try_join!(
-                core.commit_files(path.clone(), oid.clone()),
-                core.commit_file_statuses(path, oid)
-            )?;
-            Ok(Arc::new(Changed::new(paths, letters)))
+        let read = |core: gud_app::Core| async move {
+            let CommitDetails { message, files } = core.commit_details(path, oid).await?;
+            Ok((message, Arc::new(Changed::new(files))))
         };
-        let read = |this: &mut Self, files: Result<Arc<Changed>, String>, cx: &mut Context<Self>| {
-            this.known = match files {
-                Ok(files) => {
+        let done = |this: &mut Self, read: Result<(String, Arc<Changed>), String>, cx: &mut Context<Self>| {
+            this.known = match read {
+                Ok((message, files)) => {
+                    // The first line is there already, from the graph.
+                    this.message =
+                        Some(split_message(&message)).filter(|message| !message.summary.is_empty());
                     let counts = files.counts(cx);
                     Known::Files(files, counts)
                 }
@@ -171,7 +155,7 @@ impl CommitView {
             this.follow(cx);
             cx.notify();
         };
-        bridge.call(ticket, files, read, cx);
+        bridge.call(ticket, read, done, cx);
     }
 
     /// The repository has changed. The commit itself never does.

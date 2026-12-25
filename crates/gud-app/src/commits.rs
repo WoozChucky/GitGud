@@ -115,12 +115,6 @@ impl Core {
         }
     }
 
-    /// Files a commit touched, using first-parent semantics for merges.
-    pub async fn commit_files(&self, path: String, oid: String) -> Result<Vec<String>, String> {
-        let repo = std::path::Path::new(&path);
-        gud_git::commit_file_list(self.executor(), repo, &oid).await.map_err(|e| e.to_string())
-    }
-
     /// Both sides of a commit's change to one file, for the Monaco diff view.
     pub async fn commit_file_sides(
         &self,
@@ -138,14 +132,10 @@ impl Core {
         gud_git::commit_message(self.executor(), repo, &oid).await.map_err(|e| e.to_string())
     }
 
-    /// Per-file statuses for the commit-detail summary.
-    pub async fn commit_file_statuses(
-        &self,
-        path: String,
-        oid: String,
-    ) -> Result<Vec<gud_git::CommitFileStatus>, String> {
+    /// Message and files together, for the commit detail.
+    pub async fn commit_details(&self, path: String, oid: String) -> Result<ops::CommitDetails, String> {
         let repo = std::path::Path::new(&path);
-        gud_git::commit_file_statuses(self.executor(), repo, &oid).await.map_err(|e| e.to_string())
+        ops::commit_details(self.executor(), repo, &oid).await.map_err(|e| e.to_string())
     }
 
     /// Per-line blame for one file at one revision (lossy-decoded).

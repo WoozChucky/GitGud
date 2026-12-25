@@ -51,7 +51,7 @@ export function CreatePull({ options, onClose }: { options: CreatePullOptions; o
   // What is new is told from the last fetch, so there has to be a recent one.
   const [fetched, setFetched] = useState<'waiting' | 'done' | 'failed'>('waiting');
   useEffect(() => {
-    shell.invoke<boolean>('fetch_in_background', { path }).then(done => setFetched(done ? 'done' : 'failed'), () => setFetched('failed'));
+    shell.invoke<{ ran: boolean }>('fetch_in_background', { path }).then(({ ran }) => setFetched(ran ? 'done' : 'failed'), () => setFetched('failed'));
   }, []);
   const [head, setHead] = useState(options.branch);
   const [picked, setPicked] = useState<{ target?: number; base?: string }>({});

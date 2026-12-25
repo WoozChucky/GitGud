@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use common::place::{commit, git, many_commits, until, wait, write, Place};
 use common::Ui;
-use gitgud_native::app::{self, actions, flow, AppModel, RepoState};
+use gitgud_native::app::{self, actions, flow, AppModel, RepoEvent, RepoState};
 use gpui_kit::{
     div, App, Context, Entity, FocusHandle, Focusable, IntoElement, Render, TestAppContext, Window,
 };
@@ -134,7 +134,7 @@ fn a_change_of_files_is_seen_and_repeats_draw_nothing(cx: &mut TestAppContext) {
 
     commit(&a, "b.txt", "b\n", "Second");
     write(&a, "a.txt", "two\n");
-    events.send(Event::FsChanged { path: a.clone() });
+    events.send(Event::FsChanged { path: a.clone(), only_files: false, last: Instant::now() });
     until(cx, "the tab shows it", |cx| model.read_with(cx, |model, _| model.changes(&a) == 1));
     let rows = |cx: &mut TestAppContext| {
         behind.read_with(cx, |repo, _| repo.data().graph.as_ref().unwrap().rows.len())
@@ -159,6 +159,45 @@ fn a_change_of_files_is_seen_and_repeats_draw_nothing(cx: &mut TestAppContext) {
     front.read_with(cx, |repo, _| {
         assert!(std::sync::Arc::ptr_eq(before.graph.as_ref().unwrap(), repo.data().graph.as_ref().unwrap()));
     });
+}
+
+/// A command of GitGud is followed by a refresh, and then the file watcher
+/// tells of it as well.
+#[gpui_kit::test]
+fn what_was_read_already_is_not_read_again(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let model = place.model(cx);
+    let a = place.repo("a");
+    let repo = open(&model, &a, cx);
+    let events = model.read_with(cx, |model, _| model.bridge().core().events().clone());
+    let read = Rc::new(Cell::new(0));
+    let of = read.clone();
+    let _hearing = cx.update(|cx| {
+        cx.subscribe(&repo, move |_, event: &RepoEvent, _| {
+            if *event == RepoEvent::Refreshed {
+                of.set(of.get() + 1);
+            }
+        })
+    });
+    let tell = |only_files, last, cx: &mut TestAppContext| {
+        events.send(Event::FsChanged { path: a.clone(), only_files, last });
+        wait(cx, 1000);
+        read.take()
+    };
+
+    let before = Instant::now();
+    refresh(&repo, cx);
+    assert_eq!(tell(false, before, cx), 1, "only what was asked for");
+    assert_eq!((tell(true, before, cx), tell(false, before, cx)), (0, 0));
+    assert_eq!(tell(true, Instant::now(), cx), 1, "that came later");
+    assert_eq!(tell(false, before, cx), 0);
+
+    // What could not be read is tried again.
+    std::fs::rename(place.path("a/.git"), place.path("a/was")).unwrap();
+    refresh(&repo, cx);
+    std::fs::rename(place.path("a/was"), place.path("a/.git")).unwrap();
+    assert!(tell(false, before, cx) > 0);
+    repo.read_with(cx, |repo, _| assert!(repo.error().is_none()));
 }
 
 #[gpui_kit::test]
@@ -642,7 +681,7 @@ fn what_opens_too_late_is_not_watched(cx: &mut TestAppContext) {
     let of = changed.clone();
     let _hearing = ui.cx.update(|cx| {
         cx.subscribe(&model, move |_, event: &Event, _| {
-            if let Event::FsChanged { path } = event {
+            if let Event::FsChanged { path, .. } = event {
                 of.borrow_mut().push(path.clone());
             }
         })

@@ -215,7 +215,7 @@ describe('after a restart', () => {
         await ask();
         const status = fake.handlers.repo_status;
         fake.handlers.repo_status = args => ({ ...status(args) as object, head_oid: oid(7) });
-        await act(async () => fake.emit('gud://fs-changed', { path: '/src/alpha' }));
+        await act(async () => fake.emit('gud://fs-changed', { path: '/src/alpha', only_files: false, ago: 0 }));
         await settle();
         await agree();
         expect(fake.calls('commit')).toEqual([]);
@@ -393,7 +393,7 @@ describe('settings that cannot be loaded', () => {
       // Nor without a branch, where a commit is easily lost.
       const status = fake.handlers.repo_status;
       fake.handlers.repo_status = args => ({ ...status(args) as object, branch: null });
-      await act(async () => { fake.emit('gud://fs-changed', { path: '/src/alpha' }); await vi.advanceTimersByTimeAsync(100); });
+      await act(async () => { fake.emit('gud://fs-changed', { path: '/src/alpha', only_files: false, ago: 0 }); await vi.advanceTimersByTimeAsync(100); });
       app.drafts.change('/src/alpha', { amend: false });
       await act(async () => { void app.commands.commit('/src/alpha'); });
       expect($('.gg-modal-card').textContent).toContain('HEAD');
@@ -924,10 +924,10 @@ describe('a branch that is here and on the remote', () => {
   const choose = async (target: Element, label: string) => { await menu(target); await pick('Delete'); await pick(label); };
   const confirm = async () => { await click($('.gg-modal-card .btn-danger')); await settle(); };
   beforeEach(async () => {
-    const remotes = fake.handlers.list_remote_branches({}) as object[];
-    fake.handlers.list_remote_branches = () => [...remotes, { name: 'feat/search', remote: 'origin', oid: oid(2), subject: 's' }];
-    const branches = fake.handlers.list_branches({}) as { name: string }[];
-    fake.handlers.list_branches = () => branches.map(branch => branch.name === 'feat/tree' ? { ...branch, upstream: 'origin/main' } : branch);
+    const remotes = fake.parts.remoteBranches({}) as object[];
+    fake.parts.remoteBranches = () => [...remotes, { name: 'feat/search', remote: 'origin', oid: oid(2), subject: 's' }];
+    const branches = fake.parts.branches({}) as { name: string }[];
+    fake.parts.branches = () => branches.map(branch => branch.name === 'feat/tree' ? { ...branch, upstream: 'origin/main' } : branch);
     await boot();
     await open('/src/alpha');
   });
@@ -1071,9 +1071,84 @@ describe('changes', () => {
 
   it('refreshes the repository that changed on disk', async () => {
     fake.state.entries = [];
-    await act(async () => fake.emit('gud://fs-changed', { path: '/src/alpha' }));
+    await act(async () => fake.emit('gud://fs-changed', { path: '/src/alpha', only_files: false, ago: 0 }));
     await settle();
     expect(texts('.empty-state-title')).toEqual(['Working tree clean']);
+  });
+
+  describe('reads no more than it has to', () => {
+    const READS = ['repo_files', 'repo_overview', 'repo_graph', 'repo_lists', 'repo_submodules'];
+    const ALL = READS.slice(1);
+    let seen: number[];
+    const counts = () => READS.map(name => fake.calls(name).length);
+    /** What has been read since it was asked last. */
+    const read = () => { const now = counts(), names = READS.flatMap((name, i) => Array<string>(now[i] - seen[i]).fill(name)); seen = now; return names; };
+    const changed = async (only_files: boolean, ago = 0) => { await act(async () => fake.emit('gud://fs-changed', { path: '/src/alpha', only_files, ago })); await settle(); };
+    beforeEach(async () => { await settle(); seen = counts(); });
+
+    it('after files have changed, and after anything else has', async () => {
+      await changed(true);
+      expect(read()).toEqual(['repo_files']);
+      await changed(false);
+      expect(read()).toEqual(ALL);
+    });
+
+    it('when what changed was there already, as after a command of its own', async () => {
+      await act(() => app.workspace.refresh('/src/alpha'));
+      expect(read()).toEqual(ALL);
+      await changed(false, 60_000);
+      await changed(true, 60_000);
+      expect(read()).toEqual([]);
+      await changed(false);
+      expect(read()).toEqual(ALL);
+    });
+
+    it('while a refresh runs that has seen it, but again for what came later', async () => {
+      const status = deferred<void>(), answer = fake.handlers.repo_status;
+      fake.handlers.repo_status = async args => { await status.promise; return answer(args); };
+      let running!: Promise<void>;
+      await act(async () => { running = app.workspace.refresh('/src/alpha'); });
+      await changed(false, 60_000);
+      await act(async () => { status.resolve(); await running; });
+      expect(read()).toEqual(ALL);
+
+      const second = deferred<void>();
+      fake.handlers.repo_status = async args => { await second.promise; return answer(args); };
+      await act(async () => { running = app.workspace.refresh('/src/alpha'); });
+      await changed(false, 60_000);
+      await changed(true);
+      await act(async () => { second.resolve(); await running; });
+      expect(read().sort()).toEqual([...ALL, ...ALL].sort()); // of all that was asked, the most and the latest
+    });
+
+    it('but again when something could not be read', async () => {
+      const lists = fake.handlers.repo_lists;
+      fake.handlers.repo_lists = args => ({ ...lists(args) as object, complete: false });
+      await act(() => app.workspace.refresh('/src/alpha'));
+      read();
+      await changed(false, 60_000);
+      expect(read()).toEqual(ALL);
+      fake.handlers.repo_files = () => { throw 'gone'; };
+      await changed(true);
+      expect($('#repo-view').textContent).toContain('gone');
+      read();
+      await changed(false, 60_000);
+      expect(read()).toEqual(ALL);
+    });
+
+    it('once when the window gets the focus, however often it is told', async () => {
+      const now = vi.spyOn(performance, 'now').mockImplementation(() => clock);
+      let clock = 1e9;
+      const focus = async () => { await act(async () => { window.dispatchEvent(new Event('focus')); }); await settle(); };
+      await focus();
+      clock += 50;
+      await focus();
+      expect(read()).toEqual(ALL);
+      clock += 5000;
+      await focus();
+      expect(read()).toEqual(ALL);
+      now.mockRestore();
+    });
   });
 });
 
@@ -1091,8 +1166,7 @@ describe('commits and shortcuts', () => {
   });
 
   it('previews the files of a commit while walking them with the arrow keys', async () => {
-    fake.handlers.commit_files = () => ['a.ts', 'b.ts', 'c.ts', 'd.ts'];
-    fake.handlers.commit_file_statuses = () => [];
+    fake.parts.commitFiles = () => ['a.ts', 'b.ts', 'c.ts', 'd.ts'].map(path => ({ path, status: 'M' }));
     fake.handlers.commit_file_sides = () => { throw 'not needed'; };
     await click($(`[data-oid="${oid(2)}"]`));
     await settle();
@@ -1169,7 +1243,7 @@ describe('commits and shortcuts', () => {
   });
 
   it('shows a stopped rebase with its conflicts, and continues only without them', async () => {
-    fake.handlers.repo_rebase_status = () => ({ in_progress: true, head_name: 'refs/heads/main' });
+    fake.parts.rebase = () => ({ in_progress: true, head_name: 'refs/heads/main' });
     fake.state.conflicts = [{ xy: 'UU', path: 'x.ts', worktree: 'x', binary: false, has_markers: true, has_base: true, has_ours: true, has_theirs: true }];
     await act(() => app.workspace.refresh('/src/alpha'));
     expect($('.conflict-path').textContent).toBe('x.ts');
@@ -2024,9 +2098,9 @@ describe('failures', () => {
 
   it('stay inside the panel that broke, and end with another repository or a retry', async () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const worktrees = fake.handlers.repo_worktree_list;
+    const worktrees = fake.parts.worktrees;
     // A worktree without a path is what a mismatch with the backend looks like.
-    fake.handlers.repo_worktree_list = ({ path }) => path === '/src/beta' ? [{ branch: null }] : [];
+    fake.parts.worktrees = ({ path }) => path === '/src/beta' ? [{ branch: null }] : [];
     await boot();
     await open('/src/alpha');
     await open('/src/beta');
@@ -2037,7 +2111,7 @@ describe('failures', () => {
     expect([activeTab(), $('.guard')]).toEqual(['alpha', null]);
     await open('/src/beta');
     expect($('.guard')).not.toBeNull();
-    fake.handlers.repo_worktree_list = worktrees;
+    fake.parts.worktrees = worktrees;
     await act(() => app.workspace.refresh('/src/beta'));
     await click($('.guard button'));
     await settle();
@@ -2271,8 +2345,8 @@ describe('starting a pull request', () => {
   });
 
   it('gives a branch that follows main a place of its own instead of pushing to main', async () => {
-    const branches = fake.handlers.list_branches({}) as Array<Record<string, unknown>>;
-    fake.handlers.list_branches = () => branches.map(branch => branch.name === 'feat/search' ? { ...branch, upstream: 'origin/main', ahead: 1 } : branch);
+    const branches = fake.parts.branches({}) as Array<Record<string, unknown>>;
+    fake.parts.branches = () => branches.map(branch => branch.name === 'feat/search' ? { ...branch, upstream: 'origin/main', ahead: 1 } : branch);
     await boot();
     await open('/src/alpha');
     await start('feat/search');
@@ -2353,7 +2427,7 @@ describe('starting a pull request', () => {
   });
 
   it('fetches before saying that there is nothing to merge, and says why it cannot go on', async () => {
-    const news = deferred<boolean>();
+    const news = deferred<{ ran: boolean; has_news: boolean }>();
     let total = 0;
     fake.handlers.pull_commits = () => ({ total, commits: [] });
     await boot();
@@ -2365,7 +2439,7 @@ describe('starting a pull request', () => {
     await type(field('title'), 'Mine');
     expect(texts('#create-pull-commits')).toEqual(['Looking for new commits…']);
     expect(create().disabled).toBe(true);
-    await act(async () => news.resolve(true));
+    await act(async () => news.resolve({ ran: true, has_news: true }));
     await settle();
     const reason = 'Nothing to merge: main already has everything on this branch.';
     expect([create().disabled, create().title, write().disabled, write().title]).toEqual([true, reason, true, reason]);

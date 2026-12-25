@@ -40,31 +40,70 @@ fn the_text_before_the_first_commit_is_no_commit() {
 }
 
 mod refreshing {
+    use std::time::Instant;
+
     use super::*;
 
     #[test]
     fn one_at_a_time_and_one_more_for_all_that_asked_meanwhile() {
+        let (files, all) = (|| Wanted::now(Scope::Files), || Wanted::now(Scope::All));
         let mut refresh = Refresh::default();
-        assert_eq!(refresh.ask(Scope::Files, 1), Some(Scope::Files));
-        assert_eq!(refresh.ask(Scope::Files, 2), None);
-        assert_eq!(refresh.ask(Scope::All, 3), None);
-        assert_eq!(refresh.ask(Scope::Files, 4), None);
+        assert_eq!(refresh.ask(files(), 1), Some(Scope::Files));
+        assert_eq!(refresh.ask(files(), 2), None);
+        assert_eq!(refresh.ask(all(), 3), None);
+        assert_eq!(refresh.ask(files(), 4), None);
         // What 2 to 4 wait for may have changed after the first one had read it.
-        assert_eq!(refresh.done(), (vec![1], Some(Scope::All)));
-        assert_eq!(refresh.ask(Scope::Files, 5), None);
-        assert_eq!(refresh.done(), (vec![2, 3, 4], Some(Scope::Files)));
-        assert_eq!(refresh.done(), (vec![5], None));
-        assert_eq!(refresh.ask(Scope::All, 6), Some(Scope::All));
+        assert_eq!(refresh.done(true), (vec![1], Some(Scope::All)));
+        assert_eq!(refresh.ask(files(), 5), None);
+        assert_eq!(refresh.done(true), (vec![2, 3, 4], Some(Scope::Files)));
+        assert_eq!(refresh.done(true), (vec![5], None));
+        assert_eq!(refresh.ask(all(), 6), Some(Scope::All));
+    }
+
+    /// GitGud reads after its own command, and then hears of the files that
+    /// command has changed.
+    #[test]
+    fn what_a_refresh_has_seen_is_not_read_again() {
+        let changed = |scope, changed: Instant| Wanted { scope, changed };
+        let mut refresh = Refresh::default();
+        let before = Instant::now();
+        assert_eq!(refresh.ask(changed(Scope::All, before), 1), Some(Scope::All));
+        assert_eq!(refresh.ask(changed(Scope::Files, before), 2), None);
+        assert_eq!(refresh.done(true), (vec![1, 2], None), "while it runs");
+        assert_eq!(refresh.ask(changed(Scope::All, before), 3), None, "after it");
+        assert_eq!(refresh.ask(Wanted::now(Scope::Files), 4), Some(Scope::Files), "that is later");
+        let between = Instant::now();
+        assert_eq!(refresh.done(true), (vec![4], None));
+        assert_eq!(refresh.ask(changed(Scope::All, before), 5), None, "all of it is still known");
+        let _ = refresh.ask(changed(Scope::Files, between), 6);
+        assert_eq!(refresh.done(true), (vec![6], None));
+        assert_eq!(refresh.ask(changed(Scope::Files, between), 7), None, "staged by GitGud itself");
+        assert_eq!(refresh.ask(changed(Scope::All, between), 8), Some(Scope::All));
+
+        // Only the files were read, only part of it, or it is wrong by now.
+        let mut refresh = Refresh::default();
+        let _ = refresh.ask(changed(Scope::Files, before), 1);
+        assert_eq!(refresh.ask(changed(Scope::All, before), 2), None);
+        assert_eq!(refresh.done(true), (vec![1], Some(Scope::All)));
+        assert_eq!(refresh.ask(changed(Scope::All, before), 3), None);
+        assert_eq!(refresh.done(false), (vec![2], Some(Scope::All)));
+        assert_eq!(refresh.done(false), (vec![3], None));
+        assert_eq!(refresh.ask(changed(Scope::Files, before), 4), Some(Scope::Files));
+        assert_eq!(refresh.done(true), (vec![4], None));
+        assert_eq!(refresh.ask(changed(Scope::Files, before), 5), None);
+        refresh.forget();
+        assert_eq!(refresh.ask(changed(Scope::Files, before), 6), Some(Scope::Files));
     }
 
     #[test]
     fn nobody_waits_for_a_closed_repository() {
+        let all = || Wanted::now(Scope::All);
         let mut refresh = Refresh::default();
-        let _ = refresh.ask(Scope::All, 1);
-        let _ = refresh.ask(Scope::All, 2);
+        let _ = refresh.ask(all(), 1);
+        let _ = refresh.ask(all(), 2);
         assert_eq!(refresh.stop(), [1, 2]);
-        assert_eq!(refresh.done(), (vec![], None));
-        assert_eq!(refresh.ask(Scope::All, 3), Some(Scope::All));
+        assert_eq!(refresh.done(true), (vec![], None));
+        assert_eq!(refresh.ask(all(), 3), Some(Scope::All));
     }
 }
 

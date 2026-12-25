@@ -13,12 +13,6 @@ fn norm_path(p: &str) -> String {
 }
 
 impl Core {
-    pub async fn repo_worktree_list(&self, path: String) -> Result<Vec<ops::worktree::WorktreeInfo>, String> {
-        ops::worktree::worktree_list(self.executor(), std::path::Path::new(&path))
-            .await
-            .map_err(|e| e.to_string())
-    }
-
     pub async fn repo_worktree_add(
         &self,
         path: String,
@@ -72,10 +66,6 @@ impl Core {
             .await
             .map_err(|e| e.to_string())?;
         Ok(remote_out(run))
-    }
-
-    pub async fn repo_tags(&self, path: String) -> Result<Vec<ops::tag::TagInfo>, String> {
-        ops::tag::tags(self.executor(), std::path::Path::new(&path)).await.map_err(|e| e.to_string())
     }
 
     pub async fn repo_tag_create(

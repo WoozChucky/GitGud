@@ -29,6 +29,15 @@ export function fakeBackend() {
     oid: oid(n), lane: 0, parents: n < 3 ? [oid(n + 1)] : [], subject: 'Commit ' + n, author_name: 'Ann', author_email: 'ann@x', author_time: 1, refs: [], is_head: n === 1, ...extra,
   });
   const branch = (name: string, n: number, extra: Args = {}) => ({ name, oid: oid(n), upstream: null, ahead: 0, behind: 0, is_current: false, subject: 's', ...extra });
+  /** What the answers to a refresh and to a click on a commit are made of. */
+  const parts: Record<'branches' | 'remotes' | 'remoteBranches' | 'tags' | 'worktrees' | 'rebase' | 'cherryPick' | 'commitFiles', Handler> = {
+    branches: () => [branch('main', 1, { is_current: true, upstream: 'origin/main', ahead: 1 }), branch('feat/search', 2), branch('feat/tree', 99)],
+    remotes: () => [{ name: 'origin', url: 'https://github.com/o/r.git' }],
+    remoteBranches: () => [{ name: 'main', remote: 'origin', oid: oid(1), subject: 's' }, { name: 'fix/bug', remote: 'origin', oid: oid(3), subject: 's' }],
+    tags: () => [{ name: 'v1', annotated: false, oid: oid(3), subject: 's', date: '' }],
+    worktrees: () => [], rebase: () => ({ in_progress: false }), cherryPick: () => ({ in_progress: false }),
+    commitFiles: () => [{ path: 'src/a.ts', status: 'M' }],
+  };
   const handlers: Record<string, Handler> = {
     list_profiles: () => state.profiles,
     create_profile: ({ draft }) => state.profiles = { ...state.profiles, profiles: [...state.profiles.profiles, { id: 'new', ...draft }] },
@@ -53,17 +62,22 @@ export function fakeBackend() {
       head_branch: 'main', head_oid: oid(1), edges: [{ from_oid: oid(1), to_oid: oid(2), from_lane: 0, to_lane: 0, lane: 0 }],
       rows: [row(1, { refs: [{ name: 'main', kind: 'branch' }, { name: 'origin/main', kind: 'remote' }] }), row(2, { refs: [{ name: 'feat/search', kind: 'branch' }] }), row(3)],
     }),
-    list_branches: () => [branch('main', 1, { is_current: true, upstream: 'origin/main', ahead: 1 }), branch('feat/search', 2), branch('feat/tree', 99)],
-    list_remotes: () => [{ name: 'origin', url: 'https://github.com/o/r.git' }],
-    list_remote_branches: () => [{ name: 'main', remote: 'origin', oid: oid(1), subject: 's' }, { name: 'fix/bug', remote: 'origin', oid: oid(3), subject: 's' }],
-    repo_tags: () => [{ name: 'v1', annotated: false, oid: oid(3), subject: 's', date: '' }],
+    repo_files: async args => ({ status: await handlers.repo_status(args), conflicts: state.conflicts }),
+    repo_overview: async args => ({
+      status: await handlers.repo_status(args), branches: parts.branches(args), conflicts: state.conflicts,
+      rebase: parts.rebase(args), cherry_pick: parts.cherryPick(args), complete: true,
+    }),
+    repo_lists: args => ({
+      remotes: parts.remotes(args), remote_branches: parts.remoteBranches(args), tags: parts.tags(args),
+      stashes: handlers.repo_stash_list(args), worktrees: parts.worktrees(args), complete: true,
+    }),
     repo_stash_list: () => [{ index: 'stash@{0}', oid: oid(50), subject: 'On main: half done' }],
-    repo_worktree_list: () => [], repo_submodules: () => [],
-    repo_conflicts: () => state.conflicts, repo_rebase_status: () => ({ in_progress: false }), repo_cherry_pick_status: () => ({ in_progress: false }),
-    commit_message: ({ oid: id }) => 'Message of ' + Number.parseInt(id, 16) + '\n\nBody', commit_file_statuses: () => [{ path: 'src/a.ts', status: 'M' }], commit_files: () => ['src/a.ts'],
+    repo_submodules: () => [],
+    commit_message: ({ oid: id }) => 'Message of ' + Number.parseInt(id, 16) + '\n\nBody',
+    commit_details: async args => ({ message: await handlers.commit_message(args), files: parts.commitFiles(args) }),
     stage_files: ({ paths }) => { state.entries = state.entries.map(entry => paths.includes(entry.Untracked?.path) ? { Modified: { path: entry.Untracked.path, xy: 'A.' } } : entry); },
     unstage_files: () => null, discard_files: () => null, commit: () => { state.entries = []; },
-    checkout_branch: () => done, fetch_remote: () => done, fetch_in_background: () => true, repo_stash_pop: () => done, delete_branch: () => null, delete_remote_branch: () => done, commits_only_on: () => 0,
+    checkout_branch: () => done, fetch_remote: () => done, fetch_in_background: () => ({ ran: true, has_news: true }), repo_stash_pop: () => done, delete_branch: () => null, delete_remote_branch: () => done, commits_only_on: () => 0,
     pull_targets: ({ profile }) => ({ host: hostOf(profile), provider: 'github', targets: [{ repo: { owner: 'o', name: 'r' }, default_branch: 'main', branches: ['feat/search', 'fix/bug', 'main'], remote: 'origin' }] }),
     pull_commits: () => ({ total: 1, commits: [{ subject: 'Add search', body: 'Across files' }] }), push_repo: () => done, repo_merge: () => done,
     repo_pulls: () => [], repo_issues: () => [],
@@ -89,7 +103,7 @@ export function fakeBackend() {
     },
   };
   return {
-    backend, handlers, state,
+    backend, handlers, parts, state,
     emit: (event: string, payload: unknown) => events[event]?.forEach(handler => handler(payload)),
     /** Without the profile that `App` adds. */
     calls: (command: string) => invoke.mock.calls.filter(([name]) => name === command).map(([, args = {}]) => {
