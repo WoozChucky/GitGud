@@ -20,7 +20,8 @@ use std::sync::Arc;
 
 use gud_app::diffs::HunkDiffView;
 use gud_app::lifecycle::instance::Instance;
-use gud_app::lifecycle::{self, interface};
+use gud_app::lifecycle::interface::{self, Interface, InterfaceState, OfferAnswer};
+use gud_app::lifecycle::{self};
 use gud_app::remotes::RemoteOpOutput;
 use gud_app::repos::RepoSummary;
 use gud_app::terminals::TerminalOptions;
@@ -189,6 +190,16 @@ fn install_update(
     updates: State<'_, updating::Updates>,
 ) -> Result<(), String> {
     updating::install(&app, &state, &updates, leave_instance)
+}
+
+#[tauri::command]
+async fn interface_state(state: State<'_, Core>) -> Result<InterfaceState, String> {
+    state.interface_state().await
+}
+
+#[tauri::command]
+fn answer_offer(state: State<'_, Core>, answer: OfferAnswer) -> Result<(), String> {
+    state.answer_offer(answer)
 }
 
 #[tauri::command]
@@ -1502,6 +1513,7 @@ fn main() {
         runtime: runtime.handle().clone(),
         helpers: folder.clone(),
         version: env!("CARGO_PKG_VERSION"),
+        interface: Interface::Web,
     });
     let (loading, crashed, starting) = (core.clone(), core.clone(), core.clone());
     let app = tauri::Builder::default()
@@ -1555,6 +1567,8 @@ fn main() {
             check_for_updates,
             download_update,
             install_update,
+            interface_state,
+            answer_offer,
             about,
             note_problem,
             recent_problems,

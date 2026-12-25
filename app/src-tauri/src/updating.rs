@@ -273,6 +273,7 @@ mod tests {
             runtime: runtime.handle().clone(),
             helpers: Default::default(),
             version: "1.2.3",
+            interface: gud_app::lifecycle::interface::Interface::Web,
         });
         let app = tauri::test::mock_app();
         let updates = Updates {

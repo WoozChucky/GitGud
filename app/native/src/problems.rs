@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use gud_app::problems;
 
+use crate::alive;
+
 /// Exit codes, for whoever started the program.
 pub mod exit {
     /// The program must not be started like this.
@@ -73,6 +75,7 @@ pub fn watch() {
         let text = info.payload().downcast_ref::<String>().cloned().unwrap_or_default();
         if ends_drawing(thread.name(), &text) {
             // The window would stay as it is for ever.
+            alive::failed("the graphics device is gone");
             std::process::exit(exit::DEVICE_LOST);
         }
     }));

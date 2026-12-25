@@ -89,6 +89,19 @@ Restoring does not reorder the recent list.
   (`imported` in `ui-state.json`), after two starts in a row that failed, or
   after three bad endings within a day (`native-run.json`). Another version,
   another graphics driver or a new choice ends that pause.
+- The native program counts only when `gitgud-native.exe` is beside
+  `gitgud.exe`, as long as its own headers say, and of the same version
+  (`program.rs`). One that an installer or a virus scanner left halfway counts as
+  not installed.
+- While native runs it holds `native-alive.json`, and a normal end removes it
+  (`alive.rs`). The next start of either interface counts a file that was left
+  behind as a crash, and notes it in the problem log. When the user has signed
+  out of Windows since, or the computer was off, it is no crash; the time of the
+  sign-in tells, because Windows only sleeps when it is shut down.
+- Web offers the native interface (`interface_state`) as long as nothing was
+  chosen, native is installed and has not failed in this version, and the offer
+  was not answered (`gg.native-offer` in `ui-state.json`). A native window that
+  came up once is an answer too.
 
 ## Layout
 

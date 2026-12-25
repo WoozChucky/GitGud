@@ -19,6 +19,7 @@ use tokio::sync::oneshot;
 
 use crate::editor::EditorHub;
 use crate::events::EventSink;
+use crate::lifecycle::interface::Interface;
 use crate::prompts::{GitWatcher, PromptHub};
 use crate::rebase::RebaseHub;
 use crate::repos::Watchers;
@@ -37,6 +38,8 @@ pub struct CoreOptions {
     pub helpers: PathBuf,
     /// The version the program reports itself as.
     pub version: &'static str,
+    /// The one this program shows.
+    pub interface: Interface,
 }
 
 /// GitGud without an interface. Clones are the same GitGud.
@@ -60,6 +63,7 @@ struct Inner {
     events: Arc<dyn EventSink>,
     runtime: Handle,
     version: &'static str,
+    interface: Interface,
     /// Without any, and nobody active, while the list could not be read.
     profiles: Mutex<Profiles>,
     /// Settings of the active profile. Defaults while they could not be read,
@@ -128,6 +132,15 @@ impl Core {
     /// The version the program reports itself as.
     pub(crate) fn version(&self) -> &'static str {
         self.0.version
+    }
+
+    pub(crate) fn interface(&self) -> Interface {
+        self.0.interface
+    }
+
+    /// The folder of the program.
+    pub(crate) fn helpers(&self) -> &Path {
+        &self.0.helpers
     }
 
     pub(crate) fn profiles(&self) -> &Mutex<Profiles> {
@@ -226,6 +239,7 @@ impl Core {
             events: options.events,
             runtime: options.runtime,
             version: options.version,
+            interface: options.interface,
             settings: Mutex::new(settings),
             unsaved: Mutex::default(),
             damaged: Mutex::new(damaged.into_iter().map(|file| (file, false)).collect()),

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use gud_app::lifecycle::interface::Interface;
 use gud_app::{Core, CoreOptions, Event, EventSink};
 use gud_ipc::protocol::PromptKind;
 use gud_store::{ProfileDraft, Vault};
@@ -163,6 +164,7 @@ impl Program {
             runtime: tokio::runtime::Handle::current(),
             helpers,
             version: "1.2.3",
+            interface: Interface::Native,
         });
         core.start(core.handler()).await.unwrap();
         Self { core, events, repo, switch_to: None, commits: 0, _folder: folder }

@@ -12,6 +12,7 @@ use std::task::Poll;
 
 use futures::task::AtomicWaker;
 use gpui::{App, Context, Entity};
+use gud_app::lifecycle::interface::Interface;
 use gud_app::{Core, CoreOptions, CoreTask, Event, EventSink};
 use tokio::runtime::Handle;
 
@@ -139,6 +140,7 @@ impl Bridge {
             runtime,
             helpers: exe.and_then(|exe| Some(exe.parent()?.to_owned())).unwrap_or_default(),
             version: env!("CARGO_PKG_VERSION"),
+            interface: Interface::Native,
         });
         Self { core, inbox }
     }

@@ -103,6 +103,13 @@
       "kind": "sync",
       "returns": "Result<AiConfigView, String>"
     },
+    "answer_offer": {
+      "args": {
+        "answer": "OfferAnswer"
+      },
+      "kind": "sync",
+      "returns": "Result<(), String>"
+    },
     "apply_patch": {
       "args": {
         "patchPath": "String",
@@ -462,6 +469,11 @@
       },
       "kind": "async",
       "returns": "Result<IntegrationsStatus, String>"
+    },
+    "interface_state": {
+      "args": {},
+      "kind": "async",
+      "returns": "Result<InterfaceState, String>"
     },
     "jira_add_comment": {
       "args": {
@@ -1708,6 +1720,25 @@
         "server": "Option<String>"
       }
     },
+    "Interface": {
+      "serde": [
+        "rename_all = \"lowercase\""
+      ],
+      "variants": {
+        "Native": {},
+        "Web": {}
+      }
+    },
+    "InterfaceState": {
+      "fields": {
+        "chosen": "Interface",
+        "failure": "Option<String>",
+        "installed": "bool",
+        "offer": "bool",
+        "paused": "bool",
+        "running": "Interface"
+      }
+    },
     "Issue": {
       "fields": {
         "assignees": "Vec<UserRef>",
@@ -1787,6 +1818,15 @@
       "serde": [
         "default"
       ]
+    },
+    "OfferAnswer": {
+      "serde": [
+        "rename_all = \"lowercase\""
+      ],
+      "variants": {
+        "Declined": {},
+        "Tried": {}
+      }
     },
     "PrStack": {
       "fields": {

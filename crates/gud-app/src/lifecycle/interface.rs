@@ -11,6 +11,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::alive::{self, Alive};
+use super::program::{native_in, NotInstalled};
+use crate::{problems, Core};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Interface {
@@ -24,8 +28,8 @@ pub struct Facts<'a> {
     pub chosen: Option<Interface>,
     /// What `--interface` or `GUD_INTERFACE` asks for, for this start.
     pub forced: Option<Interface>,
-    /// Whether the native program is there.
-    pub native_beside: bool,
+    /// Whether the native program is there, whole and of this version.
+    pub installed: bool,
     /// Whether the web interface has handed over what it remembers.
     pub imported: bool,
     /// Whether it remembers anything, because it ran on this computer.
@@ -47,7 +51,7 @@ pub enum Reason {
     Default,
     Chosen,
     Forced,
-    /// Native was wanted, but its program is not there.
+    /// Native was wanted, but its program is not there or does not fit.
     NotInstalled,
     /// Native was wanted, but would not know yet what web remembers.
     NotImported,
@@ -65,7 +69,7 @@ impl std::fmt::Display for Decision {
             Reason::Default => "the default",
             Reason::Chosen => "as chosen",
             Reason::Forced => "as asked for this start",
-            Reason::NotInstalled => "there is no native program",
+            Reason::NotInstalled => "there is no native program of this version",
             Reason::NotImported => "it has to hand over what it remembers first",
             Reason::Paused => "native failed too often",
         };
@@ -81,7 +85,7 @@ pub fn decide(facts: &Facts) -> Decision {
         (Some(Interface::Web), _) => web(Reason::Forced),
         (None, None) => web(Reason::Default),
         (None, Some(Interface::Web)) => web(Reason::Chosen),
-        _ if !facts.native_beside => web(Reason::NotInstalled),
+        _ if !facts.installed => web(Reason::NotInstalled),
         (Some(Interface::Native), _) => native(Reason::Forced),
         _ if facts.webview_profile && !facts.imported => web(Reason::NotImported),
         _ if facts.runs.paused(facts.now) => web(Reason::Paused),
@@ -126,6 +130,33 @@ pub struct NativeRuns {
     suspended: bool,
 }
 
+/// Which interface there is, and what stands in the way of the other one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InterfaceState {
+    pub running: Interface,
+    /// What the user chose, or what this version starts with.
+    pub chosen: Interface,
+    /// Whether the native program is there, whole and of this version.
+    pub installed: bool,
+    /// Native failed too often to be tried without being asked for.
+    pub paused: bool,
+    /// Why native does not open although it should. Technical, in English.
+    pub failure: Option<String>,
+    /// Whether to ask the user to try native.
+    pub offer: bool,
+}
+
+/// What the user said when asked to try native.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OfferAnswer {
+    Tried,
+    Declined,
+}
+
+/// Where the answer is remembered, among what the interfaces remember.
+const OFFER: &str = "gg.native-offer";
+
 /// More are not needed to decide.
 const KEPT: usize = 10;
 
@@ -153,6 +184,12 @@ impl NativeRuns {
     /// They still are bad endings of their day.
     pub fn became_ready(&mut self) {
         self.starts_failed = 0;
+    }
+
+    /// Why it did not come up the last time, or is not tried any more.
+    fn trouble(&self, now: SystemTime) -> Option<&str> {
+        let last = self.failures.last()?;
+        (self.starts_failed > 0 || self.paused(now)).then_some(&last.reason)
     }
 
     /// Whether native is not tried: after two starts in a row that failed, or
@@ -198,9 +235,49 @@ impl Files {
         gud_store::replace_file(&self.0.join(RUNS), &serde_json::to_vec_pretty(runs)?)
     }
 
+    /// What is known about native, with a run that crashed since. `signed_in`
+    /// is as `alive::sign_in` gives it.
+    fn known_runs(&self, version: &str, signed_in: impl FnOnce() -> String) -> NativeRuns {
+        let mut runs = self.runs().known_to(version, graphics);
+        alive::left_behind(&self.0, version, signed_in, |stage, reason| {
+            // Of some crashes this is the only trace.
+            problems::note_in(
+                &self.0,
+                &format!("the native interface did not end well ({stage:?}): {reason}"),
+            );
+            runs.failed(stage, reason, &graphics(), SystemTime::now());
+            self.save_runs(&runs)
+        });
+        runs
+    }
+
+    fn native_failed(&self, stage: Stage, reason: &str, version: &str) -> std::io::Result<()> {
+        // The mark that run left tells of the same failure.
+        alive::forget(&self.0);
+        let mut runs = self.runs().known_to(version, graphics);
+        runs.failed(stage, reason, &graphics(), SystemTime::now());
+        self.save_runs(&runs)
+    }
+
+    fn native_ready(&self, version: &str) -> std::io::Result<()> {
+        let mut runs = self.runs().known_to(version, graphics);
+        if runs.starts_failed == 0 {
+            return Ok(());
+        }
+        runs.became_ready();
+        self.save_runs(&runs)
+    }
+
+    fn begin(&self, version: &str) -> NativeRun {
+        self.known_runs(version, alive::sign_in); // before its mark is replaced
+        let alive = Alive::begin(&self.0, version, alive::sign_in());
+        NativeRun { alive, files: Files(self.0.clone()), version: version.into() }
+    }
+
     fn choose(&self, interface: Interface) -> std::io::Result<()> {
         // First, so that a choice that was saved is also followed.
         self.save_runs(&NativeRuns::default())?;
+        alive::forget(&self.0);
         let choice = json!({ "interface": interface }).to_string();
         gud_store::replace_file(&self.0.join(CHOICE), choice.as_bytes())
     }
@@ -209,23 +286,113 @@ impl Files {
     fn decide(
         &self,
         forced: Option<Interface>,
-        folder: &Path,
+        installed: impl FnOnce() -> bool,
         webview_profile: impl FnOnce() -> bool,
         version: &str,
     ) -> Decision {
         let chosen = self.chosen();
         let native = [forced, chosen].contains(&Some(Interface::Native));
         // Most starts are not about native; they need not wait for its files.
-        let runs = if native { self.runs().known_to(version, graphics) } else { NativeRuns::default() };
+        let runs = if native { self.known_runs(version, alive::sign_in) } else { NativeRuns::default() };
         decide(&Facts {
             chosen,
             forced,
-            native_beside: native && folder.is_absolute() && folder.join("gitgud-native.exe").is_file(),
+            installed: native && installed(),
             imported: native && self.imported(),
             webview_profile: native && webview_profile(),
             runs: &runs,
             now: SystemTime::now(),
         })
+    }
+
+    /// See `Core::interface_state`. `answered` is about the offer.
+    fn state(
+        &self,
+        running: Interface,
+        installed: Result<(), NotInstalled>,
+        answered: bool,
+        version: &str,
+    ) -> InterfaceState {
+        let (choice, now) = (self.chosen(), SystemTime::now());
+        let runs = self.known_runs(version, alive::sign_in);
+        let (chosen, paused) = (choice.unwrap_or(Interface::Web), runs.paused(now));
+        let missing = installed.as_ref().err().filter(|_| chosen == Interface::Native);
+        let failure = missing.map(ToString::to_string).or_else(|| runs.trouble(now).map(String::from));
+        // Whoever chose, also web, has seen that there is a choice. And where it
+        // failed once, nobody is asked to look at that.
+        let fine = installed.is_ok() && !paused && runs.failures.is_empty();
+        let offer = running == Interface::Web && choice.is_none() && fine && !answered;
+        InterfaceState { running, chosen, installed: installed.is_ok(), paused, failure, offer }
+    }
+}
+
+fn files() -> Files {
+    Files(gud_store::Settings::dir())
+}
+
+/// Without the file GitGud only forgets.
+fn or_say(saved: std::io::Result<()>) {
+    if let Err(e) = saved {
+        eprintln!("GitGud: {RUNS} cannot be written: {e}");
+    }
+}
+
+/// Notes that the native program ended badly, for whoever started it and saw
+/// it end.
+pub fn native_failed(stage: Stage, reason: &str, version: &str) {
+    or_say(files().native_failed(stage, reason, version));
+}
+
+/// This run, in the native program. When it ends without [`end`](Self::end),
+/// the next start counts that as a crash, but not when the user signed out or
+/// the computer was shut down.
+pub struct NativeRun {
+    alive: Alive,
+    files: Files,
+    version: String,
+}
+
+impl NativeRun {
+    /// Right at the start.
+    pub fn begin(version: &str) -> Self {
+        files().begin(version)
+    }
+
+    pub fn reached(&self, stage: Stage) {
+        self.alive.set_stage(stage);
+        if stage == Stage::Ready {
+            or_say(self.files.native_ready(&self.version));
+        }
+    }
+
+    /// It cannot go on, and is about to end. Never waits, so that a hook for
+    /// panics may call it.
+    pub fn failed(&self, reason: &str) {
+        self.alive.failed(reason);
+    }
+
+    /// A normal end, unless it [`failed`](Self::failed) before.
+    pub fn end(self) {
+        self.alive.end();
+    }
+}
+
+impl Core {
+    /// Which interface there is, and which there could be. A run of native that
+    /// crashed counts from now on.
+    pub async fn interface_state(&self) -> Result<InterfaceState, String> {
+        self.run_ordered(|core| {
+            let answered = core.ui_state_all()?.values.contains_key(OFFER);
+            let installed = native_in(core.helpers(), core.version());
+            Ok(files().state(core.interface(), installed, answered, core.version()))
+        })
+        .await
+    }
+
+    /// Remembers what the user said to the offer; it does not come again. A
+    /// native window that came up is an answer too.
+    pub fn answer_offer(&self, answer: OfferAnswer) -> Result<(), String> {
+        self.ui_state_set(OFFER.into(), json!(answer))
     }
 }
 
@@ -233,10 +400,11 @@ impl Files {
 /// choice of the user: no file means that this version decides, and what a
 /// start falls back to is no choice. Native is tried again, whatever happened.
 pub fn choose(interface: Interface) -> std::io::Result<()> {
-    Files(gud_store::Settings::dir()).choose(interface)
+    files().choose(interface)
 }
 
-/// Looks around and decides. `folder` is the program's, `webview_profile` tells
+/// Looks around and decides; a run of native that crashed counts from now on.
+/// `folder` is the program's, `webview_profile` tells
 /// whether the web interface has ever run here.
 pub fn decide_now(
     forced: Option<Interface>,
@@ -244,7 +412,7 @@ pub fn decide_now(
     webview_profile: impl FnOnce() -> bool,
     version: &str,
 ) -> Decision {
-    Files(gud_store::Settings::dir()).decide(forced, folder, webview_profile, version)
+    files().decide(forced, || native_in(folder, version).is_ok(), webview_profile, version)
 }
 
 /// The graphics cards of this computer and the versions of their drivers, such

@@ -1,9 +1,11 @@
 //! From the first moment of a GitGud program to its last.
 
+mod alive;
 mod exit;
 pub mod instance;
 pub mod interface;
 mod message;
+mod program;
 
 use std::ffi::OsString;
 use std::path::PathBuf;

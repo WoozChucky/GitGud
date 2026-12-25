@@ -15,6 +15,7 @@ use gud_app::links;
 use gud_app::problems::note;
 use tokio::runtime::Runtime;
 
+use crate::alive;
 use crate::app::AppModel;
 use crate::bridge::Bridge;
 use crate::frame::Frame;
@@ -51,6 +52,8 @@ pub fn run() -> i32 {
         Ok(code) => code,
         Err(problem) => {
             note(&problem);
+            alive::failed(&problem);
+            alive::end();
             1
         }
     }
@@ -70,6 +73,7 @@ fn start(args: Vec<String>) -> Result<i32, String> {
         return Ok(show(app, move |cx| crate::gallery::open(page, cx)));
     }
 
+    alive::begin();
     // Git runs as processes of its own; what is left needs few threads.
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build();
     let runtime = runtime.map_err(|e| format!("the runtime does not start: {e}"))?;
@@ -86,6 +90,7 @@ fn start(args: Vec<String>) -> Result<i32, String> {
         cx.on_app_quit(move |cx| {
             last.update(cx, |model, _| model.save_rest());
             ending.shutdown();
+            alive::end();
             async {}
         })
         .detach();
@@ -102,6 +107,7 @@ fn start(args: Vec<String>) -> Result<i32, String> {
                 }
             };
             let window = window::open("GitGud", true, content, cx).await?;
+            cx.update(|cx| alive::ready(bridge.core(), cx));
             close_with(window, bridge, model, cx);
             Ok(())
         })
@@ -136,6 +142,7 @@ fn show(app: Application, open: impl FnOnce(&mut App) -> gpui::Task<Result<(), S
             };
             if let Err(problem) = opened {
                 note(&format!("the window is not shown: {problem}"));
+                alive::failed(&problem);
                 failed.set(exit::CANNOT_DRAW);
                 cx.update(|cx| cx.quit());
             }

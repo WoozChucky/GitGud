@@ -22,6 +22,11 @@ pub fn folder() -> PathBuf {
 }
 
 pub fn note(text: &str) {
+    note_in(&gud_store::Settings::dir(), text);
+}
+
+/// For a folder of settings that is not the usual one, as in tests.
+pub(crate) fn note_in(settings: &Path, text: &str) {
     // Not `lock`: this also runs while something else is crashing.
     if let Ok(mut last) = LAST.try_lock() {
         if last.as_ref().is_some_and(|(before, at)| before == text && at.elapsed() < REPEAT) {
@@ -35,7 +40,7 @@ pub fn note(text: &str) {
         Err(_) => text.to_string(),
     };
     let entry = format!("{} GitGud {}: {}\n", now(), env!("CARGO_PKG_VERSION"), text.trim());
-    let _ = append(&folder().join("problems.log"), &entry);
+    let _ = append(&settings.join("logs").join("problems.log"), &entry);
 }
 
 fn append(file: &Path, entry: &str) -> std::io::Result<()> {

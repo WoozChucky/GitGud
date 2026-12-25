@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
 
+use gud_app::lifecycle::interface::Interface;
 use gud_app::{Core, CoreOptions, Event, EventSink};
 use tempfile::TempDir;
 
@@ -45,7 +46,13 @@ pub fn core() -> (Core, Arc<Events>) {
 pub fn core_on(runtime: tokio::runtime::Handle, helpers: PathBuf) -> (Core, Arc<Events>) {
     config();
     let events = Arc::new(Events::default());
-    let core = Core::new(CoreOptions { events: events.clone(), runtime, helpers, version: "1.2.3" });
+    let core = Core::new(CoreOptions {
+        events: events.clone(),
+        runtime,
+        helpers,
+        version: "1.2.3",
+        interface: Interface::Native,
+    });
     (core, events)
 }
 

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use gud_app::lifecycle::interface::Interface;
 use gud_app::{Core, CoreOptions, Event, EventSink};
 use tempfile::TempDir;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
@@ -33,6 +34,7 @@ async fn start(folder: &Path) -> (Core, UnboundedReceiver<Event>) {
         runtime: tokio::runtime::Handle::current(),
         helpers,
         version: "1.2.3",
+        interface: Interface::Native,
     };
     let core = Core::new(options);
     core.start(core.handler()).await.unwrap();
