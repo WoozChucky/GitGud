@@ -1553,6 +1553,55 @@ fn a_comment_stays_where_it_is_read(cx: &mut TestAppContext) {
     assert!((ui.find(&read).bounds().top() - top).abs() < px(1.), "four above are gone");
 }
 
+fn set_all(ui: &mut Ui, page: &Entity<LongTalk>, all: Vec<gud_integrations::Comment>) {
+    let view = page.read_with(ui.cx, |page, _| page.thing.0.clone());
+    ui.with(|_, cx| view.update(cx, |view, cx| view.set(Moment::now(), all, cx)));
+    ui.wait(10);
+}
+
+/// One was deleted in the middle, and the oldest fell out of the newest ones.
+#[gpui_kit::test]
+fn a_comment_keeps_the_keyboard_and_what_is_selected(cx: &mut TestAppContext) {
+    let scroll = gpui_kit::ScrollHandle::new();
+    let (mut ui, page) = long_talk(1, &scroll, cx);
+    let link =
+        |id| comment(id, &format!("words before [to {id}](https://a.test/{id})\n\n{}", "more ".repeat(90)));
+    let but = |gone: &[u64]| (1..=60).filter(|id| !gone.contains(id)).map(link).collect::<Vec<_>>();
+    set_all(&mut ui, &page, but(&[]));
+    scroll.set_offset(point(px(0.), -scroll.max_offset().y));
+    ui.wait(10);
+    ui.click("Say it");
+    for id in (55..=60).rev() {
+        ui.press("shift-tab");
+        assert_eq!(ui.focused(), [format!("to {id}")]);
+    }
+    set_all(&mut ui, &page, but(&[1, 10, 57]));
+    assert_eq!(ui.focused(), ["to 55"]);
+    ui.press("shift-tab");
+    assert_eq!(ui.focused(), ["to 54"]);
+
+    let line = ui.find("words before to 54").bounds();
+    let from = line.origin + point(px(1.), px(8.));
+    ui.with(|window, cx| window.drag(from, from + point(px(40.), px(0.)), cx));
+    ui.press("ctrl-c");
+    let selected = clipboard(&mut ui).unwrap();
+    assert!("words before".starts_with(&selected) && selected.len() > 2, "{selected}");
+    let copies = |ui: &mut Ui| {
+        ui.with(|_, cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("nothing".into())));
+        ui.press("ctrl-c");
+        clipboard(ui).unwrap()
+    };
+    set_all(&mut ui, &page, but(&[1, 2, 10, 30, 57]));
+    assert_eq!(copies(&mut ui), selected);
+    // Nobody sees it any more.
+    scroll.set_offset(point(px(0.), px(0.)));
+    for _ in 0..3 {
+        ui.wait(10);
+    }
+    assert!(!labels(&mut ui, Role::Paragraph).is_empty());
+    assert_eq!(copies(&mut ui), selected);
+}
+
 /// How high the lines above are is only a guess until they were in view.
 #[gpui_kit::test]
 fn a_line_stays_where_it_is_read(cx: &mut TestAppContext) {
