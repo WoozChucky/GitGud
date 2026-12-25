@@ -197,12 +197,14 @@ async fn reviews_map_both_ways_and_requests_are_not_reviews() {
     let (base, mut rx) = mock_server(vec![
         ok(r#"[{"id":1,"body":"","state":"REQUEST_REVIEW","submitted_at":"2026-01-01T00:00:00Z","user":{"login":"bob"}},
                {"id":2,"body":"no","state":"REQUEST_CHANGES","submitted_at":"2026-01-01T00:00:00Z","user":{"login":"bob"}}]"#),
+        ok("[]"),
         ok(r#"{"id":3,"body":"","state":"APPROVED","submitted_at":"2026-01-01T00:00:00Z","user":{"login":"ann"}}"#),
     ])
     .await;
     let a = adapter(&base);
     let reviews = a.list_reviews(&repo(), 9).await.unwrap();
     assert_eq!(reviews.iter().map(|r| r.state).collect::<Vec<_>>(), [ReviewState::ChangesRequested]);
+    rx.recv().await.unwrap();
     rx.recv().await.unwrap();
     assert_eq!(
         a.submit_review(&repo(), 9, ReviewState::Approved, "", None).await.unwrap().state,
@@ -215,6 +217,7 @@ async fn reviews_map_both_ways_and_requests_are_not_reviews() {
 async fn comments_and_errors() {
     let (base, mut rx) = mock_server(vec![
         ok(r#"[{"id":5,"body":"hi","created_at":"2026-01-01T00:00:00Z","user":{"login":"bob"}}]"#),
+        ok("[]"),
         ok(r#"{"id":6,"body":"yo","created_at":"2026-01-01T00:00:00Z","user":{"login":"ann"}}"#),
         ("401 Unauthorized", "{}", vec![]),
         ("403 Forbidden", "{}", vec![]),
@@ -329,17 +332,17 @@ fn some_comments(ids: std::ops::RangeInclusive<u32>, total: &'static str) -> Can
 
 #[tokio::test]
 async fn all_pages_of_a_discussion_are_read_and_of_a_very_long_one_the_end() {
-    let mut pages = vec![some_comments(1..=50, "70"), some_comments(51..=70, "70")];
-    // It gives them all at once.
-    pages.push(some_comments(1..=130, "130"));
+    let mut pages = vec![some_comments(1..=50, "70"), some_comments(51..=70, "70"), ok("[]")];
+    // It gives them all at once, whatever page is asked for.
+    pages.extend([some_comments(1..=130, "130"), some_comments(1..=130, "130")]);
     pages.push(some_comments(1..=50, "710"));
     pages.extend((4..14).map(|page| some_comments(page * 50 + 1..=page * 50 + 50, "710")));
-    pages.push(some_comments(701..=710, "710"));
+    pages.extend([some_comments(701..=710, "710"), ok("[]")]);
     pages.extend([some_comments(1..=50, "70"), ("504 Gateway Timeout", "", vec![])]);
     let (base, mut rx) = mock_server(pages).await;
     let a = adapter(&base);
     for (requests, count, first, last, has_more) in
-        [(2, 70, "1", "70", false), (1, 130, "1", "130", false), (12, 500, "211", "710", true)]
+        [(3, 70, "1", "70", false), (2, 130, "1", "130", false), (13, 500, "211", "710", true)]
     {
         let all = a.list_comments(&repo(), 7).await.unwrap();
         assert_eq!((all.comments.len(), all.has_more), (count, has_more));
@@ -351,4 +354,38 @@ async fn all_pages_of_a_discussion_are_read_and_of_a_very_long_one_the_end() {
         }
     }
     assert!(a.list_comments(&repo(), 7).await.is_err(), "a part is not the whole");
+}
+
+/// The end is where the pages end, whatever the total says and however few a
+/// server puts on a page.
+#[tokio::test]
+async fn the_end_of_a_discussion_is_found_without_a_good_total() {
+    let two = |total| vec![some_comments(1..=50, total), some_comments(51..=70, total), ok("[]")];
+    let mut none = two("0");
+    none.iter_mut().for_each(|page| page.2.clear());
+    let small = |total| (0..3).map(move |at| some_comments(at * 30 + 1..=(at * 30 + 30).min(70), total));
+    for (name, pages, count) in [
+        ("none", none, 70),
+        ("not a number", two("many"), 70),
+        ("too small", two("50"), 70),
+        ("nothing", two("0"), 70),
+        ("too large", [vec![some_comments(1..=50, "9000"), ok("[]")], two("9000").split_off(1)].concat(), 70),
+        ("30 a page", small("70").chain([ok("[]")]).collect(), 70),
+        ("30 a page and too small", small("30").chain([ok("[]")]).collect(), 70),
+        // Jumps to the fifth of what are said to be 15, and there are only 6.
+        (
+            "a bit too large",
+            [0, 4, 5, 6, 3, 2, 1]
+                .into_iter()
+                .map(|at| if at == 6 { ok("[]") } else { some_comments(at * 50 + 1..=at * 50 + 50, "750") })
+                .collect(),
+            300,
+        ),
+    ] {
+        let (base, _rx) = mock_server(pages).await;
+        let all = adapter(&base).list_comments(&repo(), 7).await.expect(name);
+        assert_eq!((all.comments.len(), all.has_more), (count, false), "{name}");
+        let ids: Vec<usize> = all.comments.iter().map(|comment| comment.id.parse().unwrap()).collect();
+        assert_eq!(ids, Vec::from_iter(1..=count), "{name}");
+    }
 }

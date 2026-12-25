@@ -422,9 +422,14 @@ async fn a_page_of_comments_that_fails_is_no_shorter_list() {
     assert!(adapter(&base).list_issue_comments(&repo(), 7).await.is_err());
 }
 
+/// As GitLab ends every list.
+fn last_page(body: &'static str) -> Canned {
+    ("200 OK", body, vec![("X-Next-Page", "")])
+}
+
 #[tokio::test]
 async fn list_comments_parses_history_oldest_first() {
-    let (base, mut rx) = mock_server(vec![ok(
+    let (base, mut rx) = mock_server(vec![last_page(
         r#"[
           {"id":2,"body":"second","created_at":"2026-12-20T09:00:00Z","author":{"username":"alice","avatar_url":null}},
           {"id":1,"body":"first","created_at":"2026-12-19T09:00:00Z","author":{"username":"bob","avatar_url":null}}
@@ -670,7 +675,7 @@ async fn all_pages_of_a_discussion_are_read_and_of_a_very_long_one_the_end() {
         let one = |id| format!(r#"{{"id":{id},"body":"","created_at":"","author":{{"username":"ann"}}}}"#);
         ok(&*format!("[{}]", ids.rev().map(one).collect::<Vec<_>>().join(",")).leak())
     };
-    let mut pages = vec![notes(31..=130), notes(1..=31)];
+    let mut pages = vec![notes(31..=130), notes(1..=31), ok("[]")];
     pages.extend((1..=6).rev().map(|page| notes(page * 100 + 1..=page * 100 + 100)));
     pages.extend([notes(31..=130), ("500 Internal Server Error", "{}", vec![])]);
     let (base, _rx) = mock_server(pages).await;
@@ -682,4 +687,25 @@ async fn all_pages_of_a_discussion_are_read_and_of_a_very_long_one_the_end() {
         assert_eq!(ends, [first, last]);
     }
     assert!(a.list_comments(&repo(), 7).await.is_err(), "a part is not the whole");
+}
+
+/// A server can put fewer on a page than it was asked for.
+#[tokio::test]
+async fn a_short_page_is_not_the_end_of_a_discussion() {
+    let notes = |ids: std::ops::RangeInclusive<u32>, next: &'static str| -> Canned {
+        let one = |id| format!(r#"{{"id":{id},"body":"","created_at":"","author":{{"username":"ann"}}}}"#);
+        let page = format!("[{}]", ids.rev().map(one).collect::<Vec<_>>().join(","));
+        ("200 OK", page.leak(), if next == "-" { vec![] } else { vec![("X-Next-Page", next)] })
+    };
+    for (name, pages) in [
+        ("it says so", vec![notes(41..=60, "2"), notes(21..=40, "3"), notes(1..=20, "")]),
+        ("it says nothing", vec![notes(41..=60, "-"), notes(21..=40, "-"), notes(1..=20, "-"), ok("[]")]),
+        // Always the same page.
+        ("it goes round", vec![notes(1..=60, "2"), notes(1..=60, "2")]),
+    ] {
+        let (base, _rx) = mock_server(pages).await;
+        let all = adapter(&base).list_comments(&repo(), 7).await.expect(name);
+        let ids: Vec<usize> = all.comments.iter().map(|comment| comment.id.parse().unwrap()).collect();
+        assert_eq!(ids, Vec::from_iter(1..=60), "{name}");
+    }
 }

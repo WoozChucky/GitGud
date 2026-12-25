@@ -18,7 +18,7 @@ use crate::models::{
     AccountRepo, Comment, Discussion, Issue, IssueState, Label, MergeMethod, NewPullRequest, PrStack,
     PrState, PullRequest, RepoInfo, RepoRef, Review, ReviewState, UserRef,
 };
-use crate::paging::{last_page, newest_pages};
+use crate::paging::{has_next, last_page, newest, Page};
 
 /// GitHub's current REST API version header (stable since 2022-11-28).
 const API_VERSION: &str = "2022-11-28";
@@ -115,26 +115,24 @@ impl GitHubAdapter {
         url
     }
 
-    /// The newest of a list that comes with the oldest first and in no other
-    /// order, and whether there are older ones. When one page fails all of it
-    /// does: a part must not pass for the whole.
-    async fn newest<T: serde::de::DeserializeOwned>(
+    /// One page of a list, for [`newest`].
+    async fn page<T: serde::de::DeserializeOwned>(
         &self,
         path: &str,
+        number: u64,
         what: &str,
-    ) -> Result<(Vec<T>, bool), IntegrationsError> {
-        let query =
-            |page: u64| [("per_page", MAX_PER_PAGE), ("page", page)].map(|(k, v)| (k.into(), v.to_string()));
-        let read = |page: Value| -> Result<Vec<T>, IntegrationsError> {
-            serde_json::from_value(page).map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))
+    ) -> Result<Page<T>, IntegrationsError> {
+        let query = [("per_page", MAX_PER_PAGE), ("page", number)].map(|(k, v)| (k.into(), v.to_string()));
+        let (headers, items) = self.answer(reqwest::Method::GET, path, &query, None, what).await?;
+        let items: Vec<T> = serde_json::from_value(items)
+            .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))?;
+        let last = last_page(&headers);
+        let is_last = match has_next(&headers) {
+            Some(has_next) => !has_next && last.is_none_or(|last| last <= number),
+            // A list of one page comes without that header.
+            None => items.len() < MAX_PER_PAGE as usize,
         };
-        let (headers, first) = self.answer(reqwest::Method::GET, path, &query(1), None, what).await?;
-        let (pages, has_older) = newest_pages(last_page(&headers).unwrap_or(1), MAX_PER_PAGE as usize);
-        let mut found = if has_older { Vec::new() } else { read(first)? };
-        for page in pages {
-            found.extend(read(self.call(reqwest::Method::GET, path, &query(page), None, what).await?)?);
-        }
-        Ok((found, has_older))
+        Ok(Page { items, is_last, last })
     }
 
     /// Request + error normalization + JSON parse. `what` names the
@@ -659,14 +657,16 @@ impl HostingAdapter for GitHubAdapter {
     async fn list_comments(&self, repo: &RepoRef, number: u64) -> Result<Discussion, IntegrationsError> {
         let what = format!("comments on #{} of {}", number, repo.full_name());
         let path = format!("{}/issues/{}/comments", Self::repo_path(repo), number);
-        let (comments, has_older) = self.newest::<GhComment>(&path, &what).await?;
+        let (comments, has_older) =
+            newest(|page| self.page::<GhComment>(&path, page, &what), |comment| comment.id).await?;
         Ok(Discussion::newest(comments.into_iter().map(comment_from_gh).collect(), has_older))
     }
 
     async fn list_reviews(&self, repo: &RepoRef, number: u64) -> Result<Vec<Review>, IntegrationsError> {
         let what = format!("reviews on #{} of {}", number, repo.full_name());
         let path = format!("{}/pulls/{}/reviews", Self::repo_path(repo), number);
-        let (reviews, _) = self.newest::<GhReview>(&path, &what).await?;
+        let (reviews, _) =
+            newest(|page| self.page::<GhReview>(&path, page, &what), |review| review.id).await?;
         Ok(reviews.into_iter().map(review_from_gh).collect())
     }
 

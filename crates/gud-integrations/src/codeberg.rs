@@ -16,7 +16,7 @@ use crate::models::{
     AccountRepo, Comment, Discussion, Issue, IssueState, Label, MergeMethod, NewPullRequest, PrState,
     PullRequest, RepoInfo, RepoRef, Review, ReviewState, UserRef,
 };
-use crate::paging::newest_pages;
+use crate::paging::{newest, Page};
 
 /// Where the interface of the server is.
 pub const API: &str = "https://codeberg.org/api/v1";
@@ -107,28 +107,22 @@ impl CodebergAdapter {
         read(&self.send(method, path, body, what).await?, what)
     }
 
-    /// The newest of a list that comes with the oldest first and in no other
-    /// order, and whether there are older ones. When one page fails all of it
-    /// does: a part must not pass for the whole.
-    async fn newest<T: DeserializeOwned>(
+    /// One page of a list, for [`newest`]. Which one is the last is not known:
+    /// a server may put fewer on each than it is asked for, and some lists come
+    /// as a whole, whatever page was asked for.
+    async fn page<T: DeserializeOwned>(
         &self,
         path: &str,
+        number: u64,
         what: &str,
-    ) -> Result<(Vec<T>, bool), IntegrationsError> {
-        let page = |page: u64| format!("{path}?limit={PAGE}&page={page}");
-        let (headers, text) = self.answer(reqwest::Method::GET, &page(1), None, what).await?;
-        let mut found: Vec<T> = read(&text, what)?;
-        let total = headers.get("x-total-count").and_then(|total| total.to_str().ok()?.parse().ok());
-        // Not every list has pages: some come as a whole, whatever was asked.
-        let last = total.filter(|_| found.len() == PAGE).map_or(1, |total: u64| total.div_ceil(PAGE as u64));
-        let (pages, has_older) = newest_pages(last, PAGE);
-        if has_older {
-            found.clear();
-        }
-        for at in pages {
-            found.extend(self.call::<Vec<T>>(reqwest::Method::GET, &page(at), None, what).await?);
-        }
-        Ok((found, has_older))
+    ) -> Result<Page<T>, IntegrationsError> {
+        let address = format!("{path}?limit={PAGE}&page={number}");
+        let (headers, text) = self.answer(reqwest::Method::GET, &address, None, what).await?;
+        let items: Vec<T> = read(&text, what)?;
+        let total: Option<u64> =
+            headers.get("x-total-count").and_then(|total| total.to_str().ok()?.parse().ok());
+        let last = total.map(|total| total.div_ceil(items.len().max(1) as u64));
+        Ok(Page { items, is_last: false, last })
     }
 
     /// Reads pages of `path` (which ends in its query) until `limit` items
@@ -480,14 +474,16 @@ impl HostingAdapter for CodebergAdapter {
     async fn list_comments(&self, repo: &RepoRef, number: u64) -> Result<Discussion, IntegrationsError> {
         let path = format!("{}/issues/{number}/comments", repo_path(repo));
         let what = format!("comments on #{number} of {}", repo.full_name());
-        let (comments, has_older) = self.newest::<CbComment>(&path, &what).await?;
+        let (comments, has_older) =
+            newest(|page| self.page::<CbComment>(&path, page, &what), |comment| comment.id).await?;
         Ok(Discussion::newest(comments.into_iter().map(comment_from_cb).collect(), has_older))
     }
 
     async fn list_reviews(&self, repo: &RepoRef, number: u64) -> Result<Vec<Review>, IntegrationsError> {
         let path = format!("{}/pulls/{number}/reviews", repo_path(repo));
         let what = format!("reviews on #{number} of {}", repo.full_name());
-        let (reviews, _) = self.newest::<CbReview>(&path, &what).await?;
+        let (reviews, _) =
+            newest(|page| self.page::<CbReview>(&path, page, &what), |review| review.id).await?;
         Ok(reviews.into_iter().filter_map(review_from_cb).collect())
     }
 

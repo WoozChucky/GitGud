@@ -18,8 +18,9 @@ use crate::adapter::{HostingAdapter, MAX_BRANCHES};
 use crate::error::{snippet, IntegrationsError};
 use crate::models::{
     AccountRepo, Comment, Discussion, Issue, IssueState, MergeMethod, NewPullRequest, PrState, PullRequest,
-    RepoInfo, RepoRef, UserRef, MAX_COMMENTS,
+    RepoInfo, RepoRef, UserRef,
 };
+use crate::reading::Reading;
 
 /// Bitbucket Cloud REST API root (the versioned path is part of the
 /// base — every endpoint hangs off `/2.0`).
@@ -153,19 +154,31 @@ impl BitbucketAdapter {
     ) -> Result<Vec<T>, IntegrationsError> {
         let mut found: Vec<T> = Vec::new();
         for page in 1.. {
-            let mut query = query.to_vec();
-            query.extend([("pagelen".into(), MAX_PER_PAGE.to_string()), ("page".into(), page.to_string())]);
-            let mut v = self.call(reqwest::Method::GET, path, &query, None, what).await?;
-            let values: Vec<T> = serde_json::from_value(v["values"].take())
-                .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))?;
-            let empty = values.is_empty();
+            let (values, is_last) = self.page(path, query, page, what).await?;
             found.extend(values);
-            if empty || found.len() >= limit || !v["next"].is_string() {
+            if is_last || found.len() >= limit {
                 break;
             }
         }
         found.truncate(limit);
         Ok(found)
+    }
+
+    /// One page of a list, and whether it is the last.
+    async fn page<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(String, String)],
+        number: u64,
+        what: &str,
+    ) -> Result<(Vec<T>, bool), IntegrationsError> {
+        let mut query = query.to_vec();
+        query.extend([("pagelen".into(), MAX_PER_PAGE.to_string()), ("page".into(), number.to_string())]);
+        let mut v = self.call(reqwest::Method::GET, path, &query, None, what).await?;
+        let values: Vec<T> = serde_json::from_value(v["values"].take())
+            .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))?;
+        let is_last = values.is_empty() || !v["next"].is_string();
+        Ok((values, is_last))
     }
 }
 
@@ -393,12 +406,7 @@ fn pr_from_bb(pr: BbPr) -> PullRequest {
 }
 
 fn comment_from_bb(c: BbComment) -> Comment {
-    Comment {
-        id: c.id.to_string(),
-        author: user_ref(c.user),
-        body: c.content.raw,
-        created_at: c.created_on,
-    }
+    Comment { id: c.id.to_string(), author: user_ref(c.user), body: c.content.raw, created_at: c.created_on }
 }
 
 /// Unified state → the API's `state` filter values. Closed maps to
@@ -608,9 +616,17 @@ impl HostingAdapter for BitbucketAdapter {
         let what = format!("comments on #{} of {}", number, repo.full_name());
         // The newest first: of a long discussion the end is wanted.
         let newest = [("sort".into(), "-created_on".into())];
-        let limit = MAX_COMMENTS + MAX_PER_PAGE as usize;
-        let comments: Vec<BbComment> =
-            self.pages(&Self::comments_path(repo, number), &newest, limit, &what).await?;
-        Ok(Discussion::from_newest(comments.into_iter().map(comment_from_bb).collect()))
+        let path = Self::comments_path(repo, number);
+        let mut reading = Reading::new();
+        let mut page = 0;
+        loop {
+            page += 1;
+            let (comments, is_last) = self.page::<BbComment>(&path, &newest, page, &what).await?;
+            let comments =
+                comments.into_iter().map(|comment| (comment.id.to_string(), Some(comment_from_bb(comment))));
+            if !reading.goes_on(comments) || is_last {
+                return Ok(reading.end(is_last));
+            }
+        }
     }
 }

@@ -17,7 +17,7 @@ use crate::adapter::{HostingAdapter, MAX_BRANCHES};
 use crate::error::{snippet, IntegrationsError};
 use crate::models::{
     AccountRepo, Comment, Discussion, Issue, IssueState, Label, MergeMethod, NewPullRequest, PrState,
-    PullRequest, RepoInfo, RepoRef, UserRef, MAX_COMMENTS,
+    PullRequest, RepoInfo, RepoRef, UserRef,
 };
 use crate::reading::Reading;
 
@@ -160,13 +160,13 @@ impl GitLabAdapter {
         query: &[(String, String)],
         body: Option<Value>,
         what: &str,
-    ) -> Result<Value, IntegrationsError> {
+    ) -> Result<(Value, Option<bool>), IntegrationsError> {
         let mr = format!("{}/notes", Self::mr_path(repo, iid));
-        match self.call(method.clone(), &mr, query, body.clone(), what).await {
+        match self.call_for_page(method.clone(), &mr, query, body.clone(), what).await {
             Ok(v) => Ok(v),
             Err(IntegrationsError::NotFound { .. }) => {
                 let issue = format!("{}/issues/{}/notes", Self::project_path(repo), iid);
-                self.call(method, &issue, query, body, what).await
+                self.call_for_page(method, &issue, query, body, what).await
             }
             Err(e) => Err(e),
         }
@@ -557,7 +557,7 @@ impl HostingAdapter for GitLabAdapter {
         body: &str,
     ) -> Result<Comment, IntegrationsError> {
         let what = format!("comment on #{} of {}", number, repo.full_name());
-        let v = self
+        let (v, _) = self
             .note_call(
                 reqwest::Method::POST,
                 repo,
@@ -574,9 +574,10 @@ impl HostingAdapter for GitLabAdapter {
 
     async fn list_comments(&self, repo: &RepoRef, number: u64) -> Result<Discussion, IntegrationsError> {
         let what = format!("comments on #{} of {}", number, repo.full_name());
-        // The newest first: of a long discussion the end is wanted.
-        let mut comments = Vec::new();
-        for page in 1.. {
+        let mut reading = Reading::new();
+        let mut page = 0;
+        loop {
+            page += 1;
             let query = [
                 ("order_by", "created_at".into()),
                 ("sort", "desc".into()),
@@ -584,16 +585,17 @@ impl HostingAdapter for GitLabAdapter {
                 ("page", page.to_string()),
             ];
             let query = query.map(|(k, v)| (k.to_string(), v));
-            let v = self.note_call(reqwest::Method::GET, repo, number, &query, None, &what).await?;
+            let (v, is_last) =
+                self.note_call(reqwest::Method::GET, repo, number, &query, None, &what).await?;
             let notes: Vec<GlNote> = serde_json::from_value(v)
                 .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))?;
-            let is_last = notes.len() < MAX_PER_PAGE as usize;
-            comments.extend(notes.into_iter().map(note_from_gl));
-            if is_last || comments.len() > MAX_COMMENTS {
-                break;
+            // A page can have fewer than it was asked for.
+            let is_last = notes.is_empty() || is_last == Some(true);
+            let notes = notes.into_iter().map(|note| (note.id.to_string(), Some(note_from_gl(note))));
+            if !reading.goes_on(notes) || is_last {
+                return Ok(reading.end(is_last));
             }
         }
-        Ok(Discussion::from_newest(comments))
     }
 
     // An issue and a merge request can have the same number, so these never
