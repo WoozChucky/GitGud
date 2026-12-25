@@ -158,7 +158,9 @@ pub struct Issue {
 /// Unified comment (issue/PR discussion entry).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Comment {
-    pub id: u64,
+    /// Only to tell it from the others of the same discussion; services write
+    /// them in ways of their own. Empty when the service did not say.
+    pub id: String,
     pub author: UserRef,
     pub body: String,
     pub created_at: String,

@@ -320,7 +320,7 @@ async fn add_comment_posts_raw_content_and_parses() {
     .await;
     let a = adapter(&base);
     let c = a.add_comment(&repo(), 7, "lgtm").await.unwrap();
-    assert_eq!(c.id, 1001);
+    assert_eq!(c.id, "1001");
     assert_eq!(c.body, "lgtm");
     assert_eq!(c.author.login, "Carol");
     let r = rx.recv().await.unwrap();
@@ -341,7 +341,7 @@ async fn list_comments_parses_hal_values() {
     let a = adapter(&base);
     let cs = a.list_comments(&repo(), 7).await.unwrap();
     assert_eq!(cs.len(), 2);
-    assert_eq!(cs[0].id, 1);
+    assert_eq!(cs[0].id, "1");
     assert_eq!(cs[0].body, "first");
     assert_eq!(cs[1].author.login, "Alice");
     let r = rx.recv().await.unwrap();

@@ -10,7 +10,7 @@ use gud_integrations::Comment;
 use gud_markdown::Breaks;
 
 use super::{one_line, time_ago, Button, FieldEvent, Markdown, TextArea};
-use crate::app::{unsent, DraftKey, Unsent};
+use crate::app::{unsent, DraftKey, Moment, Unsent};
 use crate::theme::tokens;
 
 /// A field for a text that stays until it was sent. Its text cannot be changed
@@ -115,15 +115,20 @@ pub struct CommentTexts {
 
 type Send = Rc<dyn Fn(String, &mut App) -> Task<Result<Comment, String>>>;
 
-/// Something was sent, and is in the list already.
+/// Something was sent, and shows already. Time to ask for the list again.
 pub struct Commented;
 
-/// The comments and the field for a new one.
+/// The comments and the field for a new one. What was sent shows until a list
+/// is there that was asked for afterwards: an older one may not have it.
 pub struct Comments {
     id: &'static str,
     texts: CommentTexts,
-    /// None until they are there.
+    /// Those of the server; None until they are there.
     comments: Option<Vec<(Comment, Entity<Markdown>)>>,
+    /// When they were asked for.
+    asked: Option<Moment>,
+    /// Sent from here or from another view of the same thing.
+    sent: Vec<(Moment, Comment, Entity<Markdown>)>,
     error: Option<SharedString>,
     is_plain: bool,
     draft: Entity<DraftArea>,
@@ -163,6 +168,8 @@ impl Comments {
             id,
             texts,
             comments: None,
+            asked: None,
+            sent: Vec::new(),
             error: None,
             is_plain: false,
             draft,
@@ -177,18 +184,47 @@ impl Comments {
         self
     }
 
-    /// What the server has. A comment that is the same as before keeps what is
-    /// selected in it.
-    pub fn set(&mut self, comments: Vec<Comment>, cx: &mut Context<Self>) {
+    /// What the server has, and the [moment](Moment::now) right before it was
+    /// asked. An answer that comes after a later one is ignored. A comment that
+    /// is the same as before keeps what is selected in it.
+    pub fn set(&mut self, asked: Moment, comments: Vec<Comment>, cx: &mut Context<Self>) {
+        if self.asked.is_some_and(|last| last > asked) {
+            return;
+        }
+        self.asked = Some(asked);
         self.error = None;
-        let mut before = self.comments.take().unwrap_or_default().into_iter();
+        let before = self.comments.take().unwrap_or_default().into_iter();
+        let mut before =
+            before.chain(self.sent.iter().map(|(_, comment, text)| (comment.clone(), text.clone())));
         let shown = comments.into_iter().map(|comment| {
             let text = before.next().filter(|(old, _)| old.id == comment.id && old.body == comment.body);
             let text = text.map(|(_, text)| text).unwrap_or_else(|| self.read(&comment, cx));
             (comment, text)
         });
         self.comments = Some(shown.collect());
+        self.sent.retain(|(at, ..)| *at > asked);
+        let draft = self.draft.read(cx);
+        let (unsent, key) = (draft.unsent.clone(), draft.key.clone());
+        unsent.update(cx, |unsent, _| unsent.forget_arrived(&key, asked));
         cx.notify();
+    }
+
+    /// Takes over what arrived since.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let last = self.sent.last().map(|(at, ..)| *at).max(self.asked);
+        let draft = self.draft.read(cx);
+        let arrived = draft.unsent.read(cx).arrived(&draft.key).iter();
+        let new: Vec<_> = arrived.filter(|(at, _)| Some(*at) > last).cloned().collect();
+        for (at, comment) in new {
+            let text = self.read(&comment, cx);
+            self.sent.push((at, comment, text));
+        }
+    }
+
+    /// The server may not say which one it is.
+    fn has_come(&self, sent: &Comment) -> bool {
+        let mut known = self.comments.iter().flatten();
+        !sent.id.is_empty() && known.any(|(comment, _)| comment.id == sent.id)
     }
 
     /// They could not be read. Those that are there stay.
@@ -215,18 +251,11 @@ impl Comments {
             return;
         }
         let (send, this) = (self.send.clone(), cx.weak_entity());
+        let key = self.draft.read(cx).key.clone();
         let then = move |comment: Comment, cx: &mut App| {
-            let _ = this.update(cx, |this, cx| {
-                // It may have been read together with all others by now.
-                let mut comments = this.comments.take().unwrap_or_default();
-                if comments.iter().all(|(known, _)| known.id != comment.id) {
-                    let text = this.read(&comment, cx);
-                    comments.push((comment, text));
-                }
-                this.comments = Some(comments);
-                cx.emit(Commented);
-                cx.notify();
-            });
+            // Whoever shows this by then, which need not be this view any more.
+            unsent(cx).update(cx, |unsent, cx| unsent.has_arrived(key, comment, cx));
+            let _ = this.update(cx, |_, cx| cx.emit(Commented));
         };
         self.draft.update(cx, |draft, cx| draft.send(move |text, cx| send(text, cx), then, window, cx));
     }
@@ -234,11 +263,15 @@ impl Comments {
 
 impl Render for Comments {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow(cx);
         let tokens = tokens(cx);
         let hint = |text: SharedString| div().text_color(tokens.fg_dim).child(text);
-        let is_empty = self.comments.as_ref().is_some_and(Vec::is_empty);
-        // The server may give several the same number.
-        let comments = self.comments.iter().flatten().enumerate().map(|(at, (comment, text))| {
+        let is_empty = self.comments.as_ref().is_some_and(Vec::is_empty) && self.sent.is_empty();
+        let sent = self.sent.iter().filter(|(_, comment, _)| !self.has_come(comment));
+        let all = self.comments.iter().flatten().map(|(comment, text)| (comment, text));
+        let all = all.chain(sent.map(|(_, comment, text)| (comment, text)));
+        // By their place, for the server may give several the same id.
+        let comments = all.enumerate().map(|(at, (comment, text))| {
             let head = format!("{} · {}", one_line(&comment.author.login), time_ago(&comment.created_at, cx));
             div()
                 .id(("comment", at))

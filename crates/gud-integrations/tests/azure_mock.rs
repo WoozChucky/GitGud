@@ -414,7 +414,7 @@ async fn add_comment_posts_thread_and_parses() {
     .await;
     let a = adapter(&base);
     let c = a.add_comment(&repo(), 7, "lgtm").await.unwrap();
-    assert_eq!(c.id, 1001);
+    assert_eq!(c.id, "99/1001");
     assert_eq!(c.body, "lgtm");
     assert_eq!(c.author.login, "Carol");
     let r = rx.recv().await.unwrap();
@@ -437,7 +437,7 @@ async fn list_comments_flattens_threads_oldest_first() {
     let (base, mut rx) = mock_server(vec![ok(
         r#"{"value":[
           {"id":1,"comments":[
-            {"id":2,"content":"second","publishedDate":"2026-12-20T09:00:00Z","author":{"displayName":"Alice"},"commentType":1}
+            {"id":1,"content":"second","publishedDate":"2026-12-20T09:00:00Z","author":{"displayName":"Alice"},"commentType":1}
           ]},
           {"id":3,"comments":[
             {"id":1,"content":"first","publishedDate":"2026-12-19T09:00:00Z","author":{"displayName":"Bob"},"commentType":1}
@@ -451,6 +451,8 @@ async fn list_comments_flattens_threads_oldest_first() {
     assert_eq!(cs[0].body, "first");
     assert_eq!(cs[0].author.login, "Bob");
     assert_eq!(cs[1].body, "second");
+    // Each thread begins with 1.
+    assert_eq!([&cs[0].id, &cs[1].id], ["3/1", "1/1"]);
     let r = rx.recv().await.unwrap();
     assert_eq!(r.method, "GET");
     assert!(
@@ -527,8 +529,8 @@ async fn work_item_comments_have_their_own_endpoint() {
     let a = adapter(&base);
     let comments = a.list_issue_comments(&repo(), 5).await.unwrap();
     assert_eq!(
-        comments.iter().map(|c| (c.id, c.body.as_str())).collect::<Vec<_>>(),
-        [(1, "Hi *all*"), (3, "**md** <T>")]
+        comments.iter().map(|c| (c.id.as_str(), c.body.as_str())).collect::<Vec<_>>(),
+        [("1", "Hi *all*"), ("3", "**md** <T>")]
     );
     let path = rx.recv().await.unwrap().path;
     assert_eq!(

@@ -326,7 +326,7 @@ fn issue_from_gl(issue: GlIssue) -> Issue {
 }
 
 fn note_from_gl(n: GlNote) -> Comment {
-    Comment { id: n.id, author: user_ref(n.author), body: n.body, created_at: n.created_at }
+    Comment { id: n.id.to_string(), author: user_ref(n.author), body: n.body, created_at: n.created_at }
 }
 
 #[async_trait::async_trait]

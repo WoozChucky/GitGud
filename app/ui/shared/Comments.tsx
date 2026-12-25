@@ -13,7 +13,7 @@ export function CommentList({ id, comments, emptyText, shell, onLink }: {
   return <div id={id}>
     {comments.error !== null && <p className="hint">{comments.error}</p>}
     {comments.data?.length === 0 && <p className="hint">{emptyText}</p>}
-    {comments.data?.map(comment => <div className="pr-comment" key={comment.id}>
+    {comments.data?.map((comment, at) => <div className="pr-comment" key={comment.id || at}>
       <div className="pr-comment-head hint">{comment.author.login + ' · ' + shell.formatTime(comment.created_at)}</div>
       {onLink ? <Markdown text={comment.body} onLink={onLink} breaks/> : <pre className="pr-comment-body">{comment.body}</pre>}
     </div>)}

@@ -390,7 +390,12 @@ fn pr_from_bb(pr: BbPr) -> PullRequest {
 }
 
 fn comment_from_bb(c: BbComment) -> Comment {
-    Comment { id: c.comment_id, author: user_ref(c.user), body: c.content.raw, created_at: c.created_on }
+    Comment {
+        id: c.comment_id.to_string(),
+        author: user_ref(c.user),
+        body: c.content.raw,
+        created_at: c.created_on,
+    }
 }
 
 /// Unified state → the API's `state` filter values. Closed maps to

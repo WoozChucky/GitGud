@@ -1645,7 +1645,7 @@
         "author": "UserRef",
         "body": "String",
         "created_at": "String",
-        "id": "u64"
+        "id": "String"
       }
     },
     "CommitFileSides": {

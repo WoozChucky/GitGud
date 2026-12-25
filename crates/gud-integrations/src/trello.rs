@@ -309,9 +309,7 @@ impl TrelloAdapter {
 
     fn action_to_comment(&self, raw: &Value) -> Comment {
         Comment {
-            // Trello action ids are 24-char hex — unparseable as u64,
-            // degrade to 0 (deviation 7, the Jira precedent).
-            id: raw.get("id").and_then(Value::as_str).and_then(|s| s.parse().ok()).unwrap_or(0),
+            id: raw.get("id").and_then(Value::as_str).unwrap_or_default().to_string(),
             author: {
                 let mc = raw.get("memberCreator");
                 self.user_ref(
@@ -746,7 +744,7 @@ mod tests {
     }
 
     #[test]
-    fn action_to_comment_degrades_hex_id() {
+    fn action_to_comment_keeps_its_id() {
         let a = TrelloAdapter::with_base_url("http://127.0.0.1:1", "k", "t").unwrap();
         let v: Value = serde_json::from_str(
             r#"{
@@ -758,7 +756,7 @@ mod tests {
         )
         .unwrap();
         let c = a.action_to_comment(&v);
-        assert_eq!(c.id, 0); // hex ids don't parse as u64 (deviation 7)
+        assert_eq!(c.id, "5abbe4b7ddc1b351ef961414");
         assert_eq!(c.author.login, "mia");
         assert_eq!(c.author.avatar_url.as_deref(), Some("https://x/32"));
         assert_eq!(c.body, "looks good");

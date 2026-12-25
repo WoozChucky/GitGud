@@ -375,7 +375,7 @@ fn issue_from_gh(issue: GhIssue) -> Issue {
 }
 
 fn comment_from_gh(c: GhComment) -> Comment {
-    Comment { id: c.id, author: user_ref(c.user), body: c.body, created_at: c.created_at }
+    Comment { id: c.id.to_string(), author: user_ref(c.user), body: c.body, created_at: c.created_at }
 }
 
 /// Unified state → the three POST-event GitHub accepts (dismissals and

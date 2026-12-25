@@ -411,6 +411,8 @@ struct AzPrList {
 #[serde(rename_all = "camelCase")]
 struct AzThread {
     #[serde(default)]
+    id: i64,
+    #[serde(default)]
     comments: Vec<AzComment>,
 }
 
@@ -583,7 +585,7 @@ struct AzWorkItemComment {
 fn work_item_comment(c: AzWorkItemComment) -> Comment {
     let markdown = c.format.as_deref().is_some_and(|format| format.eq_ignore_ascii_case("markdown"));
     Comment {
-        id: c.id,
+        id: c.id.to_string(),
         author: user_ref_az(c.created_by),
         body: if markdown { c.text } else { html_to_markdown(&c.text) },
         created_at: c.created_date,
@@ -616,9 +618,15 @@ fn work_item_query(types: &[AzWorkItemType], state: IssueState) -> String {
     query + " ORDER BY [System.ChangedDate] DESC"
 }
 
-fn comment_from_az(c: AzComment) -> Comment {
+/// Every thread counts its comments from 1.
+fn comments_of(thread: AzThread) -> impl Iterator<Item = Comment> {
+    let id = thread.id;
+    thread.comments.into_iter().map(move |c| comment_from_az(id, c))
+}
+
+fn comment_from_az(thread: i64, c: AzComment) -> Comment {
     Comment {
-        id: c.id as u64,
+        id: if thread == 0 || c.id == 0 { String::new() } else { format!("{thread}/{}", c.id) },
         author: user_ref_az(c.author),
         body: c.content.unwrap_or_default(),
         created_at: c.published_date.unwrap_or_default(),
@@ -980,11 +988,8 @@ impl HostingAdapter for AzureDevOpsAdapter {
         // The response is the created thread; take its (single) comment.
         let thread: AzThread =
             serde_json::from_value(v).map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))?;
-        thread
-            .comments
-            .into_iter()
+        comments_of(thread)
             .next()
-            .map(comment_from_az)
             .ok_or_else(|| IntegrationsError::BadResponse(format!("{what}: no comment in response")))
     }
 
@@ -994,8 +999,7 @@ impl HostingAdapter for AzureDevOpsAdapter {
         let page: AzThreadList =
             serde_json::from_value(v).map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))?;
         // Flatten every thread's comments, oldest first (publishedDate).
-        let mut comments: Vec<Comment> =
-            page.value.into_iter().flat_map(|t| t.comments).map(comment_from_az).collect();
+        let mut comments: Vec<Comment> = page.value.into_iter().flat_map(comments_of).collect();
         comments.sort_by(|a, b| a.created_at.cmp(&b.created_at));
         Ok(comments)
     }

@@ -45,7 +45,7 @@ pub use library::Library;
 pub use page::Page;
 pub use repo::{Data, RepoEvent, RepoState};
 pub use stores::{DraftStore, NoticeStore};
-pub use unsent::{unsent, DraftKey, Sent, Unsent};
+pub use unsent::{unsent, DraftKey, Moment, Sent, Unsent};
 
 use self::page::Pages;
 use crate::bridge::{Bridge, Epoch, Ticket};

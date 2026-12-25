@@ -10,7 +10,11 @@ export type Host = {
   login: string;
 };
 export type Label = { name: string; color: string };
-export type Comment = { id: number | string; author: UserRef; body: string; created_at: string };
+export type Comment = {
+  /** Tells it from the others of the same discussion; empty when the service did not say. */
+  id: string;
+  author: UserRef; body: string; created_at: string;
+};
 export type PullRequest = {
   number: number; title: string; state: 'open' | 'merged' | 'closed'; author: UserRef;
   source_branch: string; target_branch: string; draft: boolean;

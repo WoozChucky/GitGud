@@ -436,7 +436,7 @@ async fn list_comments_reverses_to_oldest_first() {
     assert_eq!(cs[0].author.login, "Sam"); // fullName fallback
     assert_eq!(cs[1].body, "second");
     assert_eq!(cs[1].author.login, "mia");
-    assert_eq!(cs[0].id, 0); // hex action ids degrade (deviation 7)
+    assert_eq!([&cs[0].id, &cs[1].id], ["a1", "a2"]);
     let r = rx.recv().await.unwrap();
     assert_eq!(r.method, "GET");
     assert!(r.path.starts_with("/cards/card1/actions?"), "{}", r.path);

@@ -278,7 +278,7 @@ fn issue_from_cb(issue: CbIssue) -> Issue {
 
 fn comment_from_cb(comment: CbComment) -> Comment {
     Comment {
-        id: comment.id,
+        id: comment.id.to_string(),
         author: user_ref(comment.user),
         body: comment.body,
         created_at: comment.created_at,

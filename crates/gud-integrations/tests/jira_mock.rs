@@ -377,7 +377,7 @@ async fn list_comments_requests_created_order_and_parses() {
     let a = server(&base);
     let cs = a.list_comments("GUD-7").await.unwrap();
     assert_eq!(cs.len(), 2);
-    assert_eq!(cs[0].id, 10001);
+    assert_eq!(cs[0].id, "10001");
     assert_eq!(cs[0].body, "first");
     assert_eq!(cs[0].author.login, "5b10abc");
     assert_eq!(cs[1].author.login, "admin");
@@ -396,7 +396,7 @@ async fn add_comment_posts_body_and_parses_reply() {
         .await;
     let a = cloud(&base);
     let c = a.add_comment("GUD-7", "lgtm").await.unwrap();
-    assert_eq!(c.id, 10003);
+    assert_eq!(c.id, "10003");
     assert_eq!(c.body, "lgtm");
     assert_eq!(c.author.login, "5b10abc");
     let r = rx.recv().await.unwrap();

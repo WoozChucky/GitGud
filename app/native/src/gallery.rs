@@ -14,7 +14,7 @@ use gpui_base::Scrollbar;
 use gud_integrations::{Comment, Label, UserRef};
 use gud_markdown::Breaks;
 
-use crate::app::DraftKey;
+use crate::app::{DraftKey, Moment};
 use crate::frame::Frame;
 use crate::overlay::{self, ConfirmDialog, FormDialog, FormField, Menu, MenuItem, PromptDialog, Toast};
 use crate::theme::tokens;
@@ -448,7 +448,8 @@ impl Gallery {
                 "Looks good. With \u{201c}fail\u{201d} in a comment, sending it fails.",
                 "See `src/main.rs` and [the plan](https://example.com):\n\n- one\n- two",
             ];
-            comments.set(vec![comment(1, "ada", texts[0]), comment(2, "bob", texts[1])], cx);
+            let there = vec![comment(1, "ada", texts[0]), comment(2, "bob", texts[1])];
+            comments.set(Moment::now(), there, cx);
             comments
         })
     }
@@ -602,7 +603,7 @@ The end, with ~~nothing~~ more.
 
 fn comment(id: u64, login: &str, body: &str) -> Comment {
     let author = UserRef { login: login.into(), avatar_url: None };
-    Comment { id, author, body: body.into(), created_at: "2026-01-05T10:00:00Z".into() }
+    Comment { id: id.to_string(), author, body: body.into(), created_at: "2026-01-05T10:00:00Z".into() }
 }
 
 fn row(label: &'static str, cx: &App) -> Div {

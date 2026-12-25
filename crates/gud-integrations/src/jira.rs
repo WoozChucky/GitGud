@@ -384,9 +384,7 @@ impl JiraAdapter {
 
     fn normalize_comment(&self, raw: JiraComment) -> Comment {
         Comment {
-            // Jira comment ids are numeric strings; unparseable ones
-            // degrade to 0 rather than failing the page.
-            id: raw.id.as_deref().and_then(|s| s.parse().ok()).unwrap_or(0),
+            id: raw.id.unwrap_or_default(),
             author: raw
                 .author
                 .as_ref()
@@ -821,12 +819,12 @@ mod tests {
     }
 
     #[test]
-    fn comment_id_parses_or_degrades() {
+    fn a_comment_keeps_its_id_or_has_none() {
         let a = JiraAdapter::with_base_url("http://127.0.0.1:1", "t").unwrap();
         let c: JiraComment = serde_json::from_str(r#"{"id":"10000","body":"hi"}"#).unwrap();
-        assert_eq!(a.normalize_comment(c).id, 10000);
-        let c: JiraComment = serde_json::from_str(r#"{"id":"not-a-number"}"#).unwrap();
-        assert_eq!(a.normalize_comment(c).id, 0);
+        assert_eq!(a.normalize_comment(c).id, "10000");
+        let c: JiraComment = serde_json::from_str(r#"{"body":"hi"}"#).unwrap();
+        assert_eq!(a.normalize_comment(c).id, "");
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use common::Ui;
-use gitgud_native::app::{unsent, DraftKey};
+use gitgud_native::app::{unsent, DraftKey, Moment};
 use gitgud_native::soon;
 use gitgud_native::ui::pictures::{self, PictureOf};
 use gitgud_native::ui::{
@@ -1029,7 +1029,7 @@ fn a_few_pictures_are_asked_for_at_once(cx: &mut TestAppContext) {
 
 fn comment(id: u64, body: &str) -> gud_integrations::Comment {
     gud_integrations::Comment {
-        id,
+        id: id.to_string(),
         author: gud_integrations::UserRef { login: "ada".into(), avatar_url: None },
         body: body.into(),
         created_at: "2001-09-09T12:00:00Z".into(),
@@ -1079,11 +1079,24 @@ fn talk(cx: &mut TestAppContext) -> (Ui<'_>, Entity<Page<Talk>>) {
         |window, cx| {
             let sent = Rc::default();
             let view = comments(&sent, "pull 1", window, cx);
-            view.update(cx, |view, cx| view.set(vec![comment(1, "first")], cx));
+            view.update(cx, |view, cx| view.set(Moment::now(), vec![comment(1, "first")], cx));
             (Talk { comments: Some(view), sent }, Vec::new())
         },
         |talk, _, _| div().w(px(400.)).children(talk.comments.clone()).into_any_element(),
     )
+}
+
+fn say(ui: &mut Ui, text: &str) {
+    ui.click("Say it");
+    ui.write(text);
+    ui.press("ctrl-enter");
+}
+
+/// The answer to a question that was asked at that moment.
+fn list(ui: &mut Ui, page: &Entity<Page<Talk>>, asked: Moment, comments: Vec<gud_integrations::Comment>) {
+    let view = page.read_with(ui.cx, |page, _| page.thing.comments.clone().unwrap());
+    view.update(ui.cx, |view, cx| view.set(asked, comments, cx));
+    ui.wait(10);
 }
 
 fn written(ui: &mut Ui, about: &str) -> String {
@@ -1141,9 +1154,74 @@ fn a_comment_is_sent_once(cx: &mut TestAppContext) {
     ui.press("ctrl-enter");
     assert_eq!(page.read_with(ui.cx, |page, _| page.thing.texts()), ["once"]);
     // The list was read again with it, before or after.
-    let view = page.read_with(ui.cx, |page, _| page.thing.comments.clone().unwrap());
-    view.update(ui.cx, |view, cx| view.set(vec![comment(1, "first"), comment(2, "once")], cx));
+    list(&mut ui, &page, Moment::now(), vec![comment(1, "first"), comment(2, "once")]);
     assert_eq!(labels(&mut ui, Role::Paragraph), ["first", "once"]);
+}
+
+/// Not every server tells which comment it is.
+#[gpui_kit::test]
+fn what_was_sent_shows_without_a_number(cx: &mut TestAppContext) {
+    let (mut ui, page) = talk(cx);
+    let bare = |body: &str| gud_integrations::Comment { id: String::new(), ..comment(0, body) };
+    list(&mut ui, &page, Moment::now(), vec![bare("first")]);
+    for (at, text) in ["second", "third"].into_iter().enumerate() {
+        say(&mut ui, text);
+        page.read_with(ui.cx, |page, _| page.thing.answer(at, Ok(bare(text))));
+        ui.wait(10);
+    }
+    assert_eq!(labels(&mut ui, Role::Paragraph), ["first", "second", "third"]);
+    list(&mut ui, &page, Moment::now(), ["first", "second", "third"].map(bare).into());
+    assert_eq!(labels(&mut ui, Role::Paragraph), ["first", "second", "third"]);
+}
+
+#[gpui_kit::test]
+fn what_was_sent_stays_until_a_later_list_is_there(cx: &mut TestAppContext) {
+    let (mut ui, page) = talk(cx);
+    let before = Moment::now();
+    say(&mut ui, "new");
+    let meanwhile = Moment::now();
+    page.read_with(ui.cx, |page, _| page.thing.answer(0, Ok(comment(2, "new"))));
+    ui.wait(10);
+    assert_eq!(labels(&mut ui, Role::Paragraph), ["first", "new"]);
+    list(&mut ui, &page, before, vec![comment(1, "first")]);
+    assert_eq!(labels(&mut ui, Role::Paragraph), ["first", "new"], "it was asked for before");
+    list(&mut ui, &page, meanwhile, vec![comment(1, "first"), comment(2, "new"), comment(3, "answer")]);
+    assert_eq!(labels(&mut ui, Role::Paragraph), ["first", "new", "answer"], "once");
+    // From now on the server knows best: it may have been deleted there.
+    list(&mut ui, &page, Moment::now(), vec![comment(1, "first")]);
+    assert_eq!(labels(&mut ui, Role::Paragraph), ["first"]);
+    list(&mut ui, &page, meanwhile, vec![comment(1, "first"), comment(2, "new")]);
+    assert_eq!(labels(&mut ui, Role::Paragraph), ["first"], "an old answer that comes late");
+}
+
+/// Its answer comes when another view of the same thing is there.
+#[gpui_kit::test]
+fn what_was_sent_shows_in_the_next_view(cx: &mut TestAppContext) {
+    let (mut ui, page) = talk(cx);
+    say(&mut ui, "new");
+    let again = |ui: &mut Ui| {
+        ui.with(|window, cx| {
+            let sent = page.read(cx).thing.sent.clone();
+            let view = comments(&sent, "pull 1", window, cx);
+            page.update(cx, |page, cx| {
+                page.thing.comments = Some(view);
+                cx.notify();
+            });
+        })
+    };
+    again(&mut ui);
+    let early = Moment::now();
+    page.read_with(ui.cx, |page, _| page.thing.answer(0, Ok(comment(2, "new"))));
+    ui.wait(10);
+    assert_eq!(labels(&mut ui, Role::Paragraph), ["new"]);
+    list(&mut ui, &page, early, vec![comment(1, "first")]);
+    assert_eq!(labels(&mut ui, Role::Paragraph), ["first", "new"]);
+    again(&mut ui);
+    assert_eq!(labels(&mut ui, Role::Paragraph), ["new"], "also before there is a list");
+    list(&mut ui, &page, Moment::now(), vec![comment(1, "first"), comment(2, "new")]);
+    assert_eq!(labels(&mut ui, Role::Paragraph), ["first", "new"]);
+    again(&mut ui);
+    assert!(labels(&mut ui, Role::Paragraph).is_empty(), "the next list has it");
 }
 
 #[gpui_kit::test]

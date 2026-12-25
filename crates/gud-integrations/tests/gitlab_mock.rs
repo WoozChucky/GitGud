@@ -299,7 +299,7 @@ async fn add_comment_uses_mr_notes_endpoint() {
         .await;
     let a = adapter(&base);
     let c = a.add_comment(&repo(), 7, "lgtm").await.unwrap();
-    assert_eq!(c.id, 1001);
+    assert_eq!(c.id, "1001");
     assert_eq!(c.body, "lgtm");
     assert_eq!(c.author.login, "carol");
     let r = rx.recv().await.unwrap();
@@ -320,7 +320,7 @@ async fn add_comment_falls_back_to_issue_notes_on_404() {
     .await;
     let a = adapter(&base);
     let c = a.add_comment(&repo(), 7, "posted on issue").await.unwrap();
-    assert_eq!(c.id, 1002);
+    assert_eq!(c.id, "1002");
     let r1 = rx.recv().await.unwrap();
     assert_eq!(r1.path, "/projects/owner%2Frepo/merge_requests/7/notes");
     let r2 = rx.recv().await.unwrap();
@@ -338,9 +338,9 @@ async fn issue_comments_never_touch_a_merge_request_of_the_same_number() {
     .await;
     let a = adapter(&base);
     let comments = a.list_issue_comments(&repo(), 7).await.unwrap();
-    assert_eq!(comments.iter().map(|c| c.id).collect::<Vec<_>>(), [2]);
+    assert_eq!(comments.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["2"]);
     assert!(rx.recv().await.unwrap().path.starts_with("/projects/owner%2Frepo/issues/7/notes?"));
-    assert_eq!(a.add_issue_comment(&repo(), 7, "yo").await.unwrap().id, 3);
+    assert_eq!(a.add_issue_comment(&repo(), 7, "yo").await.unwrap().id, "3");
     assert_eq!(rx.recv().await.unwrap().path, "/projects/owner%2Frepo/issues/7/notes");
 }
 
@@ -356,7 +356,7 @@ async fn list_comments_parses_history_oldest_first() {
     let a = adapter(&base);
     let cs = a.list_comments(&repo(), 7).await.unwrap();
     assert_eq!(cs.len(), 2);
-    assert_eq!(cs[0].id, 1);
+    assert_eq!(cs[0].id, "1");
     assert_eq!(cs[1].author.login, "alice");
     let r = rx.recv().await.unwrap();
     assert_eq!(r.method, "GET");

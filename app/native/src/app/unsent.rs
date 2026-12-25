@@ -3,11 +3,13 @@
 //! away. They are never written to the disk.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use gpui::{prelude::*, App, Entity, EventEmitter, Global, SharedString, Task};
 
 use gud_app::hosting::Host;
 use gud_app::trackers::TrackerAccount;
+use gud_integrations::Comment;
 
 use super::{tell_error, Shared};
 
@@ -45,11 +47,24 @@ impl DraftKey {
     }
 }
 
+/// Tells what came first. No two are the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Moment(u64);
+
+impl Moment {
+    pub fn now() -> Self {
+        static LAST: AtomicU64 = AtomicU64::new(0);
+        Self(LAST.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 #[derive(Default)]
 pub struct Unsent {
     texts: HashMap<DraftKey, SharedString>,
     /// On their way. They arrive also when nobody shows them any more.
     sending: HashMap<DraftKey, Task<()>>,
+    /// Comments that the server has, and no list with them was seen yet.
+    arrived: HashMap<DraftKey, Vec<(Moment, Comment)>>,
 }
 
 /// This one has arrived, and its text is gone.
@@ -134,8 +149,28 @@ impl Unsent {
         true
     }
 
+    pub(crate) fn arrived(&self, key: &DraftKey) -> &[(Moment, Comment)] {
+        self.arrived.get(key).map(Vec::as_slice).unwrap_or_default()
+    }
+
+    pub(crate) fn has_arrived(&mut self, key: DraftKey, comment: Comment, cx: &mut Context<Self>) {
+        self.arrived.entry(key).or_default().push((Moment::now(), comment));
+        cx.notify();
+    }
+
+    /// A list that was asked for at that moment is there.
+    pub(crate) fn forget_arrived(&mut self, key: &DraftKey, asked: Moment) {
+        if let Some(arrived) = self.arrived.get_mut(key) {
+            arrived.retain(|(at, _)| *at > asked);
+            if arrived.is_empty() {
+                self.arrived.remove(key);
+            }
+        }
+    }
+
     /// Its id is used again by another profile.
     pub(super) fn forget_profile(&mut self, id: &str) {
+        self.arrived.retain(|key, _| key.profile != id);
         self.texts.retain(|key, _| key.profile != id);
     }
 }
