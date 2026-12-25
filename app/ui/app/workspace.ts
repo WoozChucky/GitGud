@@ -18,6 +18,57 @@ function grouped(tabs: RepoTab[]): RepoTab[] {
   const withChildren = (tab: RepoTab): RepoTab[] => [tab, ...tabs.filter(other => other.parent === tab.path).flatMap(withChildren)];
   return tabs.filter(tab => !tab.parent || !isOpen(tab.parent)).flatMap(withChildren);
 }
+
+/** The repository and the submodules opened from it. */
+export const familyOf = (tabs: RepoTab[], path: string): string[] =>
+  [path, ...tabs.filter(tab => tab.parent === path).flatMap(tab => familyOf(tabs, tab.path))];
+
+/** What comes of putting a tab into a gap between two others: 0 is in front of
+ * the first, their number behind the last. `line` is the gap where it really
+ * lands: submodules stay with their repository. Null when nothing changes. */
+export function landing(tabs: RepoTab[], path: string, gap: number): { line: number; tabs: RepoTab[] } | null {
+  const from = tabs.findIndex(tab => tab.path === path);
+  if (from < 0 || gap > tabs.length) return null;
+  const rest = tabs.filter((_, at) => at !== from);
+  rest.splice(gap > from ? gap - 1 : gap, 0, tabs[from]);
+  const moved = grouped(rest);
+  if (moved.every((tab, at) => tab === tabs[at])) return null;
+  const family = familyOf(tabs, path);
+  const behind = moved.slice(moved.indexOf(tabs[from])).find(tab => !family.includes(tab.path));
+  return { line: behind ? tabs.indexOf(behind) : tabs.length, tabs: moved };
+}
+
+/** The gap that takes a tab past one neighbour, to the left with `back`. A
+ * repository passes another one with all its submodules, and a submodule only
+ * those of the same repository. Null at the end. */
+export function stepGap(tabs: RepoTab[], path: string, back: boolean): number | null {
+  const from = tabs.findIndex(tab => tab.path === path), by = back ? -1 : 1;
+  if (from < 0) return null;
+  for (let gap = from; gap >= 0 && gap <= tabs.length; gap += by) if (landing(tabs, path, gap)) return gap;
+  return null;
+}
+
+/** So far from the edges of the strip a dragged tab pulls the others along, in pixels. */
+const EDGE = 40;
+type Span = readonly number[]; // from left to right
+
+/** The gap that the mouse is at while it drags a tab, from what is seen of the
+ * strip and where every tab is: the left half of a tab is in front of it, the
+ * right half behind. Beside the strip is like at its edge, because tabs out of
+ * sight have to come into it first. */
+export function gapAt(x: number, [left, right]: Span, tabs: readonly Span[]): number {
+  const inside = Math.max(left, Math.min(right, x));
+  return tabs.filter(([from, to]) => inside >= (from + to) / 2).length;
+}
+
+/** How strongly the mouse pulls the strip along while it drags a tab: from -1
+ * for the left to 1 for the right, and 0 away from the edges. */
+export function pull(x: number, [left, right]: Span): number {
+  const edge = Math.max(1, Math.min(EDGE, (right - left) / 4));
+  const into = (distance: number) => Math.max(0, Math.min(edge, distance));
+  return (into(x - right + edge) - into(left + edge - x)) / edge;
+}
+
 /** The working changes, unless a commit is selected. */
 export type Selection = { kind: 'wip' } | { kind: 'commit'; row: GraphRow };
 
@@ -61,6 +112,8 @@ export type WorkspaceState = {
   tabs: RepoTab[];
   active: string | null;
   repos: Record<string, RepoState>;
+  /** Asks the top bar to scroll to a tab; a new object is a new request. */
+  revealTab: { path: string } | null;
   /** Last git command, for the output panel. */
   log: CommandLog | null;
 };
@@ -123,7 +176,7 @@ export function failureReason(text: string): string {
 /** Open repositories and their state. Every method takes or captures the path
  * it works on, so a late answer can only ever land in its own repository. */
 export class Workspace {
-  readonly store = new Store<WorkspaceState>({ tabs: [], active: null, repos: {}, log: null });
+  readonly store = new Store<WorkspaceState>({ tabs: [], active: null, repos: {}, revealTab: null, log: null });
   private refreshing = new Map<string, { again: Scope | null; done: Promise<void> }>();
   private activation = 0;
   private operations: Operation[] = [];
@@ -187,18 +240,13 @@ export class Workspace {
     this.store.set({ active: null });
   }
 
-  /** The repository and the submodules opened from it. */
-  private family(path: string): string[] {
-    return [path, ...this.store.get().tabs.filter(tab => tab.parent === path).flatMap(tab => this.family(tab.path))];
-  }
-
   /** Closes a repository together with its submodules. */
-  close = (path: string): Promise<void> => this.closeTabs(this.family(path));
+  close = (path: string): Promise<void> => this.closeTabs(familyOf(this.store.get().tabs, path));
 
   /** Keeps the tab, its submodules, and the repositories it sits under. */
   closeOthers(path: string): Promise<void> {
     const { tabs } = this.store.get();
-    const keep = new Set(this.family(path));
+    const keep = new Set(familyOf(tabs, path));
     for (let parent = tabs.find(tab => tab.path === path)?.parent; parent; parent = tabs.find(tab => tab.path === parent)?.parent) keep.add(parent);
     return this.closeTabs(tabs.map(tab => tab.path).filter(other => !keep.has(other)));
   }
@@ -226,15 +274,17 @@ export class Workspace {
     this.store.set(({ tabs }) => ({ tabs: tabs.map(tab => tab.path === path ? { ...tab, alias } : tab) }));
   }
 
-  moveTab(path: string, before: string | null): void {
-    this.store.set(({ tabs }) => {
-      const moved = tabs.find(tab => tab.path === path);
-      if (!moved || path === before) return {};
-      const rest = tabs.filter(tab => tab.path !== path);
-      const index = before === null ? rest.length : rest.findIndex(tab => tab.path === before);
-      rest.splice(index < 0 ? rest.length : index, 0, moved);
-      return { tabs: grouped(rest) };
-    });
+  /** Into a gap between two tabs, as `landing` counts them. */
+  moveTab(path: string, gap: number): void {
+    this.store.set(({ tabs }) => ({ tabs: landing(tabs, path, gap)?.tabs ?? tabs }));
+  }
+
+  /** Past one neighbour, and into sight. */
+  stepTab(path: string, back: boolean): void {
+    const gap = stepGap(this.store.get().tabs, path, back);
+    if (gap === null) return;
+    this.moveTab(path, gap);
+    this.store.set({ revealTab: { path } });
   }
 
   /** Drops every tab, e.g. before another profile's are loaded. */
@@ -242,7 +292,7 @@ export class Workspace {
     const { tabs } = this.store.get();
     this.activation++;
     for (const meanwhile of this.opening) meanwhile.all = true;
-    this.store.set({ tabs: [], active: null, repos: {}, log: null });
+    this.store.set({ tabs: [], active: null, repos: {}, revealTab: null, log: null });
     await Promise.all(tabs.map(({ path }) => this.backend.invoke('close_repo', { path }).catch(() => {})));
   }
 

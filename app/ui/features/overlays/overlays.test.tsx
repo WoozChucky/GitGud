@@ -107,7 +107,7 @@ describe('dialogs', () => {
   });
   it('lists shortcuts and closes on Escape', async () => {
     await act(async () => openShortcuts(t));
-    expect(document.querySelectorAll('.gg-shortcut-row')).toHaveLength(12);
+    expect(document.querySelectorAll('.gg-shortcut-row')).toHaveLength(13);
     await press(document.activeElement!, 'Escape');
     expect(overlayOpen()).toBe(false);
   });

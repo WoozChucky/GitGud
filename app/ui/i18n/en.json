@@ -76,6 +76,8 @@
     "checkout": "Checkout",
     "cherryPick": "Cherry pick commit",
     "closeTab": "Close tab",
+    "moveTabLeft": "Move left",
+    "moveTabRight": "Move right",
     "copy": "Copy",
     "copyBranchName": "Copy branch name",
     "copyCommitSha": "Copy commit sha",
@@ -478,6 +480,7 @@
     "find": "Search the commits",
     "moveRows": "Move through commits, files and branches",
     "nextTab": "Next / previous repository",
+    "moveTab": "Move the tab left / right",
     "open": "Open or clone a repository",
     "stage": "Stage or unstage the selected file",
     "history": "Back / forward, like the side buttons of the mouse"

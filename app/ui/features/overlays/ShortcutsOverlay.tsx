@@ -6,6 +6,7 @@ import './dialog.css';
 const SHORTCUTS = [
   ['Ctrl + O', 'open'],
   ['Ctrl + Tab', 'nextTab'],
+  ['Ctrl + Shift + PgUp / PgDn', 'moveTab'],
   ['Alt + ← / →', 'history'],
   ['Alt + 1…9', 'favorites'],
   ['Ctrl + F', 'find'],
@@ -19,7 +20,7 @@ const SHORTCUTS = [
 ] as const;
 
 export function ShortcutsOverlay({ t, onClose }: { t: Translate; onClose: () => void }) {
-  return <Modal overlayClass="gg-modal-overlay" cardClass="gg-modal-card" label={t('shortcuts.title')} onEscape={onClose} onBackdrop={onClose}>
+  return <Modal overlayClass="gg-modal-overlay" cardClass="gg-modal-card gg-shortcuts-card" label={t('shortcuts.title')} onEscape={onClose} onBackdrop={onClose}>
     <h3 className="gg-modal-title">{t('shortcuts.title')}</h3>
     <div className="gg-shortcuts">
       {SHORTCUTS.map(([keys, name]) => <div className="gg-shortcut-row" key={name}><kbd>{keys}</kbd><span>{t('shortcuts.' + name)}</span></div>)}

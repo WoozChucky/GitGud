@@ -264,6 +264,8 @@
     "checkout": "Checkout",
     "cherryPick": "Cherry pick del commit",
     "closeTab": "Cerrar pestaña",
+    "moveTabLeft": "Mover a la izquierda",
+    "moveTabRight": "Mover a la derecha",
     "copy": "Copiar",
     "copyBranchName": "Copiar el nombre de la rama",
     "copyCommitSha": "Copiar el sha del commit",
@@ -487,6 +489,7 @@
     "find": "Buscar en los commits",
     "moveRows": "Moverse por commits, archivos y ramas",
     "nextTab": "Repositorio siguiente / anterior",
+    "moveTab": "Mover la pestaña a la izquierda / derecha",
     "open": "Abrir o clonar un repositorio",
     "stage": "Preparar o quitar el archivo seleccionado",
     "history": "Atrás / adelante, como los botones laterales del ratón"

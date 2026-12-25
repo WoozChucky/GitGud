@@ -19,7 +19,11 @@
 .repo-tab:has(+ .submodule) { border-right-style: dashed; }
 .repo-tab:hover { background: var(--wash-white); color: var(--fg); }
 .repo-tab.active { background: var(--bg); border-bottom-color: var(--accent); color: var(--fg); }
-.repo-tab.drop-target { box-shadow: inset 2px 0 var(--accent); }
+#repo-tabs.dragging { cursor: grabbing; }
+.repo-tab.dragged { opacity: .45; }
+/* Where the dragged tab lands. */
+.tab-line { position: fixed; z-index: 1; top: 0; width: 2px; height: 39px; pointer-events: none; background: var(--accent); }
+.tab-ghost { position: fixed; z-index: 1000; top: 0; left: 0; max-width: 230px; padding: 5px 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; background: var(--bg); border: 1px solid var(--accent); border-radius: var(--radius-sm); box-shadow: var(--shadow-menu); }
 .repo-tab:focus-visible { outline-offset: -2px; }
 .repo-tab-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .repo-tab-changes { flex: none; min-width: 17px; padding: 0 5px; border-radius: var(--radius-pill); background: var(--bg-raised); color: var(--amber); font-size: var(--fs-xs); line-height: 16px; text-align: center; }

@@ -76,6 +76,8 @@
     "checkout": "Checkout",
     "cherryPick": "Cherry-pick do commit",
     "closeTab": "Fechar separador",
+    "moveTabLeft": "Mover para a esquerda",
+    "moveTabRight": "Mover para a direita",
     "copy": "Copiar",
     "copyBranchName": "Copiar nome da branch",
     "copyCommitSha": "Copiar SHA do commit",
@@ -478,6 +480,7 @@
     "find": "Pesquisar nos commits",
     "moveRows": "Percorrer commits, ficheiros e branches",
     "nextTab": "Repositório seguinte / anterior",
+    "moveTab": "Mover o separador para a esquerda / direita",
     "open": "Abrir ou clonar um repositório",
     "stage": "Preparar ou retirar o ficheiro selecionado",
     "history": "Retroceder / avançar, como os botões laterais do rato"

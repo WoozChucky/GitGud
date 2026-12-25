@@ -1742,6 +1742,216 @@ describe('commit messages by AI', () => {
   });
 });
 
+describe('moving a tab', () => {
+  /** Each tab is 100 pixels wide, and 350 of the strip are seen, from 200 on. */
+  const LEFT = 200, WIDTH = 350, TAB = 100;
+  const names = ['a', 'b', 'c', 'd', 'e'];
+  const strip = () => $('#repo-tabs');
+  const tab = (name: string) => [...document.querySelectorAll<HTMLElement>('.repo-tab')].find(node => node.querySelector('.repo-tab-name')!.textContent === name)!;
+  const pointer = (type: string, x: number, y = 20, init: PointerEventInit = {}) => {
+    return act(async () => { strip().dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, clientX: x, clientY: y, buttons: type === 'pointerup' ? 0 : 1, ...init })); });
+  };
+  const middle = (name: string) => LEFT + TAB * (names.indexOf(name) + .5) - strip().scrollLeft;
+  /** Presses a tab and takes it somewhere. */
+  const take = async (name: string, x: number, y = 20) => {
+    await act(async () => { tab(name).dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 1, button: 0, buttons: 1, clientX: middle(name), clientY: 20 })); });
+    await pointer('pointermove', x, y);
+  };
+  /** What a browser makes of letting go where the button went down. */
+  const letGo = async (x: number, y = 20, over: Element = strip()) => { await pointer('pointerup', x, y); await click(over); };
+  /** The line that shows where the tab lands, as the tab behind it, or the last one. */
+  const line = () => {
+    if (!$('.tab-line')) return null;
+    const at = parseFloat($('.tab-line').style.left) + 1, seen = [...document.querySelectorAll('.repo-tab')];
+    if (at === LEFT + WIDTH - 1 || at === LEFT + 1) return at === LEFT + 1 ? 'left edge' : 'right edge';
+    const next = seen.find(node => node.getBoundingClientRect().left === at);
+    return next ? '|' + next.querySelector('.repo-tab-name')!.textContent : at === seen.at(-1)!.getBoundingClientRect().right ? 'end' : 'nowhere';
+  };
+  const ghost = () => $('.tab-ghost')?.textContent ?? null;
+  const saved = () => fake.state.sessions.default.tabs.map((saved: { path: string }) => saved.path.at(-1));
+
+  beforeEach(async () => {
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      const at = [...document.querySelectorAll('.repo-tab')].indexOf(this);
+      if (at >= 0) return new DOMRect(LEFT + TAB * at - strip().scrollLeft, 0, TAB, 39);
+      return this.id === 'repo-tabs' ? new DOMRect(LEFT, 0, WIDTH, 39) : new DOMRect();
+    });
+    Object.assign(Element.prototype, { setPointerCapture: () => {}, releasePointerCapture: () => {}, hasPointerCapture: () => true });
+    await boot();
+    for (const name of names) await open('/src/' + name);
+    await open('/src/b');
+    vi.mocked(fake.backend.invoke).mockClear();
+  });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('shows where it lands and drops it there, without opening or reading anything', async () => {
+    await take('b', middle('b') + 3);
+    expect([ghost(), line()]).toEqual([null, null]); // still a click
+    await letGo(middle('b') + 3, 20, tab('b'));
+    vi.mocked(fake.backend.invoke).mockClear();
+
+    await take('a', middle('c') - 5);
+    expect([ghost(), line()]).toEqual(['a', '|c']);
+    expect(tab('a').classList.contains('dragged')).toBe(true);
+    await pointer('pointermove', middle('c') + 5);
+    expect(line()).toBe('|d');
+    await pointer('pointermove', middle('b') - 5); // back where it was
+    expect([ghost(), line()]).toEqual(['a', null]);
+    await pointer('pointermove', middle('c') + 5);
+    await letGo(middle('c') + 5);
+    expect([tabs(), ghost(), line(), activeTab()]).toEqual([['b', 'c', 'a', 'd', 'e'], null, null, 'b']);
+    expect(document.querySelector('.repo-tab.dragged')).toBeNull();
+    await settle();
+    expect(saved()).toEqual(['b', 'c', 'a', 'd', 'e']);
+    expect(vi.mocked(fake.backend.invoke).mock.calls.map(([command]) => command)).toEqual(['set_session']);
+    await click(tab('a'));
+    expect(activeTab()).toBe('a');
+  });
+
+  it('takes the space beside the tabs for their ends', async () => {
+    await act(() => app.workspace.close('/src/d'));
+    await act(() => app.workspace.close('/src/e'));
+    await take('a', 900);
+    expect(line()).toBe('end');
+    await letGo(900);
+    expect(tabs()).toEqual(['b', 'c', 'a']);
+    await take('a', 5);
+    expect(line()).toBe('left edge');
+    await letGo(5);
+    expect(tabs()).toEqual(['a', 'b', 'c']);
+  });
+
+  it.each<[string, () => unknown]>([
+    ['Escape', () => press(document.body, 'Escape')],
+    ['a lost capture', () => act(async () => { strip().dispatchEvent(new Event('lostpointercapture')); })],
+    ['a pointer that is taken away', () => pointer('pointercancel', 0)],
+    ['a button let go where the page did not see it', () => pointer('pointermove', 420, 20, { buttons: 0 })],
+    ['another window', () => act(async () => { window.dispatchEvent(new Event('blur')); })],
+    ['closing the tab', () => act(() => app.workspace.close('/src/a'))],
+    ['closing another tab', () => act(() => app.workspace.close('/src/e'))],
+    ['another profile', () => act(() => app.switchProfile('work'))],
+  ])('ends with %s, and nothing moves', async (_, end) => {
+    await take('a', middle('c') + 5);
+    expect(line()).toBe('|d');
+    await end();
+    await settle();
+    const now = tabs();
+    expect([ghost(), line()]).toEqual([null, null]);
+    await pointer('pointermove', middle('c') + 20);
+    expect([ghost(), line()]).toEqual([null, null]);
+    const active = activeTab();
+    await letGo(middle('c') + 20, 20, document.querySelector('.repo-tab') ?? strip());
+    expect([tabs(), activeTab()]).toEqual([now, active]);
+    expect(now).toEqual(names.filter(name => now.includes(name)));
+  });
+
+  it('shows a place that is out of sight at the edge', async () => {
+    await take('a', middle('d')); // of which the first half is seen
+    expect(line()).toBe('right edge');
+    await letGo(middle('d'));
+    expect(tabs()).toEqual(['b', 'c', 'd', 'a', 'e']);
+  });
+
+  it('shows no line outside of the bar, and nothing moves there', async () => {
+    await take('a', middle('c') + 5);
+    await pointer('pointermove', middle('c') + 5, 80);
+    expect([ghost(), line()]).toEqual(['a', null]);
+    await letGo(middle('c') + 5, 80);
+    expect([tabs(), ghost()]).toEqual([names, null]);
+  });
+
+  it('begins only with the left button on the tab itself', async () => {
+    for (const [from, init] of [[tab('a'), { button: 1, buttons: 4 }], [tab('a'), { button: 2, buttons: 2 }], [tab('a').querySelector('.repo-tab-close')!, { button: 0, buttons: 1 }]] as const) {
+      await act(async () => { from.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 1, clientX: 250, clientY: 20, ...init })); });
+      await pointer('pointermove', 400, 20, init);
+      expect(ghost()).toBeNull();
+      await pointer('pointerup', 400);
+    }
+    await click(tab('a').querySelector('.repo-tab-close')!);
+    await act(async () => { tab('c').dispatchEvent(new MouseEvent('auxclick', { bubbles: true, button: 1 })); });
+    expect(tabs()).toEqual(['b', 'd', 'e']);
+  });
+
+  it('scrolls while the mouse is at an edge', async () => {
+    let now = 0;
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation(frame => frames.push(frame));
+    const run = (count: number) => act(async () => { for (let at = 0; at < count; at++) for (const frame of frames.splice(0)) frame(now += 16); });
+    // jsdom knows no sizes, so nothing else keeps it in bounds.
+    let left = 0;
+    Object.defineProperty(strip(), 'scrollLeft', { configurable: true, get: () => left, set: value => { left = Math.max(0, Math.min(150, value)); } });
+    await take('a', 350);
+    await run(20);
+    expect(left).toBe(0);
+    await pointer('pointermove', LEFT + WIDTH - 1);
+    await run(3);
+    expect(left).toBeGreaterThan(20);
+    await run(40);
+    expect([left, line()]).toEqual([150, 'right edge']);
+    await pointer('pointermove', LEFT + 1);
+    await run(40);
+    expect([left, line()]).toEqual([0, null]); // it is there already
+    await pointer('pointermove', LEFT + WIDTH - 1);
+    await run(40);
+    await letGo(LEFT + WIDTH - 1);
+    expect(tabs()).toEqual(['b', 'c', 'd', 'e', 'a']);
+    const count = left;
+    await run(5);
+    expect(left).toBe(count);
+  });
+
+  it('goes by the keyboard too, but not in a terminal', async () => {
+    const move = (key: string, target: Element = document.body) => press(target, key, { ctrlKey: true, shiftKey: true });
+    const scrolled = vi.spyOn(Element.prototype, 'scrollIntoView');
+    await move('PageDown');
+    expect([tabs(), activeTab()]).toEqual([['a', 'c', 'b', 'd', 'e'], 'b']);
+    expect(scrolled.mock.contexts.at(-1)).toBe(tab('b'));
+    await move('PageUp');
+    await move('PageUp');
+    expect(tabs()).toEqual(['b', 'a', 'c', 'd', 'e']);
+    await move('PageUp'); // it is the first
+    expect(tabs()).toEqual(['b', 'a', 'c', 'd', 'e']);
+
+    // The keyboard is on another one.
+    tab('d').focus();
+    await press(tab('d'), 'ArrowRight');
+    await move('PageUp', tab('e'));
+    expect([tabs(), activeTab(), document.activeElement]).toEqual([['b', 'a', 'c', 'e', 'd'], 'b', tab('e')]);
+    tab('e').blur();
+
+    vi.spyOn(TerminalSessions.prototype, 'attach').mockImplementation(() => {});
+    act(() => app.store.set({ terminalOpen: true }));
+    await move('PageDown', $('#terminal-panel').querySelector('*')!);
+    expect(tabs()).toEqual(['b', 'a', 'c', 'e', 'd']);
+    act(() => app.store.set({ terminalOpen: false, repoDialog: 'find' }));
+    await move('PageDown');
+    expect(tabs()).toEqual(['b', 'a', 'c', 'e', 'd']);
+    act(() => app.store.set({ repoDialog: null, settingsTab: 'general' }));
+    await move('PageDown'); // no tab is shown as the one in front
+    expect(tabs()).toEqual(['b', 'a', 'c', 'e', 'd']);
+  });
+
+  it('goes on when the keyboard moves tabs meanwhile', async () => {
+    await take('a', middle('c') + 5);
+    await press(document.body, 'PageDown', { ctrlKey: true, shiftKey: true });
+    await act(async () => { await new Promise(requestAnimationFrame); });
+    expect([tabs(), ghost(), line()]).toEqual([['a', 'c', 'b', 'd', 'e'], 'a', '|d']);
+    await letGo(middle('c') + 5);
+    expect(tabs()).toEqual(['c', 'b', 'a', 'd', 'e']);
+  });
+
+  it('is in the menu of the tab', async () => {
+    const item = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(item => item.textContent === label);
+    await menu(tab('a'));
+    expect([item('Move left')!.disabled, item('Move right')!.disabled]).toEqual([true, false]);
+    await pick('Move right');
+    expect([tabs(), activeTab()]).toEqual([['b', 'a', 'c', 'd', 'e'], 'b']);
+    await act(() => app.workspace.closeOthers('/src/a'));
+    await menu(tab('a'));
+    expect([item('Move left'), item('Move right')]).toEqual([undefined, undefined]);
+  });
+});
+
 describe('submodules', () => {
   const start = async (state = 'in-sync') => {
     fake.handlers.repo_submodules = ({ path }) => path === '/src/alpha' ? [{ path: 'vendor/lib', oid: oid(1), state, describe: null }] : [];
@@ -1760,9 +1970,9 @@ describe('submodules', () => {
     expect([tabs(), activeTab()]).toEqual([['alpha', 'lib', 'beta'], 'lib']);
     expect(document.querySelectorAll('.repo-tab.submodule')).toHaveLength(1);
     // Moving either one keeps them together.
-    act(() => app.workspace.moveTab('/src/alpha/vendor/lib', null));
+    act(() => app.workspace.moveTab('/src/alpha/vendor/lib', 3));
     expect(tabs()).toEqual(['alpha', 'lib', 'beta']);
-    act(() => app.workspace.moveTab('/src/alpha', null));
+    act(() => app.workspace.moveTab('/src/alpha', 3));
     expect(tabs()).toEqual(['beta', 'alpha', 'lib']);
     await act(() => app.workspace.closeOthers('/src/alpha/vendor/lib'));
     expect(tabs()).toEqual(['alpha', 'lib']);

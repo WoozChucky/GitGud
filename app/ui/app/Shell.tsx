@@ -48,6 +48,12 @@ export function Shell() {
         if (open.length < 2) return;
         const index = open.findIndex(tab => tab.path === path);
         void workspace.open(open[(index + (event.shiftKey ? open.length - 1 : 1)) % open.length].path);
+      } else if (event.ctrlKey && event.shiftKey && !event.altKey && (event.key === 'PageUp' || event.key === 'PageDown') && !inTerminal) {
+        // The tab that shows the keyboard, else the one that is highlighted.
+        const focused = document.activeElement?.closest<HTMLElement>('.repo-tab:focus-visible')?.dataset.path;
+        const path = focused ?? (settings ? null : workspace.store.get().active);
+        if (!path) return;
+        workspace.stepTab(path, event.key === 'PageUp');
       } else if (event.key === 'BrowserBack' || event.key === 'BrowserForward') {
         if (event.key === 'BrowserBack') app.history.back(); else app.history.forward();
       } else if (isField(event.target)) {

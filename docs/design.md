@@ -93,7 +93,11 @@ Restoring does not reorder the recent list.
 ## Layout
 
 - **Top bar**: profile switcher, repository tabs (drag to reorder, count of
-  changed files), `+`, then Focus view and settings.
+  changed files), `+`, then Focus view and settings. Dragging uses pointer
+  events: Tauri takes over WebView2's handler for dropped files, and with it HTML
+  drag and drop, which begins on Windows but never arrives anywhere. Where a tab
+  lands is decided by `landing` in `workspace.ts` and `gud-ui-core`, which share
+  the cases in `tab-cases.json`.
 - **Left panel**: only the open repository. One filter covers all sections.
   Branches fold at `/`. Click selects the commit, double click checks out,
   right click or the hover button opens the menu. Creation is a `+` in the
