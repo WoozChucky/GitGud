@@ -70,11 +70,22 @@ pub struct Refresh<W> {
     again: Option<Wanted>,
     waiting: Vec<W>,
     read: Read,
+    /// When the last one for everything began, whether it could read it or not.
+    tried: Option<Instant>,
+    /// How many of those in a row have missed something.
+    misses: u32,
 }
 
 impl<W> Default for Refresh<W> {
     fn default() -> Self {
-        Refresh { running: None, again: None, waiting: Vec::new(), read: Read::default() }
+        Refresh {
+            running: None,
+            again: None,
+            waiting: Vec::new(),
+            read: Read::default(),
+            tried: None,
+            misses: 0,
+        }
     }
 }
 
@@ -98,10 +109,15 @@ impl<W> Refresh<W> {
     }
 
     /// Whether it is time to read everything, as said at [`FULL_AGAIN`]; also when
-    /// something is missing since the last time.
+    /// something is missing since the last time, but only once: what is missing
+    /// twice may never be there.
     pub fn is_due(&self, now: Instant) -> bool {
-        let is_running = self.running.as_ref().is_some_and(|(scope, ..)| *scope == Scope::All);
-        !is_running && self.read.all.is_none_or(|began| now.saturating_duration_since(began) > FULL_AGAIN)
+        let is_old = |tried| now.saturating_duration_since(tried) > FULL_AGAIN;
+        !self.is_reading_all() && (self.misses == 1 || self.tried.is_none_or(is_old))
+    }
+
+    fn is_reading_all(&self) -> bool {
+        self.running.as_ref().is_some_and(|(scope, ..)| *scope == Scope::All)
     }
 
     /// The refresh is over; `well` when nothing is missing because it could not
@@ -109,10 +125,12 @@ impl<W> Refresh<W> {
     #[must_use]
     pub fn done(&mut self, well: bool) -> (Vec<W>, Option<Scope>) {
         let Some((scope, began, mut finished)) = self.running.take() else { return (Vec::new(), None) };
-        let began = well.then_some(began);
-        self.read.files = began;
+        let read = well.then_some(began);
+        self.read.files = read;
         if scope == Scope::All {
-            self.read.all = began;
+            self.read.all = read;
+            self.tried = Some(began);
+            self.misses = if well { 0 } else { self.misses.saturating_add(1) };
         }
         let again = self.again.take();
         if again.is_some_and(|wanted| self.read.has(wanted)) {
@@ -129,6 +147,10 @@ impl<W> Refresh<W> {
     /// a refresh.
     pub fn forget(&mut self) {
         self.read = Read::default();
+        // One that still runs will say so itself.
+        if !self.is_reading_all() {
+            self.misses = self.misses.max(1);
+        }
     }
 
     /// The repository is closed: wakes up everybody.
@@ -136,8 +158,7 @@ impl<W> Refresh<W> {
     pub fn stop(&mut self) -> Vec<W> {
         let mut all = self.running.take().map_or(Vec::new(), |(.., waiting)| waiting);
         all.append(&mut self.waiting);
-        self.again = None;
-        self.forget();
+        *self = Self::default();
         all
     }
 }

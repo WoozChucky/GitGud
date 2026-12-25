@@ -284,6 +284,16 @@ fn what_could_not_be_read_is_read_again(cx: &mut TestAppContext) {
     git.fails("");
     reads.told(true, Instant::now(), 1, "without worktrees", cx);
     assert_eq!(worktrees(cx), Some(1));
+
+    // But not each time, when it can never be read.
+    git.fails("worktree");
+    read(Scope::All, cx);
+    reads.told(true, Instant::now(), 1, "one more try", cx);
+    git.fails("");
+    reads.told(true, Instant::now(), 1, "only the files", cx);
+    assert_eq!(worktrees(cx), Some(0));
+    reads.told(false, Instant::now(), 1, "not only files", cx);
+    assert_eq!(worktrees(cx), Some(1));
 }
 
 /// Older commits are a question of their own, that takes the place of one that

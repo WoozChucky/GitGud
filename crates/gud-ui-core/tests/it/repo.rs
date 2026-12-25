@@ -125,9 +125,57 @@ mod refreshing {
         let _ = refresh.ask(Wanted::now(Scope::Files), 2);
         let _ = refresh.done(true);
         assert!(refresh.is_due(now + FULL_AGAIN * 2), "the files are not everything");
-        let _ = refresh.ask(Wanted::now(Scope::All), 3);
+    }
+
+    #[test]
+    fn what_is_missing_is_tried_once_more_and_then_not_before_long() {
+        let now = Instant::now();
+        let mut refresh = Refresh::default();
+        let read = |refresh: &mut Refresh<i32>, scope, well| {
+            let _ = refresh.ask(Wanted::now(scope), 1);
+            let _ = refresh.done(well);
+        };
+        read(&mut refresh, Scope::All, false);
+        assert!(refresh.is_due(now));
+        read(&mut refresh, Scope::All, false);
+        assert!(!refresh.is_due(now), "it may never be there");
+        assert_eq!(
+            refresh.ask(Wanted { scope: Scope::All, changed: now }, 1),
+            Some(Scope::All),
+            "who asks gets it"
+        );
         let _ = refresh.done(false);
-        assert!(refresh.is_due(now), "something is missing");
+        read(&mut refresh, Scope::Files, false);
+        read(&mut refresh, Scope::Files, true);
+        assert!(!refresh.is_due(now) && refresh.is_due(now + FULL_AGAIN * 2));
+
+        // It was there in between, so it is worth another try.
+        read(&mut refresh, Scope::All, true);
+        assert!(!refresh.is_due(now));
+        read(&mut refresh, Scope::All, false);
+        assert!(refresh.is_due(now));
+    }
+
+    #[test]
+    fn what_turns_out_to_be_missing_is_one_miss() {
+        let now = Instant::now();
+        let mut refresh = Refresh::default();
+        let _ = refresh.ask(Wanted::now(Scope::All), 1);
+        let _ = refresh.done(true);
+        refresh.forget();
+        assert!(refresh.is_due(now));
+        // While it is read, it is told of twice: at once and at the end.
+        let _ = refresh.ask(Wanted::now(Scope::All), 1);
+        let _ = refresh.done(true);
+        let _ = refresh.ask(Wanted::now(Scope::All), 1);
+        refresh.forget();
+        let _ = refresh.done(false);
+        assert!(refresh.is_due(now), "the first miss");
+        let _ = refresh.ask(Wanted::now(Scope::All), 1);
+        refresh.forget();
+        let _ = refresh.done(false);
+        refresh.forget();
+        assert!(!refresh.is_due(now), "the second");
     }
 
     #[test]
