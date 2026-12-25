@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::executor::{GitError, GitExecutor, GitRun};
+use crate::ops::ending::{self, Ended};
 use crate::ops::stopped::{self, StoppedKind};
 
 // ---- todo list ----
@@ -231,10 +232,10 @@ pub async fn rebase_continue(exec: &GitExecutor, repo: &Path) -> Result<GitRun, 
 }
 
 /// Abort: restores the original branch and clears rebase state. New files that
-/// were staged meanwhile stay, see [`stopped`].
-pub async fn rebase_abort(exec: &GitExecutor, repo: &Path) -> Result<GitRun, GitError> {
-    stopped::save_own(exec, repo, StoppedKind::Rebase).await?;
-    exec.run(repo, &["rebase", "--abort"]).await
+/// were staged meanwhile stay, and there is a copy of all that goes, see
+/// [`ending`].
+pub async fn rebase_abort(exec: &GitExecutor, repo: &Path) -> Result<Ended, GitError> {
+    ending::abort_unasked(exec, repo, StoppedKind::Rebase).await
 }
 
 #[cfg(test)]

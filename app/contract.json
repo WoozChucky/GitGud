@@ -965,6 +965,22 @@
       "kind": "async",
       "returns": "Result<Vec<Issue>, String>"
     },
+    "repo_kept": {
+      "args": {
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<Vec<Kept>, String>"
+    },
+    "repo_kept_bring_back": {
+      "args": {
+        "id": "String",
+        "path": "String",
+        "to": "String"
+      },
+      "kind": "async",
+      "returns": "Result<BroughtBack, String>"
+    },
     "repo_lists": {
       "args": {
         "path": "String"
@@ -1201,7 +1217,7 @@
     },
     "repo_stopped_abort": {
       "args": {
-        "agreed": "Vec<String>",
+        "agreed": "Option<String>",
         "kind": "StoppedKind",
         "path": "String"
       },
@@ -1218,15 +1234,16 @@
     },
     "repo_stopped_loses": {
       "args": {
+        "how": "How",
         "kind": "StoppedKind",
         "path": "String"
       },
       "kind": "async",
-      "returns": "Result<Vec<String>, String>"
+      "returns": "Result<Losses, String>"
     },
     "repo_stopped_skip": {
       "args": {
-        "agreed": "Vec<String>",
+        "agreed": "Option<String>",
         "kind": "StoppedKind",
         "path": "String"
       },
@@ -1690,6 +1707,11 @@
         "upstream": "Option<String>"
       }
     },
+    "BroughtBack": {
+      "fields": {
+        "branch": "Option<String>"
+      }
+    },
     "CherryPickStatus": {
       "fields": {
         "in_progress": "bool",
@@ -1856,6 +1878,15 @@
         "default"
       ]
     },
+    "How": {
+      "serde": [
+        "rename_all = \"snake_case\""
+      ],
+      "variants": {
+        "Abort": {},
+        "Skip": {}
+      }
+    },
     "HunkDiffView": {
       "fields": {
         "binary": "bool",
@@ -1938,10 +1969,35 @@
         "site_url": "Option<String>"
       }
     },
+    "Kept": {
+      "fields": {
+        "at": "u64",
+        "branch": "Option<String>",
+        "commits": "Vec<Named>",
+        "files": "Vec<String>",
+        "folder": "String",
+        "id": "String",
+        "kind": "String"
+      }
+    },
     "Label": {
       "fields": {
         "color": "String",
         "name": "String"
+      }
+    },
+    "Losses": {
+      "fields": {
+        "commits": "Vec<Named>",
+        "files": "Vec<LostFile>",
+        "not_kept": "Vec<String>",
+        "seen": "String"
+      }
+    },
+    "LostFile": {
+      "fields": {
+        "path": "String",
+        "work": "Work"
       }
     },
     "MergeText": {
@@ -2599,6 +2655,18 @@
       "fields": {
         "avatar_url": "Option<String>",
         "login": "String"
+      }
+    },
+    "Work": {
+      "serde": [
+        "rename_all = \"snake_case\""
+      ],
+      "variants": {
+        "Changed": {},
+        "Deleted": {},
+        "InTheWay": {},
+        "Solution": {},
+        "Staged": {}
       }
     },
     "WorktreeInfo": {

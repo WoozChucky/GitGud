@@ -248,11 +248,20 @@ of a repository or the id of a profile where it is about one.
 - Ending a merge, revert or cherry-pick with `--abort` or `--skip` is a `git reset
   --merge`: Git throws away everything that is staged without a word, also
   changes from before and new files that were staged since. After a rebase it is
-  a `git reset --hard`, and all changes of tracked files go. So GitGud first takes
-  own files out of the index where that saves them (`ops::stopped`). It names what
-  would still go (`repo_stopped_loses`), and does nothing when that is more than
-  the user agreed to. What `--autostash` put away comes back or stays in the list
-  of stashes. How conflicts were solved is always lost.
+  a `git reset --hard`, and all changes of tracked files go. Ignored files where
+  Git writes one, commits made meanwhile and picks that are done go too.
+  `ops::ending` compares contents: what is not proven to come from a commit or
+  from Git's own merge is named (`repo_stopped_loses`), solutions of conflicts
+  included. Nothing is done without consent for exactly those contents. Own files
+  are taken out of the index first where that saves them. What `--autostash` put
+  away comes back or stays in the list of stashes.
+- Before every such ending GitGud copies all work that is in no commit, as the list
+  could be wrong (`ops::kept`): a tree below `refs/gitgud/kept/`, which no log,
+  branch list or stash list shows, and which `git gc` keeps. Without a copy nothing
+  is ended. Files over 16 MB, or what is beyond 64 MB together, are left out and
+  named in the question. It stays for 30 days. `repo_kept` lists the copies and
+  `repo_kept_bring_back` writes one into an empty folder; the problem log has the
+  command for that without GitGud. `git push --mirror` would take them along.
 - Settings, integrations included, belong to the profile, never to a repository.
   No tab is highlighted while they are open; choosing one leaves settings.
 - "Write with AI" describes what the commit button would commit: the staged

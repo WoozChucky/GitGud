@@ -1,6 +1,7 @@
 //! Rebase, cherry-pick, reset, revert and merge.
 
 use gud_git::ops::{self, StoppedKind};
+use gud_git::GitError;
 
 use crate::remotes::{remote_out, RemoteOpOutput};
 use crate::run::RunningKind;
@@ -40,10 +41,8 @@ impl Core {
 
     pub async fn repo_rebase_abort(&self, path: String) -> Result<RemoteOpOutput, String> {
         let _running = self.runs(RunningKind::Change, &path);
-        let run = ops::rebase::rebase_abort(self.executor(), std::path::Path::new(&path))
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok(remote_out(run))
+        let ended = ops::rebase::rebase_abort(self.executor(), std::path::Path::new(&path)).await;
+        noted(ended)
     }
 
     /// `git cherry-pick <oid>...`. A conflict stop exits non-zero and stays in
@@ -69,10 +68,8 @@ impl Core {
 
     pub async fn repo_cherry_pick_abort(&self, path: String) -> Result<RemoteOpOutput, String> {
         let _running = self.runs(RunningKind::Change, &path);
-        let run = ops::cherry::cherry_pick_abort(self.executor(), std::path::Path::new(&path))
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok(remote_out(run))
+        let ended = ops::cherry::cherry_pick_abort(self.executor(), std::path::Path::new(&path)).await;
+        noted(ended)
     }
 
     // Commit context menu: reset + revert. Reset moves
@@ -141,25 +138,29 @@ impl Core {
         Ok(remote_out(run.map_err(|e| e.to_string())?))
     }
 
-    /// The files whose changes would go with aborting or skipping, to be named in
-    /// the question. How conflicts were solved goes in any case.
-    pub async fn repo_stopped_loses(&self, path: String, kind: StoppedKind) -> Result<Vec<String>, String> {
-        let exec = self.executor().for_reading();
-        ops::stopped::loses(&exec, std::path::Path::new(&path), kind).await.map_err(|e| e.to_string())
+    /// What would go with aborting or skipping, to be named in the question.
+    pub async fn repo_stopped_loses(
+        &self,
+        path: String,
+        kind: StoppedKind,
+        how: ops::How,
+    ) -> Result<ops::Losses, String> {
+        let exec = self.executor();
+        ops::ending::loses(exec, std::path::Path::new(&path), kind, how).await.map_err(|e| e.to_string())
     }
 
     /// Leaves out a revert or cherry-pick, such as one that became empty.
-    /// `agreed` is what the user was told that goes: if it is more by now, that
-    /// is an error and nothing is done.
+    /// `agreed` is `seen` of the losses that the user was shown: when they are
+    /// others by now, that is an error and nothing is done.
     pub async fn repo_stopped_skip(
         &self,
         path: String,
         kind: StoppedKind,
-        agreed: Vec<String>,
+        agreed: Option<String>,
     ) -> Result<RemoteOpOutput, String> {
         let _running = self.runs(RunningKind::Change, &path);
-        let run = ops::stopped::skip(self.author()?, std::path::Path::new(&path), kind, &agreed).await;
-        Ok(remote_out(run.map_err(|e| e.to_string())?))
+        let repo = std::path::Path::new(&path);
+        noted(ops::ending::skip(self.author()?, repo, kind, agreed.as_deref()).await)
     }
 
     /// Goes back to before it began. `agreed` as in
@@ -168,10 +169,42 @@ impl Core {
         &self,
         path: String,
         kind: StoppedKind,
-        agreed: Vec<String>,
+        agreed: Option<String>,
     ) -> Result<RemoteOpOutput, String> {
         let _running = self.runs(RunningKind::Change, &path);
-        let run = ops::stopped::abort(self.executor(), std::path::Path::new(&path), kind, &agreed).await;
-        Ok(remote_out(run.map_err(|e| e.to_string())?))
+        let repo = std::path::Path::new(&path);
+        noted(ops::ending::abort(self.executor(), repo, kind, agreed.as_deref()).await)
     }
+
+    /// The copies of work that was in no commit when something was ended.
+    pub async fn repo_kept(&self, path: String) -> Result<Vec<ops::Kept>, String> {
+        let exec = self.executor().for_reading();
+        ops::kept::kept(&exec, std::path::Path::new(&path)).await.map_err(|e| e.to_string())
+    }
+
+    /// Writes one of them into a new or empty folder, and names its commits by a
+    /// new branch. Nothing else is changed.
+    pub async fn repo_kept_bring_back(
+        &self,
+        path: String,
+        id: String,
+        to: String,
+    ) -> Result<ops::BroughtBack, String> {
+        let _running = self.runs(RunningKind::Change, &path);
+        let [repo, to] = [&path, &to].map(std::path::Path::new);
+        ops::kept::bring_back(self.executor(), repo, &id, to).await.map_err(|e| e.to_string())
+    }
+}
+
+/// Without GitGud the copy has to be found too, so the way is in the log.
+fn noted(ended: Result<ops::Ended, GitError>) -> Result<RemoteOpOutput, String> {
+    let ops::Ended { run, kept } = ended.map_err(|e| e.to_string())?;
+    if let Some(id) = kept {
+        // No path: these notes are added to bug reports.
+        crate::problems::note(&format!(
+            "not a problem: before something was ended, the work that is in no commit was copied. To get \
+             it, in the repository: git archive --format=zip -o kept.zip refs/gitgud/kept/{id}"
+        ));
+    }
+    Ok(remote_out(run))
 }

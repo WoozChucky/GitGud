@@ -735,8 +735,9 @@ async fn repo_stopped_loses(
     state: State<'_, Core>,
     path: String,
     kind: ops::StoppedKind,
-) -> Result<Vec<String>, String> {
-    state.repo_stopped_loses(path, kind).await
+    how: ops::How,
+) -> Result<ops::Losses, String> {
+    state.repo_stopped_loses(path, kind, how).await
 }
 
 #[tauri::command]
@@ -744,7 +745,7 @@ async fn repo_stopped_skip(
     state: State<'_, Core>,
     path: String,
     kind: ops::StoppedKind,
-    agreed: Vec<String>,
+    agreed: Option<String>,
 ) -> Result<RemoteOpOutput, String> {
     state.repo_stopped_skip(path, kind, agreed).await
 }
@@ -754,9 +755,24 @@ async fn repo_stopped_abort(
     state: State<'_, Core>,
     path: String,
     kind: ops::StoppedKind,
-    agreed: Vec<String>,
+    agreed: Option<String>,
 ) -> Result<RemoteOpOutput, String> {
     state.repo_stopped_abort(path, kind, agreed).await
+}
+
+#[tauri::command]
+async fn repo_kept(state: State<'_, Core>, path: String) -> Result<Vec<ops::Kept>, String> {
+    state.repo_kept(path).await
+}
+
+#[tauri::command]
+async fn repo_kept_bring_back(
+    state: State<'_, Core>,
+    path: String,
+    id: String,
+    to: String,
+) -> Result<ops::BroughtBack, String> {
+    state.repo_kept_bring_back(path, id, to).await
 }
 
 // ---- Phase 6 part 6c: external merge tool ----
@@ -1800,6 +1816,8 @@ fn main() {
             repo_stopped_loses,
             repo_stopped_skip,
             repo_stopped_abort,
+            repo_kept,
+            repo_kept_bring_back,
             repo_cherry_pick,
             repo_cherry_pick_continue,
             repo_cherry_pick_abort,

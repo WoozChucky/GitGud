@@ -3,7 +3,7 @@
 mod common;
 
 use common::{core, git, init_repo, text};
-use gud_git::ops::{MergeText, StoppedKind};
+use gud_git::ops::{How, MergeText, StoppedKind};
 use tempfile::TempDir;
 
 #[tokio::test(flavor = "multi_thread")]
@@ -30,13 +30,25 @@ async fn a_stopped_merge_is_solved_or_ended() {
     // It does not end while more would be lost than somebody agreed to.
     write("clean.txt", "changed further\n");
     git(&repo, &["add", "clean.txt"]);
-    let lost = core.repo_stopped_loses(path.clone(), StoppedKind::Merge).await.unwrap();
-    assert_eq!(lost, ["clean.txt"]);
-    let error = core.repo_stopped_abort(path.clone(), StoppedKind::Merge, vec![]).await.err().unwrap();
+    let kind = StoppedKind::Merge;
+    let losses = core.repo_stopped_loses(path.clone(), kind, How::Abort).await.unwrap();
+    assert_eq!(losses.files.iter().map(|file| &*file.path).collect::<Vec<_>>(), ["clean.txt"]);
+    let error = core.repo_stopped_abort(path.clone(), kind, None).await.err().unwrap();
     assert!(error.contains("clean.txt"), "{error}");
-    core.repo_stopped_abort(path.clone(), StoppedKind::Merge, lost).await.unwrap();
+    core.repo_stopped_abort(path.clone(), kind, Some(losses.seen)).await.unwrap();
     assert_eq!(core.repo_stopped(path.clone()).await.unwrap(), None);
-    assert!(core.repo_stopped_skip(path.clone(), StoppedKind::Merge, vec![]).await.is_err());
+    assert!(core.repo_stopped_skip(path.clone(), kind, None).await.is_err());
+
+    // It was agreed to, and there is a way back all the same.
+    let kept = core.repo_kept(path.clone()).await.unwrap();
+    let to = tmp.path().join("back");
+    core.repo_kept_bring_back(path.clone(), kept[0].id.clone(), text(&to)).await.unwrap();
+    assert_eq!(std::fs::read_to_string(to.join("index/clean.txt")).unwrap().trim_end(), "changed further");
+    let noted = gud_app::problems::recent_problems();
+    let command = format!("git archive --format=zip -o kept.zip refs/gitgud/kept/{}", kept[0].id);
+    assert!(noted.contains(&command) && !noted.contains(&path), "{noted}");
+    git(&repo, &command.split(' ').skip(1).collect::<Vec<_>>());
+    std::fs::remove_file(repo.join("kept.zip")).unwrap();
 
     core.repo_merge(path.clone(), "side".into(), None).await.unwrap();
     let opened = core.repo_to_merge(path.clone(), "src/a.txt".into(), false).await.unwrap();

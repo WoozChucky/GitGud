@@ -15,6 +15,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::executor::{GitError, GitExecutor, GitRun};
+use crate::ops::ending::{self, Ended};
 use crate::ops::stopped::{self, StoppedKind};
 
 /// Cherry-pick in-progress state, read from the git dir (resolved via
@@ -45,10 +46,10 @@ pub async fn cherry_pick_continue(exec: &GitExecutor, repo: &Path) -> Result<Git
 }
 
 /// Abort: restores the pre-pick state and clears cherry-pick state. Own files
-/// that were staged meanwhile stay, see [`stopped`].
-pub async fn cherry_pick_abort(exec: &GitExecutor, repo: &Path) -> Result<GitRun, GitError> {
-    stopped::save_own(exec, repo, StoppedKind::CherryPick).await?;
-    exec.run(repo, &["cherry-pick", "--abort"]).await
+/// that were staged meanwhile stay, and there is a copy of all that goes, see
+/// [`ending`].
+pub async fn cherry_pick_abort(exec: &GitExecutor, repo: &Path) -> Result<Ended, GitError> {
+    ending::abort_unasked(exec, repo, StoppedKind::CherryPick).await
 }
 
 /// Cherry-pick state from `CHERRY_PICK_HEAD`.

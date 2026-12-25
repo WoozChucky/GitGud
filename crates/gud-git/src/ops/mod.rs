@@ -9,8 +9,10 @@ pub mod clone;
 pub mod conflicts;
 pub mod diff;
 pub mod discard;
+pub mod ending;
 pub mod graph;
 pub mod history;
+pub mod kept;
 pub mod lists;
 pub mod log;
 pub mod overview;
@@ -43,11 +45,13 @@ pub use diff::{
     DiffTarget, FileDiff, Hunk,
 };
 pub use discard::discard;
+pub use ending::{Ended, How, Losses, LostFile, Work};
 pub use graph::{
     graph, head_branch, head_commit_oid, CliGraphSource, FeedData, GraphEdge, GraphFeed, GraphRow,
     GraphSource, HeadState, RawRef, RefInfo,
 };
 pub use history::{merge_commit, reset_to, revert_commit};
+pub use kept::{BroughtBack, Kept};
 pub use lists::{lists, RepoLists};
 pub use log::{log, LogEntry};
 pub use overview::{files, overview, Overview, RepoFiles};

@@ -24,11 +24,11 @@ pub use ops::{
     resolve_conflict, revert_commit, serialize_todo, set_upstream, stage, stage_hunk, stash_apply,
     stash_drop, stash_list, stash_pop, stash_push, status, stopped, submodule_update, submodules, tags,
     to_merge, unstage, unstage_hunk, working_file_sides, worktree_add, worktree_list, worktree_prune,
-    worktree_remove, BlameLine, BranchInfo, CherryPickStatus, CliGraphSource, CommitFileSides,
-    CommitFileStatus, CommitOptions, ConflictFile, DiffMode, DiffTarget, FeedData, FileDiff, GraphEdge,
-    GraphFeed, GraphRow, GraphSource, HeadState, Hunk, LaunchPlan, MergeText, Named, NotAsText, RawRef,
-    ReadFrom, RebaseStatus, RefInfo, ReflogEntry, RemoteBranchInfo, RemoteInfo, ResolveStrategy, StashEntry,
-    StatusEntry, StatusReport, Stopped, StoppedKind, SubmoduleInfo, SubmoduleState, TagInfo, ToMerge,
-    TodoAction, TodoLine, ToolKind, WorktreeInfo,
+    worktree_remove, BlameLine, BranchInfo, BroughtBack, CherryPickStatus, CliGraphSource, CommitFileSides,
+    CommitFileStatus, CommitOptions, ConflictFile, DiffMode, DiffTarget, Ended, FeedData, FileDiff,
+    GraphEdge, GraphFeed, GraphRow, GraphSource, HeadState, How, Hunk, Kept, LaunchPlan, Losses, LostFile,
+    MergeText, Named, NotAsText, RawRef, ReadFrom, RebaseStatus, RefInfo, ReflogEntry, RemoteBranchInfo,
+    RemoteInfo, ResolveStrategy, StashEntry, StatusEntry, StatusReport, Stopped, StoppedKind, SubmoduleInfo,
+    SubmoduleState, TagInfo, ToMerge, TodoAction, TodoLine, ToolKind, Work, WorktreeInfo,
 };
 pub use resolve::{git_candidates, resolve_git_bin, resolve_git_bin_with, GIT_BIN_ENV};
