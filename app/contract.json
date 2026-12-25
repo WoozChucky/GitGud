@@ -1609,6 +1609,7 @@
     "cli://open-repo": {
       "path": "String"
     },
+    "gud://accounts-changed": {},
     "gud://clone-progress": {
       "id": "String",
       "line": "String",

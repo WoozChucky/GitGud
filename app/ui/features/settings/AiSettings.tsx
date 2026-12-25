@@ -26,7 +26,8 @@ export function AiSettings() {
     setConfig(config);
     app.store.set({ ai: config.active });
   });
-  useEffect(() => { run('ai_get_config').catch(app.fail); }, []);
+  const revision = useAppState(state => state.revision);
+  useEffect(() => { run('ai_get_config').catch(app.fail); }, [revision]);
   if (!config) return <p className="hint">{t('common.loading')}</p>;
 
   const edit = (provider: Provider | null, preset?: Preset) => openForm({

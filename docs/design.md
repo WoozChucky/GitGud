@@ -45,6 +45,15 @@ between two steps; the worst is that one connects again. Windows does not tell
 capital letters apart in names of secrets, so two AI providers whose names differ
 only in those are refused.
 
+Another GitGud and the `gud` command change the same file and the same secrets. So
+all of such a change is one step for them (`Settings::turn`, a lock in the settings
+folder), and a secret is only given out while the file still names the server this
+program knows (`Settings::secret`). Otherwise nothing is sent or stored, the
+accounts are read again, the event `gud://accounts-changed` has both interfaces show
+them, and the user can try again. A secret has no note about its server, so those
+from earlier versions go on working. The secret of a server of one's own is none
+for github.com or gitlab.com.
+
 **Git identity**: when set, it is passed to git as command-level `user.name` /
 `user.email` config. Empty means git's own configuration applies.
 

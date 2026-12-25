@@ -441,7 +441,7 @@ impl Core {
     /// target: the URL or key path), so that git asks for it again.
     pub fn forget_credential(&self, profile: ProfileId, kind: String, target: String) -> Result<(), String> {
         let mut settings = self.settings_of(&profile)?;
-        Account::of(&settings).vault().forget(&kind, &target).map_err(|e| e.to_string())?;
+        Account::of(&settings).forget(&kind, &target)?;
         self.change_settings(&mut settings, |s| s.note_forgotten(&kind, &target))
     }
 }

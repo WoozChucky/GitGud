@@ -207,6 +207,7 @@ export class App {
     });
     void listen<{ path: string }>('cli://open-repo', payload => { if (payload?.path) void this.openAsked([payload.path]); });
     void listen('gud://settings-damaged', () => void this.tellDamaged());
+    void listen('gud://accounts-changed', this.accountsChangedElsewhere);
     void invoke<AppState['about']>('about').then(about => this.store.set({ about }), () => {});
     await this.load();
     this.store.set({ ready: true });
@@ -488,6 +489,14 @@ export class App {
   accountsChanged = (): void => {
     this.store.set(({ revision }) => ({ revision: revision + 1 }));
     void this.loadTrackers();
+  };
+
+  /** By another program, which can have chosen another AI too. */
+  private accountsChangedElsewhere = (): void => {
+    const generation = this.generation, { profile } = this.store.get();
+    this.accountsChanged();
+    void this.backend.invoke<{ active: string | null }>('ai_get_config', { profile })
+      .then(({ active }) => { if (generation === this.generation) this.store.set({ ai: active }); }, () => {});
   };
 
   jumpToPull = async (item: FocusItem): Promise<void> => {

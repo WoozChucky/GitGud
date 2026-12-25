@@ -14,7 +14,7 @@ use std::time::Duration;
 use common::{git, text, until, Events};
 use gud_app::account::{
     AI_NAME_TAKEN, AI_SHARED_KEY, KEY_FOR_OTHER_SERVER, NEW_COMMITS, OTHER_ACCOUNT, OTHER_PROFILE,
-    UNKNOWN_COMMITS,
+    OTHER_SERVER, UNKNOWN_COMMITS,
 };
 use gud_app::addresses::{set_addresses, Addresses};
 use gud_app::ai::AiConfigView;
@@ -25,7 +25,7 @@ use gud_integrations::oauth::{OAUTH_CALLBACK_PATH, OAUTH_CALLBACK_PORT};
 use gud_integrations::RepoRef;
 use gud_store::ai::ProviderConfig;
 use gud_store::credentials::{set_stuck, PROVIDERS};
-use gud_store::{ProfileDraft, Settings, UiSettings, Vault};
+use gud_store::{Login, ProfileDraft, Settings, UiSettings, Vault};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -1521,4 +1521,323 @@ async fn an_address_with_a_password_is_refused() {
     let saved = std::fs::read_to_string(common::config().join("settings.toml")).unwrap_or_default();
     assert!(!saved.contains("secret"), "{saved}");
     assert_eq!(server_of(&core), None);
+}
+
+// ---- another program changes the same accounts ----
+
+/// Another GitGud, or `gud`, with the same settings and secrets, and this one,
+/// which knows what `before` did.
+async fn two_programs(before: impl FnOnce(&Core)) -> (MutexGuard<'static, ()>, Core, Arc<Events>, Core) {
+    let (turn, other, _) = fresh().await;
+    before(&other);
+    let (this, events) = common::core();
+    (turn, this, events, other)
+}
+
+fn set_server(core: &Core, url: &str) -> Result<(), String> {
+    core.hosting_set_server(active(core), "github".into(), url.into())
+}
+
+/// It was told once that there is something to read again.
+async fn is_told(events: &Events) {
+    until("the news", || {
+        let mut events = events.0.lock().unwrap();
+        let count = events.len();
+        events.retain(|event| !matches!(event, Event::AccountsChanged));
+        count - events.len() == 1
+    })
+    .await;
+}
+
+fn connect(core: &Core, token: &str) -> JoinHandle<Result<String, String>> {
+    let (core, profile, token) = (core.clone(), active(core), token.to_string());
+    tokio::spawn(async move { core.github_connect(profile, token).await })
+}
+
+#[tokio::test]
+async fn a_token_of_another_program_goes_to_no_server_it_was_not_made_for() {
+    let (one, at_one) = listen().await;
+    let (two, at_two) = listen().await;
+    let (_turn, this, events, other) = two_programs(|other| set_server(other, &at_one).unwrap()).await;
+    set_server(&other, &at_two).unwrap();
+    let connected = connect(&other, "of-two");
+    answer(request(&two).await.1, r#"{ "login": "me" }"#).await;
+    done(connected).await.unwrap();
+
+    let profile = active(&this);
+    let list = || this.list_account_repos(profile.clone(), "github".into());
+    assert_eq!(soon(list()).await.err().as_deref(), Some(OTHER_ACCOUNT));
+    is_told(&events).await;
+    is_silent(&one).await;
+    // What is shown is the new server, and that is where it goes.
+    assert_eq!(server_of(&this), Some(at_two));
+    let listed = tokio::spawn({
+        let (this, profile) = (this.clone(), profile.clone());
+        async move { this.list_account_repos(profile, "github".into()).await }
+    });
+    let (asked, connection) = request(&two).await;
+    assert!(asked.contains("of-two"), "{asked}");
+    answer(connection, "[]").await;
+    done(listed).await.unwrap();
+    is_silent(&one).await;
+}
+
+/// Without a server of one's own it would go to github.com.
+#[tokio::test]
+async fn the_token_of_ones_own_server_never_goes_to_github() {
+    let (_turn, this, events, other) = two_programs(|_| ()).await;
+    let server = github().await;
+    let vault = Vault::new(active(&this).as_str());
+    let repo = repo_at("https://github.com");
+    let status = || this.integrations_status(active(&this), text(repo.path()));
+
+    vault.set_token("github", "of-github").unwrap();
+    let seen = status().await.unwrap().host.unwrap();
+    set_server(&other, "https://own.invalid").unwrap();
+    vault.set_token("github", "of-own").unwrap();
+    let listed = this.list_account_repos(active(&this), "github".into());
+    assert_eq!(soon(listed).await.err().as_deref(), Some(OTHER_ACCOUNT));
+    is_told(&events).await;
+    let sent = this.repo_pr_comment(seen, 1, "Hello".into());
+    assert_eq!(soon(sent).await.err().as_deref(), Some(OTHER_ACCOUNT));
+    // It is known by now, and is none at github.com.
+    let status = status().await.unwrap();
+    assert!(status.host.is_none() && !status.has_token);
+    is_silent(&server).await;
+}
+
+#[tokio::test]
+async fn a_token_is_only_stored_beside_the_server_it_was_checked_at() {
+    let (one, at_one) = listen().await;
+    let (two, at_two) = listen().await;
+    let (_turn, this, events, other) = two_programs(|other| set_server(other, &at_one).unwrap()).await;
+    let vault = Vault::new(active(&this).as_str());
+
+    // The user types it for the server that shows, which is not the one in the file.
+    set_server(&other, &at_two).unwrap();
+    assert_eq!(done(connect(&this, "of-one")).await, Err(OTHER_ACCOUNT.into()));
+    is_told(&events).await;
+    is_silent(&one).await;
+    is_silent(&two).await;
+
+    // The other one changes it while this one is asked.
+    let connected = connect(&this, "of-two");
+    let (_, connection) = request(&two).await;
+    set_server(&other, &at_one).unwrap();
+    answer(connection, r#"{ "login": "me" }"#).await;
+    assert_eq!(done(connected).await, Err(OTHER_SERVER.into()));
+    is_told(&events).await;
+    assert_eq!((server_of(&this), vault.token("github")), (Some(at_one), None));
+}
+
+#[tokio::test]
+async fn a_sign_in_does_not_count_for_a_server_another_program_set() {
+    let (_turn, this, _, other) = two_programs(|other| {
+        other.oauth_set_client_id(active(other), "github".into(), "client".into()).unwrap();
+    })
+    .await;
+    let server = github().await;
+    let sign_in = || {
+        let (core, profile) = (this.clone(), active(&this));
+        tokio::spawn(async move { core.oauth_login(profile, "github".into()).await })
+    };
+    let running = sign_in();
+    let (_, connection) = request(&server).await;
+    answer(connection, r#"{ "device_code": "secret", "user_code": "A", "verification_uri": "https://github.invalid", "expires_in": 60, "interval": 0 }"#).await;
+    answer(request(&server).await.1, r#"{ "access_token": "the-token" }"#).await;
+    let (_, connection) = request(&server).await;
+    set_server(&other, "https://own.invalid").unwrap();
+    answer(connection, r#"{ "login": "octocat" }"#).await;
+    assert_eq!(done(running).await, Err(OTHER_SERVER.into()));
+    assert!(!this.github_token_status(active(&this)));
+
+    set_server(&other, "").unwrap();
+    this.hosting_servers(active(&this)).unwrap();
+    set_server(&other, "https://own.invalid").unwrap();
+    assert_eq!(done(sign_in()).await, Err(OTHER_ACCOUNT.into()));
+    is_silent(&server).await;
+}
+
+#[tokio::test]
+async fn a_change_is_for_the_server_that_shows() {
+    let (_turn, this, events, other) =
+        two_programs(|other| set_server(other, "https://one.invalid").unwrap()).await;
+    let vault = Vault::new(active(&this).as_str());
+    set_server(&other, "https://two.invalid").unwrap();
+    vault.set_token("github", "of-two").unwrap();
+
+    // The one that shows is not in the file, so nothing says that it worked.
+    assert_eq!(set_server(&this, "https://one.invalid"), Err(OTHER_ACCOUNT.into()));
+    is_told(&events).await;
+    assert_eq!(server_of(&this).as_deref(), Some("https://two.invalid"));
+    assert_eq!(vault.token("github").as_deref(), Some("of-two"));
+    set_server(&this, "https://one.invalid").unwrap();
+    assert_eq!(vault.token("github"), None);
+    assert_eq!(server_of(&other).as_deref(), Some("https://one.invalid"));
+
+    set_server(&other, "https://two.invalid").unwrap();
+    vault.set_token("github", "of-two").unwrap();
+    assert_eq!(this.github_disconnect(active(&this)), Err(OTHER_ACCOUNT.into()));
+    assert_eq!(vault.token("github").as_deref(), Some("of-two"));
+    this.github_disconnect(active(&this)).unwrap();
+    assert_eq!(vault.token("github"), None);
+}
+
+/// Something else is saved, and this program knows the other server from then on.
+#[tokio::test]
+async fn an_interface_is_told_when_saving_brings_other_accounts() {
+    let (_turn, this, events, other) = two_programs(|_| ()).await;
+    this.update_settings(active(&this).as_str(), |s| s.discover_depth = 3).unwrap();
+    set_server(&this, "https://one.invalid").unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(!events.0.lock().unwrap().iter().any(|event| matches!(event, Event::AccountsChanged)));
+    set_server(&other, "https://one.invalid").unwrap_err();
+    set_server(&other, "https://two.invalid").unwrap();
+    this.update_settings(active(&this).as_str(), |s| s.discover_depth = 2).unwrap();
+    is_told(&events).await;
+}
+
+#[tokio::test]
+async fn the_login_of_a_tracker_stays_with_its_address() {
+    let (one, at_one) = listen().await;
+    let (two, at_two) = listen().await;
+    let set = |core: &Core, site: &str, key: &str| {
+        let change = |s: &mut Settings| {
+            s.jira.site_url = Some(site.into());
+            s.trello.api_key = Some(key.into());
+        };
+        core.update_settings(active(core).as_str(), change).unwrap();
+        for tracker in ["jira", "trello"] {
+            Vault::new(active(core).as_str()).set_token(tracker, &format!("of-{key}")).unwrap();
+        }
+    };
+    let (_turn, this, _, other) = two_programs(|other| set(other, &at_one, "one")).await;
+    set_addresses(Addresses { trello: at_one.clone(), ..Addresses::default() });
+    let profile = active(&this);
+    let jira = this.jira_status(profile.clone()).unwrap().account.unwrap();
+    let trello = this.trello_status(profile.clone()).unwrap().account.unwrap();
+    set(&other, &at_two, "two");
+
+    let listed = this.jira_list(jira.clone(), true, None, None, None, None);
+    assert_eq!(soon(listed).await.err().as_deref(), Some(OTHER_ACCOUNT));
+    let listed = this.trello_boards(trello);
+    assert_eq!(soon(listed).await.err().as_deref(), Some(OTHER_ACCOUNT));
+    // By now it is known, and still is not the one that showed.
+    let listed = this.jira_list(jira, true, None, None, None, None);
+    assert_eq!(soon(listed).await.err().as_deref(), Some(OTHER_ACCOUNT));
+    let shown = this.jira_status(profile.clone()).unwrap();
+    assert_eq!(shown.site_url.as_deref(), Some(at_two.as_str()));
+
+    set(&other, &at_one, "one");
+    let connected = this.jira_connect(profile.clone(), at_two, "".into(), "typed".into());
+    assert_eq!(soon(connected).await, Err(OTHER_ACCOUNT.into()));
+    assert_eq!(Vault::new(profile.as_str()).token("jira").as_deref(), Some("of-one"));
+    is_silent(&one).await;
+    is_silent(&two).await;
+}
+
+#[tokio::test]
+async fn the_key_of_an_ai_provider_stays_with_the_server_in_the_file() {
+    let (one, at_one) = listen().await;
+    let (two, at_two) = listen().await;
+    let save = |core: &Core, url: &str, key| save_ai(core, "one", url, key);
+    let (_turn, this, events, other) = two_programs(|other| {
+        save(other, &at_one, Some("of-one")).unwrap();
+        other.ai_set_active(active(other), Some("one".into())).unwrap();
+    })
+    .await;
+    let vault = Vault::new(active(&this).as_str());
+    save(&other, &at_two, Some("of-two")).unwrap();
+
+    let tmp = TempDir::new().unwrap();
+    let repo = common::init_repo(&tmp);
+    std::fs::write(repo.join("src/a.txt"), "changed").unwrap();
+    let write = this.ai_generate_commit_message(active(&this), text(&repo), "all".into(), "".into());
+    assert_eq!(soon(write).await, Err(OTHER_ACCOUNT.into()));
+    is_told(&events).await;
+
+    // Another path at the server that showed, and no key typed.
+    save(&other, &at_one, Some("of-one")).unwrap();
+    assert_eq!(save(&this, &format!("{at_two}/v2"), None), Err(OTHER_ACCOUNT.into()));
+    assert_eq!(ai_url(&this, "one"), Some(at_one));
+    save(&other, &at_two, Some("of-two")).unwrap();
+    assert!(delete_ai(&this, "one").is_err());
+    assert_eq!((ai_url(&this, "one"), vault.ai_key("one").as_deref()), (Some(at_two), Some("of-two")));
+    is_silent(&one).await;
+    is_silent(&two).await;
+}
+
+/// The key is too long for Windows, so the change is undone.
+#[tokio::test]
+async fn undoing_a_change_leaves_what_another_program_changed() {
+    let (_turn, this, _, other) =
+        two_programs(|other| save_ai(other, "one", ALPHA, Some("alpha-key")).unwrap()).await;
+    save_ai(&other, "of the other", BETA, Some("beta-key")).unwrap();
+    save_ai(&this, "one", ALPHA, Some(&"k".repeat(1300))).unwrap_err();
+    assert_eq!(ai_url(&this, "of the other").as_deref(), Some(BETA));
+    assert_eq!(Vault::new(active(&this).as_str()).ai_key("one").as_deref(), Some("alpha-key"));
+}
+
+fn github_server(settings: &mut Settings) -> &mut Option<String> {
+    &mut settings.hosting.github_base_url
+}
+
+/// Between two steps of a change another program comes, and has to wait.
+#[tokio::test]
+async fn for_others_a_change_with_its_token_is_one_step() {
+    let (_turn, _, _, other) = two_programs(|other| set_server(other, "https://one.invalid").unwrap()).await;
+    let vault = Vault::new(active(&other).as_str());
+    let github = Login::Integration("github");
+    vault.set_token("github", "of-one").unwrap();
+    let others = std::sync::Mutex::new(Vec::new());
+    let interrupted = |saves: bool| {
+        let mut mine = Settings::load().unwrap();
+        let new = |url: &mut Option<String>| *url = Some("https://two.invalid".into());
+        let done = mine.change_login(github, Some("of-two"), github_server, new, |settings, change| {
+            let other = other.clone();
+            let begun = std::thread::spawn(move || set_server(&other, "https://three.invalid"));
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!begun.is_finished(), "it did not wait");
+            others.lock().unwrap().push(begun);
+            match saves {
+                true => settings.change(change).map(drop).map_err(|e| e.to_string()),
+                false => Err("cannot be saved".into()),
+            }
+        });
+        let then = (Settings::load().unwrap().hosting.github_base_url, vault.token("github"));
+        (done.is_ok(), others.lock().unwrap().pop().unwrap().join().unwrap(), then)
+    };
+    let (is_done, others, _) = interrupted(true);
+    assert!(is_done);
+    // What it wanted to change was not there any more.
+    assert_eq!(others, Err(OTHER_ACCOUNT.into()));
+    assert_eq!(server_of(&other).as_deref(), Some("https://two.invalid"));
+    assert_eq!(vault.token("github").as_deref(), Some("of-two"));
+
+    let (is_done, others, _) = interrupted(false);
+    assert!(!is_done);
+    others.unwrap();
+    assert_eq!(server_of(&other).as_deref(), Some("https://three.invalid"));
+    assert_eq!(vault.token("github"), None, "it was put back beside another server");
+}
+
+#[tokio::test]
+async fn no_old_token_is_left_when_two_programs_change_at_once() {
+    let (_turn, this, _, other) = two_programs(|_| ()).await;
+    let vault = Vault::new(active(&this).as_str());
+    for round in 0..20 {
+        let start = format!("https://start-{round}.invalid");
+        server_of(&this);
+        set_server(&this, &start).unwrap();
+        server_of(&other);
+        vault.set_token("github", "old").unwrap();
+        let changes = [(&this, "a"), (&other, "b"), (&this, "c")].map(|(core, name)| {
+            let (core, url) = (core.clone(), format!("https://{name}-{round}.invalid"));
+            std::thread::spawn(move || set_server(&core, &url))
+        });
+        let done = changes.map(|change| change.join().unwrap());
+        assert!(done.iter().any(|done| done.is_ok()), "{done:?}");
+        assert_eq!(vault.token("github"), None, "{round}");
+        assert_eq!(server_of(&this), server_of(&other));
+    }
 }

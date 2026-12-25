@@ -256,6 +256,23 @@ impl AppModel {
         })
     }
 
+    /// By another program, which can have chosen another AI too.
+    pub(super) fn accounts_changed_elsewhere(&mut self, cx: &mut Context<Self>) {
+        self.accounts_changed(cx);
+        let (ticket, profile) = (self.ticket(), self.profile_id());
+        let config = self.bridge.core().run_ordered(move |core| core.ai_get_config(profile));
+        cx.spawn(async move |this, cx| {
+            // The page of the AI says it when that fails.
+            let Ok(config) = config.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                if ticket.holds() {
+                    this.set_ai(config.active, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     /// The AI provider in use is another one, or none.
     pub fn set_ai(&mut self, active: Option<String>, cx: &mut Context<Self>) {
         if self.ai != active {

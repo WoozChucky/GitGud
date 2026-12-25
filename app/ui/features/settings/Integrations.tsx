@@ -45,7 +45,7 @@ export function Integrations() {
   const { invoke } = app.backend;
   // Kept by the dialogs opened from here, also when another one is chosen.
   const profile = useAppState(state => state.profile);
-  const [revision, setRevision] = useState(0);
+  const revision = useAppState(state => state.revision);
   const [signingIn, setSigningIn] = useState<Service | null>(null);
   const { data } = useAsync(async () => {
     const [connected, servers, clients, jira, trello] = await Promise.all([
@@ -58,7 +58,6 @@ export function Integrations() {
   if (!data) return <p className="hint">{t('common.loading')}</p>;
   const changed = () => {
     if (app.store.get().switching) return; // the page of the other profile loads anew
-    setRevision(current => current + 1);
     app.accountsChanged();
   };
 
@@ -106,7 +105,7 @@ export function Integrations() {
         submit: async values => { await invoke('oauth_set_client_id', { profile, provider: service.id, id: String(values.id).trim() }); return null; },
       }, t);
       if (!ready) return;
-      setRevision(current => current + 1);
+      changed();
     }
     setSigningIn(service);
   }

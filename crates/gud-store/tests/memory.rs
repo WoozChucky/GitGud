@@ -2,7 +2,7 @@
 //! the whole process.
 
 use gud_store::credentials::{set_stuck, use_memory, Vault, SERVICE};
-use gud_store::{Login, Settings};
+use gud_store::{Login, Settings, StoreError};
 use keyring::v1::Entry;
 
 #[test]
@@ -58,9 +58,12 @@ fn secrets_in_memory_never_reach_windows() {
     };
     let crash = std::panic::AssertUnwindSafe(|| change(&mut settings.clone(), Some("of new"), true));
     assert!(std::panic::catch_unwind(crash).is_err());
-    let saved = Settings::load_profile("work").unwrap().hosting.github_base_url;
-    assert_eq!((saved.as_deref(), work.token("github")), (Some("https://new.invalid"), None));
-    change(&mut settings, Some("of new"), false).unwrap();
+    let mut saved = Settings::load_profile("work").unwrap();
+    let url = saved.hosting.github_base_url.clone();
+    assert_eq!((url.as_deref(), work.token("github")), (Some("https://new.invalid"), None));
+    // Whoever has not read them again knows another server.
+    assert!(matches!(change(&mut settings, Some("of old"), false), Err(StoreError::Moved)));
+    change(&mut saved, Some("of new"), false).unwrap();
     assert_eq!(work.token("github").as_deref(), Some("of new"));
     work.delete_token("github").unwrap();
     std::env::remove_var("GUD_CONFIG_DIR");

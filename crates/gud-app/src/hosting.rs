@@ -117,16 +117,20 @@ pub struct Host {
 }
 
 impl Host {
-    /// None when the account is not connected.
-    pub(crate) fn of(account: &Account, hosting: &ResolvedHosting) -> Option<Self> {
-        let token = account.vault().token(provider_key(hosting.provider))?;
-        Some(Self {
+    /// None when the account is not connected. The one at a server of one's own
+    /// is none at github.com or gitlab.com, which must not see its token.
+    pub(crate) fn of(account: &Account, hosting: &ResolvedHosting) -> Result<Option<Self>, String> {
+        if account.api_base(hosting.provider)? != hosting.api_base {
+            return Ok(None);
+        }
+        let token = account.secret(Login::Integration(provider_key(hosting.provider)))?;
+        Ok(token.map(|token| Self {
             profile: account.profile(),
             provider: provider_key(hosting.provider).into(),
             server: hosting.api_base.clone(),
             repo: hosting.repo.clone(),
             login: mark(&[&token]),
-        })
+        }))
     }
 
     pub fn profile(&self) -> &ProfileId {
@@ -174,11 +178,11 @@ impl Core {
     pub(crate) fn at(&self, host: &Host) -> Result<Box<dyn HostingAdapter>, String> {
         let account = self.account(&host.profile)?;
         let provider = provider_of(&host.provider).ok_or(OTHER_ACCOUNT)?;
-        let token = account.vault().token(&host.provider).filter(|token| mark(&[token]) == host.login);
-        let token = token.ok_or(OTHER_ACCOUNT)?;
-        if host.server.is_some() && account.api_base(provider)? != host.server {
+        if account.api_base(provider)? != host.server {
             return Err(OTHER_ACCOUNT.into());
         }
+        let token = account.secret(Login::Integration(&host.provider))?;
+        let token = token.filter(|token| mark(&[token]) == host.login).ok_or(OTHER_ACCOUNT)?;
         build_hosting_adapter(provider, host.server.clone(), token)
     }
 
@@ -189,13 +193,13 @@ impl Core {
         profile: ProfileId,
         path: String,
     ) -> Result<IntegrationsStatus, String> {
-        let account = self.account(&profile)?;
+        let account = Account::of(&*self.settings_now(&profile)?);
         let remotes = ops::branch::remotes(self.executor(), std::path::Path::new(&path))
             .await
             .map_err(|e| e.to_string())?;
         let origin = remotes.iter().find(|r| r.name == "origin").map(|r| r.url.as_str()).unwrap_or("");
         let found = account.resolve(origin);
-        let host = found.as_ref().and_then(|found| Host::of(&account, found));
+        let host = found.as_ref().map(|found| Host::of(&account, found)).transpose()?.flatten();
         // The matched root is the stored one (one per provider), given back
         // for display when the origin resolved to a self-hosted server.
         let own = found.as_ref().filter(|found| found.api_base.is_some());
@@ -214,7 +218,9 @@ impl Core {
     /// one the repo commands will use.
     async fn connect(&self, profile: ProfileId, provider: Provider, token: String) -> Result<String, String> {
         let token = token.trim().to_string();
-        let checked_at = self.account(&profile)?.api_base(provider)?;
+        let account = self.account(&profile)?;
+        account.check(Login::Integration(provider_key(provider)))?;
+        let checked_at = account.api_base(provider)?;
         let adapter = build_hosting_adapter(provider, checked_at.clone(), token.clone())?;
         let core = self.clone();
         self.to_the_end(async move {
@@ -226,7 +232,7 @@ impl Core {
     }
 
     /// Stores a token that was `checked_at` this server. In the meantime the
-    /// profile can have got another one, which must not see it.
+    /// profile can have got another one, which must not see it, or was deleted.
     pub(crate) fn store_hosting_token(
         &self,
         profile: &ProfileId,
@@ -234,24 +240,30 @@ impl Core {
         checked_at: Option<String>,
         token: &str,
     ) -> Result<(), String> {
-        self.store_token(profile, provider_key(provider), token, |account| {
-            if account.api_base(provider)? != checked_at {
+        self.settings_in(profile.as_str(), |settings| {
+            if Account::of(settings).api_base(provider)? != checked_at {
                 return Err(OTHER_SERVER.into());
             }
-            Ok(())
+            settings.set_secret(Login::Integration(provider_key(provider)), Some(token)).map_err(|e| {
+                match self.refused(settings, e) {
+                    error if error == OTHER_ACCOUNT => OTHER_SERVER.into(),
+                    error => error,
+                }
+            })
         })
     }
 
     /// That there is no token any more is what the user wants.
     pub(crate) fn disconnect(&self, profile: &ProfileId, provider: Provider) -> Result<(), String> {
-        let vault = self.account(profile)?.vault();
-        vault.forget_token(provider_key(provider)).map_err(|e| e.to_string())
+        let mut settings = self.settings_of(profile)?;
+        let done = settings.set_secret(Login::Integration(provider_key(provider)), None);
+        done.map_err(|e| self.refused(&mut settings, e))
     }
 
     /// Local-only: whether a token is stored. No for a profile that is not the
     /// active one.
     pub(crate) fn has_token(&self, profile: &ProfileId, key: &str) -> bool {
-        self.account(profile).is_ok_and(|account| account.vault().token(key).is_some())
+        self.settings_of(profile).is_ok_and(|settings| Account::of(&settings).has(Login::Integration(key)))
     }
 
     pub async fn github_connect(&self, profile: ProfileId, token: String) -> Result<String, String> {
@@ -302,7 +314,7 @@ impl Core {
         token: String,
     ) -> Result<String, String> {
         let token = token.trim().to_string();
-        self.account(&profile)?;
+        self.account(&profile)?.check(Login::Integration("azure-devops"))?;
         let adapter = azure_adapter(&organization, &token)?;
         let core = self.clone();
         self.to_the_end(async move {
@@ -321,7 +333,7 @@ impl Core {
     /// The organization the stored token belongs to. Unknown when it was
     /// connected before GitGud 0.1.3.
     pub fn azure_organization(&self, profile: ProfileId) -> Result<Option<String>, String> {
-        Ok(self.settings_of(&profile)?.hosting.azure_organization.clone())
+        Ok(self.settings_now(&profile)?.hosting.azure_organization.clone())
     }
 
     /// Names the organization of a token that is stored already.
@@ -330,14 +342,21 @@ impl Core {
         profile: ProfileId,
         organization: String,
     ) -> Result<(), String> {
-        let token = self.account(&profile)?.vault().token("azure-devops");
+        const AZURE: Login = Login::Integration("azure-devops");
+        let token = self.account(&profile)?.secret(AZURE)?;
         let token = token.ok_or("Azure DevOps is not connected")?;
         let adapter = azure_adapter(&organization, &token)?;
         let core = self.clone();
         self.to_the_end(async move {
             adapter.whoami().await.map_err(|e| e.to_string())?;
             let organization = adapter.organization().map(String::from);
-            core.update_settings(profile.as_str(), |s| s.hosting.azure_organization = organization)
+            core.settings_in(profile.as_str(), |settings| {
+                let _turn = core.turn(settings, AZURE)?;
+                if Account::of(settings).secret(AZURE)?.as_ref() != Some(&token) {
+                    return Err(OTHER_ACCOUNT.into());
+                }
+                core.change_settings(settings, |s| s.hosting.azure_organization = organization)
+            })
         })
         .await
     }
@@ -376,8 +395,7 @@ impl Core {
         };
         let account = self.account(&profile)?;
         let token = account
-            .vault()
-            .token(provider_key(p))
+            .secret(Login::Integration(provider_key(p)))?
             .ok_or_else(|| format!("{} is not connected", provider_name(p)))?;
         let adapter: Box<dyn HostingAdapter> = if p == Provider::AzureDevOps {
             let organization = account.settings().hosting.azure_organization.as_deref().unwrap_or_default();

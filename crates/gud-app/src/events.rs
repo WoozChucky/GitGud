@@ -39,6 +39,9 @@ pub enum Event {
     /// A settings file was damaged. `take_damaged_settings` says which, and
     /// where its copy is.
     SettingsDamaged,
+    /// Another program changed servers, accounts or AI providers of the active
+    /// profile. What an interface shows of them has to be asked for again.
+    AccountsChanged,
     /// Bytes of an update.
     UpdateProgress { received: u64, total: Option<u64> },
 }
@@ -65,6 +68,7 @@ impl Event {
             Self::TerminalOutput { .. } => "gud://terminal-output",
             Self::TerminalExit { .. } => "gud://terminal-exit",
             Self::SettingsDamaged => "gud://settings-damaged",
+            Self::AccountsChanged => "gud://accounts-changed",
             Self::UpdateProgress { .. } => "update-progress",
         }
     }
@@ -90,7 +94,7 @@ impl Event {
             }
             Self::TerminalOutput { id, data } => json!({ "id": id, "data": STANDARD.encode(data) }),
             Self::TerminalExit { id } => json!({ "id": id }),
-            Self::SettingsDamaged => json!({}),
+            Self::SettingsDamaged | Self::AccountsChanged => json!({}),
             Self::UpdateProgress { received, total } => json!({ "received": received, "total": total }),
         }
     }
@@ -113,8 +117,8 @@ impl Event {
 /// 1. `send` may be called from any thread, returns at once and never fails.
 /// 2. `Prompt`, `RebaseTodo`, `EditorMessage`, `PromptGone`, `OpenRepo`,
 ///    `TerminalOutput` and `TerminalExit` are never dropped or merged. Of
-///    `CloneProgress` with the same id, of `UpdateProgress` and of
-///    `SettingsDamaged`, the latest is enough. Two `FsChanged` with the same
+///    `CloneProgress` with the same id, of `UpdateProgress`, of
+///    `SettingsDamaged` and of `AccountsChanged`, the latest is enough. Two `FsChanged` with the same
 ///    path are one with the later `last`, and `only_files` if both are.
 /// 3. The prompts of one git command share their session id. A second one with
 ///    a known id is a new question, not a repetition.

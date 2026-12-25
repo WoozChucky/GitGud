@@ -153,6 +153,6 @@ test('every event the interface listens to is sent', () => {
     ...calls.flatMap(({ called, args }) => called === 'listen' ? [text(args[0])] : called === 'useSessionQueue' ? [text(args[1])] : []),
     ...literals.map(({ value }) => value).filter(value => /^(gud|cli):\/\//.test(value)),
   ].filter(name => name !== null);
-  expect(new Set(heard).size).toBe(12);
+  expect(new Set(heard).size).toBe(13);
   expect(heard.filter(name => !Object.hasOwn(events, name))).toEqual([]);
 });

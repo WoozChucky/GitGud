@@ -374,6 +374,32 @@ describe('a damaged settings file', () => {
   });
 });
 
+describe('accounts that another program changed', () => {
+  it('are asked for again wherever they show', async () => {
+    await boot();
+    fake.handlers.bitbucket_token_status = fake.handlers.azure_token_status = () => false;
+    fake.handlers.hosting_servers = fake.handlers.oauth_client_ids = () => ({ github: null, gitlab: null });
+    fake.handlers.jira_status = () => ({ site_url: null, email: null });
+    fake.handlers.trello_status = () => ({ api_key: null });
+    act(() => app.store.set({ settingsTab: 'integrations' }));
+    await settle();
+    fake.handlers.github_token_status = () => true;
+    fake.handlers.hosting_servers = () => ({ github: 'https://other.invalid', gitlab: null });
+    fake.handlers.ai_get_config = () => ({ providers: [], active: 'theirs', commit_message_model: null, explain_model: null, user_instructions: '' });
+    act(() => fake.emit('gud://accounts-changed', {}));
+    await settle();
+    expect(document.body.textContent).toContain('https://other.invalid');
+    expect(app.store.get().ai).toBe('theirs');
+
+    act(() => app.store.set({ settingsTab: 'ai' }));
+    await settle();
+    fake.handlers.ai_get_config = () => ({ providers: [{ name: 'new', base_url: 'https://new.invalid', models: [], default_model: null, has_key: true, shares_key_with: null }], active: 'new', commit_message_model: null, explain_model: null, user_instructions: '' });
+    act(() => fake.emit('gud://accounts-changed', {}));
+    await settle();
+    expect(document.body.textContent).toContain('https://new.invalid');
+  });
+});
+
 describe('preferences', () => {
   it('are saved as what was changed, and show what others changed meanwhile', async () => {
     await boot();

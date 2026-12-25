@@ -72,6 +72,8 @@ pub struct AiTab {
     commit: Choice,
     explain: Choice,
     instructions: Line,
+    /// See [`AppModel::revision`].
+    revision: u64,
     _changes: Subscription,
 }
 
@@ -184,8 +186,12 @@ impl AiTab {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let owner = Owner::now(cx);
         let state = Shared::default();
-        // The language can be another one.
-        let changes = cx.observe_in(&AppModel::get(cx), window, |this: &mut Self, _, window, cx| {
+        // The language can be another one, or another program changed something.
+        let changes = cx.observe_in(&AppModel::get(cx), window, |this: &mut Self, model, window, cx| {
+            let revision = model.read(cx).revision();
+            if std::mem::replace(&mut this.revision, revision) != revision && this.owner.is_shown() {
+                this.load(window, cx);
+            }
             this.follow(window, cx);
         });
         let of = state.clone();
@@ -233,6 +239,7 @@ impl AiTab {
             commit,
             explain,
             instructions,
+            revision: AppModel::get(cx).read(cx).revision(),
             _changes: changes,
         };
         this.load(window, cx);
@@ -261,8 +268,11 @@ impl AiTab {
 
     // ---- what the core is asked for ----
 
+    /// What is shown stays until the answer is there.
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        *self.state.borrow_mut() = State::Loading;
+        if self.state.borrow().config().is_none() {
+            *self.state.borrow_mut() = State::Loading;
+        }
         let loaded = self.ask(|core, profile| core.ai_get_config(profile), window, cx);
         cx.spawn(async move |this, cx| {
             if let Err(error) = loaded.await {

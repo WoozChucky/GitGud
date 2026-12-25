@@ -36,15 +36,20 @@ impl TrackerAccount {
     }
 }
 
+const JIRA: Login = Login::Integration("jira");
+const TRELLO: Login = Login::Integration("trello");
+
 /// What a login at Jira consists of. None when there is none.
-fn jira_login(account: &Account) -> Option<(String, Option<String>, String)> {
+fn jira_login(account: &Account) -> Result<Option<(String, Option<String>, String)>, String> {
     let jira = &account.settings().jira;
-    Some((jira.site_url.clone()?, jira.email.clone(), account.vault().token("jira")?))
+    let Some(site) = jira.site_url.clone() else { return Ok(None) };
+    Ok(account.secret(JIRA)?.map(|token| (site, jira.email.clone(), token)))
 }
 
 /// The same for Trello.
-fn trello_login(account: &Account) -> Option<(String, String)> {
-    Some((account.settings().trello.api_key.clone()?, account.vault().token("trello")?))
+fn trello_login(account: &Account) -> Result<Option<(String, String)>, String> {
+    let Some(api_key) = account.settings().trello.api_key.clone() else { return Ok(None) };
+    Ok(account.secret(TRELLO)?.map(|token| (api_key, token)))
 }
 
 /// `login` as [`TrackerAccount::login`] has it.
@@ -100,18 +105,18 @@ impl Core {
     /// The adapter for `account`, with the site and the token it has now. An
     /// error when that is not the login the user sees.
     fn open_jira(&self, account: &TrackerAccount) -> Result<gud_integrations::JiraAdapter, String> {
-        let login = jira_login(&self.account(&account.profile)?)
+        let login = jira_login(&self.account(&account.profile)?)?
             .filter(|login| account.tracker == "jira" && jira_mark(login) == account.login);
         let (site, email, token) = login.ok_or(OTHER_ACCOUNT)?;
         gud_integrations::JiraAdapter::new(site, email, token).map_err(|e| e.to_string())
     }
 
     pub fn jira_status(&self, profile: ProfileId) -> Result<JiraStatus, String> {
-        let account = self.account(&profile)?;
+        let account = Account::of(&*self.settings_now(&profile)?);
         let jira = &account.settings().jira;
         Ok(JiraStatus {
-            connected: account.vault().token("jira").is_some(),
-            account: jira_login(&account)
+            connected: account.has(JIRA),
+            account: jira_login(&account)?
                 .map(|login| tracker_account(&account, "jira", Some(login.0.clone()), jira_mark(&login))),
             site_url: jira.site_url.clone(),
             email: jira.email.clone(),
@@ -135,15 +140,14 @@ impl Core {
         let token = token.trim().to_string();
         let adapter = gud_integrations::JiraAdapter::new(site.clone(), email.clone(), token.clone())
             .map_err(|e| e.to_string())?;
-        self.account(&profile)?;
+        self.account(&profile)?.check(JIRA)?;
         let core = self.clone();
         self.to_the_end(async move {
             let user = adapter.whoami().await.map_err(|e| e.to_string())?;
             core.settings_in(profile.as_str(), |settings| {
-                let login = Login::Integration("jira");
                 core.change_login(
                     settings,
-                    login,
+                    JIRA,
                     Some(&token),
                     |s| &mut s.jira,
                     |jira| {
@@ -159,8 +163,7 @@ impl Core {
 
     pub fn jira_disconnect(&self, profile: ProfileId) -> Result<(), String> {
         let mut s = self.settings_of(&profile)?;
-        let login = Login::Integration("jira");
-        self.change_login(&mut s, login, None, |s| &mut s.jira, |jira| *jira = Default::default())
+        self.change_login(&mut s, JIRA, None, |s| &mut s.jira, |jira| *jira = Default::default())
     }
 
     /// Local-only: whether a Jira token is stored.
@@ -268,7 +271,7 @@ impl Core {
     /// The adapter for `account`, with the key and the token it has now. An
     /// error when that is not the login the user sees.
     fn open_trello(&self, account: &TrackerAccount) -> Result<gud_integrations::TrelloAdapter, String> {
-        let login = trello_login(&self.account(&account.profile)?)
+        let login = trello_login(&self.account(&account.profile)?)?
             .filter(|login| account.tracker == "trello" && trello_mark(login) == account.login);
         let (api_key, token) = login.ok_or(OTHER_ACCOUNT)?;
         gud_integrations::TrelloAdapter::with_base_url(addresses().trello, api_key, token)
@@ -276,10 +279,10 @@ impl Core {
     }
 
     pub fn trello_status(&self, profile: ProfileId) -> Result<TrelloStatus, String> {
-        let account = self.account(&profile)?;
+        let account = Account::of(&*self.settings_now(&profile)?);
         Ok(TrelloStatus {
-            connected: account.vault().token("trello").is_some(),
-            account: trello_login(&account)
+            connected: account.has(TRELLO),
+            account: trello_login(&account)?
                 .map(|login| tracker_account(&account, "trello", None, trello_mark(&login))),
             api_key: account.settings().trello.api_key.clone(),
         })
@@ -302,14 +305,13 @@ impl Core {
             token.clone(),
         )
         .map_err(|e| e.to_string())?;
-        self.account(&profile)?;
+        self.account(&profile)?.check(TRELLO)?;
         let core = self.clone();
         self.to_the_end(async move {
             let user = adapter.whoami().await.map_err(|e| e.to_string())?;
             core.settings_in(profile.as_str(), |settings| {
-                let login = Login::Integration("trello");
                 let part: fn(&mut Settings) -> &mut _ = |s| &mut s.trello.api_key;
-                core.change_login(settings, login, Some(&token), part, |key| *key = Some(api_key))
+                core.change_login(settings, TRELLO, Some(&token), part, |key| *key = Some(api_key))
             })?;
             Ok(user.login)
         })
@@ -319,7 +321,7 @@ impl Core {
     pub fn trello_disconnect(&self, profile: ProfileId) -> Result<(), String> {
         let mut s = self.settings_of(&profile)?;
         let part: fn(&mut Settings) -> &mut _ = |s| &mut s.trello.api_key;
-        self.change_login(&mut s, Login::Integration("trello"), None, part, |key| *key = None)
+        self.change_login(&mut s, TRELLO, None, part, |key| *key = None)
     }
 
     /// Local-only: whether a Trello token is stored.

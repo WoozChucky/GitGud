@@ -49,9 +49,16 @@ fn change_login<P: Clone>(
     part: fn(&mut Settings) -> &mut P,
     change: impl FnOnce(&mut P),
 ) -> Result<(), String> {
-    load_settings().change_login(login, secret, part, change, |settings, change| {
+    let save = |settings: &mut Settings, change: &mut dyn FnMut(&mut Settings)| {
         settings.change(change).map(drop).map_err(|e| e.to_string())
-    })
+    };
+    load_settings().change_login(login, secret, part, change, save).map_err(|e| e.to_string())
+}
+
+/// Whether there is a token. Not for using it: that takes the server it is for,
+/// which [`Settings::secret`] sees to.
+fn is_connected(key: &str) -> bool {
+    load_settings().vault().token(key).is_some()
 }
 
 async fn run(parsed: args::ParsedArgs) -> i32 {
@@ -323,11 +330,10 @@ impl HostProvider {
     /// Configured self-hosted server root, if any. Bitbucket
     /// and Azure DevOps are cloud-only — there is no server root setting for them, so
     /// always `None`.
-    fn server_root(self) -> Option<String> {
-        let settings = load_settings();
+    fn server_root(self, settings: &Settings) -> Option<String> {
         match self {
-            Self::Github => settings.hosting.github_base_url,
-            Self::Gitlab => settings.hosting.gitlab_base_url,
+            Self::Github => settings.hosting.github_base_url.clone(),
+            Self::Gitlab => settings.hosting.gitlab_base_url.clone(),
             Self::Bitbucket => None,
             Self::Azure => None,
             Self::Codeberg => None,
@@ -341,12 +347,13 @@ impl HostProvider {
 /// sign-in targets the cloud providers (custom-server OAuth is out of
 /// scope).
 fn connect_adapter(
+    settings: &Settings,
     provider: HostProvider,
     token: &str,
     organization: Option<&str>,
 ) -> Result<Box<dyn HostingAdapter>, String> {
     let p = provider.provider();
-    let api_base = match provider.server_root().as_deref() {
+    let api_base = match provider.server_root(settings).as_deref() {
         Some(root) => Some(gud_integrations::api_base(p, root).map_err(|e| e.to_string())?),
         None => None,
     };
@@ -422,7 +429,17 @@ async fn hosting_adapter(
         gud_integrations::Provider::AzureDevOps => "azure",
         gud_integrations::Provider::Codeberg => "codeberg",
     };
-    let token = load_settings().vault().token(key).ok_or_else(|| {
+    // The token of one's own server is for that one only.
+    let own = match resolved.provider {
+        gud_integrations::Provider::GitHub => &settings.hosting.github_base_url,
+        gud_integrations::Provider::GitLab => &settings.hosting.gitlab_base_url,
+        _ => &None,
+    };
+    let token = match own.is_some() == resolved.api_base.is_some() {
+        true => settings.secret(Login::Integration(key)).map_err(|e| e.to_string())?,
+        false => None,
+    };
+    let token = token.ok_or_else(|| {
         format!("{display} is not connected — run `gud {cmd} connect <token>` (or Settings → Integrations in the app)")
     })?;
     let adapter: Box<dyn HostingAdapter> = match resolved.provider {
@@ -639,8 +656,8 @@ async fn cmd_hosting(parsed: &args::ParsedArgs, provider: HostProvider) -> i32 {
             // Local-only (mirrors the app's integrations_status): no
             // network, instant. `server`: the configured
             // self-hosted root, `null` when cloud-only.
-            let connected = load_settings().vault().token(key).is_some();
-            let server = provider.server_root();
+            let connected = is_connected(key);
+            let server = provider.server_root(&load_settings());
             if parsed.json {
                 return emit_json(&serde_json::json!({ "connected": connected, "server": server }));
             }
@@ -674,7 +691,7 @@ async fn cmd_hosting(parsed: &args::ParsedArgs, provider: HostProvider) -> i32 {
                             // args.rs rejects `--server-url` for the others.
                             _ => |s| &mut s.hosting.github_base_url,
                         };
-                        let known = provider.server_root();
+                        let known = provider.server_root(&load_settings());
                         // The stored token is for the server before.
                         let saved = if known
                             .is_some_and(|known| gud_integrations::is_same_address(&known, &normalized))
@@ -724,8 +741,8 @@ async fn cmd_hosting(parsed: &args::ParsedArgs, provider: HostProvider) -> i32 {
             // UI/CLI never keeps a dead token. With a
             // self-hosted server configured, validation hits
             // that server.
-            let server = provider.server_root();
-            let adapter = match connect_adapter(provider, &token, parsed.org.as_deref()) {
+            let settings = load_settings();
+            let adapter = match connect_adapter(&settings, provider, &token, parsed.org.as_deref()) {
                 Ok(a) => a,
                 Err(e) => {
                     eprintln!("gud: {e}");
@@ -739,10 +756,6 @@ async fn cmd_hosting(parsed: &args::ParsedArgs, provider: HostProvider) -> i32 {
                     return 1;
                 }
             };
-            if provider.server_root() != server {
-                eprintln!("gud: the server was changed meanwhile, so the token was not stored");
-                return 1;
-            }
             let stored = match (provider, &parsed.org) {
                 // The app lists the organization's repositories with it.
                 (HostProvider::Azure, Some(organization)) => change_login(
@@ -751,7 +764,8 @@ async fn cmd_hosting(parsed: &args::ParsedArgs, provider: HostProvider) -> i32 {
                     |s| &mut s.hosting.azure_organization,
                     |stored| *stored = Some(organization.clone()),
                 ),
-                _ => load_settings().vault().set_token(key, &token).map_err(|e| e.to_string()),
+                // Refused when the server was changed meanwhile.
+                _ => settings.set_secret(Login::Integration(key), Some(&token)).map_err(|e| e.to_string()),
             };
             if let Err(e) = stored {
                 eprintln!("gud: {e}");
@@ -783,7 +797,8 @@ async fn cmd_hosting(parsed: &args::ParsedArgs, provider: HostProvider) -> i32 {
                 );
                 return 1;
             }
-            if let Some(url) = provider.server_root() {
+            let settings = load_settings();
+            if let Some(url) = provider.server_root(&settings) {
                 eprintln!(
                     "gud: the browser signs in at the cloud provider, and its token is not for the configured server {url} — use `gud {cmd} connect <token|->`"
                 );
@@ -870,7 +885,7 @@ async fn cmd_hosting(parsed: &args::ParsedArgs, provider: HostProvider) -> i32 {
                     return 1;
                 }
             };
-            if let Err(e) = load_settings().vault().set_token(key, &token.access_token) {
+            if let Err(e) = settings.set_secret(Login::Integration(key), Some(&token.access_token)) {
                 eprintln!("gud: {e}");
                 return 1;
             }
@@ -882,7 +897,7 @@ async fn cmd_hosting(parsed: &args::ParsedArgs, provider: HostProvider) -> i32 {
         }
         _ => {
             // "disconnect" (validated in args.rs)
-            if let Err(e) = load_settings().vault().forget_token(key) {
+            if let Err(e) = load_settings().set_secret(Login::Integration(key), None) {
                 eprintln!("gud: {e}");
                 return 1;
             }
@@ -900,7 +915,7 @@ async fn cmd_hosting(parsed: &args::ParsedArgs, provider: HostProvider) -> i32 {
 /// the actionable "connect first" hint.
 fn jira_adapter() -> Result<gud_integrations::JiraAdapter, String> {
     let settings = load_settings();
-    let token = load_settings().vault().token("jira").ok_or_else(|| {
+    let token = settings.secret(Login::Integration("jira")).map_err(|e| e.to_string())?.ok_or_else(|| {
         "Jira is not connected — run `gud jira connect <token> --url <site> [--email <email>]` (or Settings → Integrations in the app)".to_string()
     })?;
     let site = settings
@@ -920,7 +935,7 @@ async fn cmd_jira(parsed: &args::ParsedArgs) -> i32 {
         "status" => {
             // Local-only (mirrors the app's jira_status): no network,
             // instant.
-            let connected = load_settings().vault().token("jira").is_some();
+            let connected = is_connected("jira");
             let settings = load_settings();
             if parsed.json {
                 return emit_json(&serde_json::json!({
@@ -1203,7 +1218,7 @@ async fn cmd_jira(parsed: &args::ParsedArgs) -> i32 {
 /// error text is the actionable "connect first" hint.
 fn trello_adapter() -> Result<gud_integrations::TrelloAdapter, String> {
     let settings = load_settings();
-    let token = load_settings().vault().token("trello").ok_or_else(|| {
+    let token = settings.secret(Login::Integration("trello")).map_err(|e| e.to_string())?.ok_or_else(|| {
         "Trello is not connected — run `gud trello connect <token> --key <api-key>` (or Settings → Integrations in the app)".to_string()
     })?;
     let api_key = settings.trello.api_key.clone().ok_or(
@@ -1221,7 +1236,7 @@ async fn cmd_trello(parsed: &args::ParsedArgs) -> i32 {
         "status" => {
             // Local-only (mirrors the app's trello_status): no
             // network, instant.
-            let connected = load_settings().vault().token("trello").is_some();
+            let connected = is_connected("trello");
             let settings = load_settings();
             if parsed.json {
                 return emit_json(&serde_json::json!({

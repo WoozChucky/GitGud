@@ -67,7 +67,7 @@ impl Default for GitLabAddresses {
 
 impl Core {
     pub fn oauth_client_ids(&self, profile: ProfileId) -> Result<OAuthClientIds, String> {
-        let s = self.settings_of(&profile)?;
+        let s = self.settings_now(&profile)?;
         let (github, gitlab) = (s.oauth.github_client_id.clone(), s.oauth.gitlab_client_id.clone());
         Ok(OAuthClientIds { github, gitlab })
     }
@@ -104,6 +104,7 @@ impl Core {
         {
             return Err(OTHER_SERVER.into());
         }
+        account.check(Login::Integration(&provider))?;
         let oauth = &account.settings().oauth;
         let (p, client_id) = match provider.as_str() {
             "github" => (Provider::GitHub, oauth.github_client_id.clone()),
@@ -195,7 +196,7 @@ pub struct HostingServers {
 
 impl Core {
     pub fn hosting_servers(&self, profile: ProfileId) -> Result<HostingServers, String> {
-        let s = self.settings_of(&profile)?;
+        let s = self.settings_now(&profile)?;
         Ok(HostingServers {
             github: s.hosting.github_base_url.clone(),
             gitlab: s.hosting.gitlab_base_url.clone(),
@@ -220,6 +221,8 @@ impl Core {
             "gitlab" => |s| &mut s.hosting.gitlab_base_url,
             other => return Err(format!("unknown provider: {other} (expected github or gitlab)")),
         };
+        // The user changes the one they see.
+        let _turn = self.turn(&mut s, Login::Integration(&provider))?;
         let is_same = match (&*part(&mut s), &normalized) {
             (Some(old), Some(new)) => is_same_address(old, new),
             (old, new) => old == new,

@@ -227,7 +227,7 @@ impl Core {
             .filter_map(|remote| Some((remote.name, account.resolve(&remote.url)?)))
             .collect();
         let Some((_, source)) = remotes.iter().find(|(name, _)| *name == remote) else { return Ok(None) };
-        let Some(host) = Host::of(&account, source) else { return Ok(None) };
+        let Some(host) = Host::of(&account, source)? else { return Ok(None) };
         let adapter = self.at(&host)?;
         let (info, branches) =
             tokio::join!(adapter.repo_info(&source.repo), adapter.list_branches(&source.repo));
@@ -477,7 +477,7 @@ impl Core {
                 let resolved = account.resolve(origin).ok_or_else(|| {
                     note("origin is not on a supported host or a configured self-hosted server".into())
                 })?;
-                let host = Host::of(&account, &resolved).ok_or_else(|| {
+                let host = Host::of(&account, &resolved).map_err(note)?.ok_or_else(|| {
                     note(format!(
                         "{} is not connected — Settings → Integrations",
                         provider_name(resolved.provider)

@@ -1675,6 +1675,48 @@ fn another_server_needs_its_own_token(cx: &mut TestAppContext) {
     assert!(inside(&mut ui, "gitlab", "Sign in with browser"));
 }
 
+/// The `gud` command does, for one. The token was typed for the server that
+/// showed.
+#[gpui_kit::test]
+fn a_server_that_another_program_changed_is_shown_first(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (host, other) = (Host::start(), Host::start());
+    place.connected_to(&host, "gitlab");
+    let (mut ui, model, _) = at_accounts(&place, &host, &[], cx);
+    click_card(&mut ui, "gitlab", "Disconnect");
+    ui.press("tab");
+    ui.tab_to("Disconnect");
+    ui.press("enter");
+    shows(&mut ui, "it is not any more", |ui| about(ui, "GitLab").starts_with("Not connected."));
+    let asked = host.requests().len();
+    let provider = ProviderConfig {
+        name: "theirs".into(),
+        base_url: "http://localhost:9/v1".into(),
+        models: vec!["m".into()],
+        default_model: None,
+    };
+    let there = other.address().to_owned();
+    Settings::load()
+        .unwrap()
+        .change(|s| {
+            s.hosting.gitlab_base_url = Some(there);
+            s.ai.active = Some(provider.name.clone());
+            s.ai.providers.push(provider);
+        })
+        .unwrap();
+    click_card(&mut ui, "gitlab", "Connect");
+    ui.write(TOKEN);
+    click_last(&mut ui, "Connect");
+    shows(&mut ui, "why not", |ui| text(ui).contains("Nothing was sent or changed"));
+    assert_eq!(token("gitlab"), None);
+    assert_eq!((host.requests().len(), other.requests().len()), (asked, 0));
+    ui.press("escape");
+    let now = format!("Not connected. · {}", other.address());
+    shows(&mut ui, "the other one", |ui| about(ui, "GitLab") == now);
+    let ai = |ui: &mut Ui| model.read_with(ui.cx, |model, _| model.ai().map(str::to_owned));
+    shows(&mut ui, "the AI", |ui| ai(ui).as_deref() == Some("theirs"));
+}
+
 #[gpui_kit::test]
 fn a_server_that_cannot_be_saved_changes_nothing(cx: &mut TestAppContext) {
     let place = Place::new(cx);

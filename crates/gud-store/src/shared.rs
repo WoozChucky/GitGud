@@ -1,8 +1,10 @@
 //! Changing a settings file that other programs change as well: another
 //! GitGud, the `gud` command, and older or newer versions of both.
 
+use std::cell::RefCell;
 use std::fs::{File, TryLockError};
-use std::path::Path;
+use std::marker::PhantomData;
+use std::path::{Path, PathBuf};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -16,25 +18,49 @@ use crate::{parse, put_aside, read_file, replace_file, DamagedFile, StoreError, 
 /// A change takes milliseconds. Whoever takes this long hangs.
 const LONGEST_TURN: Duration = Duration::from_secs(3);
 
-/// One program at a time changes files in a settings folder. Windows ends the
-/// turn of a program that crashes.
-struct Turn(File);
+/// One program at a time changes files in a settings folder, and the secrets
+/// that go with them. Windows ends the turn of a program that crashes.
+///
+/// Whoever has it can take it again: what is done in several steps is one change
+/// for all others then.
+pub struct Turn {
+    /// None for whoever had it already.
+    lock: Option<File>,
+    folder: PathBuf,
+    /// It belongs to the thread that took it.
+    _thread: PhantomData<*const ()>,
+}
+
+thread_local! {
+    /// The folders this thread has the turn for.
+    static MINE: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+}
 
 impl Turn {
-    fn take(folder: &Path) -> Result<Self, StoreError> {
+    pub(crate) fn take(folder: &Path) -> Result<Self, StoreError> {
+        let folder = folder.to_path_buf();
+        if MINE.with_borrow(|mine| mine.contains(&folder)) {
+            return Ok(Self { lock: None, folder, _thread: PhantomData });
+        }
+        let lock = Self::lock(&folder)?;
+        MINE.with_borrow_mut(|mine| mine.push(folder.clone()));
+        Ok(Self { lock: Some(lock), folder, _thread: PhantomData })
+    }
+
+    fn lock(folder: &Path) -> Result<File, StoreError> {
         std::fs::create_dir_all(folder)?;
         let lock =
             File::options().create(true).truncate(false).write(true).open(folder.join("settings.lock"))?;
         let start = Instant::now();
         loop {
             match lock.try_lock() {
-                Ok(()) => return Ok(Self(lock)),
+                Ok(()) => return Ok(lock),
                 Err(TryLockError::WouldBlock) if start.elapsed() < LONGEST_TURN => {
                     sleep(Duration::from_millis(5));
                 }
                 Err(TryLockError::WouldBlock) => return Err(StoreError::Busy),
                 // A drive without locks, where saving still has to work.
-                Err(TryLockError::Error(_)) => return Ok(Self(lock)),
+                Err(TryLockError::Error(_)) => return Ok(lock),
             }
         }
     }
@@ -42,7 +68,10 @@ impl Turn {
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        let _ = self.0.unlock();
+        if let Some(lock) = &self.lock {
+            MINE.with_borrow_mut(|mine| mine.retain(|folder| *folder != self.folder));
+            let _ = lock.unlock();
+        }
     }
 }
 

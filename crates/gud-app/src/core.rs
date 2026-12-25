@@ -18,7 +18,7 @@ use gud_terminal::PtySession;
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
-use crate::account::{Account, ProfileId, OTHER_PROFILE};
+use crate::account::{ProfileId, OTHER_PROFILE};
 use crate::editor::EditorHub;
 use crate::events::{Event, EventSink};
 use crate::lifecycle::interface::Interface;
@@ -436,7 +436,16 @@ impl Core {
     /// held before is gone then, so it can be damaged anew.
     fn save_change(&self, settings: &mut Settings, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
         self.loaded()?;
+        let known = settings.clone();
+        let mut is_known = true;
+        let change = |settings: &mut Settings| {
+            is_known = settings.has_accounts_of(&known);
+            change(settings);
+        };
         let damaged = settings.change(change).map_err(|e| e.to_string())?;
+        if !is_known {
+            self.tell_accounts(); // others changed them
+        }
         // It may be known since it was loaded, or have been damaged meanwhile.
         self.note_damaged(damaged);
         let file = settings.file();
@@ -481,9 +490,10 @@ impl Core {
         part: fn(&mut Settings) -> &mut P,
         change: impl FnOnce(&mut P),
     ) -> Result<(), String> {
-        settings.change_login(login, secret, part, change, |settings, change| {
+        let save = |settings: &mut Settings, change: &mut dyn FnMut(&mut Settings)| {
             self.change_settings(settings, change)
-        })
+        };
+        settings.change_login(login, secret, part, change, save).map_err(|e| self.refused(settings, e))
     }
 
     /// The same for what GitGud notes by itself, such as the open tabs, and
@@ -561,22 +571,6 @@ impl Core {
     pub(crate) fn replace_settings(&self, active: &mut Settings, others: Settings) {
         *active = others;
         self.unsaved().clear();
-    }
-
-    /// Stores a token, unless its profile was deleted while the provider
-    /// was answering, or `is_right` says that it is not for these settings.
-    pub(crate) fn store_token(
-        &self,
-        profile: &ProfileId,
-        provider: &str,
-        token: &str,
-        is_right: impl FnOnce(&Account) -> Result<(), String>,
-    ) -> Result<(), String> {
-        self.settings_in(profile.as_str(), |settings| {
-            let account = Account::of(settings);
-            is_right(&account)?;
-            account.vault().set_token(provider, token).map_err(|e| e.to_string())
-        })
     }
 
     /// Who talks to the repository's remotes, for a command that would rather

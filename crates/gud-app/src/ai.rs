@@ -38,14 +38,14 @@ pub struct AiConfigView {
 }
 
 fn ai_config_view(settings: &Settings) -> AiConfigView {
-    let vault = Account::of(settings).vault();
+    let account = Account::of(settings);
     AiConfigView {
         providers: settings
             .ai
             .providers
             .iter()
             .map(|p| AiProviderView {
-                has_key: vault.ai_key(&p.name).is_some(),
+                has_key: account.has(Login::Ai(&p.name)),
                 shares_key_with: settings.ai.twin(&p.name).map(|twin| twin.name.clone()),
                 name: p.name.clone(),
                 base_url: p.base_url.clone(),
@@ -63,7 +63,7 @@ fn ai_config_view(settings: &Settings) -> AiConfigView {
 
 impl Core {
     pub fn ai_get_config(&self, profile: ProfileId) -> Result<AiConfigView, String> {
-        Ok(ai_config_view(&*self.settings_of(&profile)?))
+        Ok(ai_config_view(&*self.settings_now(&profile)?))
     }
 
     /// Saves a provider with its key, or neither. A new key comes with a new
@@ -87,16 +87,15 @@ impl Core {
             return Err(ADDRESS_WITH_LOGIN.into());
         }
         let mut s = self.settings_of(&profile)?;
+        let _turn = self.turn(&mut s, Login::Ai(&name))?;
         if s.ai.twin(&name).is_some() {
             return Err(AI_NAME_TAKEN.into());
         }
         let known = s.ai.provider(&name);
         let has_same_server = known.is_some_and(|known| is_same_server(&known.base_url, &base_url));
-        if api_key.is_none() && known.is_some() && !has_same_server {
-            let key = Account::of(&s).vault().ai_key(&name);
-            if key.is_some() {
-                return Err(KEY_FOR_OTHER_SERVER.into());
-            }
+        let is_moved = known.is_some() && !has_same_server;
+        if api_key.is_none() && is_moved && Account::of(&s).has(Login::Ai(&name)) {
+            return Err(KEY_FOR_OTHER_SERVER.into());
         }
         let provider = gud_store::ai::ProviderConfig { name: name.clone(), base_url, models, default_model };
         if api_key.is_none() && has_same_server {
@@ -179,7 +178,7 @@ impl Account {
             .or_else(|| provider.default_model.clone())
             .or_else(|| provider.models.first().cloned())
             .ok_or_else(|| format!("provider '{name}' has no model configured"))?;
-        let api_key = self.vault().ai_key(name);
+        let api_key = self.secret(Login::Ai(name))?;
         // It could be the key of the other one.
         let is_shared = ai.twin(name).is_some_and(|twin| !is_same_server(&twin.base_url, &provider.base_url));
         if api_key.is_some() && is_shared {

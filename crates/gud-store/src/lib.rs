@@ -13,6 +13,7 @@ mod shared;
 pub use credentials::Vault;
 pub use logins::Login;
 pub use profiles::{is_valid_id, Profile, ProfileDraft, Profiles, DEFAULT_PROFILE};
+pub use shared::Turn;
 
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -103,7 +104,7 @@ pub struct Remembered {
 /// Trello connection settings. `api_key` comes from
 /// `https://trello.com/app-key`; the token comes from the authorize
 /// page and is stored via `credentials::integration_set_token("trello", …)`.
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TrelloSettings {
     pub api_key: Option<String>,
@@ -115,7 +116,7 @@ pub struct TrelloSettings {
 /// Basic-auth username for Cloud and stays `None` for Server PAT auth.
 /// Values are normalized at write time by the callers (scheme required,
 /// trailing `/` stripped).
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct JiraSettings {
     pub site_url: Option<String>,
@@ -124,7 +125,7 @@ pub struct JiraSettings {
 
 /// OAuth client IDs per provider. `None` = not configured;
 /// the UI/CLI then point at the provider's app-registration page.
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OAuthSettings {
     pub github_client_id: Option<String>,
@@ -134,7 +135,7 @@ pub struct OAuthSettings {
 /// Self-hosted server root URLs per provider. `None` = not
 /// configured (cloud only). Origins on these hosts resolve to the
 /// provider with a derived API base (`{root}/api/v3` / `/api/v4`).
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HostingSettings {
     pub github_base_url: Option<String>,
@@ -336,6 +337,16 @@ impl Settings {
     ) -> Result<(Self, Option<DamagedFile>), StoreError> {
         let (settings, damaged) = read_toml::<Self>(&profiles::settings_file(dir, id), patience)?;
         Ok((Self { profile: id.to_string(), ..settings.unwrap_or_default() }, damaged))
+    }
+
+    /// What the file says now. None when there is none, or a damaged one, which
+    /// the next change replaces: what is known here counts then.
+    pub(crate) fn on_disk(&self) -> Result<Option<Self>, StoreError> {
+        let content = read_file(&self.file(), PATIENCE)?.unwrap_or_default();
+        if content.trim_ascii().is_empty() {
+            return Ok(None);
+        }
+        Ok(parse::<Self>(&content).ok().map(|settings| Self { profile: self.profile.clone(), ..settings }))
     }
 
     /// The file these settings are saved in.
@@ -593,6 +604,12 @@ pub enum StoreError {
     Ser(#[from] toml::ser::Error),
     #[error("another program is changing the settings of GitGud right now")]
     Busy,
+    /// Another program did, since these settings were read.
+    #[error("nothing was done: the server or the address of this account was changed meanwhile")]
+    Moved,
+    /// Settings and their secret were not both changed, and what is true now.
+    #[error("{0}")]
+    Login(String),
 }
 
 #[cfg(test)]
