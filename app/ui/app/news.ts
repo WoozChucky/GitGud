@@ -6,10 +6,11 @@ export type NewsKind = 'pulls' | 'issues';
 type Item = Pick<PullRequest & Issue, 'number' | 'title' | 'author' | 'url'>;
 /** The highest number seen so far, by folder, and the repository at the host
  * that it is of, as `place` names it. The remote can be changed to another one.
- * Undefined when an older version has saved it. */
+ * Undefined when an older version has saved it. What was seen at an earlier
+ * remote is kept under the name of that one. */
 type Seen = Record<string, Partial<Record<NewsKind, number>> & { at?: string }>;
-/** The native interface saves the same. */
-const place = ({ provider, server, repo }: Account) => [provider, server, repo.owner + '/' + repo.name].filter(Boolean).join(' ');
+/** The native interface saves the same. Hosts do not tell upper from lower case. */
+const place = ({ provider, server, repo }: Account) => [provider, server, repo.owner + '/' + repo.name].filter(Boolean).join(' ').toLowerCase();
 
 type Host = {
   backend: Backend;
@@ -18,6 +19,11 @@ type Host = {
   paths: () => string[];
   wants: (kind: NewsKind) => boolean;
   found: (path: string, kind: NewsKind, items: Item[]) => void;
+};
+
+const highest = (kind: NewsKind, ...all: (Seen[string] | undefined)[]) => {
+  const numbers = all.flatMap(seen => seen?.[kind] ?? []);
+  return numbers.length ? { [kind]: Math.max(...numbers) } : {};
 };
 
 const KEY = 'gg.news.', WAIT = 5 * 60_000;
@@ -51,7 +57,10 @@ export class News {
         if (!found || !isWanted()) continue;
         const { at, items } = found;
         const { [path]: own, ...others } = this.seen(profile);
-        const mine = own?.at === undefined || own.at === at ? { ...own, at } : { at };
+        const isOther = own?.at !== undefined && own.at !== at;
+        const mine = isOther ? { at } : { ...own, at };
+        // It can become the origin again.
+        if (isOther) others[own.at!] = { at: own.at, ...highest('pulls', others[own.at!], own), ...highest('issues', others[own.at!], own) };
         // The same repository can be open in several folders. What was told for
         // one of them is no news for the others.
         const known = [mine, ...Object.values(others)].flatMap(seen => seen.at === at && seen[kind] !== undefined ? [seen[kind]] : []);

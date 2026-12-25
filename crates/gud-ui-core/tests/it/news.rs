@@ -139,7 +139,13 @@ fn only_learns_when_the_origin_is_another_repository() {
     (bench.origin, bench.pulls, bench.issues) = (FORK, Some(vec![90, 80]), Some(vec![50]));
     bench.later();
     assert!(bench.found.is_empty(), "{:?}", bench.found);
-    assert_eq!(bench.saved, Some(json!({ ALPHA: { "at": FORK, "pulls": 90, "issues": 50 } })));
+    assert_eq!(
+        bench.saved,
+        Some(json!({
+            ALPHA: { "at": FORK, "pulls": 90, "issues": 50 },
+            SHOP: { "at": SHOP, "pulls": 7, "issues": 0 },
+        }))
+    );
     bench.pulls = Some(vec![91, 90]);
     bench.later();
     assert_eq!(bench.found, [(Kind::Pulls, vec![91])]);
@@ -148,7 +154,29 @@ fn only_learns_when_the_origin_is_another_repository() {
     bench.later();
     bench.pulls = Some(vec![13]);
     bench.later();
-    assert_eq!(bench.found[1..], [(Kind::Pulls, vec![13])]);
+    assert_eq!(bench.found[1..], [(Kind::Pulls, vec![12]), (Kind::Pulls, vec![13])]);
+}
+
+#[test]
+fn knows_an_earlier_origin_again() {
+    let mut bench = Bench::new();
+    bench.paths.push(BETA.into());
+    bench.look();
+    bench.pulls = Some(vec![12]);
+    bench.later();
+    assert_eq!(bench.found.pop(), Some((Kind::Pulls, vec![12])));
+    (bench.origin, bench.pulls) = (FORK, Some(vec![90]));
+    bench.later();
+    bench.news.load("default", bench.saved.clone().as_ref());
+    (bench.origin, bench.pulls) = (SHOP, Some(vec![13, 12, 7]));
+    bench.look();
+    assert_eq!(bench.found, [(Kind::Pulls, vec![13])]);
+}
+
+/// Hosts do not tell them apart.
+#[test]
+fn upper_and_lower_case_name_the_same_repository() {
+    assert_eq!(place("github", None, "Example", "Shop"), place("github", None, "example", "shop"));
 }
 
 /// Saved by a version that did not keep the repository.

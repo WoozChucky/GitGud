@@ -102,6 +102,21 @@ describe('news from the host', () => {
     expect(numbers()).toEqual([['pulls', [91]]]);
   });
 
+  it('knows an earlier origin again, however it is written', async () => {
+    await news.look();
+    origin = 'Example';
+    fake.handlers.repo_pulls = () => [item(8), item(7)];
+    await later();
+    origin = 'me';
+    fake.handlers.repo_pulls = () => [item(90)];
+    await later();
+    news = start();
+    origin = 'example';
+    fake.handlers.repo_pulls = () => [item(9), item(8)];
+    await later();
+    expect(numbers()).toEqual([['pulls', [8]], ['pulls', [9]]]);
+  });
+
   it('goes on from what an older version saved', async () => {
     uiState.set('gg.news.default', { '/src/alpha': { pulls: 7 } });
     fake.handlers.repo_pulls = () => [item(8)];

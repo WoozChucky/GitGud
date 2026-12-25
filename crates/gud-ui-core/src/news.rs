@@ -33,13 +33,14 @@ pub struct Item {
 
 /// Names a repository at its host: `provider` with the address of its own
 /// server, if it is one, and the name of the repository. Saved, also by the web
-/// interface.
+/// interface. Hosts do not tell upper from lower case.
 pub fn place(provider: &str, server: Option<&str>, owner: &str, name: &str) -> String {
     [Some(provider), server, Some(&format!("{owner}/{name}"))]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
         .join(" ")
+        .to_lowercase()
 }
 
 /// The highest number seen of each kind.
@@ -99,6 +100,8 @@ pub struct Told {
 #[derive(Debug, Default)]
 pub struct News {
     profile: Option<String>,
+    /// By folder. What was seen at an earlier remote is kept under the name of
+    /// that one.
     seen: BTreeMap<String, Seen>,
     looks: u64,
     running: Option<u64>,
@@ -157,10 +160,20 @@ impl News {
         let mine = self.seen.entry(path.to_owned()).or_default();
         let is_other = mine.at.as_ref() != Some(&at);
         if is_other {
-            if mine.at.is_some() {
-                *mine = Seen::default();
-            }
+            let before = match &mine.at {
+                Some(_) => std::mem::take(mine),
+                None => Seen::default(),
+            };
             mine.at = Some(at.clone());
+            // It can become the origin again.
+            if let Some(name) = before.at.clone() {
+                let kept = self.seen.entry(name).or_default();
+                *kept = Seen {
+                    at: before.at,
+                    pulls: kept.pulls.max(before.pulls),
+                    issues: kept.issues.max(before.issues),
+                };
+            }
         }
         // The same repository can be open in several folders. What was told for
         // one of them is no news for the others.
