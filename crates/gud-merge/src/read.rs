@@ -1,5 +1,7 @@
 //! Reading the markers of Git, and only what is certain.
 
+use std::ops::Range;
+
 use crate::{Conflict, End, Line, Merge, Place, State, MARK};
 
 /// How long the markers of Git are, unless the attribute `conflict-marker-size`
@@ -37,6 +39,54 @@ fn run(line: &str) -> Option<(u8, usize)> {
 fn marker(line: &str, size: usize) -> Option<u8> {
     let (first, count) = run(line)?;
     (count == size && matches!(line.as_bytes().get(count), None | Some(b' '))).then_some(first)
+}
+
+/// How long the longest line of this text is that has the shape of a marker, of
+/// one kind or of any.
+pub(crate) fn longest_marker(text: &str, of: Option<u8>) -> usize {
+    let shape = |line: &str| {
+        run(line).filter(|(kind, count)| {
+            of.is_none_or(|of| of == *kind) && matches!(line.as_bytes().get(*count), None | Some(b' '))
+        })
+    };
+    lines(text.trim_start_matches(MARK))
+        .filter_map(|(line, _)| shape(line))
+        .map(|(_, count)| count)
+        .max()
+        .unwrap_or(0)
+}
+
+/// How long the markers in a file that was saved half done are. [`Merge::file`]
+/// writes longer ones when somebody has written something beside them that looks
+/// like one. `usual` is what they have to be for these versions, which can have
+/// long ones as text.
+pub fn marker_size_in(file: &str, versions: &[&str], usual: usize) -> usize {
+    let longest = longest_marker(file, Some(b'<'));
+    let is_text = || versions.iter().any(|text| is_marked(text, longest));
+    let is_read = || Merge::read(file, longest).is_ok_and(|merge| !merge.conflicts().is_empty());
+    if longest > usual && !is_text() && is_read() {
+        longest
+    } else {
+        usual
+    }
+}
+
+/// The file with longer markers in the conflicts at these places.
+pub(crate) fn with_markers(file: &str, open: &[Range<usize>], from: usize, to: usize) -> String {
+    let mut text = String::new();
+    let mut at = 0;
+    for place in open {
+        text.push_str(&file[at..place.start]);
+        for line in file[place.clone()].split_inclusive('\n') {
+            let bare = lines(line).next().map_or("", |(bare, _)| bare);
+            if marker(bare, from).is_some() {
+                text.push_str(&line[..1].repeat(to - from));
+            }
+            text.push_str(line);
+        }
+        at = place.end;
+    }
+    text + &file[at..]
 }
 
 /// Whether a line of this text could be mistaken for a marker of this size.
@@ -156,9 +206,9 @@ impl Merge {
     }
 
     fn add(&mut self, mut read: Reading, end: usize) {
-        if self.conflicts.is_empty() {
+        if self.conflicts.is_empty() && self.text.is_empty() {
             // Where the first line of the file is in conflict, each side has its own
-            // mark. Somebody may have written something above since.
+            // mark. Further down it is only a letter that nobody sees.
             let bare = |lines: &mut Vec<Line>| {
                 let first = lines.first_mut()?;
                 first.text = first.text.strip_prefix(MARK)?.to_owned();
@@ -186,9 +236,11 @@ impl Merge {
             for (last, lines) in [(ours, &mut conflict.ours), (theirs, &mut conflict.theirs)] {
                 let Some((last, line)) = last.zip(lines.last_mut()) else { continue };
                 // With Git's end behind it, a `\r` was read as a part of that.
-                let last = last.trim_start_matches(MARK);
-                if [last, last.strip_suffix('\r').unwrap_or(last)].contains(&&*line.text) {
-                    *line = Line { text: last.to_owned(), end: End::None };
+                for last in [last, last.trim_start_matches(MARK)] {
+                    if [last, last.strip_suffix('\r').unwrap_or(last)].contains(&&*line.text) {
+                        *line = Line { text: last.to_owned(), end: End::None };
+                        break;
+                    }
                 }
             }
         }

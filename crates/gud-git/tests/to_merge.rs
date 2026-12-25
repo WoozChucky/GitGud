@@ -690,3 +690,23 @@ async fn a_name_is_not_a_pattern() {
     assert!(index.status().unwrap().success());
     assert_eq!(merge(&open(&repo.path, odd).await).open(), 1);
 }
+
+/// Somebody writes a headline while another conflict is still open, and saves.
+#[tokio::test]
+async fn a_headline_beside_an_open_conflict_does_not_hide_it() {
+    let repo = Repo::new("");
+    let text = |own: &str| format!("Title\n\n1\n2\n3\n{own}\n");
+    let [base, ours, theirs] = ["base", "ours", "theirs"].map(text);
+    repo.merge("a.txt", Some(base.as_bytes()), ours.as_bytes(), theirs.as_bytes());
+    let MergeText::Text(opened) = ask(&repo.path, "a.txt", false).await else { panic!() };
+    let mut solving = merge(&opened);
+    solving.typed(6..6, "=======\n<<<<<<<< a\n1\n========\n2\n>>>>>>>> b\n").unwrap();
+    write(&repo.path, "a.txt", &solving.file());
+    let MergeText::Text(again) = ask(&repo.path, "a.txt", false).await else { panic!() };
+    assert_eq!((again.from.clone(), &again.marked), (ReadFrom::Folder, &solving.file()));
+    let mut solving = merge(&again);
+    assert_eq!(solving.open(), 1, "{}", again.marked);
+    solving.take_all(Side::Ours);
+    let expected = ours.replacen("Title\n", "Title\n=======\n<<<<<<<< a\n1\n========\n2\n>>>>>>>> b\n", 1);
+    assert_eq!(solving.file(), expected);
+}

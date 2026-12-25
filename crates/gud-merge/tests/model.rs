@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use gud_merge::{is_marked, Edit, End, Merge, Refused, Side, State, MARKER};
+use gud_merge::{marker_size_in, Edit, End, Merge, Refused, Side, State, MARKER};
 
 const RUNS: u64 = 30_000;
 
@@ -21,7 +21,21 @@ impl Random {
 }
 
 const LINES: &[&str] = &["", "a", "bb", "é🦀", "<<<<<<", "======== x", "=======x", "  ", "q\r"];
-const TYPED: &[&str] = &["", "", "x", "é", "\n", " ", "1\n2", "p\r\nq", "e\n", "\r"];
+const TYPED: &[&str] = &[
+    "",
+    "",
+    "x",
+    "é",
+    "\n",
+    " ",
+    "1\n2",
+    "p\r\nq",
+    "e\n",
+    "\r",
+    "\n=======\n",
+    "\n<<<<<<<< y\n",
+    "\n<<<<<<< HEAD\n1\n=======\n2\n>>>>>>> x\n",
+];
 const MARK: char = '\u{feff}';
 
 /// A file with conflicts of all shapes, not only those that Git writes.
@@ -75,6 +89,8 @@ type Letters = Vec<(char, bool)>;
 
 #[derive(Clone)]
 struct Model {
+    /// As it was read.
+    marked: String,
     letters: Letters,
     /// The conflicts as they were read, from marker to marker.
     blocks: Vec<String>,
@@ -91,7 +107,7 @@ fn long(end: End, usual: bool) -> bool {
 impl Model {
     fn read(marked: &str) -> Model {
         let usual = marked.matches("\r\n").count() * 2 > marked.matches('\n').count();
-        let mut model = Model { letters: vec![], blocks: vec![], usual };
+        let mut model = Model { marked: marked.into(), letters: vec![], blocks: vec![], usual };
         let mut block: Option<String> = None;
         for line in marked.trim_start_matches(MARK).split_inclusive('\n') {
             if line.starts_with("<<<<<<< ") {
@@ -197,7 +213,22 @@ impl Model {
 }
 
 fn unmarked(text: &str) -> &str {
-    text.strip_prefix(MARK).unwrap_or(text)
+    text.trim_start_matches(MARK)
+}
+
+impl Model {
+    /// The file with markers as short as they were read, without its mark.
+    fn shortened(&self, file: &str) -> String {
+        let size = marker_size_in(file, &[&self.marked], MARKER);
+        let is_marker = |line: &str| {
+            let count = line.bytes().take_while(|byte| *byte == line.as_bytes()[0]).count();
+            let is_alone = matches!(line.as_bytes().get(count), None | Some(b' ' | b'\r' | b'\n'));
+            count == size && is_alone && line.starts_with(['<', '|', '=', '>'])
+        };
+        let short =
+            |line: &'_ str| if is_marker(line) { line[size - MARKER..].to_owned() } else { line.into() };
+        unmarked(file).split_inclusive('\n').map(short).collect()
+    }
 }
 
 /// The places follow each other, and the file is what it has to be, also when
@@ -217,17 +248,41 @@ fn check(merge: &Merge, model: &Model) {
         from = region.end;
     }
     let file = merge.file();
-    assert_eq!(unmarked(&file), model.file(merge));
     pieces.push(text.len());
-    let is_marker = |piece: &[usize]| is_marked(&text[piece[0]..piece[1]].replace('\r', ""), MARKER);
-    if pieces.chunks(2).any(is_marker) {
-        return; // somebody wrote a marker
+    // Somebody can have written something that looks like a marker of Git.
+    let is_marker = |line: &str| {
+        let bare = line.trim_start_matches(['<', '|', '=', '>']);
+        let count = line.len() - bare.len();
+        let is_one = line.bytes().take(count).all(|byte| byte == line.as_bytes()[0]);
+        // Longer ones only when they could start a conflict.
+        let is_long = count > MARKER && line.starts_with('<');
+        (count == MARKER || is_long) && is_one && (bare.is_empty() || bare.starts_with([' ', '\r']))
+    };
+    let mut others = pieces.chunks(2).flat_map(|piece| text[piece[0]..piece[1]].split('\n'));
+    let could_be_longer = merge.open() > 0 && others.any(is_marker);
+    let size = marker_size_in(&file, &[&model.marked], MARKER);
+    assert!(size == MARKER || could_be_longer, "{file:?}");
+    assert_eq!(model.shortened(&file), unmarked(&model.file(merge)));
+    if merge.open() == 0 {
+        return;
     }
-    let again = Merge::read(&file, MARKER).unwrap();
+    let again = Merge::read(&file, size).unwrap();
     assert_eq!((again.conflicts().len(), again.file()), (merge.open(), file));
     let open = merge.conflicts().iter().filter(|conflict| conflict.state == State::Open);
-    for (again, conflict) in again.conflicts().iter().zip(open) {
-        assert_eq!(again, conflict);
+    // The first one can have come to the start of the file, or have been there.
+    let bare = |conflict: &gud_merge::Conflict| {
+        let mut conflict = conflict.clone();
+        let sides = [Some(&mut conflict.ours), Some(&mut conflict.theirs), conflict.base.as_mut()];
+        for first in sides.into_iter().flatten().filter_map(|lines| lines.first_mut()) {
+            first.text = unmarked(&first.text).to_owned();
+        }
+        conflict
+    };
+    for (at, (again, conflict)) in again.conflicts().iter().zip(open).enumerate() {
+        match at {
+            0 => assert_eq!(bare(again), bare(conflict)),
+            _ => assert_eq!(again, conflict),
+        }
     }
 }
 
@@ -351,7 +406,7 @@ fn run(seed: u64, log: &mut Vec<String>) {
                     let is_same = |(model, conflicts): &&(Model, Vec<_>)| {
                         model.text() == text
                             && conflicts == merge.conflicts()
-                            && model.file(&merge) == unmarked(&merge.file())
+                            && unmarked(&model.file(&merge)) == model.shortened(&merge.file())
                     };
                     model = past.iter().rfind(is_same).expect("something that was there").0.clone();
                 }

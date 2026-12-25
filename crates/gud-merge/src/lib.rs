@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 pub use choose::{Refused, Typed};
-pub use read::{is_marked, last_without_end, marker_size, Unreadable, MARKER};
+pub use read::{is_marked, last_without_end, marker_size, marker_size_in, Unreadable, MARKER};
 
 /// To Git, "ours" is the commit that is checked out while it merges. During a
 /// rebase that is the one to build on, and "theirs" the own commit.
@@ -230,20 +230,25 @@ impl Merge {
         rows
     }
 
-    /// What to write into the file. Open conflicts are there as Git wrote them.
+    /// What to write into the file. Open conflicts are there as Git wrote them,
+    /// but with longer markers when something else in the file looks like one:
+    /// otherwise nobody could read it again. See [`marker_size_in`].
     pub fn file(&self) -> String {
         let mut file = Writer { out: String::new(), ends: self.ends.iter() };
         if self.has_mark() {
             file.out.push(MARK);
         }
         let mut from = 0;
+        let mut open = Vec::new();
         for (conflict, place) in self.conflicts.iter().zip(&self.places) {
             if conflict.state != State::Open {
                 continue;
             }
             file.write(&self.text[from..place.region.start]);
             file.start_line(self.usual);
+            let start = file.out.len();
             file.out.push_str(&self.marked[place.marked.clone()]);
+            open.push(start..file.out.len());
             file.skip(&self.text[place.region.clone()]);
             from = place.region.end;
         }
@@ -251,7 +256,28 @@ impl Merge {
             file.start_line(self.usual);
         }
         file.write(&self.text[from..]);
-        file.out
+        match self.size_beside(&file.out, &open) {
+            size if size == self.size => file.out,
+            size => read::with_markers(&file.out, &open, self.size, size),
+        }
+    }
+
+    /// How long markers have to be when the open conflicts are at these places in
+    /// the file.
+    fn size_beside(&self, file: &str, open: &[Range<usize>]) -> usize {
+        let starts = std::iter::once(0).chain(open.iter().map(|place| place.end));
+        let ends = open.iter().map(|place| place.start).chain([file.len()]);
+        let others: Vec<&str> = starts.zip(ends).map(|(start, end)| &file[start..end]).collect();
+        let is_confusing = |text: &&str| {
+            // Longer ones were there before, or could be taken for Git's.
+            let longest = read::longest_marker(text, Some(b'<'));
+            is_marked(text, self.size) || (longest > self.size && !is_marked(&self.marked, longest))
+        };
+        if open.is_empty() || !others.iter().any(is_confusing) {
+            return self.size;
+        }
+        let all = others.into_iter().chain([&*self.marked]);
+        1 + all.map(|text| read::longest_marker(text, None)).max().unwrap_or(self.size)
     }
 
     fn has_mark(&self) -> bool {

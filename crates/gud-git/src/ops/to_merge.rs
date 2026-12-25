@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use gud_merge::{is_marked, last_without_end, marker_size, Merge, MARKER};
+use gud_merge::{is_marked, last_without_end, marker_size, marker_size_in, Merge, MARKER};
 use serde::Serialize;
 
 use crate::executor::{GitError, GitExecutor};
@@ -120,10 +120,11 @@ pub async fn to_merge(
     let marker = marker_size(&[&base, &ours, &theirs], usual);
     let bytes = read_if_there(repo, path)?;
     let file = bytes.clone().and_then(|bytes| text(bytes).ok());
+    let saved = file.as_ref().map_or(marker, |file| marker_size_in(file, &[&base, &ours, &theirs], marker));
     let is_readable =
-        |file: &&String| Merge::read(file, marker).is_ok_and(|merge| !merge.conflicts().is_empty());
-    let (marked, from) = match file.as_ref().filter(|file| !start_again && is_readable(file)) {
-        Some(file) => (file.clone(), ReadFrom::Folder),
+        |file: &&String| Merge::read(file, saved).is_ok_and(|merge| !merge.conflicts().is_empty());
+    let (marked, marker, from) = match file.as_ref().filter(|file| !start_again && is_readable(file)) {
+        Some(file) => (file.clone(), saved, ReadFrom::Folder),
         None => {
             let theirs_label = label(&theirs_named, "theirs");
             let before = || format!("parent of {theirs_label}");
@@ -136,7 +137,7 @@ pub async fn to_merge(
             let names = [label(&ours_named, "ours"), base_label, theirs_label];
             let marked = divide(exec, repo, [&ours, &base, &theirs], &names, marker).await?;
             let file_was_changed = !is_as_written(exec, repo, path, bytes.as_deref()).await?;
-            (marked, ReadFrom::Versions { file_was_changed, file })
+            (marked, marker, ReadFrom::Versions { file_was_changed, file })
         }
     };
     let last = |version: &str| last_without_end(version).map(String::from);

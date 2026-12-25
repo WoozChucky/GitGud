@@ -1,4 +1,6 @@
-use gud_merge::{is_marked, last_without_end, marker_size, End, Merge, Side, State, Unreadable, MARKER};
+use gud_merge::{
+    is_marked, last_without_end, marker_size, marker_size_in, End, Merge, Side, State, Unreadable, MARKER,
+};
 
 const PLAIN: &str = "top\n<<<<<<< HEAD\nmine\n=======\nyours\n>>>>>>> feature\nend\n";
 
@@ -47,6 +49,63 @@ fn broken_and_nested_markers_are_refused() {
     assert_eq!(Merge::read(&nested, MARKER).unwrap_err(), Nested { line: 4 });
     // Of a marker that was forgotten while solving by hand, too.
     assert_eq!(Merge::read("a\n=======\nb\n", MARKER).unwrap_err(), Broken { line: 2 });
+}
+
+/// It is invisible, and only at the very start of a file it means something.
+#[test]
+fn a_mark_in_the_middle_of_a_file_stays_there() {
+    let marked = PLAIN.replace("mine", "\u{feff}mine").replace("yours", "\u{feff}yours");
+    for (side, own) in [(Side::Ours, "mine"), (Side::Theirs, "yours")] {
+        let mut merge = read(&marked);
+        merge.take_all(side);
+        assert_eq!(merge.file(), format!("top\n\u{feff}{own}\nend\n"));
+    }
+    // The last line of it, too, when nothing ends that.
+    let marked = marked.replace("end\n", "");
+    let version = |own: &str| format!("top\n\u{feff}{own}");
+    let (ours, theirs) = (version("mine"), version("yours"));
+    let mut merge = read(&marked).with_last(last_without_end(&ours), last_without_end(&theirs));
+    merge.take_all(Side::Theirs);
+    assert_eq!(merge.file(), theirs);
+    // At the start of the file it is the mark of the file.
+    let mut merge = read(&marked.replace("top\n", ""));
+    merge.take_all(Side::Ours);
+    assert_eq!(merge.file(), "\u{feff}mine\n");
+}
+
+/// Somebody writes a headline while another conflict is open. What was saved has
+/// to be readable again, with that conflict and with the headline as text.
+#[test]
+fn what_looks_like_a_marker_beside_an_open_conflict_can_be_read_again() {
+    for typed in
+        ["Title\n=======\n", "<<<<<<< a\n", "<<<<<<<<<< a\n1\n==========\n2\n>>>>>>>>>> b\n", "||||||| x\r\n"]
+    {
+        let mut merge = read(PLAIN);
+        merge.typed(0..0, typed).unwrap();
+        let file = merge.file();
+        assert!(file.starts_with(typed), "{file}");
+        let size = marker_size_in(&file, &[], MARKER);
+        assert!(size > MARKER);
+        let again = Merge::read(&file, size).unwrap();
+        assert_eq!((again.conflicts(), again.file()), (merge.conflicts(), file));
+        // Longer than those of Git only as long as it has to be.
+        merge.undo().unwrap();
+        assert_eq!(merge.file(), PLAIN);
+    }
+}
+
+/// Long markers in a version are text, whatever they look like.
+#[test]
+fn long_markers_that_a_version_has_are_not_those_of_git() {
+    let example = "<<<<<<<<< a\n1\n=========\n2\n>>>>>>>>> b\n";
+    let file = format!("{example}{PLAIN}");
+    let version = |own: &str| format!("{example}top\n{own}\nend\n");
+    let versions = [version("mine"), version("yours")];
+    let versions = versions.each_ref().map(|version| &**version);
+    assert_eq!(marker_size_in(&file, &versions, MARKER), MARKER);
+    assert_eq!(marker_size_in(PLAIN, &versions, MARKER), MARKER);
+    // Something that nothing ends is none either.
+    assert_eq!(marker_size_in(&format!("<<<<<<<<< a\n{PLAIN}"), &[], MARKER), MARKER);
 }
 
 #[test]
@@ -140,10 +199,15 @@ fn line_ends_and_the_mark_stay_as_they_are() {
     assert!(merge.conflicts()[0].looks_the_same());
     merge.take_all(Side::Theirs);
     assert_eq!(merge.file(), "mine\nend\n");
-    // Text above does not leave the mark in the middle of the file.
+    // Text that is written above does not leave the mark in the middle of the file.
+    let mut merge = read(marked);
+    merge.take_all(Side::Theirs);
+    merge.typed(0..0, "above\n").unwrap();
+    assert_eq!(merge.file(), "\u{feff}above\nyours\nend\n");
+    // Only where another program has written there, everything is where it was.
     let mut merge = read(&format!("above\n{marked}"));
     merge.take_all(Side::Theirs);
-    assert_eq!(merge.file(), "\u{feff}above\nyours\nend\n");
+    assert_eq!(merge.file(), "above\n\u{feff}yours\nend\n");
     // Nor are there two when another program has put one in front.
     let twice = format!("\u{feff}{marked}");
     let mut merge = read(&twice);
