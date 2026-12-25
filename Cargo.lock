@@ -4161,6 +4161,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gud-merge"
+version = "0.1.4"
+dependencies = [
+ "tempfile",
+]
+
+[[package]]
 name = "gud-repos"
 version = "0.1.4"
 dependencies = [

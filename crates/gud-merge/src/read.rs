@@ -1,0 +1,187 @@
+//! Reading the markers of Git, and only what is certain.
+
+use crate::{Conflict, End, Line, Merge, Place, State, MARK};
+
+/// How long the markers of Git are, unless the attribute `conflict-marker-size`
+/// says something else.
+pub const MARKER: usize = 7;
+
+/// Why a file cannot be divided into its conflicts. Lines count from 1.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unreadable {
+    /// A marker is missing, or is where it cannot be.
+    Broken { line: u32 },
+    /// A conflict starts inside another one.
+    Nested { line: u32 },
+}
+
+/// The lines of a text without their ends, and what those are.
+pub(crate) fn lines(text: &str) -> impl Iterator<Item = (&str, End)> {
+    text.split_inclusive('\n').map(|line| match line.strip_suffix('\n') {
+        Some(line) => match line.strip_suffix('\r') {
+            Some(line) => (line, End::CrLf),
+            None => (line, End::Lf),
+        },
+        None => (line, End::None),
+    })
+}
+
+/// What a line starts with, when that could be a marker, and how often.
+fn run(line: &str) -> Option<(u8, usize)> {
+    let first = *line.as_bytes().first().filter(|first| b"<|=>".contains(first))?;
+    Some((first, line.bytes().take_while(|byte| *byte == first).count()))
+}
+
+/// The marker of exactly this size that a line without its end is. Git writes a
+/// space and a name behind it, or nothing.
+fn marker(line: &str, size: usize) -> Option<u8> {
+    let (first, count) = run(line)?;
+    (count == size && matches!(line.as_bytes().get(count), None | Some(b' '))).then_some(first)
+}
+
+/// Whether a line of this text could be mistaken for a marker of this size.
+pub fn is_marked(text: &str, size: usize) -> bool {
+    lines(text.trim_start_matches(MARK)).any(|(line, _)| marker(line, size).is_some())
+}
+
+/// How long markers have to be for a file with these versions, so that no line
+/// of its own looks like one: `usual`, or longer than anything in them.
+pub fn marker_size(versions: &[&str], usual: usize) -> usize {
+    if !versions.iter().any(|text| is_marked(text, usual)) {
+        return usual;
+    }
+    let runs = versions.iter().flat_map(|text| lines(text.trim_start_matches(MARK)));
+    runs.filter_map(|(line, _)| run(line)).map(|(_, count)| count).max().unwrap_or(usual) + 1
+}
+
+#[derive(Default)]
+struct Reading {
+    start: usize,
+    base: Option<Vec<Line>>,
+    ours: Vec<Line>,
+    theirs: Vec<Line>,
+}
+
+enum Part {
+    Common,
+    Ours(Reading),
+    Base(Reading),
+    Theirs(Reading),
+}
+
+impl Merge {
+    /// Reads a file with markers of this size, in any of Git's styles. A file
+    /// without any has no conflicts.
+    ///
+    /// Only the caller knows whether lines that look like markers are Git's:
+    /// see [`marker_size`].
+    pub fn read(marked: &str, marker_size: usize) -> Result<Merge, Unreadable> {
+        let all = marked.matches('\n').count();
+        let usual = if marked.matches("\r\n").count() * 2 > all { End::CrLf } else { End::Lf };
+        let body = marked.strip_prefix(MARK).unwrap_or(marked);
+        let mut merge = Merge {
+            marked: marked.to_owned(),
+            text: String::new(),
+            ends: Vec::new(),
+            usual,
+            marks: [body.len() < marked.len(); 2],
+            conflicts: Vec::new(),
+            places: Vec::new(),
+            done: Vec::new(),
+            undone: Vec::new(),
+        };
+        let mut at = marked.len() - body.len();
+        let mut part = Part::Common;
+        let mut count = 0;
+        for (line, end) in lines(body) {
+            count += 1;
+            let start = at;
+            at += line.len()
+                + match end {
+                    End::None => 0,
+                    End::Lf => 1,
+                    End::CrLf => 2,
+                };
+            let owned = || Line { text: line.to_owned(), end };
+            part = match (marker(line, marker_size), part) {
+                (None, Part::Common) => {
+                    merge.text.push_str(line);
+                    if end != End::None {
+                        merge.text.push('\n');
+                        merge.ends.push(end);
+                    }
+                    Part::Common
+                }
+                (None, Part::Ours(mut reading)) => {
+                    reading.ours.push(owned());
+                    Part::Ours(reading)
+                }
+                (None, Part::Base(mut reading)) => {
+                    reading.base.get_or_insert_default().push(owned());
+                    Part::Base(reading)
+                }
+                (None, Part::Theirs(mut reading)) => {
+                    reading.theirs.push(owned());
+                    Part::Theirs(reading)
+                }
+                (Some(b'<'), Part::Common) => Part::Ours(Reading { start, ..Reading::default() }),
+                (Some(b'<'), _) => return Err(Unreadable::Nested { line: count }),
+                (Some(b'|'), Part::Ours(reading)) => {
+                    Part::Base(Reading { base: Some(Vec::new()), ..reading })
+                }
+                (Some(b'='), Part::Ours(reading) | Part::Base(reading)) => Part::Theirs(reading),
+                (Some(b'>'), Part::Theirs(reading)) => {
+                    merge.add(reading, at);
+                    Part::Common
+                }
+                (Some(_), _) => return Err(Unreadable::Broken { line: count }),
+            };
+        }
+        match part {
+            Part::Common => Ok(merge),
+            _ => Err(Unreadable::Broken { line: count }),
+        }
+    }
+
+    fn add(&mut self, mut read: Reading, end: usize) {
+        if read.start == 0 {
+            // Where the first line is in conflict, each side has its own mark.
+            let bare = |lines: &mut Vec<Line>| {
+                let first = lines.first_mut()?;
+                first.text = first.text.strip_prefix(MARK)?.to_owned();
+                Some(())
+            };
+            self.marks = [bare(&mut read.ours).is_some(), bare(&mut read.theirs).is_some()];
+            read.base.as_mut().map(bare);
+        }
+        let start = self.text.len();
+        self.text.push('\n');
+        self.ends.push(self.usual);
+        self.places.push(Place { region: start..start + 1, marked: read.start..end });
+        let Reading { base, ours, theirs, .. } = read;
+        self.conflicts.push(Conflict { base, ours, theirs, state: State::Open });
+    }
+
+    /// The last line of ours and of theirs, where it has no end (see
+    /// [`last_without_end`]). Git writes one between its markers in any case.
+    /// Only before anything is chosen.
+    pub fn with_last(mut self, ours: Option<&str>, theirs: Option<&str>) -> Self {
+        let last = self.conflicts.last_mut().zip(self.places.last());
+        if let Some((conflict, _)) = last.filter(|(_, place)| place.marked.end == self.marked.len()) {
+            for (last, lines) in [(ours, &mut conflict.ours), (theirs, &mut conflict.theirs)] {
+                let Some((last, line)) = last.zip(lines.last_mut()) else { continue };
+                // With Git's end behind it, a `\r` was read as a part of that.
+                let last = last.trim_start_matches(MARK);
+                if [last, last.strip_suffix('\r').unwrap_or(last)].contains(&&*line.text) {
+                    *line = Line { text: last.to_owned(), end: End::None };
+                }
+            }
+        }
+        self
+    }
+}
+
+/// The last line of a version when nothing ends it, for [`Merge::with_last`].
+pub fn last_without_end(version: &str) -> Option<&str> {
+    version.rsplit('\n').next().filter(|last| !last.is_empty())
+}

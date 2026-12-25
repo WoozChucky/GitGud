@@ -58,6 +58,7 @@ what you fixed or added.
 | `app/native` | The same interface drawn with GPUI, without a browser. Not shipped yet: see `app/native/README.md`, and try it with `cargo run -p gitgud-native` |
 | `crates/gud-app` | What GitGud does, whichever interface shows it: no Tauri, no window |
 | `crates/gud-ui-core` | What the native interface decides, without drawing: menus, tabs, drafts, notices |
+| `crates/gud-merge` | Reads the conflicts Git marked in a file, and what is taken from each side; no window |
 | `crates/gud-screen` | What a terminal shows, for the native interface; no window |
 | `crates/gud-update` | Finds, verifies and starts updates |
 | `crates/gud-git`, `gud-graph` | Git operations; commit graph layout |
