@@ -17,8 +17,8 @@ use serde_json::{json, Value};
 use crate::adapter::{HostingAdapter, MAX_BRANCHES};
 use crate::error::{snippet, IntegrationsError};
 use crate::models::{
-    AccountRepo, Comment, Issue, IssueState, MergeMethod, NewPullRequest, PrState, PullRequest, RepoInfo,
-    RepoRef, UserRef,
+    AccountRepo, Comment, Discussion, Issue, IssueState, MergeMethod, NewPullRequest, PrState, PullRequest,
+    RepoInfo, RepoRef, UserRef,
 };
 
 /// Bitbucket Cloud REST API root (the versioned path is part of the
@@ -595,7 +595,7 @@ impl HostingAdapter for BitbucketAdapter {
         Ok(comment_from_bb(c))
     }
 
-    async fn list_comments(&self, repo: &RepoRef, number: u64) -> Result<Vec<Comment>, IntegrationsError> {
+    async fn list_comments(&self, repo: &RepoRef, number: u64) -> Result<Discussion, IntegrationsError> {
         let what = format!("comments on #{} of {}", number, repo.full_name());
         let query = vec![("pagelen".into(), MAX_PER_PAGE.to_string())];
         let v =

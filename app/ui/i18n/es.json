@@ -203,6 +203,7 @@
     "loading": "Cargando…",
     "mAgo": "hace {n} min",
     "messageOptional": "mensaje (opcional)",
+    "moreComments": "Solo se muestran los {n} comentarios más recientes.",
     "refreshTitle": "Actualizar la lista",
     "loadError": "No se pudo cargar",
     "shortened": "El resto es demasiado largo para mostrarlo aquí.",

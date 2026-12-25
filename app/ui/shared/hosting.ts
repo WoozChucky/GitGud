@@ -15,6 +15,8 @@ export type Comment = {
   id: string;
   author: UserRef; body: string; created_at: string;
 };
+/** Oldest first. `has_more` when older ones are left out. */
+export type Discussion = { comments: Comment[]; has_more: boolean };
 export type PullRequest = {
   number: number; title: string; state: 'open' | 'merged' | 'closed'; author: UserRef;
   source_branch: string; target_branch: string; draft: boolean;

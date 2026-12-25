@@ -33,7 +33,7 @@ beforeEach(() => {
   handlers = {
     integrations_status: provider('github'),
     repo_pulls: () => [pull(1), pull(2, { draft: true, body: 'fixes `x`', author: { login: 'bob', avatar_url: null } })],
-    repo_pr_comments: () => [],
+    repo_pr_comments: () => ({ comments: [], has_more: false }),
     repo_pr_reviews: () => [],
     repo_pr_stack: () => ({ parent: null, children: [] }),
   };
@@ -174,6 +174,14 @@ describe('pull request detail', () => {
     await click($('#btn-pr-merge'));
     expect(calls('repo_pr_merge')).toEqual([]);
     expect($<HTMLButtonElement>('#btn-pr-merge').disabled).toBe(false);
+  });
+  it('says when it shows only the newest comments', async () => {
+    const comments = ['1', '2'].map(id => ({ id, author: { login: 'cat', avatar_url: null }, body: 'x', created_at: '' }));
+    handlers.repo_pr_comments = () => ({ comments, has_more: true });
+    await render();
+    await open();
+    expect(document.querySelectorAll('.pr-comment')).toHaveLength(2);
+    expect(texts('#pr-comments > .hint')).toEqual(['common.moreComments {"n":2}']);
   });
   it('keeps a failed comment, sends one per click, and keeps drafts with their PR', async () => {
     handlers.repo_pr_comment = () => { throw 'nope'; };

@@ -572,7 +572,7 @@
         "key": "String"
       },
       "kind": "async",
-      "returns": "Result<Vec<Comment>, String>"
+      "returns": "Result<Discussion, String>"
     },
     "jira_status": {
       "args": {
@@ -954,7 +954,7 @@
         "number": "u64"
       },
       "kind": "async",
-      "returns": "Result<Vec<Comment>, String>"
+      "returns": "Result<Discussion, String>"
     },
     "repo_issues": {
       "args": {
@@ -1004,7 +1004,7 @@
         "number": "u64"
       },
       "kind": "async",
-      "returns": "Result<Vec<Comment>, String>"
+      "returns": "Result<Discussion, String>"
     },
     "repo_pr_merge": {
       "args": {
@@ -1425,7 +1425,7 @@
         "key": "String"
       },
       "kind": "async",
-      "returns": "Result<Vec<Comment>, String>"
+      "returns": "Result<Discussion, String>"
     },
     "trello_lists": {
       "args": {
@@ -1705,6 +1705,12 @@
       "fields": {
         "copy": "PathBuf",
         "file": "PathBuf"
+      }
+    },
+    "Discussion": {
+      "fields": {
+        "comments": "Vec<Comment>",
+        "has_more": "bool"
       }
     },
     "DisplaySettings": {

@@ -1,5 +1,5 @@
 import type { IconName } from '../../shared/Icon';
-import type { Comment, Label, UserRef } from '../../shared/hosting';
+import type { Label, UserRef } from '../../shared/hosting';
 import type { Shell } from '../../shared/shell';
 
 export type TrackerIssue = {
@@ -11,7 +11,6 @@ export type TrackerIssue = {
   labels: Label[]; description: string | null;
   transitions: Array<{ id: string; name: string; to_status: string }>;
 };
-export type TrackerComment = Comment;
 /** The account at Jira or Trello that issues were loaded with. As with `Host`. */
 export type TrackerAccount = { profile: string; tracker: string; site: string | null; login: string };
 export type TrackerQuery = { mine: boolean; state: 'open' | 'closed' | 'all'; project: string; text: string };

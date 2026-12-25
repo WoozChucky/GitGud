@@ -2,13 +2,14 @@ import { useEffect, useState, type KeyboardEvent } from 'react';
 import { uiState } from '../../app/ui-state';
 import { Icon } from '../../shared/Icon';
 import { CommentBox, CommentList } from '../../shared/Comments';
+import type { Discussion } from '../../shared/hosting';
 import { EmptyState } from '../../shared/EmptyState';
 import { CardHead, CardLabels, CardTime, CardUser, CardValue, HoverRow } from '../../shared/HoverCard';
 import { openUrl, type Shell } from '../../shared/shell';
 import { Toggle } from '../../shared/Toggle';
 import { aboutTicket } from '../../shared/unsent';
 import { useAsync } from '../../shared/useAsync';
-import { TRACKERS, type Board, type TrackerAccount, type TrackerComment, type TrackerConfig, type TrackerIssue, type TrackerQuery } from './config';
+import { TRACKERS, type Board, type TrackerAccount, type TrackerConfig, type TrackerIssue, type TrackerQuery } from './config';
 import '../pull-requests/rows.css';
 import './trackers.css';
 
@@ -138,7 +139,7 @@ function TrackerDetail({ account, issueKey, revision, config, shell, boardName, 
   const id = config.id;
   const [commentRevision, setCommentRevision] = useState(0);
   const { data: issue, error } = useAsync(() => shell.invoke<TrackerIssue>(id + '_issue', { account, key: issueKey }), [revision]);
-  const comments = useAsync(() => shell.invoke<TrackerComment[]>(id + '_list_comments', { account, key: issueKey }), [revision, commentRevision]);
+  const comments = useAsync(() => shell.invoke<Discussion>(id + '_list_comments', { account, key: issueKey }), [revision, commentRevision]);
   const [choice, setChoice] = useState('');
   const [moving, setMoving] = useState(false);
   if (error !== null) return <div id={id + '-detail'}><div id={id + '-detail-head'}><p className="hint">{error}</p></div></div>;

@@ -6,8 +6,8 @@ use async_trait::async_trait;
 
 use crate::error::IntegrationsError;
 use crate::models::{
-    AccountRepo, Comment, Issue, IssueQuery, IssueState, MergeMethod, NewPullRequest, PrStack, PrState,
-    PullRequest, RepoInfo, RepoRef, Review, ReviewState, StatusTransition, TrackerIssue, UserRef,
+    AccountRepo, Comment, Discussion, Issue, IssueQuery, IssueState, MergeMethod, NewPullRequest, PrStack,
+    PrState, PullRequest, RepoInfo, RepoRef, Review, ReviewState, StatusTransition, TrackerIssue, UserRef,
 };
 
 /// Enough to choose from; reading more would take too long.
@@ -73,7 +73,7 @@ pub trait HostingAdapter: Send + Sync {
     ) -> Result<Comment, IntegrationsError>;
 
     /// Discussion history of a PR or issue, oldest first.
-    async fn list_comments(&self, repo: &RepoRef, number: u64) -> Result<Vec<Comment>, IntegrationsError>;
+    async fn list_comments(&self, repo: &RepoRef, number: u64) -> Result<Discussion, IntegrationsError>;
 
     /// Comments on an issue, oldest first. Only providers that number
     /// issues and PRs separately need their own.
@@ -81,7 +81,7 @@ pub trait HostingAdapter: Send + Sync {
         &self,
         repo: &RepoRef,
         number: u64,
-    ) -> Result<Vec<Comment>, IntegrationsError> {
+    ) -> Result<Discussion, IntegrationsError> {
         self.list_comments(repo, number).await
     }
 
@@ -161,5 +161,5 @@ pub trait IssueTrackerAdapter: Send + Sync {
     async fn add_comment(&self, key: &str, body: &str) -> Result<Comment, IntegrationsError>;
 
     /// Comment history of an issue, oldest first.
-    async fn list_comments(&self, key: &str) -> Result<Vec<Comment>, IntegrationsError>;
+    async fn list_comments(&self, key: &str) -> Result<Discussion, IntegrationsError>;
 }

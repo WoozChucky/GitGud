@@ -21,6 +21,7 @@
     "continueTitle": "Continuar depois de resolver os conflitos",
     "create": "Criar",
     "messageOptional": "mensagem (opcional)",
+    "moreComments": "Só são mostrados os {n} comentários mais recentes.",
     "refreshTitle": "Atualizar a lista",
     "loadError": "Não foi possível carregar",
     "shortened": "O resto é demasiado longo para ser mostrado aqui.",

@@ -430,7 +430,7 @@ async fn list_comments_reverses_to_oldest_first() {
             "memberCreator":{"id":"m2","fullName":"Sam"}}]"#)])
     .await;
     let a = adapter(&base);
-    let cs = a.list_comments("card1").await.unwrap();
+    let cs = a.list_comments("card1").await.unwrap().comments;
     assert_eq!(cs.len(), 2);
     assert_eq!(cs[0].body, "first"); // reversed
     assert_eq!(cs[0].author.login, "Sam"); // fullName fallback

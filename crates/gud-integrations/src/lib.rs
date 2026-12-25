@@ -36,8 +36,9 @@ pub use github::GitHubAdapter;
 pub use gitlab::GitLabAdapter;
 pub use jira::JiraAdapter;
 pub use models::{
-    AccountRepo, Comment, Issue, IssueQuery, IssueState, Label, MergeMethod, NewPullRequest, PrStack,
-    PrState, PullRequest, RepoInfo, RepoRef, Review, ReviewState, StatusTransition, TrackerIssue, UserRef,
+    AccountRepo, Comment, Discussion, Issue, IssueQuery, IssueState, Label, MergeMethod, NewPullRequest,
+    PrStack, PrState, PullRequest, RepoInfo, RepoRef, Review, ReviewState, StatusTransition, TrackerIssue,
+    UserRef, MAX_COMMENTS,
 };
 pub use remote::{
     api_base, detect_provider, normalize_server_root, parse_azure_repo, parse_bitbucket_repo,

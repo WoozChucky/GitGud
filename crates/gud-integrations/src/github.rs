@@ -14,8 +14,8 @@ use serde_json::{json, Value};
 use crate::adapter::{HostingAdapter, MAX_BRANCHES};
 use crate::error::{snippet, IntegrationsError};
 use crate::models::{
-    AccountRepo, Comment, Issue, IssueState, Label, MergeMethod, NewPullRequest, PrStack, PrState,
-    PullRequest, RepoInfo, RepoRef, Review, ReviewState, UserRef,
+    AccountRepo, Comment, Discussion, Issue, IssueState, Label, MergeMethod, NewPullRequest, PrStack,
+    PrState, PullRequest, RepoInfo, RepoRef, Review, ReviewState, UserRef,
 };
 
 /// GitHub's current REST API version header (stable since 2022-11-28).
@@ -607,7 +607,7 @@ impl HostingAdapter for GitHubAdapter {
         Ok(comment_from_gh(c))
     }
 
-    async fn list_comments(&self, repo: &RepoRef, number: u64) -> Result<Vec<Comment>, IntegrationsError> {
+    async fn list_comments(&self, repo: &RepoRef, number: u64) -> Result<Discussion, IntegrationsError> {
         let what = format!("comments on #{} of {}", number, repo.full_name());
         let path = format!("{}/issues/{}/comments", Self::repo_path(repo), number);
         let v = self.call(reqwest::Method::GET, &path, &[], None, &what).await?;

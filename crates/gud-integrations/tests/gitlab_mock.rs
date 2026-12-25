@@ -337,7 +337,7 @@ async fn issue_comments_never_touch_a_merge_request_of_the_same_number() {
     ])
     .await;
     let a = adapter(&base);
-    let comments = a.list_issue_comments(&repo(), 7).await.unwrap();
+    let comments = a.list_issue_comments(&repo(), 7).await.unwrap().comments;
     assert_eq!(comments.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["2"]);
     assert!(rx.recv().await.unwrap().path.starts_with("/projects/owner%2Frepo/issues/7/notes?"));
     assert_eq!(a.add_issue_comment(&repo(), 7, "yo").await.unwrap().id, "3");
@@ -354,7 +354,7 @@ async fn list_comments_parses_history_oldest_first() {
     )])
     .await;
     let a = adapter(&base);
-    let cs = a.list_comments(&repo(), 7).await.unwrap();
+    let cs = a.list_comments(&repo(), 7).await.unwrap().comments;
     assert_eq!(cs.len(), 2);
     assert_eq!(cs[0].id, "1");
     assert_eq!(cs[1].author.login, "alice");

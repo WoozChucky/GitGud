@@ -1194,6 +1194,33 @@ fn what_was_sent_stays_until_a_later_list_is_there(cx: &mut TestAppContext) {
     assert_eq!(labels(&mut ui, Role::Paragraph), ["first"], "an old answer that comes late");
 }
 
+/// The server gives the newest ones only.
+#[gpui_kit::test]
+fn a_long_discussion_says_that_there_is_more(cx: &mut TestAppContext) {
+    const MORE: &str = "Only the newest 2 comments are shown.";
+    let (mut ui, page) = talk(cx);
+    assert!(!ui.has(MORE));
+    let view = page.read_with(ui.cx, |page, _| page.thing.comments.clone().unwrap());
+    let set = |ui: &mut Ui, asked: Moment, ids: [u64; 2]| {
+        let comments = ids.map(|id| comment(id, &format!("number {id}"))).into();
+        let discussion = gud_integrations::Discussion { comments, has_more: true };
+        view.update(ui.cx, |view, cx| view.set(asked, discussion, cx));
+        ui.wait(10);
+    };
+    set(&mut ui, Moment::now(), [8, 9]);
+    assert!(ui.has(MORE));
+    let before = Moment::now();
+    say(&mut ui, "mine");
+    page.read_with(ui.cx, |page, _| page.thing.answer(0, Ok(comment(10, "mine"))));
+    ui.wait(10);
+    set(&mut ui, before, [8, 9]);
+    assert_eq!(labels(&mut ui, Role::Paragraph), ["number 8", "number 9", "mine"], "what was sent stays");
+    set(&mut ui, Moment::now(), [9, 10]);
+    assert_eq!(labels(&mut ui, Role::Paragraph), ["number 9", "number 10"]);
+    list(&mut ui, &page, Moment::now(), vec![comment(1, "first")]);
+    assert!(!ui.has(MORE), "these are all");
+}
+
 /// Its answer comes when another view of the same thing is there.
 #[gpui_kit::test]
 fn what_was_sent_shows_in_the_next_view(cx: &mut TestAppContext) {

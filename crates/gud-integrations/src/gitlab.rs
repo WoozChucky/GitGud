@@ -16,8 +16,8 @@ use serde_json::{json, Value};
 use crate::adapter::{HostingAdapter, MAX_BRANCHES};
 use crate::error::{snippet, IntegrationsError};
 use crate::models::{
-    AccountRepo, Comment, Issue, IssueState, Label, MergeMethod, NewPullRequest, PrState, PullRequest,
-    RepoInfo, RepoRef, UserRef,
+    AccountRepo, Comment, Discussion, Issue, IssueState, Label, MergeMethod, NewPullRequest, PrState,
+    PullRequest, RepoInfo, RepoRef, UserRef,
 };
 
 /// gitlab.com API root (self-hosted: `<host>/api/v4`).
@@ -546,7 +546,7 @@ impl HostingAdapter for GitLabAdapter {
         Ok(note_from_gl(n))
     }
 
-    async fn list_comments(&self, repo: &RepoRef, number: u64) -> Result<Vec<Comment>, IntegrationsError> {
+    async fn list_comments(&self, repo: &RepoRef, number: u64) -> Result<Discussion, IntegrationsError> {
         let what = format!("comments on #{} of {}", number, repo.full_name());
         let query = vec![
             ("order_by".into(), "created_at".into()),
@@ -566,7 +566,7 @@ impl HostingAdapter for GitLabAdapter {
         &self,
         repo: &RepoRef,
         number: u64,
-    ) -> Result<Vec<Comment>, IntegrationsError> {
+    ) -> Result<Discussion, IntegrationsError> {
         let what = format!("comments on issue #{} of {}", number, repo.full_name());
         let query = vec![
             ("order_by".into(), "created_at".into()),

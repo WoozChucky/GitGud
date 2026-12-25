@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CommentBox, CommentList } from '../../shared/Comments';
 import { Avatar, LabelChip } from '../../shared/HoverCard';
-import type { Comment, Host, Issue, UserRef } from '../../shared/hosting';
+import type { Discussion, Host, Issue, UserRef } from '../../shared/hosting';
 import { Icon } from '../../shared/Icon';
 import { Markdown } from '../../shared/Markdown';
 import { Modal } from '../../shared/Modal';
@@ -18,7 +18,7 @@ export function IssueDialog({ shell, host, issue, revision, onClose, onCreateBra
 }) {
   const { t } = shell;
   const [sent, setSent] = useState(0);
-  const comments = useAsync(() => shell.invoke<Comment[]>('repo_issue_comments', { host, number: issue.number }), [revision, sent]);
+  const comments = useAsync(() => shell.invoke<Discussion>('repo_issue_comments', { host, number: issue.number }), [revision, sent]);
   const onLink = (url: string) => openUrl(shell, url);
   async function comment(body: string) {
     try {

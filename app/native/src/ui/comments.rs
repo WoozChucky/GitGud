@@ -7,11 +7,12 @@ use gpui::{
     Subscription, Task, Window,
 };
 use gpui_base::TestSupportExt as _;
-use gud_integrations::Comment;
+use gud_integrations::{Comment, Discussion};
 use gud_markdown::Breaks;
 
 use super::{one_line, time_ago, Button, FieldEvent, Markdown, TextArea};
 use crate::app::{unsent, DraftKey, Moment, Unsent};
+use crate::texts::texts;
 use crate::theme::tokens;
 
 /// A field for a text that stays until it was sent. Its text cannot be changed
@@ -126,6 +127,8 @@ pub struct Comments {
     texts: CommentTexts,
     /// Those of the server; None until they are there.
     comments: Option<Vec<(Comment, Entity<Markdown>)>>,
+    /// It has older ones too, which it did not give.
+    has_more: bool,
     /// When they were asked for.
     asked: Option<Moment>,
     /// Sent from here or from another view of the same thing.
@@ -169,6 +172,7 @@ impl Comments {
             id,
             texts,
             comments: None,
+            has_more: false,
             asked: None,
             sent: Vec::new(),
             error: None,
@@ -188,11 +192,13 @@ impl Comments {
     /// What the server has, and the [moment](Moment::now) right before it was
     /// asked. An answer that comes after a later one is ignored. A comment that
     /// is the same as before keeps what is selected in it.
-    pub fn set(&mut self, asked: Moment, comments: Vec<Comment>, cx: &mut Context<Self>) {
+    pub fn set(&mut self, asked: Moment, comments: impl Into<Discussion>, cx: &mut Context<Self>) {
         if self.asked.is_some_and(|last| last > asked) {
             return;
         }
+        let Discussion { comments, has_more } = comments.into();
         self.asked = Some(asked);
+        self.has_more = has_more;
         self.error = None;
         let before = self.comments.take().unwrap_or_default().into_iter();
         let mut before =
@@ -284,6 +290,12 @@ impl Render for Comments {
                 .child(hint(head.into()).mb(px(4.)).text_size(px(12.)))
                 .child(text.clone())
         });
+        let count = self.comments.as_ref().filter(|_| self.has_more).map(Vec::len);
+        let more = count.map(|count| {
+            let text = SharedString::from(texts(cx).with("common.moreComments", &[("n", &count)]));
+            let line = div().id("more").test_support().role(Role::Label).aria_label(text.clone());
+            line.child(hint(text))
+        });
         let is_sending = self.draft.read(cx).is_sending(cx);
         let send = Button::new("send", self.texts.send.clone())
             .disabled(is_sending)
@@ -296,6 +308,7 @@ impl Render for Comments {
             .children(self.error.clone().map(|error| {
                 hint(error.clone()).id("error").test_support().role(Role::Status).aria_label(error)
             }))
+            .children(more)
             .when(is_empty, |this| this.child(hint(self.texts.empty.clone())))
             .children(comments)
             .child(draft_row(&self.draft).child(send))

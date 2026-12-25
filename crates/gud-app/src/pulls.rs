@@ -61,7 +61,7 @@ impl Core {
         &self,
         host: Host,
         number: u64,
-    ) -> Result<Vec<gud_integrations::Comment>, String> {
+    ) -> Result<gud_integrations::Discussion, String> {
         self.at(&host)?.list_comments(host.repo(), number).await.map_err(|e| e.to_string())
     }
 
@@ -136,7 +136,7 @@ impl Core {
         &self,
         host: Host,
         number: u64,
-    ) -> Result<Vec<gud_integrations::Comment>, String> {
+    ) -> Result<gud_integrations::Discussion, String> {
         self.at(&host)?.list_issue_comments(host.repo(), number).await.map_err(|e| e.to_string())
     }
 

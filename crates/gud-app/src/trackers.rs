@@ -224,7 +224,7 @@ impl Core {
         &self,
         account: TrackerAccount,
         key: String,
-    ) -> Result<Vec<gud_integrations::Comment>, String> {
+    ) -> Result<gud_integrations::Discussion, String> {
         let adapter = self.open_jira(&account)?;
         adapter.list_comments(&key).await.map_err(|e| e.to_string())
     }
@@ -400,7 +400,7 @@ impl Core {
         &self,
         account: TrackerAccount,
         key: String,
-    ) -> Result<Vec<gud_integrations::Comment>, String> {
+    ) -> Result<gud_integrations::Discussion, String> {
         let adapter = self.open_trello(&account)?;
         adapter.list_comments(&key).await.map_err(|e| e.to_string())
     }

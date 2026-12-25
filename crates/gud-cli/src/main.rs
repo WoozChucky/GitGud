@@ -12,7 +12,8 @@ use std::path::{Path, PathBuf};
 
 use gud_git::ops;
 use gud_integrations::{
-    GitHubAdapter, HostingAdapter, IssueQuery, IssueState, IssueTrackerAdapter, MergeMethod, PrState,
+    Discussion, GitHubAdapter, HostingAdapter, IssueQuery, IssueState, IssueTrackerAdapter, MergeMethod,
+    PrState,
 };
 use gud_ipc::{SocketClient, DOMAIN_CLI};
 
@@ -502,7 +503,7 @@ async fn cmd_pr(repo: &Path, parsed: &args::ParsedArgs) -> i32 {
                     return 1;
                 }
             };
-            let comments = match adapter.list_comments(&repo_ref, number).await {
+            let Discussion { comments, has_more } = match adapter.list_comments(&repo_ref, number).await {
                 Ok(c) => c,
                 Err(e) => {
                     eprintln!("gud: {e}");
@@ -532,6 +533,9 @@ async fn cmd_pr(repo: &Path, parsed: &args::ParsedArgs) -> i32 {
             if comments.is_empty() {
                 println!("  (no comments)");
             } else {
+                if has_more {
+                    println!("  (only the newest {} comments)\n", comments.len());
+                }
                 for c in &comments {
                     println!("  {} · {}", c.author.login, render::iso_age(&c.created_at, now));
                     for line in c.body.lines() {
@@ -1475,7 +1479,7 @@ async fn cmd_trello(parsed: &args::ParsedArgs) -> i32 {
                 }
             };
             let key = parsed.issue_key.clone().unwrap_or_default();
-            let comments = match adapter.list_comments(&key).await {
+            let Discussion { comments, has_more } = match adapter.list_comments(&key).await {
                 Ok(c) => c,
                 Err(e) => {
                     eprintln!("gud: {e}");
@@ -1488,6 +1492,9 @@ async fn cmd_trello(parsed: &args::ParsedArgs) -> i32 {
             if comments.is_empty() {
                 println!("(no comments on {key})");
                 return 0;
+            }
+            if has_more {
+                println!("(only the newest {} comments)", comments.len());
             }
             let now = now_secs();
             for c in &comments {

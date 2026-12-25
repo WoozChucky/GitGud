@@ -339,7 +339,7 @@ async fn list_comments_parses_hal_values() {
     )])
     .await;
     let a = adapter(&base);
-    let cs = a.list_comments(&repo(), 7).await.unwrap();
+    let cs = a.list_comments(&repo(), 7).await.unwrap().comments;
     assert_eq!(cs.len(), 2);
     assert_eq!(cs[0].id, "1");
     assert_eq!(cs[0].body, "first");

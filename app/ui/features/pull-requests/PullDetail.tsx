@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { CommentBox, CommentList } from '../../shared/Comments';
-import type { Comment, Host, PullRequest, UserRef } from '../../shared/hosting';
+import type { Discussion, Host, PullRequest, UserRef } from '../../shared/hosting';
 import { Markdown } from '../../shared/Markdown';
 import { openUrl, type Shell } from '../../shared/shell';
 import { aboutPull, useUnsent } from '../../shared/unsent';
@@ -45,7 +45,7 @@ export function PullDetail({ shell, host, pr, revision, onSelect, onMerged }: Pu
   const [method, setMethod] = useState<MergeMethod>('merge');
   const [merging, setMerging] = useState(false);
   const [commentRevision, setCommentRevision] = useState(0);
-  const comments = useAsync(() => shell.invoke<Comment[]>('repo_pr_comments', { host, number: pr.number }), [revision, commentRevision]);
+  const comments = useAsync(() => shell.invoke<Discussion>('repo_pr_comments', { host, number: pr.number }), [revision, commentRevision]);
   const open = pr.state === 'open';
   const methods = (['merge', 'squash', 'rebase'] as const).filter(name => name !== 'rebase' || keys.canRebase);
 

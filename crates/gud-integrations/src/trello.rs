@@ -22,7 +22,9 @@ use serde_json::Value;
 
 use crate::adapter::IssueTrackerAdapter;
 use crate::error::{snippet, IntegrationsError};
-use crate::models::{Comment, IssueQuery, IssueState, Label, StatusTransition, TrackerIssue, UserRef};
+use crate::models::{
+    Comment, Discussion, IssueQuery, IssueState, Label, StatusTransition, TrackerIssue, UserRef,
+};
 
 /// Single-page cap for board card lists (deviation 3: Trello returns
 /// whole boards; the adapter slices to `limit`).
@@ -547,7 +549,7 @@ impl IssueTrackerAdapter for TrelloAdapter {
     /// `GET /cards/{key}/actions?filter=commentCard` — one page,
     /// reversed to oldest-first (the trait contract; Trello's default
     /// order is newest-first — deviation 7 area).
-    async fn list_comments(&self, key: &str) -> Result<Vec<Comment>, IntegrationsError> {
+    async fn list_comments(&self, key: &str) -> Result<Discussion, IntegrationsError> {
         Self::validate_id(key)?;
         let key = key.trim();
         let q = vec![
@@ -566,7 +568,7 @@ impl IssueTrackerAdapter for TrelloAdapter {
         let actions = raw.as_array().cloned().unwrap_or_default();
         let mut comments: Vec<Comment> = actions.iter().map(|a| self.action_to_comment(a)).collect();
         comments.reverse();
-        Ok(comments)
+        Ok(comments.into())
     }
 }
 

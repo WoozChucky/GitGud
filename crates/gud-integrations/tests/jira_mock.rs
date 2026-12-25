@@ -375,7 +375,7 @@ async fn list_comments_requests_created_order_and_parses() {
              ],"maxResults":100,"startAt":0,"total":2}"#)])
     .await;
     let a = server(&base);
-    let cs = a.list_comments("GUD-7").await.unwrap();
+    let cs = a.list_comments("GUD-7").await.unwrap().comments;
     assert_eq!(cs.len(), 2);
     assert_eq!(cs[0].id, "10001");
     assert_eq!(cs[0].body, "first");

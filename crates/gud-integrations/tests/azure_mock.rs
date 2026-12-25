@@ -446,7 +446,7 @@ async fn list_comments_flattens_threads_oldest_first() {
     )])
     .await;
     let a = adapter(&base);
-    let cs = a.list_comments(&repo(), 7).await.unwrap();
+    let cs = a.list_comments(&repo(), 7).await.unwrap().comments;
     assert_eq!(cs.len(), 2);
     assert_eq!(cs[0].body, "first");
     assert_eq!(cs[0].author.login, "Bob");
@@ -527,7 +527,7 @@ async fn work_item_comments_have_their_own_endpoint() {
     ])
     .await;
     let a = adapter(&base);
-    let comments = a.list_issue_comments(&repo(), 5).await.unwrap();
+    let comments = a.list_issue_comments(&repo(), 5).await.unwrap().comments;
     assert_eq!(
         comments.iter().map(|c| (c.id.as_str(), c.body.as_str())).collect::<Vec<_>>(),
         [("1", "Hi *all*"), ("3", "**md** <T>")]

@@ -12,8 +12,8 @@ use serde_json::{json, Value};
 use crate::adapter::{HostingAdapter, MAX_BRANCHES};
 use crate::error::{snippet, IntegrationsError};
 use crate::models::{
-    AccountRepo, Comment, Issue, IssueState, Label, MergeMethod, NewPullRequest, PrState, PullRequest,
-    RepoInfo, RepoRef, Review, ReviewState, UserRef,
+    AccountRepo, Comment, Discussion, Issue, IssueState, Label, MergeMethod, NewPullRequest, PrState,
+    PullRequest, RepoInfo, RepoRef, Review, ReviewState, UserRef,
 };
 
 /// Where the interface of the server is.
@@ -425,7 +425,7 @@ impl HostingAdapter for CodebergAdapter {
         ))
     }
 
-    async fn list_comments(&self, repo: &RepoRef, number: u64) -> Result<Vec<Comment>, IntegrationsError> {
+    async fn list_comments(&self, repo: &RepoRef, number: u64) -> Result<Discussion, IntegrationsError> {
         let path = format!("{}/issues/{number}/comments", repo_path(repo));
         let what = format!("comments on #{number} of {}", repo.full_name());
         let comments: Vec<CbComment> = self.call(reqwest::Method::GET, &path, None, &what).await?;

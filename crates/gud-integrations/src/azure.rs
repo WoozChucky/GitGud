@@ -28,8 +28,8 @@ use crate::adapter::{HostingAdapter, MAX_BRANCHES};
 use crate::error::{snippet, IntegrationsError};
 use crate::html::html_to_markdown;
 use crate::models::{
-    AccountRepo, Comment, Issue, IssueState, Label, MergeMethod, NewPullRequest, PrState, PullRequest,
-    RepoInfo, RepoRef, UserRef,
+    AccountRepo, Comment, Discussion, Issue, IssueState, Label, MergeMethod, NewPullRequest, PrState,
+    PullRequest, RepoInfo, RepoRef, UserRef,
 };
 
 /// Azure DevOps Services REST API root. Every repo call hangs off
@@ -934,7 +934,7 @@ impl HostingAdapter for AzureDevOpsAdapter {
         &self,
         repo: &RepoRef,
         number: u64,
-    ) -> Result<Vec<Comment>, IntegrationsError> {
+    ) -> Result<Discussion, IntegrationsError> {
         let query = [("order", "asc"), ("$top", "200"), ("api-version", COMMENTS_VERSION)]
             .map(|(k, v)| (k.to_string(), v.to_string()));
         let page: AzWorkItemComments = self
@@ -993,7 +993,7 @@ impl HostingAdapter for AzureDevOpsAdapter {
             .ok_or_else(|| IntegrationsError::BadResponse(format!("{what}: no comment in response")))
     }
 
-    async fn list_comments(&self, repo: &RepoRef, number: u64) -> Result<Vec<Comment>, IntegrationsError> {
+    async fn list_comments(&self, repo: &RepoRef, number: u64) -> Result<Discussion, IntegrationsError> {
         let what = format!("comments on #{} of {}", number, repo.full_name());
         let v = self.call(reqwest::Method::GET, &Self::threads_path(repo, number)?, &[], None, &what).await?;
         let page: AzThreadList =
@@ -1001,7 +1001,7 @@ impl HostingAdapter for AzureDevOpsAdapter {
         // Flatten every thread's comments, oldest first (publishedDate).
         let mut comments: Vec<Comment> = page.value.into_iter().flat_map(comments_of).collect();
         comments.sort_by(|a, b| a.created_at.cmp(&b.created_at));
-        Ok(comments)
+        Ok(comments.into())
     }
 }
 

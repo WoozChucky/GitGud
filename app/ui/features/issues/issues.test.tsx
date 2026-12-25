@@ -33,7 +33,7 @@ beforeEach(() => {
       issue(12, { title: 'Crash', labels: [{ name: 'bug', color: 'ff0000' }], assignees: [user('bob')], body: 'It **breaks**\nhere <!-- hint -->' }),
       issue(7, { status: 'Active', kind: 'Epic' }),
     ],
-    repo_issue_comments: () => [{ id: '1', author: user('cat'), body: 'see `main`', created_at: '' }],
+    repo_issue_comments: () => ({ comments: [{ id: '1', author: user('cat'), body: 'see `main`', created_at: '' }], has_more: false }),
     open_in_browser: () => null,
   };
   shell = fakeShell(handlers);

@@ -29,7 +29,9 @@ use serde_json::{json, Value};
 
 use crate::adapter::IssueTrackerAdapter;
 use crate::error::{snippet, IntegrationsError};
-use crate::models::{Comment, IssueQuery, IssueState, Label, StatusTransition, TrackerIssue, UserRef};
+use crate::models::{
+    Comment, Discussion, IssueQuery, IssueState, Label, StatusTransition, TrackerIssue, UserRef,
+};
 
 /// Fields requested on every issue read. Lean on purpose: no
 /// `comment`/`votes` on lists (payload size), no custom fields
@@ -555,7 +557,7 @@ impl IssueTrackerAdapter for JiraAdapter {
     /// `GET /issue/{key}/comment?orderBy=created` — one page, created
     /// order (the endpoint's default ordering is by id/relevance;
     /// `orderBy=created` is the history read).
-    async fn list_comments(&self, key: &str) -> Result<Vec<Comment>, IntegrationsError> {
+    async fn list_comments(&self, key: &str) -> Result<Discussion, IntegrationsError> {
         Self::validate_key(key)?;
         let key = key.trim();
         let q = vec![

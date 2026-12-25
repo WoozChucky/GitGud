@@ -21,6 +21,7 @@
     "continueTitle": "Continue after resolving conflicts",
     "create": "Create",
     "messageOptional": "message (optional)",
+    "moreComments": "Only the newest {n} comments are shown.",
     "refreshTitle": "Refresh the list",
     "loadError": "Couldn't load",
     "shortened": "The rest is too long to be shown here.",

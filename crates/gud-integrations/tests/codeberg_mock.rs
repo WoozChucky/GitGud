@@ -223,7 +223,7 @@ async fn comments_and_errors() {
     ])
     .await;
     let a = adapter(&base);
-    assert_eq!(a.list_comments(&repo(), 7).await.unwrap()[0].body, "hi");
+    assert_eq!(a.list_comments(&repo(), 7).await.unwrap().comments[0].body, "hi");
     assert_eq!(rx.recv().await.unwrap().path, "/repos/owner/repo/issues/7/comments");
     assert_eq!(a.add_comment(&repo(), 7, "yo").await.unwrap().id, "6");
     let mut errors = Vec::new();

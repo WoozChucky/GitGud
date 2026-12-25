@@ -166,6 +166,41 @@ pub struct Comment {
     pub created_at: String,
 }
 
+/// More comments than these are not read, or not shown.
+pub const MAX_COMMENTS: usize = 500;
+
+/// What was written about something.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Discussion {
+    /// Oldest first.
+    pub comments: Vec<Comment>,
+    /// There are older ones, which are left out.
+    pub has_more: bool,
+}
+
+impl Discussion {
+    /// The newest [`MAX_COMMENTS`] of these, which are oldest first. `has_older`
+    /// when some were not even read.
+    pub fn newest(mut comments: Vec<Comment>, has_older: bool) -> Self {
+        let surplus = comments.len().saturating_sub(MAX_COMMENTS);
+        comments.drain(..surplus);
+        Self { comments, has_more: has_older || surplus > 0 }
+    }
+}
+
+/// All there are.
+impl From<Vec<Comment>> for Discussion {
+    fn from(comments: Vec<Comment>) -> Self {
+        Self { comments, has_more: false }
+    }
+}
+
+impl FromIterator<Comment> for Discussion {
+    fn from_iter<T: IntoIterator<Item = Comment>>(comments: T) -> Self {
+        Vec::from_iter(comments).into()
+    }
+}
+
 /// Outcome of a pull-request review (GitHub review states; unknown wire
 /// values map to `Commented` — the safe, non-blocking interpretation).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -282,4 +317,29 @@ pub struct StatusTransition {
     pub to_status: String,
     /// Target status category key ("new"/"indeterminate"/"done").
     pub to_category: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn of_a_long_discussion_the_newest_comments_stay() {
+        let comments = |count: usize| {
+            let author = || UserRef { login: "ana".into(), avatar_url: None };
+            let one = |id: usize| Comment {
+                id: id.to_string(),
+                author: author(),
+                body: String::new(),
+                created_at: String::new(),
+            };
+            (1..=count).map(one).collect::<Vec<_>>()
+        };
+        let all = Discussion::newest(comments(MAX_COMMENTS), false);
+        assert_eq!((all.comments.len(), all.has_more), (MAX_COMMENTS, false));
+        let cut = Discussion::newest(comments(MAX_COMMENTS + 2), false);
+        assert_eq!((cut.comments.len(), cut.has_more), (MAX_COMMENTS, true));
+        assert_eq!((cut.comments[0].id.as_str(), cut.comments.last().unwrap().id.as_str()), ("3", "502"));
+        assert!(Discussion::newest(comments(1), true).has_more, "older ones were not read");
+    }
 }

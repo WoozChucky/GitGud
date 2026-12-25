@@ -27,9 +27,9 @@ beforeEach(() => {
   host = createHost();
   handlers = {
     jira_status: () => ({ account: account('jira') }), jira_list: () => [issue('GUD-1'), issue('GUD-2')],
-    jira_issue: ({ key }) => issue(key), jira_list_comments: () => [],
+    jira_issue: ({ key }) => issue(key), jira_list_comments: () => ({ comments: [], has_more: false }),
     trello_status: () => ({ account: account('trello') }), trello_boards: () => [{ id: 'b1', name: 'One' }, { id: 'b2', name: 'Two' }],
-    trello_list: () => [issue('c1', { status_category: 'open' })], trello_issue: ({ key }) => issue(key), trello_list_comments: () => [],
+    trello_list: () => [issue('c1', { status_category: 'open' })], trello_issue: ({ key }) => issue(key), trello_list_comments: () => ({ comments: [], has_more: false }),
   };
   shell = fakeShell(handlers);
   props = { tracker: 'jira', shell, active: true, revision: 0, onCount: vi.fn() };

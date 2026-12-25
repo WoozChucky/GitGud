@@ -1142,7 +1142,7 @@ async fn jira_list_comments(
     state: State<'_, Core>,
     account: trackers::TrackerAccount,
     key: String,
-) -> Result<Vec<gud_integrations::Comment>, String> {
+) -> Result<gud_integrations::Discussion, String> {
     state.jira_list_comments(account, key).await
 }
 
@@ -1236,7 +1236,7 @@ async fn trello_list_comments(
     state: State<'_, Core>,
     account: trackers::TrackerAccount,
     key: String,
-) -> Result<Vec<gud_integrations::Comment>, String> {
+) -> Result<gud_integrations::Discussion, String> {
     state.trello_list_comments(account, key).await
 }
 
@@ -1382,7 +1382,7 @@ async fn repo_pr_comments(
     state: State<'_, Core>,
     host: hosting::Host,
     number: u64,
-) -> Result<Vec<gud_integrations::Comment>, String> {
+) -> Result<gud_integrations::Discussion, String> {
     state.repo_pr_comments(host, number).await
 }
 
@@ -1453,7 +1453,7 @@ async fn repo_issue_comments(
     state: State<'_, Core>,
     host: hosting::Host,
     number: u64,
-) -> Result<Vec<gud_integrations::Comment>, String> {
+) -> Result<gud_integrations::Discussion, String> {
     state.repo_issue_comments(host, number).await
 }
 
