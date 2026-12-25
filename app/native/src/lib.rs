@@ -21,6 +21,7 @@ mod clipboard;
 pub mod code;
 pub mod composer;
 pub mod dates;
+mod fail;
 pub mod focus;
 pub mod frame;
 #[cfg(debug_assertions)]
@@ -38,6 +39,7 @@ pub mod sidebar;
 pub mod soon;
 pub mod spelling;
 pub mod start;
+pub mod switch;
 pub mod terminal;
 pub mod texts;
 pub mod theme;

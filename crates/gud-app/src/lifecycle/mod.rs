@@ -2,6 +2,7 @@
 
 mod alive;
 mod exit;
+pub mod handover;
 pub mod instance;
 pub mod interface;
 mod message;
@@ -10,6 +11,7 @@ mod program;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+pub use alive::lock_soon;
 use instance::{Acquired, Instance};
 use message::Message;
 
@@ -47,6 +49,27 @@ fn reach(acquire: impl Fn() -> Acquired, say: impl Fn(Message) -> bool) -> Resul
         return Err(DOES_NOT_ANSWER);
     }
 }
+
+/// Both programs are one to the taskbar, under the name that the shortcuts of
+/// the installer have. Before there is a window. `folder` is the program's; a
+/// copy built from source is another one.
+#[cfg(windows)]
+pub fn name_for_the_taskbar(folder: &std::path::Path) {
+    let mut name = "dev.gitgud.desktop".to_owned();
+    if !folder.join("uninstall.exe").is_file() {
+        name.push_str(".dev");
+    }
+    // SAFETY: the text ends with a zero and lives as long as the call.
+    let named = unsafe {
+        windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(wide(&name).as_ptr())
+    };
+    if named < 0 {
+        eprintln!("GitGud: the taskbar shows both interfaces as two programs ({named:#x})");
+    }
+}
+
+#[cfg(not(windows))]
+pub fn name_for_the_taskbar(_: &std::path::Path) {}
 
 /// A text as Windows takes it.
 #[cfg(windows)]

@@ -18,9 +18,11 @@ use gud_app::account::{
 };
 use gud_app::addresses::{set_addresses, Addresses};
 use gud_app::ai::AiConfigView;
+use gud_app::lifecycle::handover::{switch, Leaving, Refused};
+use gud_app::lifecycle::interface::Interface;
 use gud_app::remotes::RemoteOpOutput;
 use gud_app::sign_in::{GitHubAddresses, GitLabAddresses};
-use gud_app::{Core, Event, ProfileId, ADDRESS_WITH_LOGIN};
+use gud_app::{Core, Event, ProfileId, RunningKind, ADDRESS_WITH_LOGIN};
 use gud_integrations::oauth::{OAUTH_CALLBACK_PATH, OAUTH_CALLBACK_PORT};
 use gud_integrations::RepoRef;
 use gud_store::ai::ProviderConfig;
@@ -616,6 +618,44 @@ async fn what_is_sent_goes_out_with_the_account_the_user_saw() {
         drop(connection);
         assert!(done(sent).await.is_err(), "{name}: the server gave no answer");
     }
+}
+
+/// Cut off, nobody would know whether it arrived.
+#[tokio::test]
+async fn gitgud_stays_while_something_is_on_its_way() {
+    let (_turn, core, server, [profile, _], repo, address) = two_accounts().await;
+    let writes = writes(&core, &profile, &text(repo.path()), &address).await;
+    let is_sent = |name: &str| !name.ends_with("_connect") && name != "oauth_login";
+    let mut sent = 0;
+    for (name, begins, run) in writes.into_iter().filter(|(name, ..)| is_sent(name)) {
+        assert_eq!(core.busy(), []);
+        let sending = tokio::spawn(run(core.clone()));
+        let (asked, connection) = request(&server).await;
+        assert!(asked.starts_with(begins), "{name}: {asked}");
+        let kinds: Vec<_> = core.busy().into_iter().map(|running| running.kind).collect();
+        assert_eq!(kinds, [RunningKind::Request], "{name}");
+        let switching = tokio::task::spawn_blocking({
+            let core = core.clone();
+            move || switch(&core, Interface::Native, &Nobody)
+        });
+        assert_eq!(done(switching).await, Err(Refused::Request.into()), "{name}");
+        drop(connection);
+        assert!(done(sending).await.is_err(), "{name}: the server gave no answer");
+        sent += 1;
+    }
+    assert_eq!(sent, 9);
+}
+
+struct Nobody;
+
+impl Leaving for Nobody {
+    fn hold(&self) {
+        panic!("nothing may happen");
+    }
+
+    fn leave(&self) {}
+
+    fn go_on(&self) {}
 }
 
 #[tokio::test]

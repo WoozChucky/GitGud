@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
@@ -116,6 +117,8 @@ struct Inner {
     /// Why profiles or settings could not be loaded at the start. Until both
     /// are, GitGud saves neither, or it would replace them.
     not_loaded: Mutex<Option<String>>,
+    /// Another GitGud has the settings now, see `let_go`.
+    let_go: AtomicBool,
     /// The folder of the program, where Git's helpers are.
     helpers: PathBuf,
     /// Git without its helpers. Shares its scope with the one below.
@@ -342,6 +345,7 @@ impl Core {
             unsaved: Mutex::default(),
             damaged: Mutex::new(damaged.into_iter().map(Damaged::new).collect()),
             not_loaded: Mutex::new(not_loaded),
+            let_go: AtomicBool::new(false),
             profiles: Mutex::new(profiles),
             clones: Mutex::new(HashMap::new()),
             sign_in: Mutex::new(None),
@@ -432,10 +436,25 @@ impl Core {
         }
     }
 
+    /// Whether the settings belong to another GitGud, which then is the only
+    /// one that writes them.
+    pub(crate) fn has_let_go(&self) -> bool {
+        self.0.let_go.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn set_let_go(&self, let_go: bool) {
+        // Not while somebody saves some.
+        let _settings = self.settings().lock();
+        self.0.let_go.store(let_go, Ordering::SeqCst);
+    }
+
     /// Changes settings and saves them, unless GitGud has none. What the file
     /// held before is gone then, so it can be damaged anew.
     fn save_change(&self, settings: &mut Settings, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
         self.loaded()?;
+        if self.has_let_go() {
+            return Err("GitGud is changing to its other interface".into());
+        }
         let known = settings.clone();
         let mut is_known = true;
         let change = |settings: &mut Settings| {

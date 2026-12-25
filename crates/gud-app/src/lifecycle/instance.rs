@@ -12,6 +12,9 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 #[cfg(windows)]
+pub(super) use system::{pass_on, Handle, Heir};
+#[cfg(windows)]
+#[cfg(windows)]
 pub use system::{Instance, Owner};
 
 /// What came of a start.
@@ -37,8 +40,7 @@ impl Instance {
     /// the thread that will look after the windows: further starts are answered
     /// while that thread handles its messages.
     pub fn acquire(args: Vec<OsString>, cwd: PathBuf) -> Acquired {
-        let own = gud_store::Settings::own_dir();
-        acquire_as(&names(own.as_deref().map(Path::new)), args, cwd)
+        acquire_as(&own_names(), args, cwd)
     }
 
     /// The same, but always under the names of the user's own GitGud. To try
@@ -52,15 +54,20 @@ impl Instance {
     /// `None` without one: for a start that could not open the mutex either.
     #[cfg(all(feature = "probe", windows))]
     pub fn hand_over(args: Vec<OsString>, cwd: PathBuf) -> Option<Acquired> {
-        let own = gud_store::Settings::own_dir();
-        system::hand_over(&names(own.as_deref().map(Path::new)), &encode(&args, &cwd), &system::send)
+        system::hand_over(&own_names(), &encode(&args, &cwd), &system::send)
     }
 }
 
+#[derive(Clone)]
 struct Names {
     mutex: String,
     class: String,
     window: String,
+}
+
+/// Those of this GitGud.
+fn own_names() -> Names {
+    names(gud_store::Settings::own_dir().as_deref().map(Path::new))
 }
 
 /// `own` is the folder in `GUD_CONFIG_DIR`, if one is set. A copy with settings
@@ -138,7 +145,7 @@ mod system {
         WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPED,
     };
 
-    use super::{decode, encode, Acquired, Names, SEPARATED_BY_NUL};
+    use super::{decode, encode, own_names, Acquired, Names, SEPARATED_BY_NUL};
     use crate::lifecycle::wide;
     use crate::{links, problems};
 
@@ -179,20 +186,18 @@ mod system {
     pub struct Instance {
         inbox: Rc<Inbox>,
         window: Cell<HWND>,
+        names: Names,
         /// Closed last, so that the next GitGud starts when nothing is left of
         /// this one.
         _mutex: Handle,
     }
 
     impl Instance {
-        fn new(mutex: Handle, names: &Names) -> Self {
-            let inbox = Rc::new(Inbox::default());
-            let window = open_window(names, inbox.clone());
-            if window.is_null() {
-                let error = std::io::Error::last_os_error();
-                problems::note(&format!("further starts of GitGud will not be heard: {error}"));
-            }
-            Self { inbox, window: Cell::new(window), _mutex: mutex }
+        fn new(mutex: Handle, names: Names) -> Self {
+            let window = Cell::new(null_mut());
+            let instance = Self { inbox: Rc::default(), window, names, _mutex: mutex };
+            instance.come_back();
+            instance
         }
 
         /// The repositories starts asked for since the last call, this one's
@@ -210,7 +215,8 @@ mod system {
         }
 
         /// For a GitGud that is about to end: a start from now on waits until
-        /// it has, and then is the first.
+        /// it has, and then is the first. Or until this one
+        /// [`come_back`](Self::come_back)s.
         pub fn leave(&self) {
             let window = self.window.replace(null_mut());
             if !window.is_null() {
@@ -218,6 +224,52 @@ mod system {
                 unsafe { DestroyWindow(window) };
             }
         }
+
+        /// After [`leave`](Self::leave): further starts come here again.
+        pub fn come_back(&self) {
+            if !self.window.get().is_null() {
+                return;
+            }
+            let window = open_window(&self.names, self.inbox.clone());
+            if window.is_null() {
+                let error = std::io::Error::last_os_error();
+                problems::note(&format!("further starts of GitGud will not be heard: {error}"));
+            }
+            self.window.set(window);
+        }
+    }
+
+    /// For a GitGud that is going to take over from the one that runs. With this
+    /// the name stays taken when that one ends, so no other start can come in
+    /// between.
+    pub(in crate::lifecycle) struct Heir(Handle);
+
+    impl Heir {
+        pub fn new() -> Self {
+            let name = wide(&own_names().mutex);
+            // SAFETY: the name ends with a zero and lives as long as the call.
+            Self(Handle(unsafe { CreateMutexW(null(), 0, name.as_ptr()) }))
+        }
+
+        /// Once the other one has left. Stays on this thread, see [`Instance`].
+        pub fn take_over(self) -> Instance {
+            Instance::new(self.0, own_names())
+        }
+    }
+
+    /// Gives the GitGud that runs what another one was asked to open.
+    pub(in crate::lifecycle) fn pass_on(targets: &[String]) -> bool {
+        let start = Instant::now();
+        let targets = targets.iter().map(|target| links::uri(target).into());
+        let args: Vec<OsString> = std::iter::once("gitgud".into()).chain(targets).collect();
+        let (names, message) = (own_names(), encode(&args, Path::new("")));
+        while start.elapsed() < LIMIT {
+            match hand_over(&names, &message, &send) {
+                Some(done) => return matches!(done, Acquired::Forwarded),
+                None => sleep(PAUSE),
+            }
+        }
+        false
     }
 
     impl Drop for Instance {
@@ -226,7 +278,11 @@ mod system {
         }
     }
 
-    struct Handle(HANDLE);
+    pub struct Handle(pub HANDLE);
+
+    // SAFETY: Windows allows the use of a handle from any thread.
+    unsafe impl Send for Handle {}
+    unsafe impl Sync for Handle {}
 
     impl Drop for Handle {
         fn drop(&mut self) {
@@ -263,7 +319,7 @@ mod system {
                     let error = std::io::Error::from_raw_os_error(error as i32);
                     problems::note(&format!("GitGud cannot tell whether it runs already: {error}"));
                 }
-                let instance = Instance::new(Handle(mutex), names);
+                let instance = Instance::new(Handle(mutex), names.clone());
                 let args = args.iter().skip(1).map(|arg| arg.to_string_lossy().into_owned());
                 instance.inbox.add(args.collect(), &cwd);
                 return Acquired::First(instance);
@@ -331,8 +387,12 @@ mod system {
             // It passes that on.
             AllowSetForegroundWindow(process_of(window));
             let (data, limit) = (&message as *const COPYDATASTRUCT as LPARAM, LIMIT.as_millis() as u32);
-            if SendMessageTimeoutW(window, WM_COPYDATA, 0, data, SMTO_NORMAL, limit, null_mut()) != 0 {
-                return Answer::Taken;
+            let mut answer = 0;
+            if SendMessageTimeoutW(window, WM_COPYDATA, 0, data, SMTO_NORMAL, limit, &mut answer) != 0 {
+                // A window that goes away before it has looked at the message
+                // counts as an answer too, but nobody has said yes. Every
+                // version says 1.
+                return if answer == 1 { Answer::Taken } else { Answer::Gone };
             }
             match GetLastError() {
                 ERROR_ACCESS_DENIED => Answer::Refused,
@@ -483,8 +543,28 @@ mod elsewhere {
         }
 
         pub fn leave(&self) {}
+
+        pub fn come_back(&self) {}
+    }
+
+    pub struct Heir;
+
+    impl Heir {
+        pub fn new() -> Self {
+            Self
+        }
+
+        pub fn take_over(self) -> Instance {
+            Instance(Default::default())
+        }
+    }
+
+    pub fn pass_on(_: &[String]) -> bool {
+        false
     }
 }
+#[cfg(not(windows))]
+pub(super) use elsewhere::{pass_on, Heir};
 #[cfg(not(windows))]
 pub use elsewhere::{Instance, Owner};
 

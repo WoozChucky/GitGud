@@ -62,7 +62,7 @@ impl Core {
         let adapter = self.at(&host)?;
         // Without it the host would merge whatever is there, seen or not.
         let head = head.filter(|head| !head.is_empty()).ok_or(UNKNOWN_COMMITS)?;
-        self.to_the_end(async move {
+        self.send(async move {
             let merged = adapter.merge_pr(host.repo(), number, method, Some(&head)).await;
             merged.map_err(|error| match error {
                 IntegrationsError::NewCommits => NEW_COMMITS.into(),
@@ -90,9 +90,9 @@ impl Core {
             return Err("comment is empty".into());
         }
         let adapter = self.at(&host)?;
-        self.to_the_end(async move {
-            adapter.add_comment(host.repo(), number, &body).await.map_err(|e| e.to_string())
-        })
+        self.send(
+            async move { adapter.add_comment(host.repo(), number, &body).await.map_err(|e| e.to_string()) },
+        )
         .await
     }
 
@@ -125,7 +125,7 @@ impl Core {
             return Err("a request for changes needs a body".into());
         }
         let adapter = self.at(&host)?;
-        self.to_the_end(async move {
+        self.send(async move {
             let head = head.as_deref();
             adapter.submit_review(host.repo(), number, st, &body, head).await.map_err(|e| e.to_string())
         })
@@ -165,7 +165,7 @@ impl Core {
         body: String,
     ) -> Result<gud_integrations::Comment, String> {
         let adapter = self.at(&host)?;
-        self.to_the_end(async move {
+        self.send(async move {
             adapter.add_issue_comment(host.repo(), number, &body).await.map_err(|e| e.to_string())
         })
         .await
@@ -293,7 +293,7 @@ impl Core {
         draft: bool,
     ) -> Result<PullRequest, String> {
         let adapter = self.at(&host)?;
-        self.to_the_end(async move {
+        self.send(async move {
             // Exactly as in the remote's address, so that a plain pull request is not
             // taken for one between forks.
             let head_repo = host.repo().clone();

@@ -2,7 +2,12 @@
 
 GitGud drawn with GPUI. It shows what `gud-app` knows and does what
 `gud-ui-core` decides; nothing about Git is decided here. `cargo run -p
-gitgud-native -- --gallery` shows everything views are made of.
+gitgud-native -- --interface native` starts it alone: without that it starts the
+`gitgud.exe` beside it, which decides what opens. `-- --gallery` shows everything
+views are made of.
+
+End the program with `start::quit`, never `cx.quit()`: everything is saved first,
+and it counts as no crash.
 
 Each view has a folder of its own: `graph`, `changes`, `composer`, `code`,
 `terminal`, `sidebar`. `shell` puts them into the window and knows only

@@ -142,6 +142,8 @@ impl Scene<'_> {
             ("HTTP_PROXY", "http://127.0.0.1:9".into()),
             ("HTTPS_PROXY", "http://127.0.0.1:9".into()),
         ];
+        // Each program itself, also when the other one is beside it.
+        vars.push(("GUD_INTERFACE", if self.kind == Kind::Web { "web" } else { "native" }.into()));
         if self.kind == Kind::Web {
             let data = self.place.world.join("runs").join(format!("webview2-{}", self.name));
             vars.push(("WEBVIEW2_USER_DATA_FOLDER", data.display().to_string()));

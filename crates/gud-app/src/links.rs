@@ -33,6 +33,19 @@ pub fn parse_uri(input: &str) -> Option<UriRequest> {
     Some(UriRequest { cmd: cmd.to_ascii_lowercase(), path: path.to_string() })
 }
 
+/// The link that opens exactly `target`, whatever characters it has and whether
+/// or not it is there.
+pub(crate) fn uri(target: &str) -> String {
+    let mut uri = format!("{SCHEME}://repo/");
+    for byte in target.bytes() {
+        match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' => uri.push(byte.into()),
+            _ => uri.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    uri
+}
+
 /// Percent-decode as UTF-8;
 /// on any invalid escape or invalid UTF-8, return the input unchanged.
 pub fn safe_decode(input: &str) -> String {

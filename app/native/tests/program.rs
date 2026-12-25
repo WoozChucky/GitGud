@@ -95,6 +95,7 @@ fn start(config: &Path, temp: &Path, proxy: &str) -> Command {
     }
     program
         .env_remove("NO_PROXY")
+        .env("GUD_INTERFACE", "native") // or it would start gitgud.exe
         .env("GUD_CONFIG_DIR", config)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -138,4 +139,24 @@ fn it_looks_for_updates_and_its_end_is_no_crash() {
     let known = std::fs::read(config.join("ui-state.json")).unwrap();
     let known: serde_json::Value = serde_json::from_slice(&known).unwrap();
     assert_eq!(known["values"]["gg.native-offer"], "tried");
+}
+
+/// Shipped programs do not fail on purpose, so this is only for debug builds.
+#[cfg(debug_assertions)]
+#[test]
+fn a_window_that_is_stuck_ends_and_leaves_the_reason() {
+    let place = tempfile::tempdir().unwrap();
+    let [config, temp] = folders(&place);
+    // What is guarded belongs to a repository.
+    let repository = place.path().join("repository");
+    let made = Command::new("git").args(["init", "--quiet"]).arg(&repository).status().unwrap();
+    assert!(made.success());
+    let mut program = start(&config, &temp, "http://127.0.0.1:9");
+    program.arg(&repository);
+    let mut program = Program(program.env("GITGUD_NATIVE_FAIL", "stuck").spawn().unwrap());
+    let end = wait_for("it does not end", || program.0.try_wait().unwrap());
+    assert_eq!(end.code(), Some(gitgud_native::problems::exit::STUCK));
+    let mark = std::fs::read(config.join("native-alive.json")).unwrap();
+    let mark: serde_json::Value = serde_json::from_slice(&mark).unwrap();
+    assert_eq!(mark["failed"], "the window cannot go on after a panic");
 }

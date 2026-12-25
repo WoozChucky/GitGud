@@ -453,6 +453,8 @@ function Start-Program([string]$Which) {
         $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $root 'webview'
         $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=$Port --host-resolver-rules=`"MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost, EXCLUDE tauri.localhost`""
     }
+    # Each program itself, also when the other one is beside it.
+    $env:GUD_INTERFACE = $Which
     # Nothing here may reach the network.
     $env:HTTP_PROXY = $env:HTTPS_PROXY = 'http://127.0.0.1:9'
     $env:NO_PROXY = '127.0.0.1'
@@ -534,7 +536,7 @@ try {
 $placesFile = Join-Path $Out 'places.json'
 $Places = @{}
 if (Test-Path $placesFile) { $Places = Get-Content -Raw $placesFile | ConvertFrom-Json -AsHashtable }
-$names = 'GUD_CONFIG_DIR', 'GUD_SOCKET_PORT', 'WEBVIEW2_USER_DATA_FOLDER', 'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'GIT_AUTHOR_DATE', 'GIT_COMMITTER_DATE'
+$names = 'GUD_CONFIG_DIR', 'GUD_INTERFACE', 'GUD_SOCKET_PORT', 'WEBVIEW2_USER_DATA_FOLDER', 'WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'GIT_AUTHOR_DATE', 'GIT_COMMITTER_DATE'
 $before = @{}
 foreach ($name in $names) { $before[$name] = [Environment]::GetEnvironmentVariable($name) }
 $env:GUD_SOCKET_PORT = $null

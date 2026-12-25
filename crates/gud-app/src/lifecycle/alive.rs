@@ -131,9 +131,9 @@ impl Alive {
     }
 
     /// This run cannot go on, and is about to end. The first reason counts. Also
-    /// for a hook that hears of panics: it never waits.
+    /// for a hook that hears of panics.
     pub fn failed(&self, reason: &str) {
-        let Ok(mut own) = self.0.try_lock() else { return };
+        let Some(mut own) = lock_soon(&self.0) else { return };
         if own.mark.failed.is_none() {
             own.mark.failed = Some(reason.into());
             own.write();
@@ -149,6 +149,20 @@ impl Alive {
             eprintln!("GitGud: {FILE} cannot be written: {e}");
         }
     }
+}
+
+/// For a hook that hears of panics. Another thread may be writing just now, and
+/// is done in a moment; when it is the thread that panics which has the lock,
+/// waiting would never end.
+pub fn lock_soon<T>(mutex: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    for _ in 0..200 {
+        match mutex.try_lock() {
+            Ok(guard) => return Some(guard),
+            Err(std::sync::TryLockError::Poisoned(e)) => return Some(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+    None
 }
 
 fn lock(own: &Mutex<Own>) -> MutexGuard<'_, Own> {
@@ -212,6 +226,11 @@ pub(super) fn left_behind(
     if failure.is_none_or(|(stage, reason)| note(stage, &reason).is_ok()) {
         let _ = file.set_len(0);
     }
+}
+
+/// Why the run that has ended could not go on, if it said so.
+pub(super) fn last_words(folder: &Path) -> Option<String> {
+    read(&File::open(folder.join(FILE)).ok()?)?.failed
 }
 
 /// Whatever a run left behind is known already, or does not count any more.
@@ -380,6 +399,25 @@ mod tests {
         drop(first);
         assert!(tells.recv().is_err(), "until its thread is over");
         assert_eq!(found(folder, "0.2.0", NOW).unwrap().0, Stage::Ready);
+    }
+
+    #[test]
+    fn a_reason_is_not_lost_while_something_else_is_written() {
+        let folder = tempfile::tempdir().unwrap();
+        let run = begin(folder.path());
+        std::thread::scope(|scope| {
+            let writing = run.own();
+            let failing = scope.spawn(|| run.failed("the graphics card is gone"));
+            std::thread::sleep(Duration::from_millis(50));
+            drop(writing);
+            failing.join().unwrap();
+        });
+        // The thread that has the lock itself is not stuck for ever.
+        let writing = run.own();
+        run.failed("another one");
+        drop(writing);
+        drop(run);
+        assert_eq!(found(folder.path(), "0.2.0", NOW).unwrap().1, "the graphics card is gone");
     }
 
     /// As after a lost graphics card: the old run starts the next one itself.

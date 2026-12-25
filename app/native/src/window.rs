@@ -3,7 +3,8 @@
 //!
 //! It is drawn before anybody can see it. Until then it is cloaked, which means
 //! that Windows treats it as visible but does not show it; a hidden window is
-//! not drawn at all.
+//! not drawn at all. While another GitGud still has its place, it also has no
+//! button in the taskbar and stays away from the focus.
 //!
 //! What sends messages to the window (everything here but the attributes and
 //! `needs_paint`) must
@@ -16,8 +17,8 @@ use std::time::{Duration, Instant};
 use futures::channel::oneshot;
 use futures::future::{select, Either};
 use gpui::{
-    prelude::*, px, size, AsyncApp, Context, SharedString, TitlebarOptions, Window, WindowHandle,
-    WindowOptions,
+    prelude::*, px, size, AnyWindowHandle, AsyncApp, Context, SharedString, TitlebarOptions, Window,
+    WindowHandle, WindowOptions,
 };
 use gpui_base::Root;
 use gud_app::placement::Placement;
@@ -28,20 +29,22 @@ use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, InvalidateRect, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetCapture;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetCapture};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetWindowPlacement, GetWindowRect, SetForegroundWindow, SetWindowPlacement, ShowWindow,
-    SW_HIDE, SW_SHOWMAXIMIZED, SW_SHOWNORMAL, WINDOWPLACEMENT,
+    GetClientRect, GetWindowLongPtrW, GetWindowPlacement, GetWindowRect, IsIconic, SetForegroundWindow,
+    SetWindowLongPtrW, SetWindowPlacement, ShowWindow, GWL_EXSTYLE, SW_HIDE, SW_RESTORE, SW_SHOWMAXIMIZED,
+    SW_SHOWNOACTIVATE, SW_SHOWNORMAL, WINDOWPLACEMENT, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
 };
 
-use crate::problems;
+use crate::{fail, problems};
 
 /// As in `tauri.conf.json`.
 const SIZE: (f32, f32) = (1280., 800.);
 const SMALLEST: (f32, f32) = (900., 600.);
 
-/// Drawing has to work by then. Usually it takes a tenth of a second.
-const PATIENCE: Duration = Duration::from_secs(10);
+/// Drawing has to work by then. Usually it takes a tenth of a second. Less than
+/// whoever started the program waits, or the reason would be lost.
+const PATIENCE: Duration = Duration::from_secs(8);
 
 /// A window of ours, by its `HWND`. When it is gone, all of this does nothing.
 #[derive(Clone, Copy)]
@@ -74,6 +77,26 @@ impl Native {
     fn show(self, how: i32) {
         // SAFETY: no pointers but the handle.
         unsafe { ShowWindow(self.0 as HWND, how) };
+    }
+
+    /// Without a button in the taskbar and without the focus, however it is
+    /// shown. Gives back the style it had.
+    fn keep_away(self) -> isize {
+        // SAFETY: no pointers but the handle.
+        let style = unsafe { GetWindowLongPtrW(self.0 as HWND, GWL_EXSTYLE) };
+        self.set_style(style & !(WS_EX_APPWINDOW as isize) | WS_EX_NOACTIVATE as isize);
+        style
+    }
+
+    fn set_style(self, style: isize) {
+        // SAFETY: as above.
+        unsafe { SetWindowLongPtrW(self.0 as HWND, GWL_EXSTYLE, style) };
+    }
+
+    /// Whether the user can do anything with it. It looks the same.
+    fn takes_input(self, does: bool) {
+        // SAFETY: as above.
+        unsafe { EnableWindow(self.0 as HWND, does.into()) };
     }
 
     /// Windows asks for that once no message waits any more. This itself sends
@@ -169,16 +192,39 @@ pub struct MainWindow {
 
 /// Opens the window where it was last time if `remember` says so, and shows it
 /// once it is drawn. The error is for the problem log.
-///
-/// The focus is taken at once, because nobody else has the window's place yet.
-/// Taking over from the other interface needs another order: neither the focus
-/// nor a taskbar button before that one is gone, and maximized only then.
 pub async fn open(
     title: &'static str,
     remember: bool,
     content: impl FnOnce(&mut Window, &mut Context<Root>) -> Root + 'static,
     cx: &mut AsyncApp,
 ) -> Result<MainWindow, String> {
+    prepare(title, cx).await?.show(remember, content, cx).await
+}
+
+/// A window that can be drawn, which nobody notices yet.
+pub struct Prepared {
+    handle: WindowHandle<Root>,
+    native: Native,
+    /// The style it has to get back, see [`Native::keep_away`].
+    style: isize,
+}
+
+/// What is drawn to see whether that works: text and colours, for which the
+/// graphics card has different programs.
+struct Trial;
+
+impl Render for Trial {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::ui::text(cx).size_full().bg(crate::theme::tokens(cx).bg).child("GitGud")
+    }
+}
+
+/// Opens the window, and finds out whether anything can be drawn at all. Reads
+/// nothing of the user.
+pub async fn prepare(title: &'static str, cx: &mut AsyncApp) -> Result<Prepared, String> {
+    if fail::at("window") {
+        return Err("the window fails on purpose".into());
+    }
     let opening = cx.update(|cx| {
         let options = WindowOptions {
             window_min_size: Some(size(px(SMALLEST.0), px(SMALLEST.1))),
@@ -190,7 +236,10 @@ pub async fn open(
             inactive_frame_interval: None,
             ..Default::default()
         };
-        cx.open_window(options, |window, cx| cx.new(|cx| content(window, cx)))
+        cx.open_window(options, |window, cx| {
+            let trial = cx.new(|_| Trial);
+            cx.new(|cx| Root::new(trial, window, cx))
+        })
     });
     let handle = opening.await.map_err(|e| format!("the window does not open: {e:#}"))?;
     let native = handle.update(cx, |_, window, _| Native::of(window)).ok().flatten();
@@ -198,8 +247,48 @@ pub async fn open(
 
     native.cloak(true);
     native.dark_title_bar();
-    // A window that was never shown has no bounds worth keeping, so only what
-    // changes them comes from the file.
+    let style = native.keep_away();
+    if let Some(bounds) = native.first_bounds() {
+        native.place(bounds, SW_HIDE);
+    }
+    native.show(SW_SHOWNOACTIVATE);
+    if fail::at("hang") {
+        std::thread::sleep(Duration::from_secs(60));
+    }
+    match is_drawn(handle, cx).await {
+        true => Ok(Prepared { handle, native, style }),
+        false => Err("nothing can be drawn".into()),
+    }
+}
+
+impl Prepared {
+    /// Gives it its content and shows it, as [`open`] does. Whoever had its place
+    /// has let go of it: this takes the focus.
+    pub async fn show(
+        self,
+        remember: bool,
+        content: impl FnOnce(&mut Window, &mut Context<Root>) -> Root + 'static,
+        cx: &mut AsyncApp,
+    ) -> Result<MainWindow, String> {
+        let Self { handle, native, style } = self;
+        // Windows only makes a button for the taskbar when a window is shown.
+        native.show(SW_HIDE);
+        native.set_style(style);
+        let filled = AnyWindowHandle::from(handle).update(cx, |_, window, cx| {
+            window.replace_root(cx, content);
+        });
+        filled.map_err(|_| "the window closed at once")?;
+        show(handle, native, remember, cx).await
+    }
+}
+
+async fn show(
+    handle: WindowHandle<Root>,
+    native: Native,
+    remember: bool,
+    cx: &mut AsyncApp,
+) -> Result<MainWindow, String> {
+    // Nobody has moved it yet, so only what changes that comes from the file.
     let before = native.normal_bounds();
     let placement = remember.then(|| Rc::new(Placement::restore(native.0)));
     let saved = native.normal_bounds().filter(|bounds| Some(*bounds) != before);
@@ -243,6 +332,20 @@ impl MainWindow {
         }
     }
 
+    /// For somebody who starts GitGud again, and wants to see it.
+    pub fn come_to_the_front(&self) {
+        // SAFETY: no pointers but the handle.
+        if unsafe { IsIconic(self.native.0 as HWND) } != 0 {
+            self.native.show(SW_RESTORE);
+        }
+        self.native.come_to_the_front();
+    }
+
+    /// For the time in which the other interface takes over.
+    pub fn takes_input(&self, does: bool) {
+        self.native.takes_input(does);
+    }
+
     /// For the end of the program, which may still have something to save.
     pub fn hide(&self) {
         self.native.show(SW_HIDE);
@@ -255,6 +358,9 @@ async fn is_drawn(handle: WindowHandle<Root>, cx: &mut AsyncApp) -> bool {
     let start = Instant::now();
     while let Some(rest) = PATIENCE.checked_sub(start.elapsed()) {
         let before = problems::drawing_errors();
+        if fail::at("draw") {
+            log::error!(target: "gpui_renderer_d3d11", "nothing is drawn, on purpose");
+        }
         let (sender, drawn) = oneshot::channel();
         // Each callback runs before its own frame, so the third is after two.
         if handle.update(cx, |_, window, _| after_frames(3, sender, window)).is_err() {
@@ -286,7 +392,7 @@ fn after_frames(count: u32, done: oneshot::Sender<()>, window: &mut Window) {
 mod tests {
     use windows_sys::Win32::Graphics::Gdi::{GetUpdateRect, ValidateRect};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+        CreateWindowExW, DestroyWindow, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
     };
 
     use super::*;

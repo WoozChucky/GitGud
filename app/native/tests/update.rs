@@ -357,7 +357,7 @@ fn a_message_that_was_not_committed_is_there_after_the_update(cx: &mut TestAppCo
     let paths = ["a", "b", "c"].map(|name| place.repo(name));
     let (mut ui, model) = downloaded(&place, &[&paths[0], &paths[1], &paths[2]], cx);
     let core = core(&mut ui, &model);
-    alive::begin();
+    alive::begin(false);
     assert!(AtTheEnd::now().mark > 0);
     ui.click("Commit summary");
     ui.write("Half done");

@@ -346,6 +346,11 @@ fn or_say(saved: std::io::Result<()>) {
     }
 }
 
+/// What the native program that has just ended said about its end.
+pub(super) fn last_words() -> Option<String> {
+    alive::last_words(&files().0)
+}
+
 /// Notes that the native program ended badly, for whoever started it and saw
 /// it end.
 pub fn native_failed(stage: Stage, reason: &str, version: &str) {
@@ -374,8 +379,7 @@ impl NativeRun {
         }
     }
 
-    /// It cannot go on, and is about to end. Never waits, so that a hook for
-    /// panics may call it.
+    /// It cannot go on, and is about to end. A hook for panics may call it.
     pub fn failed(&self, reason: &str) {
         self.alive.failed(reason);
     }

@@ -39,6 +39,7 @@ fn a_refusal_is_told_in_the_language_of_the_user() {
     let texts = gud_i18n::Texts::new("en");
     assert_eq!(refusal("busy: git"), busy());
     assert_eq!(refusal("busy: sign-in"), Refusal::Later(t("toasts.updateSignIn")));
+    assert_eq!(refusal("busy: request"), Refusal::Later(t("toasts.updateRequest")));
     for (error, text) in [
         ("update: unreachable: 503: busy", "The update server could not be reached: 503: busy"),
         ("update: stalled", "The download was given up, because nothing arrived any more."),

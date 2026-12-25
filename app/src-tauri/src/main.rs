@@ -9,18 +9,20 @@
 
 mod launch;
 mod sink;
+mod switch;
 mod webview;
 mod window_state;
 
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use gud_app::diffs::HunkDiffView;
+use gud_app::lifecycle;
+use gud_app::lifecycle::handover::{self, Ready};
 use gud_app::lifecycle::instance::Instance;
 use gud_app::lifecycle::interface::{self, Interface, InterfaceState, OfferAnswer};
-use gud_app::lifecycle::{self};
 use gud_app::remotes::RemoteOpOutput;
 use gud_app::repos::RepoSummary;
 use gud_app::terminals::TerminalOptions;
@@ -207,6 +209,17 @@ async fn interface_state(state: State<'_, Core>) -> Result<InterfaceState, Strin
 #[tauri::command]
 fn answer_offer(state: State<'_, Core>, answer: OfferAnswer) -> Result<(), String> {
     state.answer_offer(answer)
+}
+
+/// GitGud ends after that, unless it fails. The page has sent everything the
+/// user did before it asks.
+#[tauri::command]
+async fn switch_interface(app: AppHandle, state: State<'_, Core>, to: Interface) -> Result<(), String> {
+    let (core, page) = (state.inner().clone(), app.clone());
+    let switched = tauri::async_runtime::spawn_blocking(move || switch::switch(&page, &core, to)).await;
+    switched.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+    app.exit(0);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1708,24 +1721,37 @@ thread_local! {
     static INSTANCE: OnceCell<Instance> = const { OnceCell::new() };
 }
 
+/// Only on the main thread; elsewhere there is none.
+fn with_instance(act: impl FnOnce(&Instance)) {
+    INSTANCE.with(|instance| instance.get().map_or((), act));
+}
+
 /// From now on, further starts wait until this GitGud has ended.
 fn leave_instance() {
-    INSTANCE.with(|instance| instance.get().map_or((), Instance::leave));
+    with_instance(Instance::leave);
 }
 
 fn main() {
     problems::note_panics();
+    let incoming = launch::incoming();
+    let reopened = handover::is_reopened();
     let mut args = std::env::args_os().collect();
     let forced = interface::take_forced(&mut args);
     let opened = args.iter().skip(1).cloned().collect();
-    // Before anything of the user is read: there may be a GitGud already.
-    let instance = match lifecycle::only_one(args, std::env::current_dir().unwrap_or_default()) {
-        Ok(instance) => instance,
-        Err(code) => std::process::exit(code),
-    };
     let folder = std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from));
     let folder = folder.unwrap_or_default();
-    launch::interface(forced, &folder);
+    lifecycle::name_for_the_taskbar(&folder);
+    // Before anything of the user is read: there may be a GitGud already.
+    let (instance, ready) = match incoming.map(launch::take_over) {
+        Some((instance, ready)) => (instance, Some(ready)),
+        None => match lifecycle::only_one(args, std::env::current_dir().unwrap_or_default()) {
+            Ok(instance) => {
+                launch::interface(forced, &instance, &folder, reopened);
+                (instance, None)
+            }
+            Err(code) => std::process::exit(code),
+        },
+    };
     // One runtime for Tauri and the core, before Tauri makes its own.
     let runtime = tokio::runtime::Runtime::new().expect("error while starting the runtime");
     tauri::async_runtime::set(runtime.handle().clone());
@@ -1740,12 +1766,18 @@ fn main() {
     });
     updating::clear_leftovers();
     let (loading, crashed, starting) = (core.clone(), core.clone(), core.clone());
+    let ready = Mutex::new(ready);
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         // Also when the page is loaded again.
         .on_page_load(move |_, load| {
-            if load.event() == PageLoadEvent::Started {
-                loading.interface_left();
+            match load.event() {
+                PageLoadEvent::Started => loading.interface_left(),
+                // The window is in sight by now.
+                PageLoadEvent::Finished => {
+                    let ready = ready.lock().ok().and_then(|mut ready| ready.take());
+                    ready.into_iter().for_each(Ready::tell);
+                }
             }
         })
         .manage(core.clone())
@@ -1792,6 +1824,7 @@ fn main() {
             install_update,
             interface_state,
             answer_offer,
+            switch_interface,
             about,
             note_problem,
             recent_problems,
@@ -1952,7 +1985,7 @@ fn main() {
         .setup(move |app| {
             sink.connect(app.handle());
             let window = webview::open(app.handle())?;
-            window_state::restore(&window);
+            app.manage(window_state::restore(&window));
             webview::watch(&window, move || crashed.interface_left());
 
             if !folder.as_os_str().is_empty() {
@@ -2008,8 +2041,6 @@ fn is_closing(event: &RunEvent) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
-
     use tauri::test::{mock_builder, mock_context, noop_assets};
     use tauri::WebviewWindowBuilder;
 

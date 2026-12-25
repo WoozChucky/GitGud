@@ -940,7 +940,8 @@
     "movedTo": "{branch} está ahora en {target}.",
     "aheadOf": "{branch} ya tiene todo lo de {target}.",
     "updateBusy": "Git sigue trabajando. Instala la actualización cuando termine.",
-    "updateSignIn": "Hay un inicio de sesión sin terminar en el navegador. Termínalo o cancélalo e instala luego la actualización."
+    "updateSignIn": "Hay un inicio de sesión sin terminar en el navegador. Termínalo o cancélalo e instala luego la actualización.",
+    "updateRequest": "Todavía se está enviando algo a un servidor. Instala la actualización cuando termine."
   },
   "updateError": {
     "notPublished": "Aún no se ha publicado ninguna versión de GitGud con actualizaciones.",

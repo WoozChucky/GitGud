@@ -1,4 +1,4 @@
-//! Whether `gitgud-native.exe` is there, whole and of this version. The
+//! Whether the other program is there, whole and of this version. The
 //! installer writes one file after the other, and a virus scanner may take one
 //! away: a program that does not fit counts as not installed.
 
@@ -7,6 +7,8 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
+/// What shortcuts, links and the installer start. It shows the web interface.
+pub const MAIN: &str = "gitgud.exe";
 pub const NATIVE: &str = "gitgud-native.exe";
 
 /// Why the native program cannot be used.
@@ -18,19 +20,29 @@ pub enum NotInstalled {
     OtherVersion(String),
 }
 
+impl NotInstalled {
+    pub fn about(&self, program: &str) -> String {
+        match self {
+            Self::Missing => format!("{program} is missing"),
+            Self::Damaged => format!("{program} is damaged"),
+            Self::OtherVersion(version) => format!("{program} is of another version ({version})"),
+        }
+    }
+}
+
 impl fmt::Display for NotInstalled {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Missing => write!(f, "{NATIVE} is missing"),
-            Self::Damaged => write!(f, "{NATIVE} is damaged"),
-            Self::OtherVersion(version) => write!(f, "{NATIVE} is of another version ({version})"),
-        }
+        f.write_str(&self.about(NATIVE))
     }
 }
 
 /// `folder` is the one of the program that asks, and `version` is its own.
 pub fn native_in(folder: &Path, version: &str) -> Result<(), NotInstalled> {
-    let file = folder.join(NATIVE);
+    program_in(folder, NATIVE, version)
+}
+
+pub fn program_in(folder: &Path, program: &str, version: &str) -> Result<(), NotInstalled> {
+    let file = folder.join(program);
     // A relative folder would mean wherever GitGud was started.
     if !folder.is_absolute() || !file.is_file() {
         return Err(NotInstalled::Missing);
@@ -93,23 +105,29 @@ fn version_of(file: &Path) -> Option<String> {
     };
 
     let file: Vec<u16> = file.as_os_str().encode_wide().chain(Some(0)).collect();
-    // As in `app/native/resources/gitgud.rc`: English, in Unicode.
-    let name = super::wide(r"\StringFileInfo\040904b0\ProductVersion");
-    let (mut text, mut length) = (null_mut::<c_void>(), 0u32);
-    // SAFETY: `file` and `name` end with a zero, and `info` has the size Windows
-    // asked for. The text is a part of `info`, `length` characters long.
+    let (mut found, mut length) = (null_mut::<c_void>(), 0u32);
+    // SAFETY: `file` and the names end with a zero, and `info` has the size
+    // Windows asked for. What is found is a part of `info`: `length` bytes of
+    // numbers, or as many characters of text.
     unsafe {
         let size = GetFileVersionInfoSizeW(file.as_ptr(), null_mut());
         let mut info = vec![0u32; (size as usize).div_ceil(4)]; // aligned as Windows wants it
         let all = info.as_mut_ptr().cast::<c_void>();
-        if size == 0
-            || GetFileVersionInfoW(file.as_ptr(), 0, size, all) == 0
-            || VerQueryValueW(all, name.as_ptr(), &mut text, &mut length) == 0
-            || text.is_null()
-        {
+        if size == 0 || GetFileVersionInfoW(file.as_ptr(), 0, size, all) == 0 {
             return None;
         }
-        let text = std::slice::from_raw_parts(text.cast::<u16>(), length as usize);
+        let mut find = |name: &str| {
+            let is_there = VerQueryValueW(all, super::wide(name).as_ptr(), &mut found, &mut length) != 0;
+            (is_there && !found.is_null()).then_some((found, length as usize))
+        };
+        // The texts are filed under a language, which is not the same for both programs.
+        let (language, bytes) = find(r"\VarFileInfo\Translation")?;
+        if bytes < 4 {
+            return None;
+        }
+        let [language, charset] = language.cast::<[u16; 2]>().read_unaligned();
+        let (text, length) = find(&format!(r"\StringFileInfo\{language:04x}{charset:04x}\ProductVersion"))?;
+        let text = std::slice::from_raw_parts(text.cast::<u16>(), length);
         Some(String::from_utf16_lossy(text).trim_end_matches('\0').trim().to_string())
     }
 }

@@ -1,0 +1,351 @@
+//! One GitGud hands over to another. `instance-probe` stands for both programs;
+//! the real ones are started by `tools/test-switch.ps1`.
+#![cfg(windows)]
+
+mod common;
+
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::Mutex;
+use std::thread;
+use std::time::Duration;
+
+use common::SlowPush;
+use gud_app::lifecycle::handover::{switch, switch_with, Leaving, Limits, Refused, SwitchError};
+use gud_app::lifecycle::interface::{Interface, Stage};
+use gud_app::{Core, RunningKind};
+use serde_json::json;
+use tempfile::TempDir;
+
+const PROBE: &str = env!("CARGO_BIN_EXE_instance-probe");
+const LIMIT: Duration = Duration::from_secs(60);
+
+/// A GitGud for itself, and all programs that take over from it. Each says what
+/// it does in the same place.
+struct Relay {
+    folder: TempDir,
+    first: Child,
+    lines: Receiver<String>,
+}
+
+impl Relay {
+    /// Changes that many times; `heir` says how the new ones behave.
+    fn start(times: u32, heir: &str) -> Self {
+        Self::start_as(&format!("relay {times}"), heir, &[])
+    }
+
+    fn start_as(mode: &str, heir: &str, args: &[&str]) -> Self {
+        let folder = TempDir::new().unwrap();
+        let mut first = probe(folder.path(), mode)
+            .args(args)
+            .env("HEIR", heir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (sender, lines) = channel();
+        let output = BufReader::new(first.stdout.take().unwrap());
+        thread::spawn(move || output.lines().map_while(Result::ok).try_for_each(|line| sender.send(line)));
+        Self { folder, first, lines }
+    }
+
+    fn says(&self) -> String {
+        self.lines.recv_timeout(LIMIT).expect("nobody says anything")
+    }
+
+    fn says_all<const N: usize>(&self, expected: [&str; N]) {
+        assert_eq!(expected.map(|_| self.says()), expected);
+    }
+
+    /// Everybody ends, and says the rest.
+    fn end(&self) -> Vec<String> {
+        std::fs::write(self.folder.path().join("stop"), "").unwrap();
+        let mut rest = Vec::new();
+        while let Ok(line) = self.lines.recv_timeout(LIMIT) {
+            rest.push(line);
+        }
+        rest
+    }
+
+    fn file(&self, name: &str) -> serde_json::Value {
+        let file = std::fs::read(self.folder.path().join(name)).unwrap_or_default();
+        serde_json::from_slice(&file).unwrap_or_default()
+    }
+
+    fn start_again(&self, folder: &str) -> String {
+        start_again(self.folder.path(), folder)
+    }
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        let _ = self.end();
+        let _ = self.first.wait();
+    }
+}
+
+/// What another start of GitGud comes to.
+fn start_again(config: &Path, folder: &str) -> String {
+    let mut start =
+        probe(config, "").arg(link(folder)).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut line = String::new();
+    BufReader::new(start.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    drop(start.stdin.take()); // should it be the first, it ends
+    start.wait().unwrap();
+    line.trim().to_owned()
+}
+
+fn probe(config: &Path, mode: &str) -> Command {
+    let mut probe = Command::new(PROBE);
+    probe.env("GUD_CONFIG_DIR", config).env("PROBE", mode);
+    probe
+}
+
+/// It is asked for whether or not it is there.
+fn link(folder: &str) -> String {
+    format!("gitgud://repo/C:/{folder}")
+}
+
+#[test]
+fn fifty_switches_lose_no_folder() {
+    let relay = Relay::start(50, "");
+    assert_eq!(relay.says(), "ready");
+    let is_over = AtomicBool::new(false);
+    let (mut opened, mut ready) = (Vec::new(), 0);
+    let config = relay.folder.path().to_owned();
+    let asked = thread::scope(|scope| {
+        let starts = scope.spawn(|| {
+            let mut count = 0;
+            while !is_over.load(Ordering::SeqCst) {
+                assert_eq!(start_again(&config, &format!("n {count}")), "forwarded");
+                count += 1;
+            }
+            count
+        });
+        while ready < 50 {
+            let line = relay.lines.recv_timeout(LIMIT);
+            let Ok(line) = line else {
+                is_over.store(true, Ordering::SeqCst);
+                panic!("it stopped after {ready} switches");
+            };
+            match line.strip_prefix(r"opened C:\n ") {
+                Some(number) => opened.push(number.parse::<u32>().unwrap()),
+                None if line == "ready" => ready += 1,
+                None => assert!(line.starts_with("found "), "{line}"),
+            }
+        }
+        is_over.store(true, Ordering::SeqCst);
+        starts.join().unwrap()
+    });
+    let rest = relay.end();
+    opened.extend(rest.iter().filter_map(|line| line.strip_prefix(r"opened C:\n ")?.parse::<u32>().ok()));
+    opened.sort();
+    assert!(asked > 50, "only {asked} starts");
+    assert_eq!(opened, (0..asked).collect::<Vec<_>>());
+}
+
+#[test]
+fn drafts_and_tabs_are_there_afterwards() {
+    let relay = Relay::start(2, "");
+    relay.says_all([
+        "ready",
+        r#"found {"title":"half 2"} C:/tab2"#,
+        "ready",
+        r#"found {"title":"half 1"} C:/tab1"#,
+        "ready",
+    ]);
+    // Each old one had something to write after that, which nobody wants.
+    relay.end();
+    assert_eq!(relay.file("ui-state.json")["values"]["gg.draft.a"], "too late", "the last one is alone");
+    let relay = Relay::start(1, "");
+    relay.says_all(["ready", r#"found {"title":"half 1"} C:/tab1"#, "ready"]);
+    thread::sleep(Duration::from_millis(700)); // longer than the old one takes to write
+    assert_eq!(relay.file("ui-state.json")["values"]["gg.draft.a"], json!({ "title": "half 1" }));
+    assert_eq!(relay.file("interface.json")["interface"], "native");
+    // The old one leaves the file with the port to the new one.
+    assert!(relay.file("ipc.json")["port"].as_u64().is_some(), "gud does not find the new one");
+}
+
+/// What the old one does when the new one does not take over: it goes on, takes
+/// what is asked for, and nothing was chosen.
+fn stays(heir: &str, reason: &str) -> Relay {
+    let relay = Relay::start(1, heir);
+    relay.says_all(["ready", &format!("failed: interface: failed: {reason}")]);
+    assert_eq!(relay.start_again("one"), "forwarded");
+    assert_eq!(relay.says(), r"opened C:\one");
+    assert_eq!(relay.file("interface.json"), serde_json::Value::Null);
+    assert!(relay.file("ipc.json")["port"].as_u64().is_some(), "gud does not find it any more");
+    let failures = &relay.file("native-run.json")["failures"];
+    assert_eq!(failures[0]["reason"], reason);
+    assert_eq!(failures[0]["stage"], json!(Stage::Starting));
+    relay
+}
+
+#[test]
+fn the_new_one_dies_before_able() {
+    stays("early", "it ended with the code 0x5");
+    stays("other", "it is of another version");
+}
+
+#[test]
+fn the_new_one_dies_after_released() {
+    let relay = stays("late", "it ended with the code 0x6");
+    // It writes its files again.
+    relay.end();
+    assert_eq!(relay.file("ui-state.json")["values"]["gg.draft.a"], "too late");
+}
+
+#[test]
+fn the_new_one_never_answers() {
+    stays("silent", "it did not answer in time");
+    stays("mute", "it did not answer in time");
+}
+
+#[test]
+fn the_old_one_dies_after_released() {
+    let relay = Relay::start(1, "orphan");
+    relay.says_all(["ready", r#"found {"title":"half 1"} C:/tab1"#, "ready"]);
+    assert_eq!(relay.start_again("one"), "forwarded");
+    assert_eq!(relay.says(), r"opened C:\one");
+}
+
+#[test]
+fn what_a_start_was_to_open_goes_along() {
+    let launch = Relay::start_as("launch", "", &[&link("one"), &link("50% \u{fc} & b")]);
+    let mut said = [launch.says(), launch.says(), launch.says(), launch.says(), launch.says()];
+    said.sort();
+    let expected =
+        ["found null ", r"opened C:\50% ü & b", r"opened C:\one", "opened it", "ready"].map(String::from);
+    assert_eq!(said, expected);
+    assert_eq!(launch.start_again("two"), "forwarded");
+    assert_eq!(launch.says(), r"opened C:\two");
+}
+
+#[test]
+fn a_start_keeps_what_it_was_to_open_when_it_fails() {
+    for heir in ["early", "late"] {
+        let launch = Relay::start_as("launch", heir, &[&link("one")]);
+        let said = launch.says();
+        assert!(said.starts_with("failed: it ended") && said.ends_with(r#"left with ["C:\\one"]"#), "{said}");
+    }
+}
+
+// ---- in this process ----
+
+/// Notes what it is told.
+#[derive(Default)]
+struct Told(Mutex<Vec<&'static str>>);
+
+impl Told {
+    fn all(&self) -> Vec<&'static str> {
+        self.0.lock().unwrap().clone()
+    }
+}
+
+impl Leaving for Told {
+    fn hold(&self) {
+        self.0.lock().unwrap().push("hold");
+    }
+
+    fn leave(&self) {
+        self.0.lock().unwrap().push("leave");
+    }
+
+    fn go_on(&self) {
+        self.0.lock().unwrap().push("go on");
+    }
+}
+
+const SHORT: Limits = Limits { able: Duration::from_secs(5), ready: Duration::from_secs(5) };
+
+/// A program that ends at once.
+fn nothing() -> PathBuf {
+    PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\where.exe")
+}
+
+/// Nothing is started or touched, and no answer is lost.
+async fn is_refused(core: &Core, expected: Refused) {
+    let core = core.clone();
+    let (error, told) = tokio::task::spawn_blocking(move || {
+        let told = Told::default();
+        (switch_with(&core, Path::new("not there"), Interface::Native, &told, SHORT), told.all())
+    })
+    .await
+    .unwrap();
+    assert_eq!(error, Err(SwitchError::Refused(expected)));
+    assert_eq!(told, [""; 0]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_switch_is_refused_while_git_works() {
+    let push = SlowPush::new();
+    let (core, _) = common::core();
+    let pushing = core.run({
+        let path = push.path.clone();
+        move |core| async move { core.push_repo(path, Some("origin".into()), Some("main".into()), None).await }
+    });
+    push.started().await;
+    is_refused(&core, Refused::Git).await;
+    push.let_go();
+    pushing.await.unwrap();
+
+    // Ended by now, so the program itself is what is missing.
+    let gone = core.clone();
+    let error = tokio::task::spawn_blocking(move || switch(&gone, Interface::Native, &Told::default()));
+    let missing = Refused::NotInstalled("gitgud-native.exe is missing".into());
+    assert_eq!(error.await.unwrap(), Err(missing.into()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_switch_at_the_same_time_is_refused() {
+    struct Slow(Mutex<Receiver<()>>);
+    impl Leaving for Slow {
+        fn hold(&self) {
+            self.0.lock().unwrap().recv().unwrap();
+        }
+        fn leave(&self) {}
+        fn go_on(&self) {}
+    }
+    let (core, _) = common::core();
+    let (go, wait) = channel();
+    let first = tokio::task::spawn_blocking({
+        let core = core.clone();
+        move || switch_with(&core, &nothing(), Interface::Native, &Slow(Mutex::new(wait)), SHORT)
+    });
+    common::until("it does not begin", || core.busy().len() == 1).await;
+    assert_eq!(core.busy()[0].kind, RunningKind::Switch);
+    is_refused(&core, Refused::Switch).await;
+    // Nor does an update begin now.
+    go.send(()).unwrap();
+    assert!(matches!(first.await.unwrap(), Err(SwitchError::Failed(_))));
+    assert_eq!(core.busy(), []);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_text_that_cannot_be_saved_keeps_the_interface() {
+    let (core, _) = common::core();
+    core.ui_state_set("gg.draft.b".into(), json!({ "title": "half" })).unwrap();
+    // Nobody can replace a folder by a file.
+    let file = common::config().join("ui-state.json");
+    common::until("it is not written", || file.is_file()).await;
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    core.ui_state_set("gg.draft.b".into(), json!({ "title": "half of it" })).unwrap();
+    let told = tokio::task::spawn_blocking({
+        let core = core.clone();
+        move || {
+            let told = Told::default();
+            let error = switch_with(&core, &nothing(), Interface::Native, &told, SHORT);
+            assert_eq!(error, Err(SwitchError::Refused(Refused::UnsavedText)));
+            told.all()
+        }
+    });
+    let told = told.await.unwrap();
+    std::fs::remove_dir(&file).unwrap();
+    assert_eq!(told, ["hold", "go on"]);
+    let written = || std::fs::read_to_string(&file).is_ok_and(|text| text.contains("half of it"));
+    common::until("it is not saved later", written).await;
+}

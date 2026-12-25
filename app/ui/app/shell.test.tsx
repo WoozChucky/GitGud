@@ -2738,6 +2738,7 @@ describe('updating', () => {
     for (const [reason, text] of [
       ['busy: git', 'Git is still working. Install the update when it is done.'],
       ['busy: sign-in', 'A sign-in in the browser is not finished.'],
+      ['busy: request', 'Something is still being sent to a server.'],
       ['The installer could not be started: blocked', 'The installer could not be started: blocked'],
     ]) {
       fake.handlers.install_update = () => { throw reason; };
@@ -2747,7 +2748,7 @@ describe('updating', () => {
       expect(document.body.textContent).toContain(text);
       expect(document.body.textContent).not.toContain('busy:');
     }
-    expect([fake.calls('download_update').length, fake.calls('install_update').length]).toEqual([1, 3]);
+    expect([fake.calls('download_update').length, fake.calls('install_update').length]).toEqual([1, 4]);
   });
 
   it('says in the language of the page what went wrong', async () => {

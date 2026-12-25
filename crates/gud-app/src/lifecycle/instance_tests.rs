@@ -117,6 +117,20 @@ fn a_window_that_has_just_gone_is_no_gitgud_that_hangs() {
     assert!(matches!(send(window, b""), Answer::Taken));
     instance.leave();
     assert!(matches!(send(window, b""), Answer::Gone));
+
+    // Or while the message waits, because the thread does something else.
+    instance.come_back();
+    let (window, begins) = (find_window(&names).unwrap() as usize, std::sync::Barrier::new(2));
+    std::thread::scope(|scope| {
+        let start = scope.spawn(|| {
+            begins.wait();
+            matches!(send(window as _, b""), Answer::Gone)
+        });
+        begins.wait();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        instance.leave();
+        assert!(start.join().unwrap(), "what it wanted opened is lost");
+    });
 }
 
 /// An administrator's GitGud allows others no access to its mutex.

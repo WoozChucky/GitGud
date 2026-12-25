@@ -133,8 +133,9 @@ Restoring does not reorder the recent list.
 - `gitgud.exe` decides which interface opens
   (`crates/gud-app/src/lifecycle/interface.rs`), before it reads any profile, and
   prints the reason to stderr. Anything missing, damaged or unknown means web,
-  because web can always update GitGud. This version has only web and opens it
-  whatever the decision is.
+  because web can always update GitGud. Shortcuts, links, `gud` and the installer
+  start `gitgud.exe`, whatever was chosen. `gitgud-native.exe` started by a user
+  starts it too; with `--interface native` it goes on alone, for developers.
 - `interface.json` holds what the user chose (`{"interface": "web"}` or
   `"native"`) and is only written for a choice. `--interface web|native`, or
   `GUD_INTERFACE`, decide for one start and are not passed on.
@@ -156,6 +157,27 @@ Restoring does not reorder the recent list.
   for that file, and goes on without it then. It takes the file, and counts what
   it says, as soon as the other one lets go. The file is never removed, because
   whoever waits for it would then hold one that nobody finds.
+- One program hands over to the other (`handover.rs`): `gitgud.exe` to the native
+  one at a start, and either to the other when the user changes the interface.
+  The old one starts the new one, which finds a number for it in
+  `GITGUD_HANDOVER`, and gives nothing up before the new one is *able*: native has
+  drawn two pictures in a window that nobody notices, web has found WebView2.
+  Then the old one saves everything and stops writing (*released*). The new one
+  reads, shows itself and says that it is *ready*; only then does the old one
+  write the choice, pass on what others asked to open, and end.
+- When that fails (10 seconds until *able*, 30 until *ready*), the new program is
+  ended and the old one goes on, only without its terminals once it had let go.
+  At a start web opens instead. The choice stays, and `native-run.json` has the
+  reason. When the old one is gone, the new one takes over.
+- Both hold the mutex of the single instance during the change, so no third
+  start gets in between. One that finds no window waits.
+- The interface does not change while Git works, a clone or a sign-in runs, Git
+  waits for an answer, or something is on its way to a hosting service or a
+  tracker (`Core::busy`). The same goes for updates.
+- When the graphics card is lost while native is used, GitGud opens again by
+  itself, once until it has worked for a minute. After any other crash nothing
+  starts by itself.
+- `tools/test-switch.ps1` tries all of this with the real programs.
 - Web offers the native interface (`interface_state`) as long as nothing was
   chosen, native is installed and has not failed in this version, and the offer
   was not answered (`gg.native-offer` in `ui-state.json`). A native window that

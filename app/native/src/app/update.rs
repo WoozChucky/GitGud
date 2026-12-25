@@ -12,7 +12,6 @@ use gud_ui_core::Question;
 
 use super::sync::is_online;
 use super::{actions, notices, now, tell, tell_error, AppModel};
-use crate::alive;
 use crate::memory;
 use crate::overlay::ConfirmDialog;
 use crate::soon::{self, After};
@@ -206,7 +205,7 @@ async fn install(
     // On this thread, so that nothing can be typed or started before the end.
     cx.update(|_, cx| {
         // The installer may end this process at once, which is no crash.
-        core.install_update(alive::end).map_err(failed)?;
+        core.install_update(|| start::leave(cx)).map_err(failed)?;
         start::quit(cx);
         Ok(())
     })

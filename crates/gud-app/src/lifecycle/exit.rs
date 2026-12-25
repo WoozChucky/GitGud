@@ -30,12 +30,41 @@ impl Core {
         }
         gud_ipc::portfile::clear();
         self.stop_watching(None);
-        // Kill live terminals so no shell process outlives the app.
+        self.end_shells();
+    }
+
+    /// Kill live terminals so no shell process outlives the app.
+    fn end_shells(&self) {
         if let Ok(mut terms) = self.terms().lock() {
             for (_, session) in terms.values() {
                 let _ = session.kill();
             }
             terms.clear();
+        }
+    }
+
+    /// Leaves everything that belongs to the user to another GitGud: from now
+    /// on this one writes no file of theirs, also not at its end. After an error,
+    /// which means what it does for [`save_all`](Self::save_all), nothing has
+    /// changed. The socket still answers those who know its port.
+    pub(super) fn let_go(&self) -> Result<(), String> {
+        self.save_all()?;
+        self.let_go_of_ui_state(true)?;
+        self.set_let_go(true);
+        gud_ipc::portfile::clear();
+        self.end_shells();
+        Ok(())
+    }
+
+    /// After [`let_go`](Self::let_go), when the other one is gone. The shells
+    /// are not started again.
+    pub(super) fn take_back(&self) {
+        self.set_let_go(false);
+        let _ = self.let_go_of_ui_state(false); // only letting go can fail
+        if let Some(port) = self.ipc().lock().ok().and_then(|ipc| Some(ipc.as_ref()?.port())) {
+            if let Err(e) = gud_ipc::portfile::write(port) {
+                eprintln!("GitGud: the gud command will not find this GitGud: {e}");
+            }
         }
     }
 }

@@ -13,12 +13,14 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    div, prelude::*, App, Context, Entity, FocusHandle, Focusable, SharedString, Subscription, Task, Window,
+    div, prelude::*, App, Context, Empty, Entity, FocusHandle, Focusable, SharedString, Subscription, Task,
+    Window,
 };
 use gud_app::problems::note;
 
 use crate::alive;
 use crate::app::AppModel;
+use crate::fail;
 use crate::problems::exit;
 use crate::texts::Translate as _;
 use crate::ui::{EmptyState, IconName};
@@ -109,7 +111,12 @@ impl<V: Render> Render for Guard<V> {
         if self.failure.is_none() {
             // Caught inside of the update, so that the view is given back.
             let drawn = self.view.update(cx, |view, cx| {
-                catch_unwind(AssertUnwindSafe(|| view.render(window, cx).into_any_element()))
+                catch_unwind(AssertUnwindSafe(|| {
+                    if fail::at("stuck") {
+                        cx.new(|_| -> Empty { fail::panics() });
+                    }
+                    view.render(window, cx).into_any_element()
+                }))
             });
             match drawn {
                 Ok(element) => return element,
@@ -138,7 +145,7 @@ impl<V: Render> Render for Guard<V> {
 mod tests {
     use std::cell::Cell;
 
-    use gpui_kit::{Empty, TestAppContext};
+    use gpui_kit::TestAppContext;
 
     use super::*;
 

@@ -26,6 +26,9 @@ const LONGEST_WAIT: Duration = Duration::from_secs(30);
 /// What starts the keys of texts somebody typed. Everything else can be set
 /// again without much thought.
 const TEXTS: [&str; 2] = ["gg.draft.", "gg.pull-draft."];
+const UNSAVED_TEXT: &str =
+    "An unfinished commit message or pull request cannot be saved right now and would be lost. Try again in \
+     a moment, or copy the text and empty its fields first.";
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -68,6 +71,8 @@ struct Memory {
     /// False when the file holds something that could not be read or put
     /// aside. It is left alone then.
     writable: bool,
+    /// Another GitGud has the file now.
+    let_go: bool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -79,7 +84,7 @@ impl Store {
     fn open(folder: &Path) -> (Self, Option<String>) {
         let path = folder.join(FILE);
         let (state, writable, trouble) = load(&path);
-        let memory = Memory { written: state.clone(), state, scheduled: false, writable };
+        let memory = Memory { written: state.clone(), state, scheduled: false, writable, let_go: false };
         let (memory, writing, failing) = (Mutex::new(memory), Mutex::new(()), AtomicBool::new(false));
         (Self { path, memory, writing, failing }, trouble)
     }
@@ -98,7 +103,7 @@ impl Store {
     /// False when the file is still behind and `save` has to be called again.
     fn is_done(&self) -> bool {
         let mut memory = lock(&self.memory);
-        memory.scheduled = memory.writable && memory.state != memory.written;
+        memory.scheduled = memory.writable && !memory.let_go && memory.state != memory.written;
         !memory.scheduled
     }
 
@@ -107,7 +112,7 @@ impl Store {
         let _writing = lock(&self.writing);
         let state = {
             let memory = lock(&self.memory);
-            if !memory.writable || memory.state == memory.written {
+            if !memory.writable || memory.let_go || memory.state == memory.written {
                 return Ok(false);
             }
             memory.state.clone()
@@ -125,6 +130,12 @@ impl Store {
             problems::note(&format!("{FILE} cannot be written: {e}"));
         }
         saved.is_ok()
+    }
+
+    /// Whether the file belongs to another GitGud from now on.
+    fn let_go(&self, let_go: bool) {
+        let _writing = lock(&self.writing);
+        lock(&self.memory).let_go = let_go;
     }
 
     /// Whether there is a text that the file does not have.
@@ -259,9 +270,22 @@ impl Core {
         let Some(store) = self.ui_state_store().get() else { return Ok(()) };
         store.try_to_save();
         if store.has_unsaved_text() {
-            return Err("An unfinished commit message or pull request cannot be saved right now and would \
-                be lost. Try again in a moment, or copy the text and empty its fields first."
-                .into());
+            return Err(UNSAVED_TEXT.into());
+        }
+        Ok(())
+    }
+
+    /// While another GitGud has the file, this one only remembers, and writes
+    /// once the file is its own again. Letting go fails when a text somebody
+    /// typed would be lost by it.
+    pub(crate) fn let_go_of_ui_state(&self, let_go: bool) -> Result<(), String> {
+        let store = self.ui_state(); // also read by now, not after the other one wrote it
+        store.let_go(let_go);
+        if !let_go {
+            self.change_ui_state(|_| true);
+        } else if store.has_unsaved_text() {
+            store.let_go(false);
+            return Err(UNSAVED_TEXT.into());
         }
         Ok(())
     }

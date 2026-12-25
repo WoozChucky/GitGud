@@ -916,7 +916,8 @@
     "movedTo": "{branch} is now at {target}.",
     "aheadOf": "{branch} already has everything from {target}.",
     "updateBusy": "Git is still working. Install the update when it is done.",
-    "updateSignIn": "A sign-in in the browser is not finished. Finish or cancel it, then install the update."
+    "updateSignIn": "A sign-in in the browser is not finished. Finish or cancel it, then install the update.",
+    "updateRequest": "Something is still being sent to a server. Install the update when it is done."
   },
   "updateError": {
     "notPublished": "No GitGud release with updates has been published yet.",

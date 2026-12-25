@@ -1409,6 +1409,13 @@
       "kind": "async",
       "returns": "Result<(), String>"
     },
+    "switch_interface": {
+      "args": {
+        "to": "Interface"
+      },
+      "kind": "async",
+      "returns": "Result<(), String>"
+    },
     "switch_profile": {
       "args": {
         "id": "String"

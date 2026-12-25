@@ -94,7 +94,7 @@ impl Core {
     }
 
     /// What would be cut off if GitGud ended now, or would go on without it;
-    /// the oldest first. Requests to a hosting service or a tracker do not
+    /// the oldest first. Questions to a hosting service or a tracker do not
     /// count, nor do shells.
     pub fn busy(&self) -> Vec<Running> {
         self.running().list().1.values().cloned().collect()
@@ -103,6 +103,20 @@ impl Core {
     /// Counts as running until the result is dropped.
     pub(crate) fn runs(&self, kind: RunningKind, repository: &str) -> RunningGuard {
         self.running().add(kind, Some(repository.to_string()))
+    }
+
+    /// Runs what tells a hosting service or a tracker something, to its end:
+    /// cut off, nobody would know whether it arrived.
+    pub(crate) async fn send<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = Result<T, String>> + Send + 'static,
+    ) -> Result<T, String> {
+        let running = self.running().add(RunningKind::Request, None);
+        self.to_the_end(async move {
+            let _running = running;
+            work.await
+        })
+        .await
     }
 }
 
@@ -119,13 +133,17 @@ pub enum RunningKind {
     SignIn,
     /// Git waits for a password, the list of a rebase or a commit message.
     Prompt,
+    /// A comment, a review, a merge or a new pull request is on its way.
+    Request,
+    /// The other interface is taking over.
+    Switch,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Running {
     pub kind: RunningKind,
     /// As it was given to the command; for a clone the new folder. Unknown
-    /// for a sign-in and a prompt.
+    /// for what is not Git's.
     pub repository: Option<String>,
     pub since: Instant,
 }
@@ -140,7 +158,24 @@ impl RunningList {
     }
 
     pub fn add(self: &Arc<Self>, kind: RunningKind, repository: Option<String>) -> RunningGuard {
+        self.insert(&mut self.list(), kind, repository)
+    }
+
+    /// The same if nothing else runs, or what does.
+    pub fn add_alone(self: &Arc<Self>, kind: RunningKind) -> Result<RunningGuard, Vec<Running>> {
         let mut list = self.list();
+        match list.1.is_empty() {
+            true => Ok(self.insert(&mut list, kind, None)),
+            false => Err(list.1.values().cloned().collect()),
+        }
+    }
+
+    fn insert(
+        self: &Arc<Self>,
+        list: &mut (u64, BTreeMap<u64, Running>),
+        kind: RunningKind,
+        repository: Option<String>,
+    ) -> RunningGuard {
         list.0 += 1;
         let number = list.0;
         list.1.insert(number, Running { kind, repository, since: Instant::now() });

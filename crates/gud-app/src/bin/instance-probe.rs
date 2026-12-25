@@ -15,6 +15,9 @@
 //! - `close`: ends a GitGud that does not answer, and tries again
 //! - `run`: stands for a run of the native program instead, see `native_run`
 //! - `look`: looks after such runs, as every start of GitGud does
+//! - `relay N`: is a whole GitGud without a window, which changes to another one
+//!   N times, see `relay`
+//! - `launch`: opens such a one, as `gitgud.exe` does with the native program
 //!
 //! Started with `/UPDATE` it stands for an installer: it only keeps what the
 //! settings folder has at that moment, as `installer-saw.json`, and what it was
@@ -52,7 +55,11 @@ fn main() {
     match &*mode {
         "run" => return native_run(),
         "look" => return look(),
+        "launch" => return launch(),
         _ => {}
+    }
+    if let Some(times) = mode.strip_prefix("relay ") {
+        return relay(times.parse().unwrap());
     }
     spawn(|| {
         for line in std::io::stdin().lines() {
@@ -152,6 +159,193 @@ fn look() {
         decide_now(Some(Interface::Native), std::path::Path::new(""), || false, "1.2.3");
     }
     println!("looked");
+}
+
+#[cfg(windows)]
+const VERSION: &str = "1.2.3";
+
+/// Short, for a new program that never answers.
+#[cfg(windows)]
+fn limits() -> gud_app::lifecycle::handover::Limits {
+    use std::time::Duration;
+
+    let short = std::env::var_os("HEIR").is_some_and(|heir| heir == "silent" || heir == "mute");
+    let limit = Duration::from_secs(if short { 2 } else { 50 });
+    gud_app::lifecycle::handover::Limits { able: limit, ready: limit }
+}
+
+#[cfg(windows)]
+fn launch() {
+    use gud_app::lifecycle::handover::open_with;
+    use gud_app::lifecycle::instance::{Acquired, Instance};
+
+    let (args, cwd) = (std::env::args_os().collect(), std::env::current_dir().unwrap());
+    let Acquired::First(instance) = Instance::acquire(args, cwd) else { panic!("there is another one") };
+    std::env::set_var("PROBE", "relay 0");
+    match open_with(&instance, &std::env::current_exe().unwrap(), VERSION, limits()) {
+        Ok(()) => println!("opened it"),
+        Err(e) => println!("failed: {e}, left with {:?}", instance.targets()),
+    }
+}
+
+/// What the main thread has to do for the one that changes the interface.
+#[cfg(windows)]
+type Job = Box<dyn FnOnce(&gud_app::lifecycle::instance::Instance) + Send>;
+
+#[cfg(windows)]
+struct Leaving(std::sync::mpsc::Sender<Job>);
+
+#[cfg(windows)]
+impl Leaving {
+    fn run(&self, job: impl FnOnce(&gud_app::lifecycle::instance::Instance) + Send + 'static) {
+        let (done, is_done) = std::sync::mpsc::channel();
+        let job: Job = Box::new(move |instance| {
+            job(instance);
+            let _ = done.send(());
+        });
+        self.0.send(job).unwrap();
+        is_done.recv().unwrap();
+    }
+}
+
+#[cfg(windows)]
+impl gud_app::lifecycle::handover::Leaving for Leaving {
+    fn hold(&self) {
+        self.run(|_| ());
+    }
+
+    fn leave(&self) {
+        self.run(|instance| instance.leave());
+        if std::env::var_os("HEIR").is_some_and(|heir| heir == "orphan") {
+            // Everything is released by whoever is gone.
+            std::process::exit(4);
+        }
+    }
+
+    fn go_on(&self) {
+        self.run(|instance| instance.come_back());
+    }
+}
+
+/// Says what it opens. Ends when the file `stop` is in the settings folder. It
+/// leaves a draft and a tab before it changes, and says what it finds of them.
+/// How it takes over comes from the variable `HEIR`:
+///
+/// - `early`, `late`: ends before it is able, or after everything is its own
+/// - `silent`, `mute`: does not say that it is able, or that it is ready
+/// - `other`: is of another version
+/// - `orphan`: the old one ends as soon as nothing is its own any more
+#[cfg(windows)]
+fn relay(times: u32) {
+    use std::process::exit;
+    use std::sync::{mpsc, Arc};
+    use std::thread::{sleep, spawn};
+    use std::time::Duration;
+
+    use gud_app::lifecycle::handover::{exit as codes, switch_with, Incoming};
+    use gud_app::lifecycle::instance::{Acquired, Instance};
+    use gud_app::lifecycle::interface::Interface;
+    use gud_app::{Core, CoreOptions, Event, EventSink};
+    use gud_store::{Session, SessionTab};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, PM_REMOVE};
+
+    struct Said;
+
+    impl EventSink for Said {
+        fn send(&self, event: Event) {
+            if let Event::OpenRepo { path } = event {
+                println!("opened {path}");
+            }
+        }
+    }
+
+    let heir = std::env::var("HEIR").unwrap_or_default();
+    let is_new = std::env::var_os("GITGUD_HANDOVER").is_some();
+    let version = if is_new && heir == "other" { "1.2.4" } else { VERSION };
+    let Ok(incoming) = Incoming::take(version) else { exit(codes::OTHER_VERSION) };
+    let environment = std::process::Command::new("cmd").args(["/c", "set"]).output().unwrap();
+    assert!(!String::from_utf8_lossy(&environment.stdout).contains("GITGUD_HANDOVER"), "it is passed on");
+    let (instance, ready) = match incoming {
+        Some(incoming) => {
+            match &*heir {
+                "early" => exit(5),
+                "silent" => sleep(Duration::from_secs(60)),
+                _ => incoming.able(),
+            }
+            incoming.released().unwrap();
+            if heir == "late" {
+                exit(6);
+            }
+            let (instance, ready) = incoming.take_over();
+            (instance, Some(ready))
+        }
+        None => {
+            let (args, cwd) = (std::env::args_os().collect(), std::env::current_dir().unwrap());
+            let Acquired::First(instance) = Instance::acquire(args, cwd) else { panic!("not the first") };
+            (instance, None)
+        }
+    };
+    if ready.is_some() && heir == "mute" {
+        sleep(Duration::from_secs(60));
+    }
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let core = Core::new(CoreOptions {
+        events: Arc::new(Said),
+        runtime: runtime.handle().clone(),
+        helpers: Default::default(),
+        version: VERSION,
+        interface: Interface::Web,
+        opened: Vec::new(),
+    });
+    runtime.block_on(core.start(core.handler())).unwrap();
+    let opening = core.clone();
+    instance.on_start(move |targets| opening.open(targets));
+    let draft = || core.ui_state_all().unwrap().values.get("gg.draft.a").cloned();
+    let tabs = || core.get_settings().unwrap().session.unwrap_or_default().tabs;
+    if ready.is_some() {
+        let tabs: Vec<_> = tabs().into_iter().map(|tab| tab.path).collect();
+        println!("found {} {}", draft().unwrap_or_default(), tabs.join(","));
+    }
+    if let Some(ready) = ready {
+        ready.tell();
+    }
+    for path in core.take_pending_open() {
+        println!("opened {path}");
+    }
+    println!("ready");
+
+    let (jobs, to_do) = mpsc::channel();
+    let (end, has_ended) = mpsc::channel();
+    if times > 0 {
+        let core = core.clone();
+        std::env::set_var("PROBE", format!("relay {}", times - 1));
+        let text = serde_json::json!({ "title": format!("half {times}") });
+        core.ui_state_set("gg.draft.a".into(), text).unwrap();
+        let tab = SessionTab { path: format!("C:/tab{times}"), ..SessionTab::default() };
+        core.set_session(Session { tabs: vec![tab], active: None }, "default".into()).unwrap();
+        spawn(move || {
+            let program = std::env::current_exe().unwrap();
+            match switch_with(&core, &program, Interface::Native, &Leaving(jobs), limits()) {
+                Ok(()) => end.send(()).unwrap(),
+                Err(e) => println!("failed: {e}"),
+            }
+        });
+    }
+    let stop = gud_store::Settings::dir().join("stop");
+    while !stop.exists() && has_ended.try_recv().is_err() {
+        to_do.try_iter().for_each(|job| job(&instance));
+        let mut message = Default::default();
+        // SAFETY: `message` lives as long as the calls.
+        while unsafe { PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
+            unsafe { DispatchMessageW(&message) };
+        }
+        sleep(Duration::from_millis(1));
+    }
+    // An old one must not write over what the new one has by now.
+    core.ui_state_set("gg.draft.a".into(), "too late".into()).unwrap();
+    core.shutdown();
+    exit(0);
 }
 
 /// Takes the integrity level "low", as a browser does for its pages.

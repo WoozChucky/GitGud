@@ -3,15 +3,42 @@
 
 use std::path::{Path, PathBuf};
 
+use gud_app::lifecycle::handover::{self, exit, Incoming, Ready};
+use gud_app::lifecycle::instance::Instance;
 use gud_app::lifecycle::interface::{self, Interface};
 
-/// Decides, and says so in the debug output. This version only has the web
-/// interface, so that opens in any case.
-pub fn interface(forced: Option<Interface>, folder: &Path) {
-    let decision = interface::decide_now(forced, folder, webview_profile, env!("CARGO_PKG_VERSION"));
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The program another GitGud started to take over from it, or `None` when the
+/// user started this one. The first thing of all.
+pub fn incoming() -> Option<Incoming> {
+    Incoming::take(VERSION).unwrap_or_else(|_| std::process::exit(exit::OTHER_VERSION))
+}
+
+/// Waits until everything belongs to this program. A window with WebView2
+/// reads files of the user as soon as it is made, so all it can say before that
+/// is that WebView2 is there.
+pub fn take_over(incoming: Incoming) -> (Instance, Ready) {
+    if let Err(e) = tauri::webview_version() {
+        eprintln!("GitGud: WebView2 is not there: {e}");
+        std::process::exit(exit::NO_WEBVIEW);
+    }
+    incoming.able();
+    if incoming.released().is_err() {
+        std::process::exit(exit::NOT_RELEASED);
+    }
+    incoming.take_over()
+}
+
+/// Decides which interface opens. Returns when that is this one, also because
+/// the native one failed; the next look at `interface_state` tells why.
+pub fn interface(forced: Option<Interface>, instance: &Instance, folder: &Path, reopened: bool) {
+    let decision = interface::decide_now(forced, folder, webview_profile, VERSION);
     eprintln!("GitGud: {decision}");
-    if decision.interface == Interface::Native {
-        eprintln!("GitGud: this version cannot open the native interface yet; web opens instead");
+    if decision.interface == Interface::Native
+        && handover::open_native(instance, folder, VERSION, reopened).is_ok()
+    {
+        std::process::exit(0);
     }
 }
 

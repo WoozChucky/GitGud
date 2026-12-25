@@ -223,9 +223,9 @@ impl Core {
         transition_id: String,
     ) -> Result<(), String> {
         let adapter = self.open_jira(&account)?;
-        self.to_the_end(async move {
-            adapter.transition_issue(&key, &transition_id).await.map_err(|e| e.to_string())
-        })
+        self.send(
+            async move { adapter.transition_issue(&key, &transition_id).await.map_err(|e| e.to_string()) },
+        )
         .await
     }
 
@@ -245,8 +245,7 @@ impl Core {
         body: String,
     ) -> Result<gud_integrations::Comment, String> {
         let adapter = self.open_jira(&account)?;
-        self.to_the_end(async move { adapter.add_comment(&key, &body).await.map_err(|e| e.to_string()) })
-            .await
+        self.send(async move { adapter.add_comment(&key, &body).await.map_err(|e| e.to_string()) }).await
     }
 }
 
@@ -396,10 +395,8 @@ impl Core {
         list_id: String,
     ) -> Result<(), String> {
         let adapter = self.open_trello(&account)?;
-        self.to_the_end(
-            async move { adapter.transition_issue(&key, &list_id).await.map_err(|e| e.to_string()) },
-        )
-        .await
+        self.send(async move { adapter.transition_issue(&key, &list_id).await.map_err(|e| e.to_string()) })
+            .await
     }
 
     pub async fn trello_list_comments(
@@ -418,7 +415,6 @@ impl Core {
         body: String,
     ) -> Result<gud_integrations::Comment, String> {
         let adapter = self.open_trello(&account)?;
-        self.to_the_end(async move { adapter.add_comment(&key, &body).await.map_err(|e| e.to_string()) })
-            .await
+        self.send(async move { adapter.add_comment(&key, &body).await.map_err(|e| e.to_string()) }).await
     }
 }

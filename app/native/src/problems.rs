@@ -4,6 +4,7 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use gud_app::lifecycle::handover;
 use gud_app::problems;
 
 use crate::alive;
@@ -76,6 +77,11 @@ pub fn watch() {
         if ends_drawing(thread.name(), &text) {
             // The window would stay as it is for ever.
             alive::failed("the graphics device is gone");
+            if alive::reopens() {
+                if let Err(e) = handover::reopen(&crate::start::folder()) {
+                    problems::note(&format!("GitGud does not open again: {e}"));
+                }
+            }
             std::process::exit(exit::DEVICE_LOST);
         }
     }));

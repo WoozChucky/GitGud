@@ -8,7 +8,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use gud_update::{Ready, UpdateError, Updater};
 use serde::Serialize;
 
-use crate::{Core, Event, Running, RunningKind};
+use crate::lifecycle::handover;
+use crate::{Core, Event, Running};
 
 /// What an interface gets to hear where it is not `gud-update` that refuses;
 /// see [`for_interface`].
@@ -181,8 +182,8 @@ fn hand_over(
     leave: impl FnOnce(),
     shutdown: impl FnOnce(),
 ) -> Result<(), String> {
-    if let Some(reason) = refusal(busy) {
-        return Err(reason.into());
+    if let Some(reason) = handover::refusal(busy) {
+        return Err(handover::SwitchError::from(reason).to_string());
     }
     save()?;
     start()?;
@@ -192,21 +193,13 @@ fn hand_over(
     Ok(())
 }
 
-/// Why GitGud cannot end now. The interfaces know these words, and have a text
-/// for them in each language.
-fn refusal(busy: &[Running]) -> Option<&'static str> {
-    if busy.iter().any(|running| running.kind != RunningKind::SignIn) {
-        return Some("busy: git");
-    }
-    (!busy.is_empty()).then_some("busy: sign-in")
-}
-
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
     use std::time::Instant;
 
     use super::*;
+    use crate::RunningKind;
 
     #[test]
     fn release_pages_are_named_after_the_tag() {
@@ -313,5 +306,7 @@ mod tests {
             assert_eq!(handing_over(&[SignIn, kind], Ok(()), Ok(())), (vec![], Err("busy: git".into())));
         }
         assert_eq!(handing_over(&[SignIn], Ok(()), Ok(())), (vec![], Err("busy: sign-in".into())));
+        assert_eq!(handing_over(&[Request], Ok(()), Ok(())), (vec![], Err("busy: request".into())));
+        assert_eq!(handing_over(&[Switch], Ok(()), Ok(())), (vec![], Err("busy: git".into())));
     }
 }
