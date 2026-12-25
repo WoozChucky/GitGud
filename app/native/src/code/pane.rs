@@ -881,7 +881,7 @@ impl Pane {
     /// Whether Ctrl+C would copy anything.
     pub fn can_copy(&self) -> bool {
         if self.columns().is_some() {
-            return self.copied_columns().is_some();
+            return self.has_columns_to_copy();
         }
         let (Some(sheet), Some(selection)) = (self.sheet(), self.selection) else { return false };
         match selection.is_empty() {
@@ -2120,5 +2120,79 @@ mod tests {
             window.debug_a11y_tree_json()
         });
         assert!(tree.unwrap().unwrap().contains("could be confused with"), "read aloud with the line");
+    }
+
+    #[gpui_kit::test]
+    fn what_is_selected_stays_so_when_it_is_folded(cx: &mut TestAppContext) {
+        let window = coloured(Sheet::file("a.ts", Text::new(CODE)), cx);
+        let place = |flat, byte| Place { flat, byte };
+        // Both ways, by the arrow, the keys and the menu, which does as `fold`.
+        let copied = |cx: &mut TestAppContext| after(window, cx, |pane, _, _| pane.copied(false));
+        for (anchor, head) in
+            [(place(0, 6), place(2, 6)), (place(2, 6), place(1, 2)), (place(2, 4), place(3, 3))]
+        {
+            let selection = Selection { anchor, head, side: None };
+            after(window, cx, |pane, window, cx| {
+                pane.selection = Some(selection);
+                window.focus(&pane.focus, cx);
+            });
+            let before = copied(cx);
+            for way in 0..3 {
+                after(window, cx, |pane, _, cx| match way {
+                    0 => pane.toggle_fold(0, false, cx),
+                    1 => pane.fold(Fold::CloseAll, cx),
+                    _ => pane.fold(Fold::Level(1), cx),
+                });
+                if way == 2 {
+                    press(window, "ctrl-shift-[ ctrl-shift-[", cx);
+                }
+                assert_eq!(after(window, cx, |pane, _, _| pane.selection()), Some(selection), "{way}");
+                assert_eq!(after(window, cx, |pane, _, _| seen(pane)).len(), 4, "{way}");
+                assert_eq!(copied(cx), before);
+                // The key opens what hides it.
+                press(window, "ctrl-shift-]", cx);
+                assert!(after(window, cx, |pane, _, _| seen(pane)).len() > 4, "{way}");
+                after(window, cx, |pane, _, cx| pane.fold(Fold::OpenAll, cx));
+                assert_eq!(
+                    (after(window, cx, |pane, _, _| pane.selection()), copied(cx)),
+                    (Some(selection), before.clone())
+                );
+            }
+        }
+        // A column too.
+        after(window, cx, |pane, _, cx| put(pane, 1, 2, cx));
+        press(window, "ctrl-alt-shift-down ctrl-alt-shift-right", cx);
+        let before = copied(cx);
+        assert!(before.is_some());
+        press(window, "ctrl-k ctrl-0", cx);
+        assert_eq!(copied(cx), before);
+    }
+
+    #[gpui_kit::test]
+    fn a_column_of_a_very_long_line_is_quick(cx: &mut TestAppContext) {
+        let line = "\u{e9}1234567 ".repeat(100_000);
+        let window = coloured(compare("a\n", &format!("{line}\nend\n")), cx);
+        let (time, parts, asked) = after(window, cx, |pane, _, cx| {
+            let sheet = pane.sheet().unwrap().clone();
+            let flat = (0..sheet.len()).find(|&flat| sheet.flat(flat).new == 0).unwrap();
+            put(pane, flat, 0, cx);
+            let rows = &pane.shown.as_ref().unwrap().rows;
+            let pieces = crate::code::surface::pieces_at(rows, flat, pane.side()).unwrap().2;
+            let last = pieces.range(&line, pieces.len() - 1).start as u32;
+            let (from, to) = (Place { flat, byte: 0 }, Place { flat, byte: last + 3 });
+            let side = pane.side();
+            let (from, to) = (pane.corner_of(from, side).unwrap(), pane.corner_of(to, side).unwrap());
+            pane.set_columns(from, to, side, cx);
+            let start = std::time::Instant::now();
+            assert!(pane.can_copy());
+            let asked = start.elapsed();
+            let copied = pane.copied(false).unwrap();
+            (start.elapsed(), (copied.split("\r\n").count() as u32, pieces.len()), asked)
+        });
+        assert_eq!(parts.0, parts.1, "one part of each row");
+        assert!(parts.0 > 1000);
+        println!("1 MB: asked in {asked:?}, copied in {time:?}");
+        // It took 6 seconds even with optimization.
+        assert!(time.as_secs() < 3 && asked.as_millis() < 500, "{asked:?}, {time:?}");
     }
 }

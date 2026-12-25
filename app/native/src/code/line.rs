@@ -42,12 +42,17 @@ pub fn columns(line: &str, tab: u32) -> u32 {
 
 /// The width of a part of a line, as if it started at the first column.
 pub fn columns_in(line: &str, part: Range<usize>, tab: u32) -> u32 {
+    column_after(line, part, 0, tab)
+}
+
+/// The column that a part of a line ends at, when it begins at `column`.
+pub fn column_after(line: &str, part: Range<usize>, column: u32, tab: u32) -> u32 {
     let text = line.get(part.clone()).unwrap_or("");
     if is_plain(text) {
-        return text.len() as u32;
+        return column + text.len() as u32;
     }
     let all = text.char_indices();
-    all.fold(0, |column, (at, char)| column + columns_of(line, part.start + at, char, column, tab))
+    all.fold(column, |column, (at, char)| column + columns_of(line, part.start + at, char, column, tab))
 }
 
 /// The byte, from byte `from` on, at which a line reaches a column, and that

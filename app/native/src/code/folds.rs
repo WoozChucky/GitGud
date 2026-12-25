@@ -81,7 +81,9 @@ impl Arranged {
         let blocks = sheet.blocks(Side::New);
         let all = 0..blocks.all().len() as u32;
         let path = blocks.path(line);
-        let own = path.last().copied();
+        // The one that hides the line, as what is selected stays where it is.
+        let hiding = path.iter().copied().find(|n| self.folded.contains(n));
+        let own = hiding.or(path.last().copied());
         match what {
             Fold::Close => {
                 let open = path.iter().rev().find(|n| !self.folded.contains(n));
@@ -173,6 +175,7 @@ impl Pane {
     /// the line that stays for it.
     fn folding(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Arranged)) {
         let (top, (x, y)) = (self.top(), self.scroll.at());
+        let has_columns = self.columns().is_some();
         let Some(shown) = self.shown.as_mut().filter(|shown| matches!(shown.rows.sheet.kind, Kind::File))
         else {
             return;
@@ -186,18 +189,11 @@ impl Pane {
             let into = if rows.hidden_around(line).is_some() { 0. } else { into };
             self.scroll.put(x, rows.top(rows.row_of(line)) + into + top);
         }
-        let head_of = |place: Place| match rows.hidden_around(place.flat) {
-            Some(hidden) => {
+        // What is selected stays so, also where it is not seen.
+        if let Some(selection) = self.selection.as_mut().filter(|one| one.is_empty() && !has_columns) {
+            if let Some(hidden) = rows.hidden_around(selection.head.flat) {
                 let flat = hidden.start.saturating_sub(1);
-                Place { flat, byte: rows.sheet.at(flat, None).len() as u32 }
-            }
-            None => place,
-        };
-        if let Some(selection) = &mut self.selection {
-            let is_empty = selection.is_empty();
-            selection.head = head_of(selection.head);
-            // What is selected stays so, also where it is not seen.
-            if is_empty {
+                selection.head = Place { flat, byte: rows.sheet.at(flat, None).len() as u32 };
                 selection.anchor = selection.head;
             }
         }

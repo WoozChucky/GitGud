@@ -17,7 +17,7 @@ use gud_highlight::{colour, Style as Look};
 
 use super::bars::{self, Glyph};
 use super::colours::{is_comment, Bracket, Token};
-use super::columns::Corner;
+use super::columns::{self, Corner};
 use super::line::{self, Drawn, Odd, Pieces};
 use super::motion;
 use super::pane::{Pane, Selection, Shown};
@@ -222,7 +222,7 @@ fn text_of(sheet: &Sheet, lane: &Lane, flat: u32) -> f32 {
 
 /// The column that a line begins at, for its tabs: the sign before a line of a
 /// hunk is not part of the code.
-fn first_column(sheet: &Sheet, line: u32) -> u32 {
+pub fn first_column(sheet: &Sheet, line: u32) -> u32 {
     match &sheet.kind {
         Kind::Hunks(hunks) if hunks.numbers.get(line as usize) != Some(&(NONE, NONE)) => sheet.tab - 1,
         _ => 0,
@@ -247,6 +247,8 @@ struct Piece {
     /// How far it is moved in, in columns.
     indent: u32,
     drawn: Drawn,
+    /// The column of the line that it begins with, for tabs.
+    column: u32,
 }
 
 /// `from` is the first column that is seen, for lines too long to draw whole.
@@ -262,14 +264,14 @@ fn piece(sheet: &Sheet, side: Side, number: u32, pieces: &Pieces, row: u32, from
             line::columns_in(text, 0..range.start, sheet.tab)
         };
         let drawn = Drawn::new(text, range.clone(), column, sheet.tab);
-        return Piece { range, indent: pieces.indent(row), drawn };
+        return Piece { range, indent: pieces.indent(row), drawn, column };
     }
     // Two windows cover whatever is seen, however it is scrolled.
     let first = from / WINDOW * WINDOW;
     let (begin, column) = line::byte_at(text, 0, first, start, sheet.tab, FARTHEST);
     let range = begin..line::byte_at(text, begin, 4 * WINDOW, 0, sheet.tab, FARTHEST).0;
     let drawn = Drawn::new(text, range.clone(), column, sheet.tab);
-    Piece { range, indent: column - start, drawn }
+    Piece { range, indent: column - start, drawn, column }
 }
 
 fn shape(piece: &Piece, window: &Window) -> ShapedLine {
@@ -1114,7 +1116,10 @@ impl Brush<'_> {
             add(&range, colour);
         }
         if let Some(columns) = self.pane.columns().filter(|_| one.selection.is_some()) {
-            if let Some(range) = columns.range_in(&self.shown.rows, one.flat, part.row) {
+            let Piece { range, indent, column, .. } = &part.piece;
+            let (range, indent, column) = (range.clone(), *indent, *column);
+            let row = columns::Row { flat: one.flat, row: part.row, line: one.line, range, indent, column };
+            if let Some(range) = columns.range_in(&row, self.shown.rows.sheet.tab) {
                 if let Some(mut bounds) = part.stretch(range.start, Some(range.end), edge) {
                     // Where nothing is in it, it can be seen that it goes on.
                     bounds.size.width = bounds.size.width.max(px(1.));

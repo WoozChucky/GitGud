@@ -32,51 +32,71 @@ pub struct Columns {
     own: Selection,
 }
 
+/// One row of a line, as it is drawn.
+pub struct Row<'a> {
+    pub flat: u32,
+    pub row: u32,
+    /// The whole line, and the bytes of it that are in this row.
+    pub line: &'a str,
+    pub range: Range<usize>,
+    pub indent: u32,
+    /// The column of the line that it begins with, for tabs.
+    pub column: u32,
+}
+
 impl Columns {
-    /// The bytes of one row of a line that are in it. Nothing for a row that
-    /// ends before it.
-    pub fn range_in(&self, rows: &Arranged, flat: u32, row: u32) -> Option<Range<usize>> {
+    /// The bytes of a row that are in it. Nothing for a row that ends before it.
+    pub fn range_in(&self, row: &Row, tab: u32) -> Option<Range<usize>> {
         let at = |corner: Corner| (corner.flat, corner.row);
         let (first, last) = (at(self.from).min(at(self.to)), at(self.from).max(at(self.to)));
-        if !(first..=last).contains(&(flat, row)) {
+        if !(first..=last).contains(&(row.flat, row.row)) {
             return None;
         }
         let (left, right) = (self.from.column.min(self.to.column), self.from.column.max(self.to.column));
-        let (side, number, pieces) = surface::pieces_at(rows, flat, self.own.side)?;
-        let text = rows.sheet.text(side).line(number);
-        let piece = pieces.range(text, row);
-        let indent = pieces.indent(row);
-        let tab = rows.sheet.tab;
-        let start = if row == 0 { 0 } else { line::columns_in(text, 0..piece.start, tab) };
         let byte = |column: u32| {
-            let wanted = column.saturating_sub(indent);
-            let (byte, there) = line::byte_at(text, piece.start, wanted, start, tab, FARTHEST);
-            (byte.min(piece.end), there - start)
+            let wanted = column.saturating_sub(row.indent);
+            let (byte, there) = line::byte_at(row.line, row.range.start, wanted, row.column, tab, FARTHEST);
+            (byte.min(row.range.end), there - row.column)
         };
         let (from, there) = byte(left);
-        if there + indent < left {
+        if there + row.indent < left {
             return None;
         }
         Some(from..byte(right).0.max(from))
     }
 
-    /// All of it that is copied, the hidden lines too. Removed lines only when
-    /// there is nothing else, as everywhere.
-    fn text(&self, rows: &Arranged) -> Vec<String> {
+    /// Each part of it that is copied, of the hidden lines too. Removed lines
+    /// only when there is nothing else, as everywhere.
+    fn parts<'a>(&'a self, rows: &'a Arranged) -> impl Iterator<Item = &'a str> {
         let (sheet, side) = (&rows.sheet, self.own.side);
         let is_removed = |flat: u32| sheet.is_diff() && sheet.flat(flat).new == NONE;
         let flats = self.from.flat.min(self.to.flat)..=self.from.flat.max(self.to.flat);
-        let flats = flats.filter(|&flat| sheet.line(flat, side).is_some());
+        let flats = flats.filter(move |&flat| sheet.line(flat, side).is_some());
         let is_only_removed = side == Some(Side::Old) || flats.clone().all(is_removed);
-        let mut all = Vec::new();
-        for flat in flats.filter(|&flat| is_only_removed || !is_removed(flat)) {
-            let Some((side, number, pieces)) = surface::pieces_at(rows, flat, side) else { continue };
-            let text = sheet.text(side).line(number);
-            let parts = (0..pieces.len()).filter_map(|row| self.range_in(rows, flat, row));
-            all.extend(parts.map(|part| text.get(part).unwrap_or("").to_owned()));
-        }
-        all
+        flats
+            .filter(move |&flat| is_only_removed || !is_removed(flat))
+            .flat_map(move |flat| rows_of(rows, flat, side))
+            .filter_map(|row| row.line.get(self.range_in(&row, rows.sheet.tab)?))
     }
+}
+
+/// The rows of a line. Its columns are counted once for all of them: a line can
+/// have thousands.
+fn rows_of(rows: &Arranged, flat: u32, side: Option<Side>) -> impl Iterator<Item = Row<'_>> {
+    let tab = rows.sheet.tab;
+    surface::pieces_at(rows, flat, side).into_iter().flat_map(move |(side, number, pieces)| {
+        let mut column = surface::first_column(&rows.sheet, number);
+        let line = rows.sheet.text(side).line(number);
+        (0..pieces.len()).map(move |row| {
+            let range = pieces.range(line, row);
+            let one = Row { flat, row, line, range: range.clone(), indent: pieces.indent(row), column };
+            // Very long lines are drawn without, as counting takes too long.
+            if line.len() < line::LONG {
+                column = line::column_after(line, range, column, tab);
+            }
+            one
+        })
+    })
 }
 
 impl Pane {
@@ -87,31 +107,44 @@ impl Pane {
 
     /// What is copied of it. `None` when nothing but empty places is in it.
     pub(super) fn copied_columns(&self) -> Option<String> {
-        let parts = self.columns()?.text(&self.shown.as_ref()?.rows);
-        parts.iter().any(|part| !part.is_empty()).then(|| parts.join("\r\n"))
+        if !self.has_columns_to_copy() {
+            return None;
+        }
+        let parts: Vec<_> = self.columns()?.parts(&self.shown.as_ref()?.rows).collect();
+        Some(parts.join("\r\n"))
     }
 
-    fn corner_of(&self, place: Place, side: Option<Side>) -> Option<Corner> {
+    /// Only looks as far as the first of it.
+    pub(super) fn has_columns_to_copy(&self) -> bool {
+        let Some((columns, shown)) = self.columns().zip(self.shown.as_ref()) else { return false };
+        columns.parts(&shown.rows).any(|part| !part.is_empty())
+    }
+
+    pub(super) fn corner_of(&self, place: Place, side: Option<Side>) -> Option<Corner> {
         let rows = &self.shown.as_ref()?.rows;
-        let (side, number, pieces) = surface::pieces_at(rows, place.flat, side)?;
-        let text = rows.sheet.text(side).line(number);
-        let row = pieces.find(place.byte as usize);
-        let before = pieces.range(text, row).start..place.byte as usize;
-        let column = pieces.indent(row) + line::columns_in(text, before, rows.sheet.tab);
-        Some(Corner { flat: place.flat, row, column })
+        let byte = place.byte as usize;
+        // Between two rows it is the lower one.
+        let one = rows_of(rows, place.flat, side).take_while(|one| one.range.start <= byte).last()?;
+        let end = line::column_after(one.line, one.range.start..byte, one.column, rows.sheet.tab);
+        Some(Corner { flat: place.flat, row: one.row, column: one.indent + end - one.column })
     }
 
-    fn set_columns(&mut self, from: Corner, to: Corner, side: Option<Side>, cx: &mut Context<Self>) {
+    pub(super) fn set_columns(
+        &mut self,
+        from: Corner,
+        to: Corner,
+        side: Option<Side>,
+        cx: &mut Context<Self>,
+    ) {
         let own = Selection { side, ..Selection::default() };
         let mut columns = Columns { from, to, own };
         let Some(rows) = self.shown.as_ref().map(|shown| &shown.rows) else { return };
         // The caret is at the moving corner, or at the end of its line.
-        let caret = Columns { from: to, ..columns }.range_in(rows, to.flat, to.row);
-        let byte = caret.map(|range| range.start).or_else(|| {
-            let (side, number, pieces) = surface::pieces_at(rows, to.flat, side)?;
-            Some(pieces.range(rows.sheet.text(side).line(number), to.row).end)
+        let caret = rows_of(rows, to.flat, side).nth(to.row as usize).map(|row| {
+            let range = Columns { from: to, ..columns }.range_in(&row, rows.sheet.tab);
+            range.map_or(row.range.end, |range| range.start)
         });
-        let head = Place { flat: to.flat, byte: byte.unwrap_or(0) as u32 };
+        let head = Place { flat: to.flat, byte: caret.unwrap_or(0) as u32 };
         columns.own = Selection { anchor: head, head, side };
         self.selection = Some(columns.own);
         self.columns = Some(columns);
