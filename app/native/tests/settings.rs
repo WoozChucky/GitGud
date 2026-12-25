@@ -95,6 +95,23 @@ fn agree(ui: &mut Ui, button: &str) {
     ui.press("enter");
 }
 
+/// While it is there, no secret of the first profile can be stored or deleted.
+/// The other tests share the store, so it also ends when a test fails.
+struct Stuck;
+
+impl Stuck {
+    fn now() -> Self {
+        set_stuck("default", true);
+        Self
+    }
+}
+
+impl Drop for Stuck {
+    fn drop(&mut self) {
+        set_stuck("default", false);
+    }
+}
+
 /// While it is there, nothing else that has its turn in the core is done.
 struct Turn(Option<std::sync::mpsc::Sender<()>>, Option<CoreTask<()>>);
 
@@ -1428,7 +1445,7 @@ fn a_disconnect_that_fails_is_said(cx: &mut TestAppContext) {
     place.connected_to(&host, "codeberg");
     place.connected_to(&host, "gitlab");
     let (mut ui, _, core) = at_accounts(&place, &host, &[], cx);
-    set_stuck("default", true);
+    let stuck = Stuck::now();
     click_card(&mut ui, "codeberg", "Disconnect");
     agree(&mut ui, "Disconnect");
     shows(&mut ui, "why not", |ui| errors(ui).len() == 1);
@@ -1441,7 +1458,7 @@ fn a_disconnect_that_fails_is_said(cx: &mut TestAppContext) {
     agree(&mut ui, "Continue");
     wait(ui.cx, 100);
     assert_eq!(core.hosting_servers(active(&core)).unwrap().gitlab.as_deref(), Some(host.address()));
-    set_stuck("default", false);
+    drop(stuck);
     assert_eq!((token("codeberg").is_some(), token("gitlab").is_some()), (true, true));
 
     // One that is gone already is what was wanted.
@@ -1703,10 +1720,10 @@ fn a_remembered_login_is_forgotten(cx: &mut TestAppContext) {
         ui.elements().iter().filter_map(|one| one.description().map(str::to_owned)).collect::<Vec<_>>()
     };
     shows(&mut ui, "all three", |ui| kinds.iter().all(|kind| said(ui).iter().any(|said| said == kind)));
-    set_stuck("default", true);
+    let stuck = Stuck::now();
     ui.click("Forget C:/keys/id_ed25519");
     shows(&mut ui, "why not", |ui| errors(ui).len() == 1);
-    set_stuck("default", false);
+    drop(stuck);
     ui.click("Forget C:/keys/id_ed25519");
     shows(&mut ui, "it is gone", |ui| !ui.has("Forget C:/keys/id_ed25519"));
     assert_eq!(core.get_settings().unwrap().remembered.len(), 2);
