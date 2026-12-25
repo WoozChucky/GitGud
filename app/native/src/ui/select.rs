@@ -152,10 +152,15 @@ impl Select {
 
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.weak_entity();
-        let items = self.options.iter().enumerate().map(|(at, option)| {
-            let this = this.clone();
+        let items = self.options.iter().map(|option| {
+            let (this, value) = (this.clone(), option.value.clone());
             MenuItem::new(option.label.clone(), move |_, cx| {
-                let _ = this.update(cx, |this, cx| this.choose(at, cx));
+                // There may be others by now.
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(at) = this.options.iter().position(|option| option.value == value) {
+                        this.choose(at, cx);
+                    }
+                });
             })
         });
         let bounds = self.bounds.get();
