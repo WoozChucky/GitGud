@@ -12,7 +12,9 @@ use gpui::{
 use gpui_base::TestSupportExt as _;
 use gud_app::account::UNKNOWN_COMMITS;
 use gud_app::hosting::Host;
-use gud_integrations::{Comment, Discussion, PrStack, PrState, PullRequest, Review, ReviewState};
+use gud_integrations::{
+    Comment, Discussion, MergeOutcome, PrStack, PrState, PullRequest, Review, ReviewState,
+};
 use gud_markdown::Breaks;
 use gud_ui_core::hosting::Provider;
 
@@ -40,7 +42,7 @@ struct Writes {
 }
 
 impl Writes {
-    fn merge(&self, method: SharedString, cx: &App) -> Task<Result<(), String>> {
+    fn merge(&self, method: SharedString, cx: &App) -> Task<Result<MergeOutcome, String>> {
         let (host, number, head) = (self.host.clone(), self.number, self.head.clone());
         let sent = self
             .bridge
@@ -151,8 +153,9 @@ pub struct Wanted(pub PullRequest);
 /// What a host said to a merge or a review.
 pub enum Said {
     Merged,
-    /// Somebody else may have changed it meanwhile.
-    No,
+    /// It said no, and somebody else may have changed it meanwhile. Or a merge
+    /// waits there.
+    Unsure,
     /// It was asked how it is now.
     Now(Box<PullRequest>),
 }
@@ -388,7 +391,7 @@ impl PullDetail {
             cx.spawn(async move |cx| {
                 let answer = answer.await;
                 if answer.is_err() {
-                    cx.update(|cx| on_said(number, Said::No, cx));
+                    cx.update(|cx| on_said(number, Said::Unsure, cx));
                 }
                 answer
             })
@@ -469,11 +472,16 @@ impl PullDetail {
                 return;
             }
             cx.update(|cx| {
-                let then = move |(), cx: &mut App| {
-                    if profile.holds() {
-                        tell(texts(cx).with("toasts.prMerged", &[("number", &number)]), cx);
-                        on_said(number, Said::Merged, cx);
+                let then = move |outcome, cx: &mut App| {
+                    if !profile.holds() {
+                        return;
                     }
+                    let (text, said) = match outcome {
+                        MergeOutcome::Merged => ("toasts.prMerged", Said::Merged),
+                        MergeOutcome::Queued => ("toasts.prQueued", Said::Unsure),
+                    };
+                    tell(texts(cx).with(text, &[("number", &number)]), cx);
+                    on_said(number, said, cx);
                 };
                 unsent.update(cx, |unsent, cx| unsent.send(&key, send, then, cx));
             });

@@ -17,8 +17,8 @@ use serde_json::{json, Value};
 use crate::adapter::{HostingAdapter, MAX_BRANCHES};
 use crate::error::{snippet, unreadable, IntegrationsError};
 use crate::models::{
-    AccountRepo, Comment, Discussion, Issue, IssueState, MergeMethod, NewPullRequest, PrState, PullRequest,
-    RepoInfo, RepoRef, UserRef,
+    AccountRepo, Comment, Discussion, Issue, IssueState, MergeMethod, MergeOutcome, NewPullRequest, PrState,
+    PullRequest, RepoInfo, RepoRef, UserRef,
 };
 use crate::reading::Reading;
 
@@ -565,7 +565,7 @@ impl HostingAdapter for BitbucketAdapter {
         number: u64,
         method: MergeMethod,
         seen: Option<&str>,
-    ) -> Result<(), IntegrationsError> {
+    ) -> Result<MergeOutcome, IntegrationsError> {
         // Its API cannot be told which commit is meant, so this looks right
         // before. What comes in the moment between is merged with the rest.
         if seen.is_some() && self.get_pr(repo, number).await?.is_ahead_of(seen) {
@@ -595,11 +595,13 @@ impl HostingAdapter for BitbucketAdapter {
         if !status.is_success() {
             return Err(map_error(status.as_u16(), &text, &what, &[&self.token]));
         }
-        // 200 = merged now (PR object in the body); 202 = queued behind
-        // an active merge queue (polling link in the Location header).
-        // Both are success for the fire-and-confirm contract — no queue
-        // progress polling.
-        Ok(())
+        // 202: it goes on there, behind others or because it takes long. The pull
+        // request can say that it is queued, too.
+        let is_queued = || {
+            let pull = serde_json::from_str::<Value>(&text).unwrap_or_default();
+            pull["queued"] == true && pull["state"] != "MERGED"
+        };
+        Ok(if status.as_u16() == 202 || is_queued() { MergeOutcome::Queued } else { MergeOutcome::Merged })
     }
 
     async fn list_issues(

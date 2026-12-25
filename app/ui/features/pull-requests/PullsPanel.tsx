@@ -113,7 +113,7 @@ function RepoPulls(props: {
       {view.kind !== 'error' && rows.map(pr => <Fragment key={pr.number}>
         <PullRow pr={pr} selected={pr === detail} shell={shell} onClick={() => props.onSelect(pr !== detail && host ? { host, pr } : null)}/>
         {pr === detail && host && <PullDetail pr={pr} host={host} shell={shell}
-          revision={loaded} onSelect={pr => props.onSelect({ host, pr })} onMerged={() => { props.onMerged(host, pr); props.onRetry(); }} onRefused={() => void look()} onNow={pr => setLooked({ host, pr })}/>}
+          revision={loaded} onSelect={pr => props.onSelect({ host, pr })} onMerged={() => { props.onMerged(host, pr); props.onRetry(); }} onUnsure={() => void look()} onNow={pr => setLooked({ host, pr })}/>}
       </Fragment>)}
       {items.length > 0 && !items.some(matches) && <EmptyState icon="search" title={t('tabs.pulls.noMatch')} hint={t('tabs.pulls.noMatchHint')} compact/>}
     </div>

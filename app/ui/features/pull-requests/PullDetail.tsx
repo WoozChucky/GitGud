@@ -37,14 +37,15 @@ export type PullDetailProps = {
   revision: number;
   onSelect: (pr: PullRequest) => void;
   onMerged: () => void;
-  /** The host said no to a merge or a review: somebody else may have changed it. */
-  onRefused: () => void;
+  /** The host said no to a merge or a review, or a merge waits there: somebody
+   * has to ask how it is now. */
+  onUnsure: () => void;
   /** The host was asked how it is now. */
   onNow: (pr: PullRequest) => void;
 };
 
 /** Mounted per PR: drafts, choices and pending requests never carry over. */
-export function PullDetail({ shell, host, pr, revision, onSelect, onMerged, onRefused, onNow }: PullDetailProps) {
+export function PullDetail({ shell, host, pr, revision, onSelect, onMerged, onUnsure, onNow }: PullDetailProps) {
   const { t } = shell;
   const keys = PROVIDERS[host.provider];
   const [method, setMethod] = useState<MergeMethod>('merge');
@@ -79,14 +80,18 @@ export function PullDetail({ shell, host, pr, revision, onSelect, onMerged, onRe
         confirmLabel: t('tabs.pulls.merge'),
       });
       if (!accepted) return;
-      await shell.invoke('repo_pr_merge', { host, number: pr.number, method, head: pr.head_commit });
+      const outcome = await shell.invoke<'merged' | 'queued'>('repo_pr_merge', { host, number: pr.number, method, head: pr.head_commit });
+      if (outcome === 'queued') {
+        shell.toast(t('toasts.prQueued', { number: pr.number }));
+        return onUnsure();
+      }
       shell.toast(t('toasts.prMerged', { number: pr.number }));
       // It closes, and the keyboard goes on from the list.
       if (detail.current?.contains(document.activeElement)) detail.current.closest<HTMLElement>('#pulls-panel')?.focus();
       onMerged();
     } catch (error) {
       shell.toast(String(error), true);
-      onRefused();
+      onUnsure();
     } finally {
       setMerging(false);
     }
@@ -120,7 +125,7 @@ export function PullDetail({ shell, host, pr, revision, onSelect, onMerged, onRe
     {open && isAhead(pr, openedAt) && <p id="pr-new-commits" className="hint" role="status">{t('tabs.pulls.newCommits')}</p>}
     {pr.body.trim() && <div id="pr-description"><Markdown text={pr.body} onLink={url => openUrl(shell, url)} breaks/></div>}
     {open && keys.hasStacks && <StackSection {...{ shell, host, pr, revision, onSelect }}/>}
-    {open && keys.hasReviews && <ReviewSection {...{ shell, host, pr, revision, onRefused, onNow }}/>}
+    {open && keys.hasReviews && <ReviewSection {...{ shell, host, pr, revision, onUnsure, onNow }}/>}
     <CommentList id="pr-comments" comments={comments} emptyText={t('tabs.pulls.noComments')} shell={shell} onLink={url => openUrl(shell, url)}/>
     <CommentBox rowId="pr-comment-row" inputId="pr-comment-input" buttonId="btn-pr-comment" about={aboutPull(host, pr.number)}
       placeholder={t('tabs.pulls.commentPlaceholder')} label={t('tabs.pulls.comment')} onSubmit={comment}/>
@@ -152,7 +157,7 @@ function StackSection({ shell, host, pr, revision, onSelect }: SectionProps & { 
   </div>;
 }
 
-function ReviewSection({ shell, host, pr, revision, onRefused, onNow }: SectionProps & Pick<PullDetailProps, 'onRefused' | 'onNow'>) {
+function ReviewSection({ shell, host, pr, revision, onUnsure, onNow }: SectionProps & Pick<PullDetailProps, 'onUnsure' | 'onNow'>) {
   const { t } = shell;
   const [submitted, setSubmitted] = useState(0);
   const { text: draft, sending, write, send } = useUnsent(aboutPull(host, pr.number) + '\0review');
@@ -174,7 +179,7 @@ function ReviewSection({ shell, host, pr, revision, onRefused, onNow }: SectionP
       void lookAfter(pr.head_commit);
     } catch (failure) {
       shell.toast(String(failure), true);
-      onRefused();
+      onUnsure();
       return false;
     }
     return true;

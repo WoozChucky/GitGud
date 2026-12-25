@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use gud_git::ops;
 use gud_integrations::{
-    IntegrationsError, IssueState, MergeMethod, NewPullRequest, PrState, PullRequest, RepoRef,
+    IntegrationsError, IssueState, MergeMethod, MergeOutcome, NewPullRequest, PrState, PullRequest, RepoRef,
     ResolvedHosting,
 };
 use serde::Serialize;
@@ -53,7 +53,7 @@ impl Core {
         method: String,
         // The newest commit the user has seen, as `head_commit` told.
         head: Option<String>,
-    ) -> Result<(), String> {
+    ) -> Result<MergeOutcome, String> {
         let method = match method.as_str() {
             "squash" => MergeMethod::Squash,
             "rebase" => MergeMethod::Rebase,

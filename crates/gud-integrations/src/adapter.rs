@@ -6,8 +6,9 @@ use async_trait::async_trait;
 
 use crate::error::IntegrationsError;
 use crate::models::{
-    AccountRepo, Comment, Discussion, Issue, IssueQuery, IssueState, MergeMethod, NewPullRequest, PrStack,
-    PrState, PullRequest, RepoInfo, RepoRef, Review, ReviewState, StatusTransition, TrackerIssue, UserRef,
+    AccountRepo, Comment, Discussion, Issue, IssueQuery, IssueState, MergeMethod, MergeOutcome,
+    NewPullRequest, PrStack, PrState, PullRequest, RepoInfo, RepoRef, Review, ReviewState, StatusTransition,
+    TrackerIssue, UserRef,
 };
 
 /// Enough to choose from; reading more would take too long.
@@ -56,7 +57,7 @@ pub trait HostingAdapter: Send + Sync {
         number: u64,
         method: MergeMethod,
         seen: Option<&str>,
-    ) -> Result<(), IntegrationsError>;
+    ) -> Result<MergeOutcome, IntegrationsError>;
 
     /// Why a merge was refused, for hosts that give the same answer to new
     /// commits and to conflicts.

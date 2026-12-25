@@ -168,6 +168,18 @@ describe('pull request detail', () => {
     expect($('#pr-detail')).toBeNull();
     expect(calls('repo_pulls')).toHaveLength(2);
   });
+  it('says that a merge is queued, and reads it again', async () => {
+    handlers.repo_pr_merge = () => 'queued';
+    handlers.repo_pr = () => pull(1, { title: 'Now' });
+    await render();
+    await open();
+    await click($('#btn-pr-merge'));
+    await settle();
+    expect(shell.toast.mock.calls).toEqual([['toasts.prQueued {"number":1}']]);
+    expect(calls('repo_pr')).toEqual([{ host: at('a'), number: 1 }]);
+    expect([$('#pr-detail-head strong').textContent, $('#btn-pr-merge') !== null]).toEqual(['Now', true]);
+    expect(calls('repo_pulls')).toHaveLength(1);
+  });
   it('keeps the keyboard while it merges, and has it in the list afterwards', async () => {
     const merging = deferred<void>();
     handlers.repo_pr_merge = () => merging.promise;

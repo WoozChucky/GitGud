@@ -81,6 +81,15 @@ pub enum MergeMethod {
     Rebase,
 }
 
+/// What became of a merge that the host has taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MergeOutcome {
+    Merged,
+    /// It waits for its turn, and can still fail.
+    Queued,
+}
+
 impl MergeMethod {
     /// Provider wire value (GitHub `merge_method` enum).
     pub fn wire(&self) -> &'static str {

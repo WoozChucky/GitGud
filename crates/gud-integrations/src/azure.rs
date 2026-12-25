@@ -28,8 +28,8 @@ use crate::adapter::{HostingAdapter, MAX_BRANCHES};
 use crate::error::{snippet, unreadable, IntegrationsError};
 use crate::html::html_to_markdown;
 use crate::models::{
-    AccountRepo, Comment, Discussion, Issue, IssueState, Label, MergeMethod, NewPullRequest, PrState,
-    PullRequest, RepoInfo, RepoRef, UserRef,
+    AccountRepo, Comment, Discussion, Issue, IssueState, Label, MergeMethod, MergeOutcome, NewPullRequest,
+    PrState, PullRequest, RepoInfo, RepoRef, UserRef,
 };
 use crate::reading::Reading;
 
@@ -827,7 +827,7 @@ impl HostingAdapter for AzureDevOpsAdapter {
         number: u64,
         method: MergeMethod,
         seen: Option<&str>,
-    ) -> Result<(), IntegrationsError> {
+    ) -> Result<MergeOutcome, IntegrationsError> {
         let what = format!("merge of pull request #{} of {}", number, repo.full_name());
         // 1. GET the PR: read lastMergeSourceCommit + pre-check status.
         let v = self.call(reqwest::Method::GET, &Self::pr_path(repo, number)?, &[], None, &what).await?;
@@ -863,7 +863,7 @@ impl HostingAdapter for AzureDevOpsAdapter {
             return Err(self.why_not_merged(repo, number, seen).await);
         }
         self.read_text(resp, &what).await?;
-        Ok(())
+        Ok(MergeOutcome::Merged)
     }
 
     async fn list_issues(

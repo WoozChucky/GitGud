@@ -1451,7 +1451,7 @@ async fn repo_pr_merge(
     number: u64,
     method: String,
     head: Option<String>,
-) -> Result<(), String> {
+) -> Result<gud_integrations::MergeOutcome, String> {
     state.repo_pr_merge(host, number, method, head).await
 }
 

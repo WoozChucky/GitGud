@@ -15,8 +15,8 @@ use serde_json::{json, Value};
 use crate::adapter::{HostingAdapter, MAX_BRANCHES};
 use crate::error::{snippet, unreadable, IntegrationsError};
 use crate::models::{
-    AccountRepo, Comment, Discussion, Issue, IssueState, Label, MergeMethod, NewPullRequest, PrStack,
-    PrState, PullRequest, RepoInfo, RepoRef, Review, ReviewState, UserRef,
+    AccountRepo, Comment, Discussion, Issue, IssueState, Label, MergeMethod, MergeOutcome, NewPullRequest,
+    PrStack, PrState, PullRequest, RepoInfo, RepoRef, Review, ReviewState, UserRef,
 };
 use crate::paging::{has_next, last_page, newest, Page};
 
@@ -598,7 +598,7 @@ impl HostingAdapter for GitHubAdapter {
         number: u64,
         method: MergeMethod,
         seen: Option<&str>,
-    ) -> Result<(), IntegrationsError> {
+    ) -> Result<MergeOutcome, IntegrationsError> {
         let what = format!("merge of pull request #{} of {}", number, repo.full_name());
         let path = format!("{}/pulls/{}/merge", Self::repo_path(repo), number);
         let url = self.build_url(&path, &[]);
@@ -621,7 +621,7 @@ impl HostingAdapter for GitHubAdapter {
         if !status.is_success() {
             return Err(map_error(status.as_u16(), &headers, &text, &what, &[&self.token]));
         }
-        Ok(())
+        Ok(MergeOutcome::Merged)
     }
 
     async fn list_issues(

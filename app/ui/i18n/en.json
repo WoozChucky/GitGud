@@ -874,6 +874,7 @@
     "more": " (+{n} more)",
     "noRemote": "No remote configured for this repository.",
     "prMerged": "PR #{number} merged.",
+    "prQueued": "PR #{number} is queued and not merged yet.",
     "reviewSubmitted": "Review submitted — {state}.",
     "reviewOutdated": "Your review is about older commits: there are new ones by now.",
     "branchDeleted": "Deleted {name}.",

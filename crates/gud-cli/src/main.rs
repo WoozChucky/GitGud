@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use gud_git::ops;
 use gud_integrations::{
     Discussion, GitHubAdapter, HostingAdapter, IssueQuery, IssueState, IssueTrackerAdapter, MergeMethod,
-    PrState,
+    MergeOutcome, PrState,
 };
 use gud_ipc::{SocketClient, DOMAIN_CLI};
 use gud_store::{Login, Settings};
@@ -600,14 +600,18 @@ async fn cmd_pr(repo: &Path, parsed: &args::ParsedArgs) -> i32 {
                 Some("rebase") => MergeMethod::Rebase,
                 _ => MergeMethod::Merge,
             };
-            if let Err(e) = adapter.merge_pr(&repo_ref, number, method, None).await {
-                eprintln!("gud: {e}");
-                return 1;
-            }
+            let done = match adapter.merge_pr(&repo_ref, number, method, None).await {
+                Ok(MergeOutcome::Merged) => "merged",
+                Ok(MergeOutcome::Queued) => "queued",
+                Err(e) => {
+                    eprintln!("gud: {e}");
+                    return 1;
+                }
+            };
             if parsed.json {
-                return emit_json(&serde_json::json!({ "merged": number, "method": method.wire() }));
+                return emit_json(&serde_json::json!({ done: number, "method": method.wire() }));
             }
-            println!("merged #{} via {}", number, method.wire());
+            println!("{done} #{number} via {}", method.wire());
             0
         }
     }

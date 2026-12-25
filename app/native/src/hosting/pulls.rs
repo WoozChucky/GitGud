@@ -282,8 +282,8 @@ impl PullsPanel {
         let on_said = move |number: u64, said: Said, cx: &mut App| {
             let _ = this.update(cx, |this, cx| match said {
                 Said::Merged => this.merged(&of, number, cx),
-                Said::No if this.is_it(&of, number) => this.look(cx),
-                Said::No => {}
+                Said::Unsure if this.is_it(&of, number) => this.look(cx),
+                Said::Unsure => {}
                 Said::Now(pull) => this.follow_one(&of, *pull, cx),
             });
         };

@@ -13,8 +13,8 @@ use serde_json::{json, Value};
 use crate::adapter::{HostingAdapter, MAX_BRANCHES};
 use crate::error::{snippet, unreadable, IntegrationsError};
 use crate::models::{
-    AccountRepo, Comment, Discussion, Issue, IssueState, Label, MergeMethod, NewPullRequest, PrState,
-    PullRequest, RepoInfo, RepoRef, Review, ReviewState, UserRef,
+    AccountRepo, Comment, Discussion, Issue, IssueState, Label, MergeMethod, MergeOutcome, NewPullRequest,
+    PrState, PullRequest, RepoInfo, RepoRef, Review, ReviewState, UserRef,
 };
 use crate::paging::{newest, Page};
 
@@ -426,7 +426,7 @@ impl HostingAdapter for CodebergAdapter {
         number: u64,
         method: MergeMethod,
         seen: Option<&str>,
-    ) -> Result<(), IntegrationsError> {
+    ) -> Result<MergeOutcome, IntegrationsError> {
         let path = format!("{}/pulls/{number}/merge", repo_path(repo));
         let what = format!("merge of pull request #{number} of {}", repo.full_name());
         let mut body = json!({ "Do": method.wire() });
@@ -436,7 +436,7 @@ impl HostingAdapter for CodebergAdapter {
         // Success has no body. 405 = not allowed or not ready, 409 = conflict
         // or new commits.
         match self.send(reqwest::Method::POST, &path, Some(body), &what).await {
-            Ok(_) => Ok(()),
+            Ok(_) => Ok(MergeOutcome::Merged),
             Err(IntegrationsError::Http { status: 405, .. }) => Err(IntegrationsError::NotMergeable),
             Err(IntegrationsError::Http { status: 409, .. }) => {
                 Err(self.why_not_merged(repo, number, seen).await)

@@ -16,8 +16,8 @@ use serde_json::{json, Value};
 use crate::adapter::{HostingAdapter, MAX_BRANCHES};
 use crate::error::{snippet, unreadable, IntegrationsError};
 use crate::models::{
-    AccountRepo, Comment, Discussion, Issue, IssueState, Label, MergeMethod, NewPullRequest, PrState,
-    PullRequest, RepoInfo, RepoRef, UserRef,
+    AccountRepo, Comment, Discussion, Issue, IssueState, Label, MergeMethod, MergeOutcome, NewPullRequest,
+    PrState, PullRequest, RepoInfo, RepoRef, UserRef,
 };
 use crate::reading::Reading;
 
@@ -495,7 +495,7 @@ impl HostingAdapter for GitLabAdapter {
         number: u64,
         method: MergeMethod,
         seen: Option<&str>,
-    ) -> Result<(), IntegrationsError> {
+    ) -> Result<MergeOutcome, IntegrationsError> {
         // GitLab's merge endpoint takes no per-request method parameter
         // (verified against docs.gitlab.com 2026-12-22): the project's
         // configured merge method applies server-side. Squash is the only
@@ -530,7 +530,7 @@ impl HostingAdapter for GitLabAdapter {
         if !status.is_success() {
             return Err(map_error(status.as_u16(), &headers, &text, &what, &[&self.token]));
         }
-        Ok(())
+        Ok(MergeOutcome::Merged)
     }
 
     async fn list_issues(

@@ -482,6 +482,43 @@ fn merging_asks_and_reloads_list_and_repository(cx: &mut TestAppContext) {
     assert_eq!(sent.json()["merge_method"], "squash");
 }
 
+#[gpui_kit::test]
+fn a_merge_that_waits_is_said_to_be_queued(cx: &mut TestAppContext) {
+    const LIST: &str = "/bitbucket/repositories/example/shop/pullrequests";
+    const NUMBER_ONE: &str = "/bitbucket/repositories/example/shop/pullrequests/1";
+    const MERGE: &str = "/bitbucket/repositories/example/shop/pullrequests/1/merge";
+    let (place, host) = (Place::new(cx), Host::start());
+    let path = place.repo_at(&host, "bitbucket");
+    let one = |title: &str| {
+        json!({
+            "id": 1, "title": title, "state": "OPEN", "author": { "display_name": "ana", "links": {} },
+            "source": { "branch": { "name": "topic" }, "commit": { "hash": "aaa" } },
+            "destination": { "branch": { "name": "main" } },
+            "links": { "html": { "href": "https://bitbucket.org/example/shop/1" } },
+            "created_on": "2026-01-01T00:00:00Z", "updated_on": "2026-01-01T00:00:00Z",
+        })
+    };
+    host.answers("GET", LIST, 200, json!({ "values": [one("One")] }));
+    host.answers("GET", NUMBER_ONE, 200, one("One"));
+    host.answers("POST", MERGE, 202, json!({}));
+    let (mut ui, _) = start(&place, &[&path], cx);
+    ui.resize(1400., 1600.);
+    fold(&mut ui, "pulls", true);
+    shows(&mut ui, "the list", |ui| ui.has("#1 One"));
+    ui.click("#1 One");
+    shows(&mut ui, "its card", |ui| ui.has("Merge"));
+    let gate = host.holds(MERGE);
+    ui.click("Merge");
+    ui.press("enter");
+    until(ui.cx, "it is sent", |_| host.count("POST", MERGE) == 1);
+    host.answers("GET", NUMBER_ONE, 200, one("One, in the queue"));
+    gate.open();
+    shows(&mut ui, "that it waits", |ui| ui.has("PR #1 is queued and not merged yet."));
+    shows(&mut ui, "how it is now", |ui| ui.has("#1 One, in the queue"));
+    assert!(is_open(&mut ui, "#1 One, in the queue") && ui.has("Merge"));
+    assert_eq!(host.count("GET", LIST), 1);
+}
+
 /// Only with the keyboard, from the button to what comes after.
 #[gpui_kit::test]
 fn the_keyboard_goes_on_after_a_merge(cx: &mut TestAppContext) {

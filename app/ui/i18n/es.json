@@ -898,6 +898,7 @@
     "more": " (+{n} más)",
     "noRemote": "Este repositorio no tiene ningún remoto configurado.",
     "prMerged": "PR #{number} fusionado.",
+    "prQueued": "El PR #{number} está en cola y todavía no se ha fusionado.",
     "reviewSubmitted": "Revisión enviada — {state}.",
     "reviewOutdated": "Tu revisión es sobre commits anteriores: ya hay otros nuevos.",
     "branchDeleted": "{name} eliminada.",

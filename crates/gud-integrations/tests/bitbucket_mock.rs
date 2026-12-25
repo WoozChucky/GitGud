@@ -12,8 +12,8 @@ use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 
 use gud_integrations::{
-    BitbucketAdapter, HostingAdapter, IntegrationsError, IssueState, MergeMethod, NewPullRequest, PrState,
-    RepoRef,
+    BitbucketAdapter, HostingAdapter, IntegrationsError, IssueState, MergeMethod, MergeOutcome,
+    NewPullRequest, PrState, RepoRef,
 };
 
 /// A distinctively-recognizable token: must never appear in any
@@ -331,17 +331,21 @@ async fn merge_pr_sends_strategy_and_maps_responses() {
 }
 
 #[tokio::test]
-async fn merge_pr_202_is_success() {
-    let (base, mut rx) = mock_server(vec![(
-        "202 Accepted",
-        "",
-        vec![("Location", "https://bitbucket.org/2.0/queues/entry/1")],
-    )])
+async fn a_merge_that_waits_is_not_told_as_merged() {
+    let place = vec![("Location", "https://bitbucket.org/2.0/queues/entry/1")];
+    let (base, _rx) = mock_server(vec![
+        ("202 Accepted", "", place),
+        ok(r#"{"id":42,"state":"OPEN","queued":true}"#),
+        ok(r#"{"id":42,"state":"OPEN","queued":false}"#),
+        ok(r#"{"id":42,"state":"MERGED","queued":true}"#),
+        ok(""),
+    ])
     .await;
     let a = adapter(&base);
-    a.merge_pr(&repo(), 42, MergeMethod::Squash, None).await.unwrap();
-    let r = rx.recv().await.unwrap();
-    assert!(r.body.contains("\"merge_strategy\":\"squash\""), "{}", r.body);
+    use MergeOutcome::{Merged, Queued};
+    for expected in [Queued, Queued, Merged, Merged, Merged] {
+        assert_eq!(a.merge_pr(&repo(), 42, MergeMethod::Squash, None).await.unwrap(), expected);
+    }
 }
 
 #[tokio::test]
