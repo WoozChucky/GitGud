@@ -1146,6 +1146,54 @@ fn a_commit_that_waits_is_dropped_at_once_with_its_profile(cx: &mut TestAppConte
     assert_eq!(count(&path), "2");
 }
 
+/// The core takes the other one before the window knows.
+#[gpui_kit::test]
+fn nothing_begins_while_the_profile_is_being_switched(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    write(&path, "b.txt", "new\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    let core = model.read_with(ui.cx, |model, _| model.bridge().core().clone());
+    let work = ProfileDraft { name: "Work".into(), ..ProfileDraft::default() };
+    let profiles = core.create_profile(work).unwrap();
+    let other = profiles.profiles.iter().find(|one| one.id != profiles.active).unwrap().id.clone();
+    ui.click(SUMMARY);
+    ui.write("Second");
+    let turn = busy(&mut ui, &repo);
+    ui.press("ctrl-enter");
+    // The core is held up, so that switching takes as long as it is wanted.
+    let (go_on, goes_on) = std::sync::mpsc::channel::<()>();
+    let held = core.run_ordered(move |_| {
+        let _ = goes_on.recv();
+        Ok(())
+    });
+    ui.with(|_, cx| model.update(cx, |model, cx| model.switch_profile(&other, cx)));
+    // One that asks nothing first, and is given to the core at once.
+    let has_begun = std::rc::Rc::new(std::cell::Cell::new(false));
+    let begins = has_begun.clone();
+    ui.with(|window, cx| {
+        flow::start(&repo, window, cx, async move |flow| {
+            let work = move |_, _| {
+                begins.set(true);
+                async { Ok::<_, String>(()) }
+            };
+            let _ = flow.run(Operation::Fetch, work).await;
+        });
+    });
+    drop(turn);
+    ui.wait(500);
+    assert_eq!(git(&path, &["status", "--short"]), "?? b.txt", "nobody knows yet for whom");
+    repo.read_with(ui.cx, |repo, _| assert!(repo.is_committing()));
+    drop(go_on);
+    futures::executor::block_on(held).unwrap();
+    let text = "Nothing was committed in a, because the profile was switched. The message is still there.";
+    until(ui.cx, "it is told", |cx| cx.update(last_error).as_deref() == Some(text));
+    ui.wait(100);
+    assert_eq!((count(&path), git(&path, &["status", "--short"])), ("1".into(), "?? b.txt".into()));
+    assert!(!has_begun.get());
+}
+
 /// What the status bar says that is going on.
 fn doing(ui: &mut Ui) -> Option<String> {
     let id = ElementId::from("running");
@@ -1194,6 +1242,87 @@ fn what_is_waited_for_can_be_seen(cx: &mut TestAppContext) {
     assert_eq!(committed_files(&path), "b.txt");
     are(&mut ui, &[], &["A c.txt"]);
     assert_eq!(doing(&mut ui), None);
+}
+
+/// Git still works in it, so what is asked for next has to wait as before.
+#[gpui_kit::test]
+fn a_tab_that_is_opened_again_waits_for_its_turn(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    stages_slowly(&path);
+    write(&path, "b.slow", "new\n");
+    write(&path, "c.txt", "new\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    ui.click("+ b.slow");
+    ui.press("space");
+    has_begun(&mut ui, &path);
+    ui.with(|_, cx| model.update(cx, |model, cx| model.close(&path, cx)));
+    ui.with(|_, cx| model.update(cx, |model, cx| model.open(&path, cx)));
+    is_read(&mut ui, &model);
+    let repo = front(&mut ui, &model);
+    ui.click("+ c.txt");
+    ui.press("space");
+    ui.wait(500);
+    assert_eq!(doing(&mut ui).as_deref(), Some("Stage… Waiting: Stage"));
+    assert_eq!(ui.cx.update(last_error), None);
+    let_on(&path);
+    are(&mut ui, &[], &["A b.slow", "A c.txt"]);
+    is_quiet(&mut ui, &repo);
+    assert_eq!(ui.cx.update(last_error), None);
+}
+
+/// What failed there counts, whatever became of the tab since.
+#[gpui_kit::test]
+fn a_failure_counts_in_a_tab_that_is_opened_again(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    git(&path, &["checkout", "-q", "--detach"]);
+    write(&path, "b.txt", "new\n");
+    write(&path, "c.txt", "new\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    ui.click(SUMMARY);
+    ui.write("Only b");
+    to_lists(&mut ui);
+    let turn = busy(&mut ui, &repo);
+    ui.press("space");
+    ui.click(SUMMARY);
+    ui.press("ctrl-enter");
+    assert!(ui.is_open(), "it asks first");
+    let other = taken(&path, "b.txt");
+    drop(turn);
+    fails(&mut ui, &repo, "");
+    drop(other);
+    ui.with(|_, cx| model.update(cx, |model, cx| model.close(&path, cx)));
+    ui.with(|_, cx| model.update(cx, |model, cx| model.open(&path, cx)));
+    is_read(&mut ui, &model);
+    ui.press("enter");
+    fails(&mut ui, &repo, "Nothing was committed, because the step before it failed: ");
+    assert_eq!(count(&path), "1");
+    assert_eq!(git(&path, &["status", "--short"]), "?? b.txt\n?? c.txt");
+}
+
+#[gpui_kit::test]
+fn a_closed_tab_is_forgotten_once_nothing_runs_in_it(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (idle, path) = (place.repo("idle"), place.repo("a"));
+    stages_slowly(&path);
+    write(&path, "b.slow", "new\n");
+    let (mut ui, model) = start(&place, &[&idle, &path], cx);
+    let weak =
+        |path: &str, ui: &mut Ui| model.read_with(ui.cx, |model, _| model.repo(path).unwrap().downgrade());
+    let (idle_repo, repo) = (weak(&idle, &mut ui), weak(&path, &mut ui));
+    ui.click("+ b.slow");
+    ui.press("space");
+    has_begun(&mut ui, &path);
+    for path in [&idle, &path] {
+        ui.with(|_, cx| model.update(cx, |model, cx| model.close(path, cx)));
+    }
+    until(ui.cx, "the idle one is gone", |_| idle_repo.upgrade().is_none());
+    ui.wait(100);
+    assert!(repo.upgrade().is_some(), "who opens it again has to see what runs");
+    let_on(&path);
+    until(ui.cx, "the other one too", |_| repo.upgrade().is_none());
 }
 
 /// The next profile knows the repository by a folder in it.
@@ -1361,6 +1490,28 @@ fn nothing_is_discarded_while_a_commit_runs(cx: &mut TestAppContext) {
 fn discard(ui: &mut Ui, repo: &Entity<RepoState>, file: &str) {
     let files = Discard { tracked: vec![file.into()], ..Discard::default() };
     ui.with(|window, cx| app::actions::perform(repo, Action::Discard(files), window, cx));
+}
+
+/// The button was pressed, and the user counts on what there is now.
+#[gpui_kit::test]
+fn nothing_is_discarded_while_a_commit_asks(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    git(&path, &["checkout", "-q", "--detach"]);
+    write(&path, "a.txt", "two\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    ui.click(SUMMARY);
+    ui.write("Second");
+    ui.press("ctrl-enter");
+    assert!(ui.is_open(), "it asks first");
+    discard(&mut ui, &repo, "a.txt");
+    let text = "Nothing was discarded, because this is not finished yet: Commit.";
+    assert_eq!(ui.cx.update(last_error).as_deref(), Some(text));
+    ui.press("enter");
+    until(ui.cx, "it is committed", |_| git(&path, &["show", "HEAD:a.txt"]) == "two");
+    is_quiet(&mut ui, &repo);
+    assert!(!ui.is_open(), "nor was it asked");
 }
 
 /// Git may need long to look at the files again before they are discarded.

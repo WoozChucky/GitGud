@@ -108,7 +108,11 @@ fn dragged(ui: &mut Ui) -> Option<Grip> {
 
 /// `main` with a commit more than `topic`, which has one of its own.
 fn two_branches(place: &Place) -> String {
-    let path = place.repo("shop");
+    two_branches_in(place, "shop")
+}
+
+fn two_branches_in(place: &Place, name: &str) -> String {
+    let path = place.repo(name);
     git(&path, &["switch", "-q", "-c", "topic"]);
     commit(&path, "b.txt", "b\n", "Of the topic");
     git(&path, &["switch", "-q", "main"]);
@@ -669,6 +673,34 @@ fn a_search_that_comes_late_takes_no_keyboard(cx: &mut TestAppContext) {
     assert_eq!(active, Some(one), "the shortcuts still work");
     comes(ui);
     assert!(!ui.has(FIND_IN_FILE));
+}
+
+/// Both have a branch of the same name, but it is not the same branch.
+#[gpui_kit::test]
+fn a_branch_is_not_dropped_into_another_repository(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (one, two) = (two_branches(&place), two_branches_in(&place, "two"));
+    let mut whole = Whole::open(&place, &[&two, &one], cx);
+    let model = whole.ui.cx.update(|cx| AppModel::get(cx));
+    whole.ui.press("ctrl-tab");
+    is_read(&mut whole.ui, &model);
+    until(whole.ui.cx, "its history is there", |cx| {
+        model.read_with(cx, |model, cx| model.active().unwrap().read(cx).data().history.is_some())
+    });
+    let (label, line) = (whole.label("main"), whole.line("branch:main"));
+    whole.ui.press("ctrl-tab");
+    let topic = whole.line("branch:topic");
+    for to in [label, line] {
+        take(&mut whole.ui, topic, topic + point(px(30.), px(30.)));
+        assert!(dragged(&mut whole.ui).is_some());
+        whole.ui.press("ctrl-tab");
+        assert!(model.read_with(whole.ui.cx, |model, _| model.tabs().active() == Some(&two)));
+        whole.ui.with(|window, cx| window.pointer_move(to, Some(MouseButton::Left), cx));
+        assert_eq!(whole.frame().drop_row, None);
+        let_go(&mut whole.ui, to);
+        assert!(!whole.ui.is_open());
+        whole.ui.press("ctrl-tab");
+    }
 }
 
 /// Each view is drawn for its own changes only: a letter in the message is
