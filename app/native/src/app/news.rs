@@ -118,8 +118,9 @@ impl AppModel {
         found: Option<(String, Vec<Item>)>,
         cx: &mut Context<Self>,
     ) {
-        // Switched off since. The next look forgets what was seen.
-        if !is_wanted(kind, &settings(cx).notify) {
+        // Switched off since: the next look forgets what was seen. Or closed: it
+        // is told when somebody opens it again.
+        if !is_wanted(kind, &settings(cx).notify) || self.tabs.get(path).is_none() {
             return;
         }
         let told = self.news.answer(look, path, kind, found);

@@ -73,6 +73,23 @@ describe('news from the host', () => {
     expect(found).not.toHaveBeenCalled();
   });
 
+  it('tells nothing when it was switched off or its tab closed meanwhile', async () => {
+    await news.look();
+    fake.handlers.repo_pulls = () => { wanted.pulls = false; return [item(8)]; };
+    await later();
+    wanted.pulls = true;
+    fake.handlers.repo_pulls = () => { paths = []; return [item(9)]; };
+    const asked = fake.calls('repo_issues').length;
+    await later();
+    expect(found).not.toHaveBeenCalled();
+    expect(fake.calls('repo_issues')).toHaveLength(asked);
+    // It is told when somebody opens it again.
+    paths = ['/src/alpha'];
+    fake.handlers.repo_pulls = () => [item(9)];
+    await later();
+    expect(numbers()).toEqual([['pulls', [9]]]);
+  });
+
   it('only learns when the origin is another repository', async () => {
     await news.look();
     origin = 'me';

@@ -1268,6 +1268,53 @@ fn a_notice_opens_its_pull_request(cx: &mut TestAppContext) {
     assert!(!model.read_with(cx, |model, _| model.has_jump(&path)));
 }
 
+/// Switched off, or its tab closed, while the host thinks about it.
+#[gpui_kit::test]
+fn what_comes_too_late_is_not_told(cx: &mut TestAppContext) {
+    let (place, host, path, model) = news_place(cx);
+    open(&model, &place.repo("other"), cx);
+    look(&model, &host, 1, cx);
+    has_pulls(&host, &[5, 3]);
+    has_issues(&host, &[6, 4]);
+    let ask = |minute: i64, cx: &mut TestAppContext| {
+        let (gate, before) = (host.holds(PULLS), host.count("GET", PULLS));
+        model.update(cx, |model, cx| model.ask_for_news(minute * MINUTE, cx));
+        until(cx, "it is asked", |_| host.count("GET", PULLS) > before);
+        gate
+    };
+    let is_over = |cx: &mut TestAppContext| {
+        until(cx, "it is over", |cx| !model.read_with(cx, |model, _| model.is_asking_for_news()));
+    };
+    let gate = ask(7, cx);
+    model.update(cx, |model, cx| model.change_settings(|ui| ui.notify.pulls = false, cx));
+    wait(cx, 50);
+    gate.open();
+    is_over(cx);
+    assert_eq!(numbers(cx), [6], "only the issue");
+    // Wanted again, it begins with what is there by then.
+    model.update(cx, |model, cx| model.ask_for_news(13 * MINUTE, cx));
+    until(cx, "only the issues", |_| host.count("POST", ISSUES) == 3);
+    is_over(cx);
+    model.update(cx, |model, cx| model.change_settings(|ui| ui.notify.pulls = true, cx));
+    wait(cx, 50);
+    look(&model, &host, 19, cx);
+    assert_eq!(numbers(cx), [6]);
+
+    has_pulls(&host, &[8, 5, 3]);
+    has_issues(&host, &[9, 6, 4]);
+    let asked = host.count("POST", ISSUES);
+    let gate = ask(25, cx);
+    model.update(cx, |model, cx| model.close(&path, cx));
+    gate.open();
+    is_over(cx);
+    assert_eq!(numbers(cx), [6], "nobody has it open");
+    assert_eq!(host.count("POST", ISSUES), asked);
+    // It is told when it is open again.
+    open(&model, &path, cx);
+    look(&model, &host, 31, cx);
+    assert_eq!(numbers(cx), [9, 8, 6]);
+}
+
 /// The numbers of the new one say nothing about the one before.
 #[gpui_kit::test]
 fn another_origin_is_no_news(cx: &mut TestAppContext) {

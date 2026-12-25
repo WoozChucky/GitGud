@@ -40,13 +40,15 @@ export class News {
     try {
       this.forgetUnwanted(profile);
       for (const path of this.host.paths()) for (const kind of ['pulls', 'issues'] as const) {
-        if (!this.host.wants(kind)) continue;
+        // Switched off, or closed by now.
+        const isWanted = () => this.host.wants(kind) && this.host.paths().includes(path);
+        if (!isWanted()) continue;
         const { invoke } = this.host.backend;
         // Not connected, not supported or offline: the next look may do better.
         const found = await invoke<{ host: Account | null }>('integrations_status', { profile, path })
           .then(async ({ host }) => host && { at: place(host), items: await invoke<Item[]>(COMMANDS[kind], { host, stateFilter: 'open', limit: 50 }) }).catch(() => null);
         if (this.host.profile() !== profile) return;
-        if (!found) continue;
+        if (!found || !isWanted()) continue;
         const { at, items } = found;
         const { [path]: own, ...others } = this.seen(profile);
         const mine = own?.at === undefined || own.at === at ? { ...own, at } : { at };
