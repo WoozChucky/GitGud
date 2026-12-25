@@ -226,6 +226,40 @@ mod writing_with_ai {
     }
 
     #[test]
+    fn what_was_typed_meanwhile_stays_and_the_message_is_offered() {
+        let mut drafts = Drafts::default();
+        let _ = typed(&mut drafts, ALPHA, "notes");
+        let request = drafts.start_writing(ALPHA);
+        let _ = typed(&mut drafts, ALPHA, "notes, and more");
+        let written = drafts.finish_writing(ALPHA, request, Some("Add it\n\nWhy"));
+        assert!(matches!(written, Written::Offered));
+        assert_eq!(text(&drafts, ALPHA), ["notes, and more", ""]);
+        assert!(drafts.is_offered(ALPHA) && !drafts.is_writing(ALPHA) && !drafts.can_undo(ALPHA));
+        assert!(drafts.take_offered(ALPHA).is_some() && !drafts.is_offered(ALPHA));
+        assert_eq!(text(&drafts, ALPHA), ["Add it", "Why"]);
+        let _ = drafts.undo_writing(ALPHA);
+        assert_eq!(text(&drafts, ALPHA), ["notes, and more", ""]);
+
+        // A tick is not typed, and the next request or a commit ends the offer.
+        let request = drafts.start_writing(ALPHA);
+        let _ = drafts.edit(ALPHA, |draft| draft.sign_off = true);
+        assert!(matches!(drafts.finish_writing(ALPHA, request, Some("Add it")), Written::Text(_)));
+        for is_commit in [false, true] {
+            let request = drafts.start_writing(ALPHA);
+            let _ = typed(&mut drafts, ALPHA, if is_commit { "one" } else { "two" });
+            let _ = drafts.finish_writing(ALPHA, request, Some("Add it"));
+            assert!(drafts.is_offered(ALPHA));
+            if is_commit {
+                let sent = drafts.get(ALPHA).clone();
+                let _ = drafts.committed(ALPHA, &sent);
+            } else {
+                drafts.start_writing(ALPHA);
+            }
+            assert!(!drafts.is_offered(ALPHA));
+        }
+    }
+
+    #[test]
     fn has_nothing_to_undo_when_nothing_was_typed() {
         let mut drafts = Drafts::default();
         let request = drafts.start_writing(ALPHA);

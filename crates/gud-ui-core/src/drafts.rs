@@ -99,10 +99,12 @@ pub struct Request(u64);
 #[derive(Clone, Default)]
 struct State {
     draft: CommitDraft,
-    /// The answer that is waited for.
-    writing: Option<Request>,
+    /// The answer that is waited for, and what was there when it was asked for.
+    writing: Option<(Request, String)>,
     /// What was typed before the AI's message took its place.
     replaced: Option<Message>,
+    /// The AI's message, when something was typed while it was written.
+    offered: Option<Message>,
 }
 
 /// What became of an answer of the AI.
@@ -110,6 +112,9 @@ struct State {
 pub enum Written {
     /// It is in the box.
     Text(Option<Save>),
+    /// Something was typed meanwhile, which stays. The message can be had with
+    /// [`Drafts::take_offered`].
+    Offered,
     /// There was none: say why.
     Failed,
     /// Stopped or replaced meanwhile: say nothing.
@@ -224,7 +229,7 @@ impl Drafts {
     /// and so does signing off, which is a habit and not part of one message.
     pub fn committed(&mut self, path: &str, sent: &CommitDraft) -> Option<Save> {
         let state = self.state_mut(path);
-        (state.writing, state.replaced) = (None, None);
+        (state.writing, state.replaced, state.offered) = (None, None, None);
         self.edit(path, |draft| {
             if draft.summary == sent.summary {
                 draft.summary.clear();
@@ -241,7 +246,9 @@ impl Drafts {
     pub fn start_writing(&mut self, path: &str) -> Request {
         self.requests += 1;
         let request = Request(self.requests);
-        self.state_mut(path).writing = Some(request);
+        let state = self.state_mut(path);
+        state.writing = Some((request, state.draft.message()));
+        state.offered = None;
         request
     }
 
@@ -251,16 +258,37 @@ impl Drafts {
 
     /// The answer is there, or None when the AI had none.
     pub fn finish_writing(&mut self, path: &str, request: Request, message: Option<&str>) -> Written {
-        if self.state(path).writing != Some(request) {
-            return Written::Unwanted;
-        }
         let state = self.state_mut(path);
-        state.writing = None;
-        let Some(message) = message else { return Written::Failed };
+        let Some((_, before)) = state.writing.take_if(|(waited, _)| *waited == request) else {
+            return Written::Unwanted;
+        };
+        let Some(message) = message.map(split_message) else { return Written::Failed };
+        if state.draft.message() != before {
+            state.offered = Some(message);
+            return Written::Offered;
+        }
+        Written::Text(self.replace(path, message))
+    }
+
+    /// The AI's message takes the place of the one in the box, which can be
+    /// brought back.
+    fn replace(&mut self, path: &str, message: Message) -> Option<Save> {
+        let state = self.state_mut(path);
         let CommitDraft { summary, description, .. } = &state.draft;
         let typed = Message { summary: summary.clone(), description: description.clone() };
         state.replaced = (!typed.join().is_empty()).then_some(typed);
-        Written::Text(self.edit(path, |draft| draft.set_message(split_message(message))))
+        self.edit(path, |draft| draft.set_message(message))
+    }
+
+    /// Whether there is a message that came while something was typed.
+    pub fn is_offered(&self, path: &str) -> bool {
+        self.state(path).offered.is_some()
+    }
+
+    /// Takes that message after all.
+    pub fn take_offered(&mut self, path: &str) -> Option<Save> {
+        let message = self.state_mut(path).offered.take()?;
+        self.replace(path, message)
     }
 
     /// Brings back what was typed.
