@@ -83,6 +83,7 @@ impl AppModel {
     fn show_settings(&mut self, loaded: Settings, cx: &mut Context<Self>) {
         let profile = self.profiles.active.clone();
         notices(cx).update(cx, |notices, cx| notices.load(&profile, cx));
+        self.load_news(cx);
         self.schedule = Schedule::new(now());
         self.ai = loaded.ai.active;
         apply_settings(loaded.ui, cx);

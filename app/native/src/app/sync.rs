@@ -62,6 +62,7 @@ impl AppModel {
         let tick = self.schedule.tick(now(), &situation);
         if tick.poll {
             self.look_for_news(cx);
+            self.ask_for_news(now(), cx);
         }
         let Some(path) = tick.fetch else { return };
         let (core, ticket, of) = (self.bridge.core().clone(), self.ticket(), path.clone());

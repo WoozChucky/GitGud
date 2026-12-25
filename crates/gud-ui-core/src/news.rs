@@ -140,6 +140,10 @@ impl News {
         Told { fresh, save: self.remember(path, kind, Some(highest)) }
     }
 
+    pub fn is_looking(&self) -> bool {
+        self.running.is_some()
+    }
+
     /// All questions of the look were answered.
     pub fn end(&mut self, look: u64) {
         if self.running == Some(look) {

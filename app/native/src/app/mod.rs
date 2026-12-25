@@ -12,6 +12,7 @@ mod asked;
 mod dragged;
 pub mod flow;
 mod library;
+mod news;
 mod page;
 mod profile;
 mod repo;
@@ -35,6 +36,7 @@ use gud_integrations::PullRequest;
 use gud_store::{Profiles, SessionTab, UiSettings};
 use gud_ui_core::history::{History, Place, Step};
 use gud_ui_core::hosting::Jumps;
+use gud_ui_core::news::News;
 use gud_ui_core::notices::Facts;
 use gud_ui_core::repo::{Scope, Wanted};
 use gud_ui_core::sync::Schedule;
@@ -171,6 +173,7 @@ pub struct AppModel {
     /// The pull request that the sidebar is to show next.
     jumps: Jumps<PullRequest>,
     schedule: Schedule,
+    news: News,
     is_visible: bool,
     log: Option<CommandLog>,
     is_log_open: bool,
@@ -214,6 +217,7 @@ impl AppModel {
             poll: 0,
             jumps: Jumps::default(),
             schedule: Schedule::new(now()),
+            news: News::default(),
             is_visible: true,
             log: None,
             is_log_open: false,

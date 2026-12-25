@@ -6,6 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use common::host::Host;
 use common::place::{commit, commits, git, many_commits, until, wait, write, Place};
 use common::Ui;
 use gitgud_native::app::{self, actions, flow, AppModel, RepoEvent, RepoState};
@@ -14,10 +15,14 @@ use gpui_kit::{
     Window,
 };
 use gud_app::Event;
-use gud_store::{ProfileDraft, Session, SessionTab};
+use gud_integrations::PullRequest;
+use gud_store::{ProfileDraft, Session, SessionTab, UiSettings};
 use gud_ui_core::history::Step;
+use gud_ui_core::hosting::Jump;
 use gud_ui_core::menus::{Action, Start};
+use gud_ui_core::notices::{Facts, Notice};
 use gud_ui_core::repo::{Operation, Scope};
+use serde_json::{json, Value};
 
 fn open(model: &Entity<AppModel>, path: &str, cx: &mut TestAppContext) -> Entity<RepoState> {
     model.update(cx, |model, cx| model.open(path, cx));
@@ -1035,4 +1040,258 @@ fn drafts_stay_with_their_repository(cx: &mut TestAppContext) {
         let drafts = drafts.read(cx);
         assert_eq!((drafts.get(&a).summary.as_str(), drafts.get(&b).summary.as_str()), ("Mine", ""));
     });
+}
+
+// ---- news ----
+
+const PULLS: &str = "/api/v3/repos/example/shop/pulls";
+const ISSUES: &str = "/api/graphql";
+const MINUTE: i64 = 60_000;
+
+fn on_the_host(number: u64) -> Value {
+    json!({
+        "number": number, "title": format!("Title {number}"), "state": "open", "draft": false, "body": "",
+        "user": { "login": "ana", "avatar_url": "" },
+        "head": { "ref": "topic" }, "base": { "ref": "main" },
+        "html_url": format!("https://github.invalid/example/shop/{number}"),
+        "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-01T00:00:00Z",
+    })
+}
+
+fn has_pulls(host: &Host, numbers: &[u64]) {
+    host.answers("GET", PULLS, 200, numbers.iter().copied().map(on_the_host).collect());
+}
+
+fn has_issues(host: &Host, numbers: &[u64]) {
+    let nodes: Value = numbers.iter().copied().map(on_the_host).collect();
+    host.answers("POST", ISSUES, 200, json!({ "data": { "repository": { "list": { "nodes": nodes } } } }));
+}
+
+fn news_place(cx: &mut TestAppContext) -> (Place, Host, String, Entity<AppModel>) {
+    let (place, host) = (Place::new(cx), Host::start());
+    let path = place.repo_at(&host, "github");
+    has_pulls(&host, &[3]);
+    has_issues(&host, &[4]);
+    let model = place.model(cx);
+    let tabs = vec![tab(&path)];
+    save_session(&model, Session { tabs, active: Some(path.clone()) }, cx);
+    // The tests say when it is time, and are not to be disturbed by the clock.
+    model.update(cx, |model, cx| {
+        model.start(cx);
+        model.change_settings(|ui| ui.sync.minutes = 100_000, cx);
+    });
+    open(&model, &path, cx);
+    (place, host, path, model)
+}
+
+/// Looks at this minute and waits for the answers to both lists.
+fn look(model: &Entity<AppModel>, host: &Host, minute: i64, cx: &mut TestAppContext) {
+    let before = host.requests().len();
+    model.update(cx, |model, cx| model.ask_for_news(minute * MINUTE, cx));
+    until(cx, "it is over", |cx| !model.read_with(cx, |model, _| model.is_asking_for_news()));
+    assert_eq!(host.requests().len(), before + 2, "both lists");
+}
+
+/// What the list at the bell says, newest first.
+fn notices(cx: &mut TestAppContext) -> Vec<Facts> {
+    cx.update(|cx| app::notices(cx).read(cx).items().iter().map(|notice| notice.facts.clone()).collect())
+}
+
+fn numbers(cx: &mut TestAppContext) -> Vec<u64> {
+    let number = |facts: &Facts| match facts {
+        Facts::Pull { number, .. } | Facts::Issue { number, .. } => *number,
+        other => panic!("{other:?}"),
+    };
+    notices(cx).iter().map(number).collect()
+}
+
+#[gpui_kit::test]
+fn the_first_look_only_learns(cx: &mut TestAppContext) {
+    let (_place, host, _, model) = news_place(cx);
+    look(&model, &host, 1, cx);
+    assert!(notices(cx).is_empty());
+    // Too early for another one.
+    model.update(cx, |model, cx| model.ask_for_news(5 * MINUTE, cx));
+    wait(cx, 100);
+    assert_eq!(host.requests().len(), 2);
+}
+
+#[gpui_kit::test]
+fn new_ones_are_told_once_oldest_first(cx: &mut TestAppContext) {
+    let (_place, host, path, model) = news_place(cx);
+    look(&model, &host, 1, cx);
+    has_pulls(&host, &[7, 5, 3]);
+    has_issues(&host, &[6, 4]);
+    look(&model, &host, 7, cx);
+    assert_eq!(numbers(cx), [6, 7, 5], "the newest is on top, and pull requests are asked for first");
+    let first = notices(cx).pop().unwrap();
+    let Facts::Pull { path: of, repo, author, title, .. } = first else { panic!() };
+    assert_eq!(
+        (of, repo.as_str(), author.as_str(), title.as_str()),
+        (path.clone(), "shop", "ana", "Title 5")
+    );
+
+    // Not again, also when the host did not answer in between.
+    cx.update(|cx| app::notices(cx).update(cx, |all, cx| all.change(cx, |all| all.clear())));
+    host.answers("GET", PULLS, 500, json!({}));
+    look(&model, &host, 13, cx);
+    has_pulls(&host, &[7, 5, 3]);
+    look(&model, &host, 19, cx);
+    assert!(notices(cx).is_empty());
+
+    // Nor what the user has made.
+    let pull = serde_json::from_value::<PullRequest>(json!({
+        "number": 8, "title": "Mine", "state": "open", "draft": false, "author": { "login": "me" },
+        "source_branch": "topic", "target_branch": "main", "url": "", "labels": [], "body": "", "created_at": "", "updated_at": "",
+    }));
+    let jump = Jump { path, pull: pull.unwrap() };
+    model.update(cx, |model, cx| model.show_new_pull(jump, cx));
+    has_pulls(&host, &[8, 7, 5, 3]);
+    look(&model, &host, 25, cx);
+    assert!(notices(cx).is_empty());
+}
+
+#[gpui_kit::test]
+fn more_than_five_are_one_notice(cx: &mut TestAppContext) {
+    let (_place, host, path, model) = news_place(cx);
+    look(&model, &host, 1, cx);
+    has_pulls(&host, &[5, 6, 7, 8, 9, 10]);
+    look(&model, &host, 7, cx);
+    assert_eq!(notices(cx), [Facts::Pulls { path, repo: "shop".into(), count: 6 }]);
+}
+
+#[gpui_kit::test]
+fn a_profile_that_was_left_is_not_told(cx: &mut TestAppContext) {
+    let (_place, host, _, model) = news_place(cx);
+    look(&model, &host, 1, cx);
+    has_pulls(&host, &[5]);
+    let gate = host.holds(PULLS);
+    model.update(cx, |model, cx| model.ask_for_news(7 * MINUTE, cx));
+    until(cx, "it is asked", |_| host.requests().len() == 3);
+    let work = ProfileDraft { name: "Work".into(), ..ProfileDraft::default() };
+    model.update(cx, |model, cx| model.create_profile(work, cx).detach());
+    until(cx, "the other profile", |cx| {
+        model.read_with(cx, |model, _| !model.is_switching() && model.tabs().tabs().is_empty())
+    });
+    gate.open();
+    wait(cx, 200);
+    assert!(notices(cx).is_empty());
+    assert_eq!(host.requests().len(), 3, "and the issues are not asked for any more");
+}
+
+#[gpui_kit::test]
+fn nothing_is_asked_when_nobody_wants_to_know(cx: &mut TestAppContext) {
+    let (_place, host, _, model) = news_place(cx);
+    let quiet = |minute: i64, cx: &mut TestAppContext| {
+        let before = host.requests().len();
+        model.update(cx, |model, cx| model.ask_for_news(minute * MINUTE, cx));
+        wait(cx, 150);
+        assert_eq!(host.requests().len(), before, "at minute {minute}");
+    };
+    let set = |cx: &mut TestAppContext, change: fn(&mut UiSettings)| {
+        model.update(cx, |model, cx| model.change_settings(change, cx));
+        wait(cx, 50);
+    };
+    model.update(cx, |model, cx| model.set_visible(false, cx));
+    quiet(1, cx);
+    model.update(cx, |model, cx| model.set_visible(true, cx));
+    set(cx, |ui| ui.sync.minutes = 0);
+    quiet(2, cx);
+    set(cx, |ui| {
+        ui.sync.minutes = 100_000;
+        (ui.notify.pulls, ui.notify.issues) = (false, false);
+    });
+    quiet(3, cx);
+    // One of them is wanted again.
+    set(cx, |ui| ui.notify.issues = true);
+    model.update(cx, |model, cx| model.ask_for_news(9 * MINUTE, cx));
+    until(cx, "the issues", |_| host.count("POST", ISSUES) == 1);
+    wait(cx, 100);
+    assert_eq!(host.count("GET", PULLS), 0);
+
+    // Hidden while it asks: the second list is left alone.
+    set(cx, |ui| ui.notify.pulls = true);
+    let gate = host.holds(PULLS);
+    model.update(cx, |model, cx| model.ask_for_news(15 * MINUTE, cx));
+    until(cx, "the pull requests", |_| host.count("GET", PULLS) == 1);
+    model.update(cx, |model, cx| model.set_visible(false, cx));
+    gate.open();
+    wait(cx, 200);
+    assert_eq!(host.count("POST", ISSUES), 1);
+}
+
+fn follow(model: &Entity<AppModel>, facts: Facts, cx: &mut TestAppContext) {
+    let notice = Notice { facts, id: "one".into(), at: 0, read: false };
+    model.update(cx, |model, cx| model.open_notice(&notice, cx));
+}
+
+fn pull_notice(path: &str, number: u64) -> Facts {
+    Facts::Pull {
+        path: path.into(),
+        repo: "shop".into(),
+        number,
+        title: "One".into(),
+        author: "ana".into(),
+        url: format!("https://github.invalid/example/shop/{number}"),
+    }
+}
+
+#[gpui_kit::test]
+fn a_notice_opens_its_pull_request(cx: &mut TestAppContext) {
+    thread_local!(static OPENED: Cell<Option<String>> = const { Cell::new(None) });
+    let (place, _host, path, model) = news_place(cx);
+    cx.update(|cx| {
+        cx.set_global(actions::Browser(|url| {
+            OPENED.set(Some(url));
+            Ok(())
+        }));
+    });
+    open(&model, &place.repo("other"), cx);
+    follow(&model, pull_notice(&path, 3), cx);
+    until(cx, "the sidebar is asked for it", |cx| model.read_with(cx, |model, _| model.has_jump(&path)));
+    let pull = model.update(cx, |model, _| model.take_jump(&path)).unwrap();
+    assert_eq!(pull.number, 3);
+    assert_eq!(model.read_with(cx, |model, _| model.tabs().active().map(str::to_owned)), Some(path.clone()));
+
+    // It is not among the open ones any more.
+    follow(&model, pull_notice(&path, 1), cx);
+    until(cx, "its page", |_| {
+        OPENED.take().is_some_and(|url| url == "https://github.invalid/example/shop/1")
+    });
+    assert!(!model.read_with(cx, |model, _| model.has_jump(&path)));
+}
+
+#[gpui_kit::test]
+fn a_repository_that_was_closed_opens_again(cx: &mut TestAppContext) {
+    let (_place, _host, path, model) = news_place(cx);
+    model.update(cx, |model, cx| model.close(&path, cx));
+    follow(&model, Facts::Issues { path: path.clone(), repo: "shop".into(), count: 9 }, cx);
+    let is_active = |cx: &mut TestAppContext| {
+        model.read_with(cx, |model, _| model.tabs().active() == Some(path.as_str()))
+    };
+    until(cx, "it is open", is_active);
+    model.update(cx, |model, cx| model.close(&path, cx));
+    follow(&model, pull_notice(&path, 3), cx);
+    until(cx, "and with its pull request", |cx| model.read_with(cx, |model, _| model.has_jump(&path)));
+}
+
+#[gpui_kit::test]
+fn pulled_commits_are_no_news_any_more(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let (origin, path) = (place.repo("origin"), place.path("shop"));
+    git(&origin, &["clone", "-q", &origin, &path]);
+    commit(&origin, "b.txt", "b\n", "Later");
+    git(&path, &["fetch", "-q"]);
+    let model = place.model(cx);
+    model.update(cx, |model, cx| model.start(cx));
+    let repo = open(&model, &path, cx);
+    let facts =
+        Facts::Commits { path: path.clone(), repo: "shop".into(), upstream: "origin/main".into(), count: 1 };
+    cx.update(|cx| app::notices(cx).update(cx, |all, cx| all.add(facts, false, cx)));
+    let unread = |cx: &mut TestAppContext| cx.update(|cx| app::notices(cx).read(cx).unread());
+    refresh(&repo, cx);
+    assert_eq!(unread(cx), 1);
+    git(&path, &["merge", "-q", "--ff-only", "origin/main"]);
+    refresh(&repo, cx);
+    assert_eq!(unread(cx), 0);
 }

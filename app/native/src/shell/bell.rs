@@ -8,7 +8,7 @@ use gpui_base::{Scrollbar, TestSupportExt as _};
 use gud_ui_core::history::SettingsTab;
 use gud_ui_core::notices::{Facts, Notice};
 
-use crate::app::{actions, notices, AppModel, NoticeStore};
+use crate::app::{notices, AppModel, NoticeStore};
 use crate::dates;
 use crate::overlay::layer;
 use crate::settings;
@@ -93,10 +93,9 @@ impl Bell {
             Facts::Update { .. } => window.defer(cx, |window, cx| {
                 AppModel::get(cx).update(cx, |model, cx| model.install_update(window, cx));
             }),
-            Facts::Issue { url, .. } | Facts::Pull { url, .. } => actions::open_web(Some(url.clone()), cx),
-            Facts::Commits { path, .. } | Facts::Pulls { path, .. } | Facts::Issues { path, .. } => {
-                let path = path.clone();
-                cx.defer(move |cx| AppModel::get(cx).update(cx, |model, cx| model.open(&path, cx)));
+            _ => {
+                let notice = notice.clone();
+                cx.defer(move |cx| AppModel::get(cx).update(cx, |model, cx| model.open_notice(&notice, cx)));
             }
         }
     }

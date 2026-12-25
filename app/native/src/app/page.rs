@@ -115,6 +115,7 @@ impl AppModel {
     /// The same for one that was just made there, without changing what is in
     /// front. The lists look for it.
     pub fn show_new_pull(&mut self, jump: Jump<PullRequest>, cx: &mut Context<Self>) {
+        self.knows_pull(&jump.path, jump.pull.number, cx);
         self.jumps.set(jump);
         self.look_for_news(cx);
     }
