@@ -46,7 +46,7 @@ use crate::frame;
 use crate::memory;
 use crate::overlay;
 use crate::settings::SettingsView;
-use crate::ui::{PaneSize, PaneSizeEvent, Side};
+use crate::ui::{kept, PaneSize, PaneSizeEvent, Side};
 
 pub(crate) use guard::Guard;
 pub(crate) use keys::is_never_for_a_shell;
@@ -86,10 +86,10 @@ impl Above {
         }
     }
 
-    fn drawn(&self) -> gpui::AnyElement {
+    fn drawn(&self, window: &Window) -> gpui::AnyElement {
         match self {
-            Self::Settings { view, .. } => view.clone().cached(filling()).into_any_element(),
-            Self::Focus(view) => view.clone().cached(filling()).into_any_element(),
+            Self::Settings { view, .. } => kept(view, filling(), window),
+            Self::Focus(view) => kept(view, filling(), window),
         }
     }
 }
@@ -310,10 +310,10 @@ impl Focusable for Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let above = self.above.as_ref().map(|above| {
             let place = div().size_full().track_focus(&self.above_focus);
-            place.child(above.drawn())
+            place.child(above.drawn(window))
         });
         let is_free = above.is_none();
         let view = self.shown.and_then(|id| self.views.get(&id)).filter(|_| is_free).cloned();
@@ -326,16 +326,16 @@ impl Render for Shell {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
             .capture_any_mouse_down(cx.listener(Self::on_mouse))
-            .child(self.top_bar.clone().cached(bar(40.)))
+            .child(kept(&self.top_bar, bar(40.), window))
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .children(above)
-                    .children(view.map(|view| view.cached(filling())))
-                    .children(home.map(|home| home.cached(filling()))),
+                    .children(view.map(|view| kept(&view, filling(), window)))
+                    .children(home.map(|home| kept(&home, filling(), window))),
             )
             .children(self.output.clone())
-            .child(self.status_bar.clone().cached(bar(26.)))
+            .child(kept(&self.status_bar, bar(26.), window))
     }
 }

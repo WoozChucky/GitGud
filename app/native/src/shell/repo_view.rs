@@ -16,7 +16,7 @@ use crate::sidebar::SidebarView;
 use crate::terminal::TerminalView;
 use crate::texts::Translate as _;
 use crate::theme::tokens;
-use crate::ui::{EmptyState, IconName, PaneSize, Spinner, Splitter};
+use crate::ui::{kept, EmptyState, IconName, PaneSize, Spinner, Splitter};
 
 /// The widths are the same in all repositories.
 #[derive(Clone)]
@@ -128,7 +128,7 @@ impl RepoView {
     }
 
     /// The graph, or a file above it.
-    fn middle(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn middle(&self, window: &Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         let repo = self.repo.read(cx);
         let error = repo.error().cloned();
         if repo.data().graph.is_none() {
@@ -169,9 +169,9 @@ impl RepoView {
                 .child(error)
         });
         let shown = match (&self.merge, &self.code) {
-            (Some((_, merge)), _) => merge.clone().cached(filling()).into_any_element(),
-            (None, Some(code)) => code.clone().cached(filling()).into_any_element(),
-            (None, None) => self.graph.clone().cached(filling()).into_any_element(),
+            (Some((_, merge)), _) => kept(merge, filling(), window),
+            (None, Some(code)) => kept(code, filling(), window),
+            (None, None) => kept(&self.graph, filling(), window),
         };
         div()
             .size_full()
@@ -206,11 +206,11 @@ impl Render for RepoView {
         let right = pane(&self.panes.right, 280.);
         let is_terminal_open = AppModel::get(cx).read(cx).is_terminal_open();
         let terminal = self.terminal.clone().filter(|_| is_terminal_open);
-        let middle = self.middle(cx);
+        let middle = self.middle(window, cx);
         div()
             .size_full()
             .flex()
-            .child(left.child(self.sidebar.clone().cached(filling())))
+            .child(left.child(kept(&self.sidebar, filling(), window)))
             .child(Splitter::new("resize-left", cx.t("repoHeader.resizeLeft"), &self.panes.left))
             .child(
                 div()
@@ -219,15 +219,15 @@ impl Render for RepoView {
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .child(
-                        self.toolbar
-                            .clone()
-                            .cached(StyleRefinement::default().w_full().h(px(44.)).flex_none()),
-                    )
+                    .child(kept(
+                        &self.toolbar,
+                        StyleRefinement::default().w_full().h(px(44.)).flex_none(),
+                        window,
+                    ))
                     .child(div().flex_1().min_h_0().child(middle))
                     .children(terminal),
             )
             .child(Splitter::new("resize-right", cx.t("repoHeader.resizeRight"), &self.panes.right))
-            .child(right.child(self.right.clone().cached(filling())))
+            .child(right.child(kept(&self.right, filling(), window)))
     }
 }

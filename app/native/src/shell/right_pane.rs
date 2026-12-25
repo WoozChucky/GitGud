@@ -22,7 +22,7 @@ use crate::overlay;
 use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
 use crate::ui::{
-    in_sight, room_for_bar, Anchor, Button, ButtonKind, IconButton, IconName, Press, Segment, SCROLLBAR,
+    in_sight, kept, room_for_bar, Anchor, Button, ButtonKind, IconButton, IconName, Press, Segment, SCROLLBAR,
 };
 
 pub struct RightPane {
@@ -263,7 +263,7 @@ pub fn view_toggle(id: &'static str, repo: &Entity<RepoState>, cx: &gpui::App) -
 }
 
 impl Render for RightPane {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let below = |head: AnyElement, dirty: Option<AnyElement>, view: AnyElement| {
             // It takes what is left, but not less than its lists need.
             let view = div().flex_grow(1.).flex_shrink(0.).flex_basis(LEAST_BOTH).child(view);
@@ -274,11 +274,11 @@ impl Render for RightPane {
             Some((oid, view)) => {
                 let head = self.commit_head(&oid, cx).into_any_element();
                 let dirty = self.dirty(cx).map(IntoElement::into_any_element);
-                (below(head, dirty, view.cached(filling()).into_any_element()), None)
+                (below(head, dirty, kept(&view, filling(), window)), None)
             }
             None => {
                 let head = self.changes_head(cx).into_any_element();
-                let view = self.changes.clone().cached(filling()).into_any_element();
+                let view = kept(&self.changes, filling(), window);
                 (
                     below(head, None, view),
                     Some(div().id("commit-box").test_support().flex_none().child(self.composer.clone())),

@@ -36,7 +36,7 @@ use crate::app::{AppModel, RepoState};
 use crate::memory;
 use crate::texts::Translate as _;
 use crate::theme::tokens;
-use crate::ui::{is_ringed, tooltip, with_focus, Icon, IconButton, IconName};
+use crate::ui::{is_ringed, kept, tooltip, with_focus, Icon, IconButton, IconName};
 use screen_view::{ScreenView, CONTEXT};
 
 const HEIGHT: &str = "gg.terminal.height";
@@ -295,12 +295,11 @@ impl Render for TerminalView {
             .border_t_1()
             .border_color(tokens.border)
             .child(head)
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.screen.clone().cached(StyleRefinement::default().size_full())),
-            )
+            .child(div().flex_1().min_h_0().child(kept(
+                &self.screen,
+                StyleRefinement::default().size_full(),
+                window,
+            )))
             .child(self.strip(window, cx))
     }
 }

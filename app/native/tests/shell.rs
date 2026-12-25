@@ -16,8 +16,8 @@ use gitgud_native::shell::Shell;
 use gitgud_native::terminal::TerminalView;
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    point, px, AppContext as _, ElementId, Entity, MouseButton, Pixels, Point, Role, TestAppContext,
-    VisualTestContext,
+    point, px, AppContext as _, ElementId, Entity, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent,
+    MouseUpEvent, Pixels, PlatformInput, Point, Role, TestAppContext, VisualTestContext, Window,
 };
 use gud_app::editor::MessageInfo;
 use gud_app::Event;
@@ -28,6 +28,7 @@ use gud_ipc::server::DomainHandler as _;
 use gud_store::{ProfileDraft, Session, SessionTab};
 use gud_ui_core::history::SettingsTab;
 use gud_ui_core::hosting::Jump;
+use serde_json::Value;
 
 fn active(ui: &mut Ui, model: &Entity<AppModel>) -> Option<String> {
     model.read_with(ui.cx, |model, _| model.tabs().active().map(str::to_owned))
@@ -1661,4 +1662,44 @@ fn the_first_focus_does_not_read_again_what_is_being_read(cx: &mut TestAppContex
         assert_eq!(reads.take(), 1, "the second focus");
         ui.cx.update_window(window, |_, window, _| window.remove_window()).unwrap();
     }
+}
+
+/// Also of what did not change with the last picture.
+#[gpui_kit::test]
+fn a_screen_reader_keeps_the_whole_window(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("shop");
+    let (mut ui, _) = start(&place, &[&path], cx);
+    ui.resize(1400., 900.);
+    fn names(window: &mut Window) -> Vec<String> {
+        let tree: Value = serde_json::from_str(&window.debug_a11y_tree_json().unwrap()).unwrap();
+        let nodes = tree["nodes"].as_object().unwrap().values();
+        let mut names: Vec<_> = nodes.map(|node| node["aria"]["label"].to_string()).collect();
+        names.sort();
+        names
+    }
+    let is_whole = |ui: &mut Ui| {
+        wait(ui.cx, 200);
+        let told = ui.as_drawn(names);
+        // With this everything is drawn again.
+        ui.with(|_, _| ());
+        assert_eq!(told, ui.as_drawn(names));
+        assert!(["Settings", "Shortcuts", "shop"].iter().all(|name| told.contains(&format!("{name:?}"))));
+    };
+    let click = |ui: &mut Ui, position| {
+        let (button, click_count) = (MouseButton::Left, 1);
+        let down = MouseDownEvent { position, button, click_count, ..Default::default() };
+        ui.send(PlatformInput::MouseDown(down), 50);
+        let up = MouseUpEvent { position, button, click_count, ..Default::default() };
+        ui.send(PlatformInput::MouseUp(up), 50);
+    };
+    click(&mut ui, point(px(700.), px(128.)));
+    is_whole(&mut ui);
+    let menu = ui.find("Default").bounds().center();
+    click(&mut ui, menu);
+    is_whole(&mut ui);
+    let keystroke = Keystroke::parse("escape").unwrap();
+    let down = KeyDownEvent { keystroke, is_held: false, prefer_character_input: false };
+    ui.send(PlatformInput::KeyDown(down), 50);
+    is_whole(&mut ui);
 }
