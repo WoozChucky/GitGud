@@ -125,7 +125,7 @@
       "doneUnusable": "sem resposta útil: {n}",
       "doneTooLong": "demasiado longos: {n}",
       "other": "A resposta da IA foi descartada: este ficheiro tem agora outro conflito ou foi resolvido entretanto.",
-      "unseenTitle": "Guardar sem ver todas as sugestões?",
+      "unseenTitle": "Marcar como resolvido sem ver todas as sugestões?",
       "unseenHint": "Sugestões da IA em {path} que ninguém viu ainda: {n}"
     },
     "stopped": {
@@ -1261,6 +1261,7 @@
     "leftMarkers": "Ainda com marcas de conflito:\n{files}",
     "leftChoose": "Falta escolher uma versão:\n{files}",
     "leftUnsaved": "Por guardar no editor:\n{files}",
+    "leftUnseen": "Com sugestões da IA que ninguém viu:\n{files}",
     "leftUnreadable": "Não se conseguem ler agora:\n{files}",
     "leftOther": "Mudaram entretanto:\n{files}",
     "waiting": "Ficheiros em conflito: {n}",

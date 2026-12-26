@@ -5,7 +5,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use gpui::{prelude::*, App, Entity, Global, SharedString, Window};
+use gpui::{prelude::*, App, Entity, EntityId, Global, SharedString, Window};
+use gud_git::ops::conflicts::ConflictFile;
 use gud_git::ops::{Named, ReadFrom, Stages, StoppedKind};
 use gud_merge::Merge;
 use gud_ui_core::t;
@@ -69,7 +70,19 @@ pub struct Session {
 }
 
 #[derive(Default)]
-struct Sessions(HashMap<Key, Entity<Session>>);
+struct Sessions {
+    all: HashMap<Key, Entity<Session>>,
+    unseen: HashMap<Key, Unseen>,
+}
+
+/// Suggestions that were saved into the file, and nobody has looked at them. They
+/// are in it until it is saved again or solved, whether it is open here or not.
+struct Unseen {
+    stages: Stages,
+    count: usize,
+    /// Who has saved them, and knows what was looked at since.
+    session: EntityId,
+}
 
 impl Global for Sessions {}
 
@@ -153,23 +166,69 @@ fn sessions(cx: &mut App) -> &mut Sessions {
 }
 
 pub(super) fn get(key: &Key, cx: &App) -> Option<Entity<Session>> {
-    cx.try_global::<Sessions>()?.0.get(key).cloned()
+    cx.try_global::<Sessions>()?.all.get(key).cloned()
 }
 
 pub(super) fn keep(key: Key, session: Entity<Session>, cx: &mut App) {
-    sessions(cx).0.insert(key, session);
+    remember_looks(&key, cx);
+    let before = sessions(cx).all.insert(key, session);
+    drop(before);
 }
 
 pub(super) fn forget(key: &Key, cx: &mut App) {
-    let gone = sessions(cx).0.remove(key);
+    remember_looks(key, cx);
+    let gone = sessions(cx).all.remove(key);
     drop(gone);
+}
+
+/// How many suggestions are in this file that nobody has looked at.
+pub(crate) fn unseen(repo: &RepoState, file: &ConflictFile, cx: &App) -> usize {
+    let key = Key::new(repo, &file.path);
+    let of = cx.try_global::<Sessions>().and_then(|sessions| sessions.unseen.get(&key));
+    of.filter(|of| of.stages == file.stages).map_or(0, |of| looked_at(&key, of, cx))
+}
+
+/// What is left of them. Something that is not saved says nothing about the file.
+fn looked_at(key: &Key, of: &Unseen, cx: &App) -> usize {
+    let session = get(key, cx).filter(|session| session.entity_id() == of.session);
+    let session = session.filter(|session| !session.read(cx).is_unsaved(cx));
+    session.map_or(of.count, |session| session.read(cx).solving.read(cx).unseen())
+}
+
+/// Before the session goes.
+fn remember_looks(key: &Key, cx: &mut App) {
+    let of = cx.try_global::<Sessions>().and_then(|sessions| sessions.unseen.get(key));
+    let Some(count) = of.map(|of| looked_at(key, of, cx)) else { return };
+    if let Some(of) = sessions(cx).unseen.get_mut(key) {
+        of.count = count;
+    }
+}
+
+/// The file has what this session has now, and so many suggestions in it that
+/// nobody has looked at.
+pub(super) fn has_written(key: &Key, session: &Entity<Session>, count: usize, cx: &mut App) {
+    let of = Unseen { stages: session.read(cx).stages.clone(), count, session: session.entity_id() };
+    match count {
+        0 => drop(sessions(cx).unseen.remove(key)),
+        _ => drop(sessions(cx).unseen.insert(key.clone(), of)),
+    }
+}
+
+/// These are in conflict now. What was suggested for others is of no interest.
+pub(crate) fn follow_conflicts(profile: &str, repo: &str, now: &[ConflictFile], cx: &mut App) {
+    if cx.try_global::<Sessions>().is_none_or(|sessions| sessions.unseen.is_empty()) {
+        return;
+    }
+    let is_now =
+        |key: &Key, of: &Unseen| now.iter().any(|file| file.path == key.file && file.stages == of.stages);
+    sessions(cx).unseen.retain(|key, of| key.profile != profile || key.repo != repo || is_now(key, of));
 }
 
 /// The files with work that is not saved, with the path of their repository.
 fn unsaved(cx: &App) -> Vec<&Key> {
     let Some(sessions) = cx.try_global::<Sessions>() else { return Vec::new() };
     let mut files: Vec<&Key> = sessions
-        .0
+        .all
         .iter()
         .filter(|(_, session)| session.read(cx).is_unsaved(cx))
         .map(|(key, _)| key)
@@ -203,5 +262,7 @@ pub fn may_end(window: &mut Window, cx: &mut App) -> Option<Answer<bool>> {
 
 /// The id of a profile that is gone is given to another one.
 pub(crate) fn forget_profile(id: &str, cx: &mut App) {
-    sessions(cx).0.retain(|key, _| key.profile != id);
+    let sessions = sessions(cx);
+    sessions.all.retain(|key, _| key.profile != id);
+    sessions.unseen.retain(|key, _| key.profile != id);
 }

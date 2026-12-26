@@ -195,8 +195,10 @@ pub fn before_undo(path: &str) -> Question {
     Question::new(t("conflicts.undoAsk"), hint).danger(t("conflicts.undo"))
 }
 
-/// What marking all files as solved has done. `unsaved` were not even tried.
-pub fn marked(marked: &Marked, unsaved: &[String]) -> Vec<Label> {
+/// What marking all files as solved has done. The files of `unsaved` and `unseen`
+/// were not even tried: with work that is in no file, and with suggestions of the
+/// AI that nobody has looked at.
+pub fn marked(marked: &Marked, unsaved: &[String], unseen: &[String]) -> Vec<Label> {
     let left = |reason: Reason| {
         list(marked.left.iter().filter(move |(_, why)| *why == reason).map(|(path, _)| path.clone()))
     };
@@ -206,6 +208,7 @@ pub fn marked(marked: &Marked, unsaved: &[String]) -> Vec<Label> {
         left(Reason::HasMarkers).map(|files| t("conflicts.leftMarkers").with("files", files)),
         left(Reason::Choose).map(|files| t("conflicts.leftChoose").with("files", files)),
         list(unsaved.iter().cloned()).map(|files| t("conflicts.leftUnsaved").with("files", files)),
+        list(unseen.iter().cloned()).map(|files| t("conflicts.leftUnseen").with("files", files)),
         left(Reason::Unreadable).map(|files| t("conflicts.leftUnreadable").with("files", files)),
         left(Reason::OtherConflict).map(|files| t("conflicts.leftOther").with("files", files)),
     ];

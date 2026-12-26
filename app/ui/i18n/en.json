@@ -125,7 +125,7 @@
       "doneUnusable": "no usable answer: {n}",
       "doneTooLong": "too long: {n}",
       "other": "The answer of the AI was dropped: this file is in another conflict now, or was solved meanwhile.",
-      "unseenTitle": "Save without looking at every suggestion?",
+      "unseenTitle": "Mark as resolved without looking at every suggestion?",
       "unseenHint": "Suggestions of the AI in {path} that nobody has looked at yet: {n}"
     },
     "stopped": {
@@ -1261,6 +1261,7 @@
     "leftMarkers": "Still with conflict markers:\n{files}",
     "leftChoose": "Need a version to be chosen:\n{files}",
     "leftUnsaved": "Not saved in the editor:\n{files}",
+    "leftUnseen": "With suggestions of the AI that nobody has looked at:\n{files}",
     "leftUnreadable": "Cannot be read now:\n{files}",
     "leftOther": "Changed meanwhile:\n{files}",
     "waiting": "Files in conflict: {n}",

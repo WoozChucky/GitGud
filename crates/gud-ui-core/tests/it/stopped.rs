@@ -75,7 +75,7 @@ fn it_says_what_was_left_out_and_why() {
     let left = [("a", Reason::HasMarkers), ("b", Reason::Choose), ("c", Reason::HasMarkers)];
     let left = left.map(|(path, why)| (path.to_owned(), why)).into();
     let done = Marked { done: vec!["x".into(), "y".into()], left };
-    let lines: Vec<_> = marked(&done, &["d".to_owned()]).iter().map(says).collect();
+    let lines: Vec<_> = marked(&done, &["d".to_owned()], &["e".to_owned()]).iter().map(says).collect();
     assert_eq!(
         lines,
         [
@@ -83,9 +83,10 @@ fn it_says_what_was_left_out_and_why() {
             "Still with conflict markers:\na\nc",
             "Need a version to be chosen:\nb",
             "Not saved in the editor:\nd",
+            "With suggestions of the AI that nobody has looked at:\ne",
         ]
     );
-    assert!(marked(&Marked::default(), &[]).is_empty());
+    assert!(marked(&Marked::default(), &[], &[]).is_empty());
 }
 
 /// Git makes no empty commit of a pick or revert, but one of a merge.

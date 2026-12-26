@@ -205,12 +205,13 @@ impl MergeView {
     }
 }
 
-/// Nobody has looked at so many suggestions.
-pub(super) fn is_unseen(path: &str, count: usize) -> Question {
+/// Before a file is marked as solved with so many suggestions in it that nobody has
+/// looked at. `yes` is what the button is called.
+pub(crate) fn is_unseen(path: &str, count: usize, yes: Label) -> Question {
     Question {
         title: t("merge.ai.unseenTitle"),
         message: t("merge.ai.unseenHint").with("path", path).with("n", count),
-        yes: Some(t("merge.saveAndResolve")),
+        yes: Some(yes),
         danger: false,
     }
 }

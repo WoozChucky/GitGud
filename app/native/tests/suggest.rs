@@ -9,13 +9,13 @@ use std::sync::mpsc;
 
 use common::host::Host;
 use common::place::{commit, git, until, wait, write, Place};
-use common::whole::{is_read, shows, start};
+use common::whole::{choose, is_read, shows, start};
 use common::Ui;
 use gitgud_native::app::{self, AppModel, RepoState};
 use gitgud_native::merge;
 use gitgud_native::merge::solving::{Said, Solving};
 use gpui_kit::{
-    div, prelude::*, App, Context, Entity, FocusHandle, Focusable, Render, TestAppContext, Window,
+    div, prelude::*, App, Context, ElementId, Entity, FocusHandle, Focusable, Render, TestAppContext, Window,
 };
 use gud_merge::{Merge, Side, State, MARKER};
 use gud_store::ai::ProviderConfig;
@@ -28,6 +28,8 @@ const ASK: &str = "Auto-resolve with AI";
 const SIDES: &str = "Lines of both sides";
 const FIELD: &str = "Result for a.txt";
 const RESOLVE: &str = "Save and mark resolved";
+const UNSEEN: &str = "Mark as resolved without looking at every suggestion?";
+const LINE: &str = "Both changed: a.txt";
 const OPEN: &str = "one\n\ntwo\n3\n4\n5\nfour\n\nfive\n";
 
 /// The profile has this provider. Before the window opens.
@@ -198,7 +200,7 @@ fn suggestions_are_looked_at_before_they_are_saved(cx: &mut TestAppContext) {
     // The caret went to the last; nobody has stepped to the first.
     assert!(ui.has("Conflict 2 of 2, all decided"));
     ui.click(RESOLVE);
-    sees(&mut ui, "Save without looking at every suggestion?");
+    sees(&mut ui, UNSEEN);
     assert!(told(&mut ui).contains("Suggestions of the AI in a.txt that nobody has looked at yet: 1"));
     ui.press("escape");
     ui.wait(1);
@@ -214,6 +216,93 @@ fn suggestions_are_looked_at_before_they_are_saved(cx: &mut TestAppContext) {
     until(ui.cx, "it is solved", |cx| repo.read_with(cx, |repo, _| repo.data().conflicts.len() == 1));
     assert_eq!(read(&path), text);
     assert!(git(&path, &["status", "--porcelain"]).contains("M  a.txt"));
+}
+
+/// The file has no markers any more, but nobody knows what is in it.
+#[gpui_kit::test]
+fn the_panel_asks_about_suggestions_too(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let host = host_with(BOTH);
+    let path = conflicted(&place, "\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    // The menu offers it once whatever ran before is over.
+    let press = |ui: &mut Ui, line: &str, name: &str| {
+        let file = ElementId::from("a.txt");
+        shows(ui, name, |ui| {
+            if ui.has(line) {
+                let at = ui.find(line).bounds().center();
+                ui.move_to(at);
+            }
+            let mut all = ui.elements().into_iter().filter(|one| one.path().contains(&file));
+            all.any(|one| one.label() == Some(name) && one.disabled() != Some(true))
+        });
+        choose(ui, line, name);
+    };
+    let suggest = |ui: &mut Ui, times: usize| {
+        ui.click(ASK);
+        until(ui.cx, "it is asked", |_| asked(&host) == times);
+        sees(ui, "Suggested by AI: One of each.");
+        ui.press("ctrl-s");
+        shows(ui, "it is saved", |_| read(&path).contains("left and right"));
+    };
+    // Git locks the index for a moment otherwise, and what the window does then fails.
+    let is_staged = || git(&path, &["--no-optional-locks", "status", "--short"]).contains("M  a.txt");
+    let asks = |ui: &mut Ui, count: usize| {
+        press(ui, LINE, "Mark resolved");
+        sees(ui, UNSEEN);
+        let hint = format!("Suggestions of the AI in a.txt that nobody has looked at yet: {count}");
+        assert!(told(ui).contains(&hint), "{}", told(ui));
+        ui.press("escape");
+        wait(ui.cx, 200);
+        assert!(!is_staged());
+    };
+    solve(&mut ui, &model);
+    suggest(&mut ui, 1);
+    asks(&mut ui, 2);
+    // What is looked at after it was saved counts, also once the file is closed.
+    ui.click("Next conflict");
+    asks(&mut ui, 1);
+    ui.click("Back to the graph");
+    asks(&mut ui, 1);
+    ui.click("Mark all resolved");
+    shows(&mut ui, "what was left out", |ui| {
+        told(ui).contains("With suggestions of the AI that nobody has looked at:\\na.txt")
+    });
+    assert!(!is_staged());
+    // Whoever begins anew and changes his mind still has them in the file.
+    solve(&mut ui, &model);
+    ui.click("Start again");
+    sees(&mut ui, "Start again?");
+    ui.press("enter");
+    sees(&mut ui, "Conflict 1 of 2, 2 open");
+    ui.click("Back to the graph");
+    asks(&mut ui, 1);
+
+    press(&mut ui, LINE, "Mark resolved");
+    sees(&mut ui, UNSEEN);
+    ui.press("enter");
+    shows(&mut ui, "what was agreed to is staged", |_| is_staged());
+    // It is the same conflict again, with nothing of the AI in it.
+    press(&mut ui, "Resolved: a.txt", "Undo");
+    sees(&mut ui, LINE);
+    write(&path, "a.txt", "by hand\n");
+    refresh(&mut ui, &repo);
+    until(ui.cx, "it is seen", |cx| {
+        repo.read_with(cx, |repo, _| repo.data().conflicts.iter().any(|file| !file.has_markers))
+    });
+    press(&mut ui, LINE, "Mark resolved");
+    shows(&mut ui, "what was written by hand is staged", |_| is_staged());
+
+    // Nobody is asked about what was looked at.
+    press(&mut ui, "Resolved: a.txt", "Undo");
+    sees(&mut ui, LINE);
+    solve(&mut ui, &model);
+    suggest(&mut ui, 2);
+    ui.click("Next conflict");
+    ui.click("Next conflict");
+    press(&mut ui, LINE, "Mark resolved");
+    shows(&mut ui, "what was looked at is staged", |_| is_staged());
 }
 
 /// Neither what is ticked nor what is typed while the AI works.

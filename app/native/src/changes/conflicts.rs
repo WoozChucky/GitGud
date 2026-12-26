@@ -31,6 +31,12 @@ pub(super) fn not_markable(file: &ConflictFile, repo: &RepoState, cx: &App) -> O
 /// Stages the file as it is. Another program can have written into it since it was
 /// looked at, so that is done once more.
 pub(super) async fn mark(flow: &mut flow::Flow, seen: ConflictFile) {
+    let repo = flow.repo().clone();
+    let unseen = flow.with(|cx| merge::unseen(repo.read(cx), &seen, cx));
+    let question = merge::is_unseen(&seen.path, unseen, t("tabs.changes.stageResolved"));
+    if unseen > 0 && !flow.ask(question).await {
+        return;
+    }
     let steps = async |flow: &mut flow::Flow| {
         let read = |core: gud_app::Core, repo| async move { core.repo_conflicts(repo).await };
         let now = match flow.ask_core(read).await {
@@ -40,7 +46,6 @@ pub(super) async fn mark(flow: &mut flow::Flow, seen: ConflictFile) {
         let Some(now) = now.filter(|now| now.stages == seen.stages) else {
             return Some(Err(OTHER_CONFLICT.to_owned()));
         };
-        let repo = flow.repo().clone();
         if let Some(why) = flow.with(|cx| not_markable(&now, repo.read(cx), cx)) {
             return Some(Err(why.to_string()));
         }
@@ -61,7 +66,10 @@ pub(super) fn mark_all(repo: &Entity<RepoState>, window: &mut Window, cx: &mut A
     let of = repo.read(cx);
     let (unsaved, files): (Vec<_>, Vec<_>) =
         of.data().conflicts.iter().partition(|file| merge::is_unsaved(of, &file.path, cx));
-    let unsaved: Vec<String> = unsaved.into_iter().map(|file| file.path.clone()).collect();
+    let (unseen, files): (Vec<_>, Vec<_>) =
+        files.into_iter().partition(|file| merge::unseen(of, file, cx) > 0);
+    let [unsaved, unseen] =
+        [unsaved, unseen].map(|files| files.into_iter().map(|file| file.path.clone()).collect::<Vec<_>>());
     let files: Vec<_> = files.into_iter().map(|file| (file.path.clone(), file.stages.clone())).collect();
     flow::start(repo, window, cx, async move |flow| {
         let mut marked = None;
@@ -75,7 +83,7 @@ pub(super) fn mark_all(repo: &Entity<RepoState>, window: &mut Window, cx: &mut A
         let ended = flow.run_steps(None, Operation::ResolveConflict, steps).await;
         flow.say(ended, None);
         if let Some(marked) = marked {
-            let said = stopped::marked(&marked, &unsaved);
+            let said = stopped::marked(&marked, &unsaved, &unseen);
             let lines =
                 flow.with(|cx| said.iter().map(|line| line.text(&texts(cx))).collect::<Vec<_>>().join("\n"));
             flow.tell(gud_ui_core::Label::Plain(lines));

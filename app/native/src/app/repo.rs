@@ -491,6 +491,7 @@ impl RepoState {
         }
         if let Some(status) = &self.data.status {
             self.view.follow_status(status, &self.data.solved);
+            crate::merge::follow_conflicts(self.profile.as_str(), &self.path, &self.data.conflicts, cx);
         }
         match (&self.data.history, &self.data.graph) {
             (Some(_), _) => self.follow_history(false),

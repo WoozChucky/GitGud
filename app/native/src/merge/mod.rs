@@ -29,9 +29,10 @@ use gud_merge::{Left, Merge, Side, Step};
 use gud_ui_core::{t, Label, Question, Save as Remember};
 
 pub use self::session::may_end;
-pub(crate) use self::session::{forget_profile, is_unsaved, unsaved_in};
+pub(crate) use self::session::{follow_conflicts, forget_profile, is_unsaved, unsaved_in, unseen};
 use self::session::{Key, Read, Session};
 use self::sides::{Both, Sheet};
+pub(crate) use self::suggest::is_unseen;
 use crate::app::{flow, AppModel, RepoState};
 use crate::changes;
 use crate::memory;
@@ -368,7 +369,8 @@ impl MergeView {
         let (known, stages) = (session.read(cx).known.clone(), session.read(cx).stages.clone());
         let handle = window.window_handle();
         flow::start(&self.repo, window, cx, async move |flow| {
-            let mut is_wanted = !resolve || unseen == 0 || flow.ask(suggest::is_unseen(&file, unseen)).await;
+            let ask = |yes| suggest::is_unseen(&file, unseen, yes);
+            let mut is_wanted = !resolve || unseen == 0 || flow.ask(ask(t("merge.saveAndResolve"))).await;
             if let (Left::Markers { line }, true) = (left, is_wanted && resolve) {
                 is_wanted = flow.ask(has_markers(&file, line)).await;
             }
@@ -403,6 +405,9 @@ impl MergeView {
                     cx.notify();
                     is_saved && resolve && !session.is_unsaved(cx)
                 });
+                if is_saved && !resolve {
+                    session::has_written(&key, &session, unseen, cx);
+                }
                 if is_over {
                     session::forget(&key, cx);
                 }
