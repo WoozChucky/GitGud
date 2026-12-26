@@ -624,6 +624,17 @@ pub fn change(change: &Change, side: Side) -> Vec<Entry> {
     ])
 }
 
+/// What there is for every file in conflict too, and for one that is solved.
+/// Unstaging that would take the other side out of the commit without a word.
+pub fn solving(path: &str, is_solved: bool) -> Vec<Entry> {
+    let compare = Action::OpenInDiffTool { path: path.to_owned(), staged: true };
+    menu([
+        Some(Entry::new(t("menu.openEditor"), Action::OpenInEditor(path.to_owned()))),
+        is_solved.then(|| Entry::new(t("menu.openDiffTool"), compare)),
+        Some(Entry::new(t("menu.copyPath"), Action::Copy(path.to_owned()))),
+    ])
+}
+
 // ---- dropping a branch in the graph ----
 
 /// One end of dragging a branch in the graph.

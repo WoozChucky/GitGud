@@ -32,7 +32,10 @@ impl GraphView {
             Row::Commit(row) => model.commit(row).map(|commit| (row, commit)),
         };
         let Some((row, commit)) = commit else {
-            return texts(cx).with("tabs.commits.wip", &[("n", &self.shown.changes)]);
+            return match self.shown.conflicts {
+                0 => texts(cx).with("tabs.commits.wip", &[("n", &self.shown.changes)]),
+                conflicts => texts(cx).with("conflicts.waiting", &[("n", &conflicts)]),
+            };
         };
         let refs = model.refs(row);
         let current = refs.and_then(|refs| refs.current());
@@ -86,7 +89,7 @@ impl GraphView {
         let Some(row) = row else { return };
         if action == Action::Click {
             self.focus.focus(window, cx);
-            self.select(row, cx);
+            self.pick(row, cx);
         } else {
             let top = f64::from(self.shown.index(row)) * ROW_HEIGHT;
             self.scroll.show(top, ROW_HEIGHT, self.frame.extent);

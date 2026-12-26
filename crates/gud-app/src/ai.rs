@@ -1,11 +1,13 @@
 //! AI providers, and what they are asked to write or explain.
 
+pub use gud_ai::{Answer, Conflict as OpenConflict, AROUND};
 use gud_git::ops;
-use gud_http::{has_login, is_same_server, ADDRESS_WITH_LOGIN};
+use gud_http::{has_login, is_same_server, without, ADDRESS_WITH_LOGIN};
+use gud_merge::{Line, Merge};
 use gud_store::{Login, Settings};
 use serde::Serialize;
 
-use crate::account::{Account, AI_NAME_TAKEN, AI_SHARED_KEY, KEY_FOR_OTHER_SERVER};
+use crate::account::{Account, AI_NAME_TAKEN, AI_SHARED_KEY, KEY_FOR_OTHER_SERVER, OTHER_CONFLICT};
 use crate::{Core, ProfileId};
 
 // ---- AI subsystem (Phase 3 part 5) ----
@@ -311,4 +313,83 @@ impl Core {
             .and_then(|reply| gud_ai::clean_commit_message(&reply))
             .map_err(|e| e.to_string())
     }
+}
+
+const KEY_IN_ANSWER: &str = "the answer of the AI had its key in it, so nothing of it was taken";
+
+/// A key that is shorter is none that somebody has to keep.
+const SECRET: usize = 12;
+
+/// What the AI suggests for the conflicts of a file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Solutions {
+    /// By the number of the conflict, for each one that was asked about.
+    pub answers: Vec<(u32, Answer)>,
+    /// Those that were too long to be asked about.
+    pub too_long: Vec<u32>,
+}
+
+impl Core {
+    /// Asks the AI about conflicts of a file that are `open`, which are given
+    /// without their ancestors. `stages` are those of the conflict they are in: for
+    /// another one there is no answer, that is [`OTHER_CONFLICT`]. Changes nothing.
+    pub async fn ai_solve_conflicts(
+        &self,
+        profile: ProfileId,
+        path: String,
+        file: String,
+        stages: ops::Stages,
+        mut open: Vec<OpenConflict>,
+    ) -> Result<Solutions, String> {
+        let repo = std::path::Path::new(&path);
+        let ai = self.account(&profile)?.ai(&None)?;
+        let exec = self.executor().for_reading();
+        let versions = || async {
+            match ops::to_merge(&exec, repo, &file, true).await.map_err(|e| e.to_string())? {
+                ops::MergeText::Text(text) if text.stages == stages => Ok(text),
+                _ => Err(OTHER_CONFLICT.to_string()),
+            }
+        };
+        let text = versions().await?;
+        if stages.base.is_some() {
+            if let Ok(divided) = Merge::read(&text.marked, text.marker) {
+                for conflict in &mut open {
+                    conflict.ancestor = ancestor(conflict, &divided);
+                }
+            }
+        }
+        let (fits, too_long) = gud_ai::what_fits(open);
+        if fits.is_empty() {
+            return Ok(Solutions { answers: Vec::new(), too_long });
+        }
+        // Where it is on this computer is nobody's business.
+        let name = file.rsplit('/').next().unwrap_or(&file);
+        let messages = gud_ai::solve_conflicts_prompt(name, &fits, &ai.user_instructions);
+        let reply = gud_ai::complete(&ai.base_url, ai.api_key.as_deref(), &ai.model, &messages)
+            .await
+            .map_err(|e| e.to_string())?;
+        versions().await?;
+        // Local servers want some word for a key, which says nothing.
+        let key = ai.api_key.as_deref().map(str::trim).filter(|key| key.len() >= SECRET);
+        if key.is_some_and(|key| without(&reply, &[key]) != reply) {
+            return Err(KEY_IN_ANSWER.into());
+        }
+        Ok(Solutions { answers: gud_ai::read_answers(&reply, &fits), too_long })
+    }
+}
+
+/// What both sides started from. The markers in the folder seldom have it, so Git
+/// has divided the versions anew. That can join conflicts that are near each
+/// other, and then there are some lines more. `None` when it is not clear which
+/// one it is.
+fn ancestor(conflict: &OpenConflict, divided: &Merge) -> Option<Vec<String>> {
+    let has = |all: &[Line], lines: &[String]| {
+        lines.is_empty() || all.windows(lines.len()).any(|some| some.iter().map(|line| &line.text).eq(lines))
+    };
+    let mut found = divided
+        .conflicts()
+        .iter()
+        .filter(|of| has(&of.ours, &conflict.ours) && has(&of.theirs, &conflict.theirs));
+    let (one, None) = (found.next()?, found.next()) else { return None };
+    Some(one.base.as_ref()?.iter().map(|line| line.text.clone()).collect())
 }

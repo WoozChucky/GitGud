@@ -29,6 +29,11 @@ macro_rules! tokens {
                 Self { $($field: $value.into(),)* }
             }
 
+            #[cfg(test)]
+            pub fn for_test() -> Self {
+                Self::new()
+            }
+
             /// Each value with the name of its CSS variable.
             #[cfg(test)]
             fn named(&self) -> Vec<(&'static str, tests::Value)> {
@@ -114,6 +119,20 @@ tokens! {
     lane_5: Hsla = "lane-5", rgb(0xe06c75);
     lane_6: Hsla = "lane-6", rgb(0x7eca93);
     lane_7: Hsla = "lane-7", rgb(0xd19a66);
+
+    // Solving a conflict: one colour for each side and one for the result, which also
+    // differ for people who do not see red and green. Text can be read on the washes,
+    // see `merge/colours.rs`.
+    merge_ours: Hsla = "merge-ours", rgb(0x4fa8ff);
+    merge_theirs: Hsla = "merge-theirs", rgb(0xe5c07b);
+    merge_result: Hsla = "merge-result", rgb(0xe06cb0);
+    wash_ours: Hsla = "wash-ours", wash(0x4fa8ff, 0.11);
+    wash_theirs: Hsla = "wash-theirs", wash(0xe5c07b, 0.1);
+    wash_result: Hsla = "wash-result", wash(0xe06cb0, 0.12);
+    /// Those of the conflict that is looked at.
+    wash_ours_current: Hsla = "wash-ours-current", wash(0x4fa8ff, 0.18);
+    wash_theirs_current: Hsla = "wash-theirs-current", wash(0xe5c07b, 0.15);
+    wash_result_current: Hsla = "wash-result-current", wash(0xe06cb0, 0.21);
 
     ref_chip: Hsla = "ref-chip", rgb(0x1a3f4a);
     ref_chip_active: Hsla = "ref-chip-active", rgb(0x195f71);
@@ -317,10 +336,24 @@ mod tests {
     /// of.
     const LEFT_OUT: [&str; 2] = ["ls-caps", "transition-fast"];
 
+    /// Of the editor for conflicts, which the web interface does not have.
+    const ONLY_HERE: [&str; 9] = [
+        "merge-ours",
+        "merge-theirs",
+        "merge-result",
+        "wash-ours",
+        "wash-theirs",
+        "wash-result",
+        "wash-ours-current",
+        "wash-theirs-current",
+        "wash-result-current",
+    ];
+
     #[test]
     fn every_value_is_that_of_the_web_interface() {
         let css = css();
-        let ours = Tokens::new().named();
+        let mut ours = Tokens::new().named();
+        ours.retain(|(name, _)| !ONLY_HERE.contains(name));
         let names: std::collections::BTreeSet<_> = ours.iter().map(|(name, _)| *name).collect();
         let theirs = css.keys().map(String::as_str).filter(|name| !LEFT_OUT.contains(name)).collect();
         assert_eq!(names, theirs);

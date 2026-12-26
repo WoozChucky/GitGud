@@ -14,16 +14,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    div, prelude::*, px, rgb, AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable, FontStyle,
-    FontWeight, HighlightStyle, KeyDownEvent, Pixels, Point, Role, ScrollStrategy, SharedString, Size,
+    div, prelude::*, px, AnyElement, App, Bounds, Context, Entity, FocusHandle, Focusable, FontStyle,
+    FontWeight, HighlightStyle, Hsla, KeyDownEvent, Pixels, Point, Role, ScrollStrategy, SharedString, Size,
     StyledText, Subscription, Task, Toggled, UniformListScrollHandle, Window,
 };
 use gpui_base::{Scrollbar, ScrollbarHandle, TestSupportExt as _};
 use gud_diff::Text;
-use gud_highlight::colour;
 use gud_merge::{Merge, Side, State};
 use gud_ui_core::t;
 
+use super::colours::{legible, Whose};
 use super::solving::Solving;
 use crate::code::colours::{self, Colours, Painter, Token};
 use crate::code::line::{byte_at, columns, Drawn};
@@ -34,6 +34,8 @@ use crate::ui::{is_by_keyboard, mono, Icon, IconName, SCROLLBAR};
 const ROW: Pixels = px(18.);
 /// The column with the ticks.
 const TICKS: f32 = 26.;
+/// The bar at the edge of a conflict.
+pub(super) const BAR: Pixels = px(3.);
 /// So many columns of a line are drawn at most, which is more than a screen has.
 const WINDOW: u32 = 600;
 /// Only so much of a line that is not plain is looked at to find its window.
@@ -481,16 +483,19 @@ impl Sides {
         let name = self.names.of(side);
         let line = self.sheet.line(row, side);
         let text = line.map(|line| self.text(line, side, draw));
+        let conflict = self.sheet.conflict(row);
+        // On a wash the faint one could not be read.
+        let number_colour = if conflict.is_some() { tokens.fg_dim } else { tokens.fg_faint };
         let number = line.map(|line| {
             div()
                 .flex_none()
                 .w(px(draw.number))
                 .pr(px(8.))
                 .text_right()
-                .text_color(tokens.fg_faint)
+                .text_color(number_colour)
                 .child((line + 1).to_string())
         });
-        let Some(conflict) = self.sheet.conflict(row) else {
+        let Some(conflict) = conflict else {
             return half
                 .child(div().flex_none().w(px(TICKS)).h_full())
                 .children(number)
@@ -528,13 +533,18 @@ impl Sides {
             }
         };
         let is_active = self.hand == (row, side);
-        let background = match (line_in, tick) {
-            (None, _) if is_current => tokens.wash_selected,
-            (None, _) => tokens.bg_alt,
-            (_, Tick::On) => tokens.wash_current,
-            _ if is_open => tokens.wash_diff_del,
-            _ => gpui::transparent_black(),
+        // What is decided against is still there, and paler.
+        let is_left = !is_open && line_in.is_some() && tick != Tick::On;
+        let whose = Whose::from(side);
+        let (colour, wash) = (whose.colour(&tokens), whose.wash(is_current, &tokens));
+        let background = match line_in {
+            None if !is_current => tokens.bg_alt,
+            _ if is_left => gpui::transparent_black(),
+            _ => wash,
         };
+        let lit = tokens.bg.blend(background).blend(tokens.wash_white);
+        let bar = div().absolute().left_0().top_0().h_full().w(BAR).bg(colour);
+        let bar = bar.when(is_left, |bar| bar.opacity(0.35));
         let head = head.map(|lines| {
             let colour = if is_current { tokens.fg } else { tokens.fg_dim };
             let title = t("merge.conflict").with("n", conflict + 1).text(&texts);
@@ -545,11 +555,9 @@ impl Sides {
                 .font_family(tokens.font_ui.family.clone())
                 .text_color(colour)
                 .child(div().flex_none().font_weight(tokens.medium).child(title))
-                .child(div().flex_none().text_color(tokens.fg_faint).child(lines))
+                .child(div().flex_none().text_color(tokens.fg_dim).child(lines))
                 .children((side == Side::Theirs).then(|| self.note(conflict, cx)).flatten())
         });
-        // What is decided against is still there, and paler.
-        let is_left = !is_open && line_in.is_some() && tick != Tick::On;
         let id = if side == Side::Ours { ("ours", row) } else { ("theirs", row) };
         half.id(id)
             .test_support()
@@ -563,9 +571,10 @@ impl Sides {
             .when(is_active, |this| this.aria_active_descendant())
             .cursor_pointer()
             .bg(background)
-            .hover(|style| style.bg(tokens.wash_active))
+            .hover(|style| style.bg(lit))
             .on_click(cx.listener(move |this, _, window, cx| this.toggle(row, side, window, cx)))
-            .child(tick_box(tick, cx))
+            .child(bar)
+            .child(tick_box(tick, colour, cx))
             .children(number)
             .children(text.map(|text| text.when(is_left, |this| this.opacity(0.5))))
             .children(head)
@@ -580,10 +589,11 @@ impl Sides {
         let conflict = self.solving.read(cx).merge().conflicts().get(conflict)?;
         let text = match conflict.state {
             State::Typed => cx.t("merge.typed"),
+            State::Suggested { is_confirmed: false } => cx.t("merge.ai.suggested"),
             _ if conflict.looks_the_same() => cx.t("merge.sameText"),
             _ => return None,
         };
-        Some(div().min_w_0().truncate().text_color(tokens(cx).amber).child(text))
+        Some(div().min_w_0().truncate().text_color(tokens(cx).fg_soft).child(text))
     }
 
     /// The part of a line that is in view.
@@ -622,9 +632,8 @@ fn styles(drawn: &Drawn, part: Range<usize>, tokens: &[Token]) -> Vec<(Range<usi
     let ends = tokens.iter().skip(1).map(|token| token.start as usize).chain([part.end]);
     let pieces = tokens.iter().zip(ends).filter_map(|(token, end)| {
         let range = place(token.start as usize)..place(end.max(token.start as usize));
-        let of = colour(token.style);
         let style = HighlightStyle {
-            color: Some(rgb(u32::from_be_bytes([0, of.red, of.green, of.blue])).into()),
+            color: Some(legible(token.style)),
             font_weight: token.style.bold().then_some(FontWeight::BOLD),
             font_style: token.style.italic().then_some(FontStyle::Italic),
             ..HighlightStyle::default()
@@ -634,7 +643,7 @@ fn styles(drawn: &Drawn, part: Range<usize>, tokens: &[Token]) -> Vec<(Range<usi
     pieces.collect()
 }
 
-fn tick_box(tick: Tick, cx: &App) -> impl IntoElement {
+fn tick_box(tick: Tick, colour: Hsla, cx: &App) -> impl IntoElement {
     let tokens = tokens(cx);
     let is_set = tick != Tick::Off;
     let icon = match tick {
@@ -650,8 +659,8 @@ fn tick_box(tick: Tick, cx: &App) -> impl IntoElement {
             .justify_center()
             .rounded(px(2.))
             .border_1()
-            .border_color(if is_set { tokens.accent } else { tokens.fg_faint })
-            .bg(if is_set { tokens.accent } else { tokens.bg_input })
+            .border_color(colour)
+            .bg(if is_set { colour } else { tokens.bg_input })
             .children(icon.map(|icon| Icon::new(icon).size(px(11.)).colour(tokens.on_accent))),
     )
 }

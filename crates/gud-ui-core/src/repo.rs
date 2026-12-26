@@ -4,11 +4,12 @@
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
+use gud_git::ops::SolvedFile;
 use gud_git::{BranchInfo, GraphFeed, RemoteBranchInfo, RemoteInfo, StashEntry, StatusReport};
 use gud_i18n::Texts;
 use serde_json::Value;
 
-use crate::changes::{locate, OpenFile};
+use crate::changes::{locate, OpenFile, Side};
 use crate::links::split_remote_ref;
 use crate::{t, Label, Save};
 
@@ -507,8 +508,16 @@ impl View {
         }
     }
 
-    pub fn follow_status(&mut self, status: &StatusReport) {
-        self.changed_file = self.changed_file.take().and_then(|file| locate(status, &file));
+    /// `solved` can be looked at too when nothing is left of their changes.
+    pub fn follow_status(&mut self, status: &StatusReport, solved: &[SolvedFile]) {
+        self.changed_file = self.changed_file.take().and_then(|file| {
+            let is_solved = file.side == Side::Staged && solved.iter().any(|solved| solved.path == file.path);
+            if is_solved {
+                Some(file)
+            } else {
+                locate(status, &file)
+            }
+        });
     }
 
     pub fn is_tree(&self) -> bool {

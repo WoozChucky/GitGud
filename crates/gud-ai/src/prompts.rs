@@ -1,14 +1,14 @@
 //! Versioned prompt templates.
 //!
-//! PROMPT_VERSION bumps whenever wording changes, so that answers can be
-//! traced to the prompt behind them. Pure functions: diff in, chat messages
-//! out; no I/O.
+//! PROMPT_VERSION bumps whenever wording changes, here or in `conflicts`, so
+//! that answers can be traced to the prompt behind them. Pure functions: diff
+//! in, chat messages out; no I/O.
 
 use std::borrow::Cow;
 
 use crate::client::{AiError, ChatMessage};
 
-pub const PROMPT_VERSION: u32 = 4;
+pub const PROMPT_VERSION: u32 = 5;
 
 /// Cap the diff fed to the model (~16k tokens) so small local models
 /// don't overflow their context window. Truncation is marked in-prompt.
@@ -63,7 +63,7 @@ fn cap_diff(diff: &str) -> (Cow<'_, str>, bool) {
     (Cow::Owned(capped), true)
 }
 
-fn with_instructions(base: &str, user_instructions: &str) -> String {
+pub(crate) fn with_instructions(base: &str, user_instructions: &str) -> String {
     let trimmed = user_instructions.trim();
     if trimmed.is_empty() {
         base.to_string()

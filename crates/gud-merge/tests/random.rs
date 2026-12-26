@@ -2,6 +2,7 @@
 //! and taking one side everywhere has to give what Git gives when it is told to
 //! take that side.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
 use std::sync::OnceLock;
@@ -205,9 +206,11 @@ fn check(merge: &Merge, field: &str) {
                 assert!(region.start == 0 || field[..region.start].ends_with('\n'));
                 let lines: Vec<_> =
                     lines.iter().map(|(side, line)| &*conflict.side(*side)[*line as usize].text).collect();
-                assert_eq!(text.strip_suffix('\n').unwrap_or(text), lines.join("\n"));
+                let lines = lines.join("\n");
+                // A last line without an end can be empty: in a file that is only a mark.
+                assert!(text == lines || text.strip_suffix('\n') == Some(&*lines), "{text:?} {conflict:?}");
             }
-            State::Typed => {}
+            State::Typed | State::Suggested { .. } => {}
         }
         from = region.end;
     }
@@ -215,7 +218,10 @@ fn check(merge: &Merge, field: &str) {
     assert_eq!(merge.open(), open);
     let next = merge.after(None, Step::Next);
     assert_eq!(next.is_some(), !merge.conflicts().is_empty());
-    assert!(open == 0 || next.is_some_and(|at| merge.conflicts()[at].state == State::Open));
+    let is_unsettled =
+        |state: &State| matches!(state, State::Open | State::Suggested { is_confirmed: false });
+    let any = merge.conflicts().iter().any(|conflict| is_unsettled(&conflict.state));
+    assert!(!any || next.is_some_and(|at| is_unsettled(&merge.conflicts()[at].state)));
 }
 
 /// What is left to solve reads the same when the file is opened again.
@@ -286,7 +292,7 @@ fn whatever_is_done_can_be_undone_and_saved() {
                     let conflict = random.below(count);
                     let side = if random.below(2) == 0 { Side::Ours } else { Side::Theirs };
                     let lines = merge.conflicts()[conflict].side(side).len() as u32;
-                    let edit = match random.below(if types { 12 } else { 7 }) {
+                    let edit = match random.below(if types { 14 } else { 9 }) {
                         0 => merge.tick(conflict, side, 0..lines, true),
                         1 | 2 => {
                             let from = random.below(lines as usize + 1) as u32;
@@ -298,6 +304,21 @@ fn whatever_is_done_can_be_undone_and_saved() {
                         5 => merge.reopen(conflict),
                         6 if random.below(5) == 0 => merge.take_all(side),
                         6 => merge.undo().unwrap_or_default(),
+                        7 => {
+                            let mut texts = HashMap::new();
+                            for at in 0..count {
+                                if random.below(3) > 0 {
+                                    let some = ["", "}", "let a = 1;", "não é 日本 🦀", "\tnew  "];
+                                    let lines = (0..random.below(4)).map(|_| random.one(&some).to_owned());
+                                    texts.insert(at, lines.collect());
+                                }
+                            }
+                            merge.suggest(&texts)
+                        }
+                        8 => {
+                            merge.confirm(conflict);
+                            Edit::default()
+                        }
                         _ => {
                             let spot = |random: &mut Random| {
                                 let mut at = random.below(field.len() + 1);

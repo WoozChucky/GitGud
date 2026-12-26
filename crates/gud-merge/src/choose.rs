@@ -1,9 +1,9 @@
 //! Taking lines, writing in the result, and undoing both in their order.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use crate::{Conflict, Edit, End, Merge, Side, State};
+use crate::{Conflict, Edit, End, Line, Merge, Side, State};
 
 /// Why nothing was changed. The field has to stay as it is, too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +79,21 @@ fn moved(range: &Range<usize>, from: usize, to: usize) -> Range<usize> {
     range.start + to - from..range.end + to - from
 }
 
+impl Conflict {
+    /// Whether this line has no end when it is the last one of the file: as in the
+    /// side it is from, or as in every side that has one there.
+    fn has_no_end(&self, line: &str) -> bool {
+        let last: Vec<&Line> =
+            [&self.ours, &self.theirs].into_iter().filter_map(|side| side.last()).collect();
+        let is_unended = |last: &&Line| last.end == End::None;
+        let mut of: Vec<&Line> = last.iter().copied().filter(|last| last.text == line).collect();
+        if of.is_empty() {
+            of = last;
+        }
+        !of.is_empty() && of.iter().all(is_unended)
+    }
+}
+
 impl Merge {
     /// Takes these lines of one side, or no longer. They come behind what was
     /// taken before; a whole side keeps the order of its own lines. When nothing
@@ -137,6 +152,19 @@ impl Merge {
         Some(self.decide_one(conflict, State::Taken { lines }))
     }
 
+    /// Agrees to the text that was suggested for a conflict.
+    pub fn confirm(&mut self, conflict: usize) {
+        let is_new = |of: &Conflict| of.state == State::Suggested { is_confirmed: false };
+        if !self.conflicts.get(conflict).is_some_and(is_new) {
+            return;
+        }
+        let (at, place, _) = self.decided(conflict);
+        let after = vec![(at, place.clone(), State::Suggested { is_confirmed: true })];
+        let before = vec![self.decided(conflict)];
+        let (old, new) = Default::default();
+        self.make(Change { at: place.start, old, new, before, after, rest: conflict + 1 }, false);
+    }
+
     /// Takes back whatever was decided.
     pub fn reopen(&mut self, conflict: usize) -> Edit {
         self.decide_one(conflict, State::Open)
@@ -144,11 +172,41 @@ impl Merge {
 
     /// Takes one side for all conflicts that are open, and leaves the others.
     pub fn take_all(&mut self, side: Side) -> Edit {
-        let is_open = |conflict: &Conflict| conflict.state == State::Open;
-        let first = self.conflicts.iter().position(is_open);
-        let Some((first, last)) = first.zip(self.conflicts.iter().rposition(is_open)) else {
-            return Edit::default();
-        };
+        self.decide_open(
+            |_| true,
+            |merge, new, start, at| {
+                let lines: Vec<_> =
+                    (0..).zip(merge.conflicts[at].side(side)).map(|(n, _)| (side, n)).collect();
+                let state = if lines.is_empty() { State::Neither } else { State::Taken { lines } };
+                (merge.write(new, start, at, &state), state)
+            },
+        )
+    }
+
+    /// Puts these lines, without their ends, in the place of conflicts that are
+    /// open. The others stay as somebody has decided them. All of it is undone
+    /// together.
+    pub fn suggest(&mut self, texts: &HashMap<usize, Vec<String>>) -> Edit {
+        self.decide_open(
+            |at| texts.contains_key(&at),
+            |merge, new, start, at| {
+                let lines = texts.get(&at).map(Vec::as_slice).unwrap_or_default();
+                (merge.write_lines(new, start, at, lines), State::Suggested { is_confirmed: false })
+            },
+        )
+    }
+
+    /// Decides those of the open conflicts that are `meant`. `decide` adds the text
+    /// for one and says where in it that is, as [`write`](Self::write) does.
+    fn decide_open(
+        &mut self,
+        meant: impl Fn(usize) -> bool,
+        decide: impl Fn(&Self, &mut Piece, usize, usize) -> (Range<usize>, State),
+    ) -> Edit {
+        let is_meant = |at: &usize| self.conflicts[*at].state == State::Open && meant(*at);
+        let mut all = 0..self.conflicts.len();
+        let Some(first) = all.find(is_meant) else { return Edit::default() };
+        let last = all.rfind(is_meant).unwrap_or(first);
         // In one pass, with what is between them: one after the other would move
         // the rest of the file each time.
         let start = self.places[first].region.start;
@@ -167,14 +225,11 @@ impl Merge {
         for at in first..=last {
             let region = self.places[at].region.clone();
             copy(&mut new, from..region.start, true);
-            let is_open = is_open(&self.conflicts[at]);
-            copy(&mut new, region.clone(), !is_open);
+            let is_meant = is_meant(&at);
+            copy(&mut new, region.clone(), !is_meant);
             from = region.end;
-            let (own, state) = if is_open {
-                let lines: Vec<_> =
-                    (0..).zip(self.conflicts[at].side(side)).map(|(n, _)| (side, n)).collect();
-                let state = if lines.is_empty() { State::Neither } else { State::Taken { lines } };
-                (self.write(&mut new, start, at, &state), state)
+            let (own, state) = if is_meant {
+                decide(self, &mut new, start, at)
             } else {
                 (new.text.len() - region.len()..new.text.len(), self.conflicts[at].state.clone())
             };
@@ -345,11 +400,7 @@ impl Merge {
     /// Adds the text of a decision, and says where in `new` it is. `new` starts at
     /// `start` in the result.
     fn write(&self, new: &mut Piece, start: usize, conflict: usize, state: &State) -> Range<usize> {
-        let head = if new.text.is_empty() { &self.text[..start] } else { &new.text };
-        if !head.is_empty() && !head.ends_with('\n') {
-            new.add_line("", self.usual); // somebody has joined it with the line before
-        }
-        let from = new.text.len();
+        let from = self.start_line(new, start);
         match state {
             State::Open => new.add_line("", self.usual),
             State::Taken { lines } => {
@@ -361,9 +412,42 @@ impl Merge {
                     new.add_line(&line.text, end);
                 }
             }
-            State::Neither | State::Typed => {}
+            State::Neither | State::Typed | State::Suggested { .. } => {}
         }
         from..new.text.len()
+    }
+
+    /// The same for lines that are of neither side, or not known to be. One that a
+    /// side has too ends as it does there.
+    fn write_lines(&self, new: &mut Piece, start: usize, conflict: usize, lines: &[String]) -> Range<usize> {
+        let from = self.start_line(new, start);
+        let of = &self.conflicts[conflict];
+        let mut ends = HashMap::new();
+        for line in of.ours.iter().chain(&of.theirs).filter(|line| line.end != End::None) {
+            ends.entry(line.text.as_str()).or_insert(line.end);
+        }
+        let first = of.ours.iter().chain(&of.theirs).map(|line| line.end).find(|end| *end != End::None);
+        let usual = first.unwrap_or(self.usual);
+        let is_at_the_end = self.places[conflict].region.end == self.text.len();
+        for (n, line) in lines.iter().enumerate() {
+            let is_last = n + 1 == lines.len() && is_at_the_end;
+            let end = match is_last && of.has_no_end(line) {
+                true => End::None,
+                false => ends.get(line.as_str()).copied().unwrap_or(usual),
+            };
+            new.add_line(line, end);
+        }
+        from..new.text.len()
+    }
+
+    /// Where the next line begins, which somebody may have joined with the one
+    /// before.
+    fn start_line(&self, new: &mut Piece, start: usize) -> usize {
+        let head = if new.text.is_empty() { &self.text[..start] } else { &new.text };
+        if !head.is_empty() && !head.ends_with('\n') {
+            new.add_line("", self.usual);
+        }
+        new.text.len()
     }
 
     /// The number of the line that `at` is in, from 0.

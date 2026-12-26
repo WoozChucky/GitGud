@@ -56,13 +56,50 @@ impl Core {
             Some(stages) => ops::resolve_this_conflict(self.executor(), repo, &file, strategy, stages).await,
             None => ops::resolve_conflict(self.executor(), repo, &file, strategy).await,
         };
-        let run = run.map_err(|error| match error {
-            GitError::OtherConflict => OTHER_CONFLICT.into(),
-            error => error.to_string(),
-        })?;
+        let run = run.map_err(told)?;
         if run.code != Some(0) {
             return Err(GitError::Failed { code: run.code, stderr: run.stderr }.to_string());
         }
         Ok(())
+    }
+
+    /// The files that were in conflict and are solved, but in no commit yet,
+    /// whoever has solved them.
+    pub async fn repo_solved(&self, path: String) -> Result<Vec<ops::SolvedFile>, String> {
+        let exec = self.executor().for_reading();
+        ops::solved_files(&exec, std::path::Path::new(&path)).await.map_err(|e| e.to_string())
+    }
+
+    /// Stages what somebody has solved of these files, all at once, and says why
+    /// the others were left out.
+    pub async fn repo_mark_solved(
+        &self,
+        path: String,
+        files: Vec<(String, ops::Stages)>,
+    ) -> Result<ops::Marked, String> {
+        let _running = self.begin(RunningKind::Change, &path)?;
+        ops::mark_solved(self.executor(), std::path::Path::new(&path), &files).await.map_err(told)
+    }
+
+    /// Makes the conflict with these versions again. What was there instead is kept
+    /// in a copy before; when it is too large for one, that is the answer, and only
+    /// `even_if_lost` goes on without.
+    pub async fn repo_undo_solved(
+        &self,
+        path: String,
+        file: String,
+        stages: ops::Stages,
+        even_if_lost: bool,
+    ) -> Result<ops::Undone, String> {
+        let _running = self.begin(RunningKind::Change, &path)?;
+        let repo = std::path::Path::new(&path);
+        ops::undo_solved(self.executor(), repo, &file, &stages, even_if_lost).await.map_err(told)
+    }
+}
+
+fn told(error: GitError) -> String {
+    match error {
+        GitError::OtherConflict => OTHER_CONFLICT.into(),
+        error => error.to_string(),
     }
 }

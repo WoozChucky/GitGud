@@ -414,8 +414,8 @@ fn unsaved_work_on_a_conflict_is_asked_about(cx: &mut TestAppContext) {
     let merge = std::process::Command::new("git").args(["merge", "-q", "other"]).current_dir(&path).output();
     assert!(!merge.unwrap().status.success(), "it does not stop");
     let (mut ui, _) = downloaded(&place, &[&path], cx);
-    shows(&mut ui, "the conflict", |ui| ui.has("Solve"));
-    ui.click("Solve");
+    shows(&mut ui, "the conflict", |ui| ui.has("Both changed: a.txt"));
+    ui.click("Both changed: a.txt");
     shows(&mut ui, "its lines", |ui| ui.has("main, conflict 1: Lines: 1"));
     ui.click("main, conflict 1: Lines: 1");
 

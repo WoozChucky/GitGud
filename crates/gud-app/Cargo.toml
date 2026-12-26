@@ -20,6 +20,7 @@ gud-graph = { path = "../gud-graph" }
 gud-http = { path = "../gud-http" }
 gud-integrations = { path = "../gud-integrations" }
 gud-ipc = { path = "../gud-ipc" }
+gud-merge = { path = "../gud-merge" }
 gud-repos = { path = "../gud-repos" }
 gud-store = { path = "../gud-store" }
 gud-terminal = { path = "../gud-terminal" }

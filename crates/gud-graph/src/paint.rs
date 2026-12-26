@@ -253,8 +253,7 @@ pub fn band(model: &GraphModel, rows: Range<u32>, view: &View) -> GraphPaint {
     for row in rows.clone() {
         let Some(commit) = model.commit(row) else { break };
         let (x, y) = (view.x(commit.lane), y(row));
-        let pictures = view.pictures.filter(|_| view.scale.avatar > 0.0);
-        let picture = pictures.is_some_and(|has| has(commit.author_id));
+        let picture = view.pictures.is_some_and(|has| has(commit.author_id));
         let dot = view.scale.dot;
         let (radius, ring, gap) = if picture {
             let radius = view.scale.avatar;
@@ -513,7 +512,7 @@ mod tests {
     fn web_gaps(model: &GraphModel, view: &View) -> Vec<(f64, f64, f64)> {
         let gap = |row: u32| {
             let commit = model.commit(row).unwrap();
-            let picture = view.scale.avatar > 0.0 && view.pictures.is_some_and(|has| has(commit.author_id));
+            let picture = view.pictures.is_some_and(|has| has(commit.author_id));
             let is_head = model.head_row == Some(row);
             let radius = match (picture, is_head) {
                 (true, _) => view.scale.avatar + 2.0,
@@ -557,7 +556,9 @@ mod tests {
             let model = model(&parents, Some(rng.below(6.min(len)) as u32));
             let mut view = view(&model, 60.0 + rng.below(300) as f64, 40.0 + rng.below(400) as f64);
             view.changes = round % 3 == 0;
-            view.pictures = (round % 4 != 0).then_some(&has_picture);
+            // The web interface has no pictures of the least size.
+            let has_web_pictures = view.scale.avatar > crate::geometry::AVATAR_MIN;
+            view.pictures = (round % 4 != 0 && has_web_pictures).then_some(&has_picture);
             view.scroll = rng.below(len * 28) as f64 / 1.25;
             view.pan = (rng.below(3) * 20) as f64;
             let paint = paint(&model, &view);
@@ -625,7 +626,7 @@ mod tests {
     }
 
     #[test]
-    fn pictures_need_room_and_permission() {
+    fn pictures_need_permission_and_get_smaller() {
         let model = model(&[vec![1], vec![2], vec![]], Some(0));
         let asked = std::cell::RefCell::new(Vec::new());
         let has = |author: u32| {
@@ -641,6 +642,11 @@ mod tests {
         assert_eq!(*asked.borrow(), [0, 1, 0]);
         asked.borrow_mut().clear();
         view.scale = fit_lanes(18, 300.0);
+        let small = &paint(&model, &view).dots[0];
+        assert!(small.picture);
+        assert_eq!((small.radius, small.ring), (6.0, Some(Ring { radius: 7.0, width: 2.0 })));
+        asked.borrow_mut().clear();
+        view.pictures = None;
         assert!(!paint(&model, &view).dots[0].picture);
         assert!(asked.borrow().is_empty());
     }

@@ -1,7 +1,8 @@
 //! Measures of the graph: lanes, columns and rows. All values are logical
 //! pixels, in `f64`, because a million rows are too tall for exact `f32`.
 //!
-//! The web interface has the same numbers in `features/graph/layout.ts`.
+//! The web interface has the same numbers in `features/graph/layout.ts`, except
+//! that it has no pictures when they would get smaller than [`AVATAR_MIN`].
 
 use std::ops::Range;
 
@@ -14,7 +15,8 @@ const PAD: f64 = 8.0;
 const LANE_MAX: f64 = 26.0;
 const LANE_MIN: f64 = 9.0;
 const AVATAR_MAX: f64 = 10.0;
-const AVATAR_MIN: f64 = 6.0;
+/// Even at the least pitch this and its ring leave the lines beside it alone.
+pub const AVATAR_MIN: f64 = 6.0;
 
 pub const REF_MIN: f64 = 60.0;
 pub const BAND_MIN: f64 = 60.0;
@@ -29,19 +31,20 @@ pub struct Scale {
     pub pitch: f64,
     /// Radius of a commit.
     pub dot: f64,
-    /// Radius of a picture; 0 when the lanes are too narrow for pictures.
+    /// Radius of a picture.
     pub avatar: f64,
 }
 
 /// Squeezes the lanes into the column, so a busy history gets denser instead
 /// of being cut off. Only below the least pitch does the graph need panning.
+/// Pictures get smaller but stay, because busy lanes far down also squeeze the
+/// ones in view.
 pub fn fit_lanes(lanes: u32, band: f64) -> Scale {
     let pitch = ((band - 2.0 * PAD) / f64::from(lanes.max(1))).clamp(LANE_MIN, LANE_MAX);
-    let avatar = AVATAR_MAX.min(pitch / 2.0 - AVATAR_RING - 0.5);
     Scale {
         pitch,
         dot: (pitch / 2.0 - 1.0).min(4.0),
-        avatar: if avatar >= AVATAR_MIN { avatar } else { 0.0 },
+        avatar: (pitch / 2.0 - AVATAR_RING - 0.5).clamp(AVATAR_MIN, AVATAR_MAX),
     }
 }
 
@@ -163,10 +166,10 @@ mod tests {
             (12, [260, 300, 328], 23.667, 4.0, 9.333, 0.0),
             (14, [260, 300, 380], 20.286, 4.0, 7.643, 0.0),
             (16, [260, 300, 413], 17.75, 4.0, 6.375, 0.0),
-            (18, [260, 300, 413], 15.778, 4.0, 0.0, 0.0),
-            (30, [260, 300, 413], 9.467, 3.733, 0.0, 0.0),
-            (40, [260, 300, 413], 9.0, 3.5, 0.0, 76.0),
-            (100, [260, 300, 413], 9.0, 3.5, 0.0, 616.0),
+            (18, [260, 300, 413], 15.778, 4.0, 6.0, 0.0),
+            (30, [260, 300, 413], 9.467, 3.733, 6.0, 0.0),
+            (40, [260, 300, 413], 9.0, 3.5, 6.0, 76.0),
+            (100, [260, 300, 413], 9.0, 3.5, 6.0, 616.0),
         ];
         for (lanes, bands, pitch, dot, avatar, pan) in table {
             for (available, band) in [620.0, 900.0, 1240.0].into_iter().zip(bands) {
@@ -236,10 +239,12 @@ mod tests {
     }
 
     #[test]
-    fn lanes_lose_the_pictures_before_they_overlap() {
-        for lanes in 1..80 {
-            let Scale { pitch, dot, avatar } = fit_lanes(lanes, 260.0);
-            assert!(2.0 * avatar < pitch && 2.0 * dot < pitch && dot >= 3.0, "{lanes}");
+    fn pictures_stay_and_leave_the_lines_beside_them_alone() {
+        let line = f64::from(crate::paint::LINE_WIDTH) / 2.0;
+        for (lanes, band) in (1..80).flat_map(|lanes| [60.0, 150.0, 260.0].map(|band| (lanes, band))) {
+            let Scale { pitch, dot, avatar } = fit_lanes(lanes, band);
+            assert!(2.0 * dot < pitch && dot >= 3.0, "{lanes} in {band}");
+            assert!(avatar >= AVATAR_MIN && avatar + AVATAR_RING < pitch - line, "{lanes} in {band}");
         }
     }
 

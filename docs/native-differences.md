@@ -73,6 +73,7 @@ differs is a mistake, or one of the [known limits](#known-limits).
 - **The fields for project and text** of a tracker are as wide as the sidebar.
 - **An explanation that is closed** ends the request at the provider too.
 - **An explanation** is said to a screen reader without its signs, up to 2,000 letters, and scrolls with the arrows, the page keys, Home and End while its Close button has the keyboard.
+- **"Auto-resolve with AI"** suggests a text for the conflicts of a file that are still open. The web interface has nothing like it. What is sent is in `site/ai.md`.
 - **A message of the AI** never takes the place of what was typed while it was written: then it is offered, and one press uses it.
 - **A look for news** ends as soon as the window cannot be seen any more.
 
@@ -89,7 +90,7 @@ differs is a mistake, or one of the [known limits](#known-limits).
 - **The menu key and Shift+F10** open the menu of the selected commit.
 - **When a file above the history closes**, or the commit beside it, the history gets the keyboard if that was in there. On the web page nothing has it then.
 - **The search in the history** belongs to its repository, and closing it gives the keyboard back to the list.
-- **Pictures of authors** are asked for only when their commits stay in view for a moment, and at most six at once.
+- **Pictures of authors** are asked for only when their commits stay in view for a moment, and at most six at once. They get smaller when there are many lanes in a narrow column, but do not disappear.
 
 ## Changes and composer
 
@@ -98,11 +99,15 @@ differs is a mistake, or one of the [known limits](#known-limits).
 - **The file whose menu is open** stays marked and keeps its buttons.
 - **The description of a commit** grows with its text, from 3 to 10 lines.
 - **Spelling** is checked in the languages of Windows that have a dictionary, and in English; a word is right if one of them has it. A text of which most words are wrong, from eight on, is in another language and has no red lines. Names from code and what is in backticks have no red line. A word added to the dictionary is right in all programs.
-- **Commit is disabled while there are conflicts**, its tooltip says why, and it does not count files in conflict as staged.
+- **Commit is disabled while there are conflicts**, and its tooltip says why.
 - **"Amend last commit"** is disabled when there is no commit.
-- **The buttons of a conflict** are a little narrower, because "Solve" is longer than "Edit".
-- **A row of a conflict** is disabled while its command runs. Before one side replaces a file that is not the one that was seen, or before that is deleted, it asks.
+- **Files in conflict** are lines like all others, above them and in no other list. Everything that solves one is in the menu of its line, where the sides have the names of their branches, and a click opens it. "Mark all resolved" takes all that are ready with one command and says what is left.
+- **Files that were in conflict** stay in a list of their own, also those that were solved in another program, and "Undo" puts one back into conflict. What was in it is kept as a copy.
+- **What has stopped** is named in the head of the changes instead of in a banner, with its branches. The buttons to end it are below the commit box. A merge, a cherry-pick and a revert are ended by the commit button alone, with the message that is in the box; if more commits are waiting to be picked, it goes on with them.
+- **The row for changes in the history** says in amber how many files are in conflict, and opens the first one.
+- **A line of a conflict** is disabled while its command runs. Before one side replaces a file that is not the one that was seen, or before that is deleted, it asks.
 - **A conflict is solved** in the place of the graph instead of in a field with the whole file: both sides with the names of their branches, a tick for each block and line, and the result below, which can be written in. Half of it can be saved. What is not saved stays when something else is opened, and closing asks. Saving asks first when the file was changed or solved elsewhere meanwhile.
+- **Each side of a conflict and the result have a colour of their own**, in the heads, as a bar at the edge and behind the lines. In the result the bar shows whose lines are there, and a sign whether they were taken, written or are still open, so that nothing depends on colours alone. The colours also differ for people who do not see red and green, and code that could not be read on them is a little lighter in this view.
 - **When the name of a file leaves no room for its folder**, dots in front of the name say that there is one.
 - **The first line of a commit message** keeps showing its end when the focus leaves it, instead of its beginning.
 

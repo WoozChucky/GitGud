@@ -1,12 +1,10 @@
-//! What waits for somebody: the banner of a merge, revert, cherry-pick or rebase,
-//! the message for its commit, and what is asked before it ends. In
-//! `app/ui/features/layout/stopped.test.tsx` are the same tests for the web
-//! interface.
+//! What waits for somebody: the head and the buttons of a merge, revert, cherry-pick
+//! or rebase, the message for its commit, and what is asked before it ends.
 
 mod common;
 
 use common::place::{commit, git, until, write, Place};
-use common::whole::{shows, start};
+use common::whole::{choose, shows, start};
 use common::Ui;
 use gitgud_native::app::AppModel;
 use gpui_kit::{Entity, TestAppContext};
@@ -57,23 +55,26 @@ fn stage(path: &str, text: &str) {
 }
 
 #[gpui_kit::test]
-fn a_stopped_merge_and_revert_have_a_banner(cx: &mut TestAppContext) {
+fn what_has_stopped_is_named_and_can_be_committed(cx: &mut TestAppContext) {
     let place = Place::new(cx);
     let merged = waits(&place, "merged", &["merge", "-q", "other"]);
     let reverted = waits(&place, "reverted", &["revert", "--no-edit", "main~1"]);
     let picked = waits(&place, "picked", &["cherry-pick", "other"]);
     let short = |path: &str, of: &str| git(path, &["rev-parse", "--short=7", of]);
     let banners = [
-        (&merged, "Merging other".to_owned()),
-        (&reverted, format!("Reverting {}", short(&reverted, "main~1"))),
-        (&picked, format!("Cherry-picking {}", short(&picked, "other"))),
+        (&merged, "Merging other into main".to_owned(), "merge"),
+        (&reverted, format!("Reverting {} on main", short(&reverted, "main~1")), "revert"),
+        (&picked, format!("Cherry-picking {} onto main", short(&picked, "other")), "cherry-pick"),
     ];
-    for (path, banner) in banners {
+    for (path, banner, kind) in banners {
+        let commit = format!("Commit {kind}");
         let (mut ui, _) = start(&place, &[path], cx);
         sees(&mut ui, &banner);
-        assert_eq!(ui.find("Continue").disabled(), Some(true), "one file is in conflict");
+        assert_eq!(ui.find(&commit).disabled(), Some(true), "one file is in conflict");
+        assert!(ui.has(&format!("Abort {kind}")));
         stage(path, "solved\n");
-        shows(&mut ui, "it can go on", |ui| ui.find("Continue").disabled() != Some(true));
+        shows(&mut ui, "it can be committed", |ui| ui.find(&commit).disabled() != Some(true));
+        assert!(!ui.has("Continue"), "that would be another way to do the same");
     }
 }
 
@@ -85,8 +86,8 @@ fn what_an_abort_took_is_brought_back(cx: &mut TestAppContext) {
     write(&path, "a.txt", "solved by hand\n");
     let into = std::path::PathBuf::from(place.repo("into"));
     let (mut ui, model) = start(&place, &[&path], cx);
-    sees(&mut ui, "Abort");
-    ui.click("Abort");
+    sees(&mut ui, "Abort merge");
+    ui.click("Abort merge");
     sees(&mut ui, "Abort the merge?");
     ui.press("enter");
     is_over(&mut ui, &model);
@@ -136,15 +137,16 @@ fn aborting_asks_first(cx: &mut TestAppContext) {
         write(&path, "own.txt", "own work\n");
         git(&path, &["add", "own.txt"]);
         let (mut ui, model) = start(&place, &[&path], cx);
-        sees(&mut ui, "Abort");
-        ui.click("Abort");
+        let abort = question.replace("the ", "").replace('?', "");
+        sees(&mut ui, &abort);
+        ui.click(&abort);
         sees(&mut ui, question);
         let labels: Vec<_> = ui.elements().iter().filter_map(|of| of.label().map(str::to_owned)).collect();
         let is_said = |label: &String| label.contains("keeps a copy") && label.ends_with(":\na.txt");
         assert!(labels.iter().any(is_said), "{question} {labels:#?}");
         ui.press("escape");
         assert!(!git(&path, &["status", "--short"]).is_empty(), "nothing was done");
-        ui.click("Abort");
+        ui.click(&abort);
         sees(&mut ui, question);
         ui.press("enter");
         is_over(&mut ui, &model);
@@ -165,40 +167,52 @@ fn the_message_of_the_merge_is_there_but_never_over_an_own_one(cx: &mut TestAppC
     ui.press("ctrl-a");
     ui.write("My own");
     git(&path, &["merge", "--abort"]);
-    shows(&mut ui, "it ended", |ui| !ui.has("Merging other"));
+    shows(&mut ui, "it ended", |ui| !ui.has("Merging other into main"));
     assert_eq!(summary(&mut ui), "My own");
     let run = std::process::Command::new("git").args(["merge", "other"]).current_dir(&path).output().unwrap();
     assert!(!run.status.success());
-    sees(&mut ui, "Merging other");
+    sees(&mut ui, "Merging other into main");
     assert_eq!(summary(&mut ui), "My own");
 
-    // Going on would take the one of Git, so it says so.
+    // The box is what counts: nothing else makes the commit.
     stage(&path, "solved\n");
-    shows(&mut ui, "it can go on", |ui| ui.find("Continue").disabled() != Some(true));
-    ui.click("Continue");
-    sees(&mut ui, "Use the message from Git?");
-    ui.press("escape");
-    assert_eq!(git(&path, &["log", "-1", "--format=%s"]), "Ours");
+    shows(&mut ui, "it is ready", |ui| ui.find("Commit merge").disabled() != Some(true));
+    ui.click("Commit merge");
+    shows(&mut ui, "it is over", |ui| !ui.has("Merging other into main"));
+    assert_eq!(git(&path, &["log", "-1", "--format=%s%p"]).split(' ').count(), 3, "with both parents");
+    assert!(git(&path, &["log", "-1", "--format=%s"]).starts_with("My own"));
 }
 
+/// Git alone would have made the same commits.
 #[gpui_kit::test]
-fn continue_and_commit_make_the_same_commit(cx: &mut TestAppContext) {
+fn the_commit_is_that_of_git(cx: &mut TestAppContext) {
     let place = Place::new(cx);
-    let mut made = Vec::new();
-    for (name, button) in [("a", "Continue"), ("b", "Commit 2 staged")] {
-        let path = waits(&place, name, &["merge", "-q", "other"]);
+    let kinds: [(&str, &[&str]); 3] = [
+        ("merge", &["merge", "-q", "other"]),
+        ("revert", &["revert", "--no-edit", "main~1"]),
+        ("cherry-pick", &["cherry-pick", "other"]),
+    ];
+    for (kind, args) in kinds {
+        let [path, by_git] = ["", " by git"].map(|which| waits(&place, &format!("{kind}{which}"), args));
+        stage(&by_git, "solved\n");
+        git(&by_git, &["-c", "core.editor=true", kind, "--continue"]);
         let (mut ui, model) = start(&place, &[&path], cx);
-        shows(&mut ui, "the message", |ui| summary(ui) == "Merge branch 'other'");
+        shows(&mut ui, "the message", |ui| !summary(ui).is_empty());
         stage(&path, "solved\n");
-        shows(&mut ui, "it is ready", |ui| ui.has(button) && ui.find(button).disabled() != Some(true));
-        ui.click(button);
+        let button = format!("Commit {kind}");
+        shows(&mut ui, "it is ready", |ui| ui.has(&button) && ui.find(&button).disabled() != Some(true));
+        ui.click(&button);
         is_over(&mut ui, &model);
         shows(&mut ui, "the box is empty", |ui| summary(ui).is_empty());
-        let subjects = ["log", "-1", "--format=%B%an%ae"];
-        let parents = ["log", "--format=%s", "HEAD^1", "HEAD^2"];
-        made.push((git(&path, &subjects), git(&path, &parents), git(&path, &["rev-parse", "HEAD^{tree}"])));
+        let made = [&path, &by_git].map(|path| {
+            // The names of the commits differ: they were not made at the same time.
+            let log = git(path, &["log", "-1", "--format=%B%an%ae"]);
+            let log: String = log.split(' ').filter(|word| word.len() < 40).collect();
+            let all = ["log", "--format=%s", "HEAD"];
+            (log, git(path, &all), git(path, &["rev-parse", "HEAD^{tree}"]))
+        });
+        assert_eq!(made[0], made[1], "{kind}");
     }
-    assert_eq!(made[0], made[1]);
 }
 
 /// Then nothing is staged, and what else is changed is no part of the merge.
@@ -209,10 +223,10 @@ fn a_merge_that_took_only_ours_can_be_committed(cx: &mut TestAppContext) {
     git(&path, &["rm", "-q", "-f", "new.txt"]);
     write(&path, "b.txt", "something else\n");
     let (mut ui, model) = start(&place, &[&path], cx);
-    sees(&mut ui, "Merging other");
-    ui.click("Ours");
-    shows(&mut ui, "it is ready", |ui| ui.has("Commit") && ui.find("Commit").disabled() != Some(true));
-    ui.click("Commit");
+    sees(&mut ui, "Merging other into main");
+    choose(&mut ui, "Both changed: a.txt", "Ours: main");
+    shows(&mut ui, "it is ready", |ui| ui.find("Commit merge").disabled() != Some(true));
+    ui.click("Commit merge");
     is_over(&mut ui, &model);
     assert_eq!(git(&path, &["log", "-1", "--format=%s"]), "Merge branch 'other'");
     assert_eq!(git(&path, &["diff", "--name-only", "HEAD^1", "HEAD"]), "");
@@ -225,11 +239,11 @@ fn an_empty_pick_offers_to_skip(cx: &mut TestAppContext) {
     let path = waits(&place, "a", &["cherry-pick", "other"]);
     git(&path, &["rm", "-q", "-f", "new.txt"]);
     let (mut ui, model) = start(&place, &[&path], cx);
-    sees(&mut ui, "Continue");
+    sees(&mut ui, "Commit cherry-pick");
     assert!(!ui.has("Skip"));
-    ui.click("Ours");
+    choose(&mut ui, "Both changed: a.txt", "Ours: main");
     sees(&mut ui, "Skip");
-    assert!(!ui.has("Continue"), "Git would refuse that");
+    assert!(!ui.has("Continue") && !ui.has("Commit cherry-pick"), "Git would refuse that");
     ui.click("Skip");
     is_over(&mut ui, &model);
     assert_eq!(git(&path, &["log", "-1", "--format=%s"]), "Ours");
@@ -244,7 +258,7 @@ fn the_window_of_another_program_ended_it(cx: &mut TestAppContext) {
     let (mut ui, _) = start(&place, &[&path], cx);
     shows(&mut ui, "the message", |ui| summary(ui) == "Merge branch 'other'");
     git(&path, &["merge", "--abort"]);
-    shows(&mut ui, "it is over", |ui| !ui.has("Merging other"));
+    shows(&mut ui, "it is over", |ui| !ui.has("Merging other into main"));
     assert_eq!(summary(&mut ui), "");
-    assert!(!ui.has("Abort"));
+    assert!(!ui.has("Abort merge"));
 }

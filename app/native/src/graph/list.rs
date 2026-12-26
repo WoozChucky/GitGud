@@ -259,7 +259,7 @@ impl GraphView {
         let label = label.and_then(|chip| Some((chip.kind?, chip)));
         match (event.button, label) {
             (MouseButton::Left, label) => {
-                self.select(under.row, cx);
+                self.pick(under.row, cx);
                 if let Some((kind, chip)) = label.filter(|(_, chip)| !chip.is_current) {
                     if event.click_count == 2 {
                         self.check_out(kind, &chip.name, window, cx);

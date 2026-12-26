@@ -46,6 +46,7 @@ pub use self::patch::Patch;
 use self::sheet::{Kind as Lines, Sheet};
 use self::words::{say, Word};
 use crate::app::{actions, flow, AppModel, RepoEvent, RepoState};
+use crate::changes;
 use crate::memory;
 use crate::overlay::{open_menu, Menu, MenuItem};
 use crate::texts::Translate as _;
@@ -64,8 +65,17 @@ const SOON: Duration = Duration::from_millis(150);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Open {
-    Changed { file: OpenFile, kind: Kind },
-    Commit { oid: String, file: String },
+    /// `is_solved` when it was in conflict: only undoing that takes it out of the
+    /// index.
+    Changed {
+        file: OpenFile,
+        kind: Kind,
+        is_solved: bool,
+    },
+    Commit {
+        oid: String,
+        file: String,
+    },
 }
 
 impl Open {
@@ -77,7 +87,10 @@ impl Open {
         let file = view.changed_file.clone()?;
         let entries = repo.data().status.as_ref().map_or(&[][..], |status| &status.entries);
         let change = entries.iter().filter_map(Change::of).find(|change| change.path == file.path);
-        Some(Self::Changed { kind: change.map_or(Kind::Modified, |change| change.kind), file })
+        let kind = change.map_or(Kind::Modified, |change| change.kind);
+        let solved = &repo.data().solved;
+        let is_solved = file.side == Side::Staged && solved.iter().any(|solved| solved.path == file.path);
+        Some(Self::Changed { file, kind, is_solved })
     }
 
     fn path(&self) -> &str {
@@ -273,14 +286,13 @@ impl CodeView {
         (self.job, self.again, self.is_as_before) = (None, false, false);
         let wanted = match &self.open {
             None => return,
-            Some(Open::Changed { file, kind }) => match kind {
+            Some(Open::Changed { file, kind, .. }) => match kind {
                 Kind::Untracked if file.path.ends_with('/') => {
                     self.say(cx.t("tabs.changes.untrackedNoDiff"), cx);
                     return;
                 }
-                Kind::Conflicted => Wanted::Conflict { file: file.path.clone() },
                 Kind::Untracked => Wanted::Hunks { file: file.path.clone(), target: "untracked" },
-                Kind::Modified | Kind::Renamed => Wanted::Hunks {
+                Kind::Modified | Kind::Renamed | Kind::Conflicted => Wanted::Hunks {
                     file: file.path.clone(),
                     target: if file.side == Side::Staged { "staged" } else { "unstaged" },
                 },
@@ -337,7 +349,6 @@ impl CodeView {
                 self.take_sheet(sheet, cx);
                 Body::Code
             }
-            Part::Message { text, is_cut } => return self.say(message(text, is_cut, cx), cx),
             Part::Failed(text) => return self.say(text.into(), cx),
             Part::Binary => Body::Hint(cx.t("tabs.changes.binaryNoHunks")),
             Part::Nothing => Body::Hint(cx.t("tabs.changes.noTextChanges")),
@@ -372,7 +383,8 @@ impl CodeView {
 
     fn take_sheet(&mut self, sheet: Arc<Sheet>, cx: &mut Context<Self>) {
         let action = match &self.open {
-            Some(Open::Changed { kind: Kind::Untracked, .. }) | None => None,
+            Some(Open::Changed { kind: Kind::Untracked, .. } | Open::Changed { is_solved: true, .. })
+            | None => None,
             Some(Open::Changed { file, .. }) => Some(match file.side {
                 Side::Staged => cx.t("tabs.changes.unstageHunk"),
                 Side::Unstaged => cx.t("tabs.changes.stageHunk"),
@@ -537,7 +549,7 @@ impl CodeView {
             .child(back)
             .child(name);
         match open {
-            Open::Changed { file, kind } => {
+            Open::Changed { file, is_solved, .. } => {
                 let is_staged = file.side == Side::Staged;
                 let (side, action) = if is_staged {
                     (cx.t("tabs.changes.stagedSection"), cx.t("tabs.changes.unstageFileAction"))
@@ -545,16 +557,14 @@ impl CodeView {
                     (cx.t("tabs.changes.unstagedSection"), cx.t("tabs.changes.stageFileAction"))
                 };
                 let is_busy = self.repo.read(cx).operations().is_any();
-                let button = match kind {
-                    Kind::Conflicted => {
-                        let (repo, file) = (self.repo.clone(), file.path.clone());
-                        Button::new("solve", cx.t("merge.open"))
-                            .tooltip(cx.t("merge.openTitle"))
-                            .on_click(move |_, _, cx| crate::merge::open(&repo, &file, cx))
-                    }
-                    _ => {
-                        Button::new("file", action).disabled(is_busy).on_click(cx.listener(Self::toggle_file))
-                    }
+                let button = if *is_solved {
+                    let (repo, path) = (self.repo.clone(), file.path.clone());
+                    Button::new("undo", cx.t("conflicts.undo"))
+                        .tooltip(cx.t("conflicts.undoTitle"))
+                        .disabled(is_busy)
+                        .on_click(move |_, window, cx| changes::undo(&repo, &path, window, cx, |_| ()))
+                } else {
+                    Button::new("file", action).disabled(is_busy).on_click(cx.listener(Self::toggle_file))
                 };
                 head.child(badge(side, cx)).child(div().flex_1()).child(button)
             }
@@ -621,15 +631,6 @@ impl CodeView {
     }
 }
 
-/// What Git said, and that there is more of it.
-fn message(text: String, is_cut: bool, cx: &App) -> SharedString {
-    if is_cut {
-        format!("{text}\n\n{}", say(Word::IsCut, cx)).into()
-    } else {
-        text.into()
-    }
-}
-
 /// Whether nothing changed, so that what is shown and selected can stay.
 fn same_hunks(old: &Sheet, new: &Sheet) -> bool {
     let (Lines::Hunks(old), Lines::Hunks(new)) = (&old.kind, &new.kind) else { return false };
@@ -689,16 +690,6 @@ impl Render for CodeView {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[gpui_kit::test]
-    fn a_message_says_when_there_is_more_of_it(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| {
-            crate::texts::init(Some("en"), cx);
-            assert_eq!(message("fatal: no".into(), false, cx), "fatal: no");
-            let cut = message("diff --cc a".into(), true, cx);
-            assert_eq!(cut, "diff --cc a\n\nThe rest is too long to be shown.");
-        });
-    }
 
     #[test]
     fn hunks_with_other_buttons_are_not_the_same() {

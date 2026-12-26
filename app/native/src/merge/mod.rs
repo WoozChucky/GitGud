@@ -3,15 +3,18 @@
 //!
 //! `gud_merge` knows what the file is and Git has divided it. `solving` holds
 //! that together with the field for the `result`, whose colours come from
-//! `paint`; `sides` shows ours and theirs; `session` keeps what is not saved.
+//! `paint`; `sides` shows ours and theirs; `session` keeps what is not saved;
+//! `suggest` asks the AI.
 //! Here is what goes to Git and comes back.
 
 mod bar;
+mod colours;
 mod paint;
 pub mod result;
 mod session;
 mod sides;
 pub mod solving;
+mod suggest;
 
 use std::sync::Arc;
 
@@ -26,9 +29,10 @@ use gud_merge::{Left, Merge, Side, Step};
 use gud_ui_core::{t, Label, Question, Save as Remember};
 
 pub use self::session::may_end;
-pub(crate) use self::session::{forget_profile, is_unsaved, unsaved_in};
+pub(crate) use self::session::{follow_conflicts, forget_profile, is_unsaved, unsaved_in, unseen};
 use self::session::{Key, Read, Session};
 use self::sides::{Both, Sheet};
+pub(crate) use self::suggest::is_unseen;
 use crate::app::{flow, AppModel, RepoState};
 use crate::changes;
 use crate::memory;
@@ -84,8 +88,12 @@ pub struct MergeView {
     conflicts: Arc<Vec<ConflictFile>>,
     share: Entity<PaneSize>,
     focus: FocusHandle,
+    /// Of the button that opens the next file.
+    next: FocusHandle,
     /// It is new, and the keyboard goes into it.
     is_new: bool,
+    /// While the AI works on it.
+    asking: Option<suggest::Asking>,
     _reading: Task<()>,
     _changes: [Subscription; 3],
 }
@@ -94,6 +102,7 @@ impl Focusable for MergeView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match &self.stage {
             Stage::Open { session, .. } => session.read(cx).sides.focus_handle(cx),
+            Stage::Solved(_) => self.next.clone(),
             _ => self.focus.clone(),
         }
     }
@@ -125,7 +134,9 @@ impl MergeView {
             conflicts: repo.read(cx).data().conflicts.clone(),
             share,
             focus: cx.focus_handle(),
+            next: cx.focus_handle(),
             is_new: true,
+            asking: None,
             key,
             _reading: Task::ready(()),
             _changes: changes,
@@ -149,6 +160,7 @@ impl MergeView {
         if again {
             self.stage = Stage::Reading;
             self.is_new = true;
+            self.stop_asking(cx);
             cx.notify();
         }
         let (path, file) = (self.repo.read(cx).path().to_owned(), self.file.clone());
@@ -215,7 +227,10 @@ impl MergeView {
     fn show(&mut self, session: Entity<Session>, window: &mut Window, cx: &mut Context<Self>) {
         let solving = session.read(cx).solving.clone();
         let changes = [
-            cx.observe(&solving, |_, _, cx| cx.notify()),
+            cx.observe(&solving, |this, _, cx| {
+                this.follow_asking(cx);
+                cx.notify();
+            }),
             cx.subscribe_in(&solving, window, |this, _, event, window, cx| match event {
                 solving::SolvingEvent::Leave => {
                     let sides = this.focus_handle(cx);
@@ -224,6 +239,7 @@ impl MergeView {
             }),
         ];
         self.stage = Stage::Open { session, _changes: changes };
+        self.follow_asking(cx);
         cx.notify();
     }
 
@@ -253,8 +269,11 @@ impl MergeView {
         match self.stage {
             // It is in conflict once more.
             Stage::Solved(_) if now.is_some() && now != before => self.read(false, window, cx),
+            // The panel can have solved the one that is offered.
+            Stage::Solved(_) => self.offer_next(cx),
             _ => self.follow_file(window, cx),
         }
+        self.follow_asking(cx);
     }
 
     fn follow_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -343,9 +362,9 @@ impl MergeView {
             return;
         }
         let solving = session.read(cx).solving.clone();
-        let (content, left, changes) = solving.update(cx, |solving, cx| {
+        let (content, left, changes, unseen) = solving.update(cx, |solving, cx| {
             let content = solving.file(window, cx);
-            (content, solving.merge().left(), solving.changes())
+            (content, solving.merge().left(), solving.changes(), solving.unseen())
         });
         if resolve && matches!(left, Left::Open(_)) {
             return;
@@ -354,11 +373,21 @@ impl MergeView {
         cx.notify();
         let (this, file, key) = (cx.weak_entity(), self.file.clone(), self.key.clone());
         let (known, stages) = (session.read(cx).known.clone(), session.read(cx).stages.clone());
+        let handle = window.window_handle();
         flow::start(&self.repo, window, cx, async move |flow| {
-            let is_wanted = match left {
-                Left::Markers { line } if resolve => flow.ask(has_markers(&file, line)).await,
-                _ => true,
-            };
+            let ask = |yes| suggest::is_unseen(&file, unseen, yes);
+            let mut is_wanted = !resolve || unseen == 0 || flow.ask(ask(t("merge.saveAndResolve"))).await;
+            if let (Left::Markers { line }, true) = (left, is_wanted && resolve) {
+                is_wanted = flow.ask(has_markers(&file, line)).await;
+            }
+            if !is_wanted {
+                // The button cannot be pressed meanwhile, so the keyboard has left it.
+                flow.with(|cx| {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        let _ = this.update(cx, |this, cx| this.focus_handle(cx).focus(window, cx));
+                    });
+                });
+            }
             let strategy = if resolve { "manual" } else { "keep" };
             let saved = match is_wanted {
                 true => {
@@ -382,6 +411,9 @@ impl MergeView {
                     cx.notify();
                     is_saved && resolve && !session.is_unsaved(cx)
                 });
+                if is_saved && !resolve {
+                    session::has_written(&key, &session, unseen, cx);
+                }
                 if is_over {
                     session::forget(&key, cx);
                 }
@@ -405,8 +437,17 @@ impl MergeView {
         });
     }
 
+    /// The button that was pressed is gone, so the keyboard goes to the next one.
     fn has_solved(&mut self, cx: &mut Context<Self>) {
-        match self.conflicts.iter().find(|file| file.path != self.file) {
+        self.offer_next(cx);
+        self.is_new = matches!(self.stage, Stage::Solved(_));
+    }
+
+    fn offer_next(&mut self, cx: &mut Context<Self>) {
+        let is_offered =
+            |file: &&ConflictFile| matches!(&self.stage, Stage::Solved(next) if *next == file.path);
+        let mut others = self.conflicts.iter().filter(|file| file.path != self.file);
+        match others.clone().find(is_offered).or_else(|| others.next()) {
             Some(next) => self.stage = Stage::Solved(next.path.clone()),
             None => self.leave(cx),
         }
@@ -570,6 +611,7 @@ impl MergeView {
                     .child(
                         Button::new("next-file", label)
                             .kind(ButtonKind::Primary)
+                            .track_focus(&self.next)
                             .on_click(move |_, _, cx| open(&repo, &path, cx)),
                     )
                     .child(
@@ -584,6 +626,7 @@ impl MergeView {
             let session = session.read(cx);
             (session.sides.clone(), session.solving.read(cx).field().clone())
         };
+        let said = self.said(&session.read(cx).solving.clone(), cx);
         let share = self.share.read(cx).size() / 100.;
         let border = tokens(cx).border;
         div().size_full().flex().flex_col().children(self.notice(session, cx)).child(
@@ -617,6 +660,7 @@ impl MergeView {
                         .border_t_1()
                         .border_color(border)
                         .child(self.result_head(session, cx))
+                        .children(said)
                         .child(div().flex_1().min_h_0().child(field)),
                 ),
         )

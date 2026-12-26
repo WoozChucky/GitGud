@@ -103,6 +103,7 @@ pub struct Shape {
     /// Without the scrollbar.
     pub width: f64,
     pub changes: usize,
+    pub conflicts: usize,
     /// Times are told in minutes at the least.
     pub minute: i64,
     pub absolute: bool,
@@ -212,8 +213,15 @@ impl<'a> Shaper<'a> {
             Row::Commit(row) => model.commit(row).map(|commit| (row, commit)),
         };
         let Some((row, commit)) = commit else {
-            let ink = Ink { style: FontStyle::Italic, colour: self.tokens.fg_dim, ..self.subject_ink() };
-            let text = texts(cx).with("tabs.commits.wip", &[("n", &shape.changes)]);
+            let texts = texts(cx);
+            let (style, colour, text) = if shape.conflicts > 0 {
+                let text = texts.with("conflicts.waiting", &[("n", &shape.conflicts)]);
+                (FontStyle::Normal, self.tokens.amber, format!("!  {text}"))
+            } else {
+                let text = texts.with("tabs.commits.wip", &[("n", &shape.changes)]);
+                (FontStyle::Italic, self.tokens.fg_dim, text)
+            };
+            let ink = Ink { style, colour, ..self.subject_ink() };
             let (subject, _) = self.fit(&text, ink, room);
             return RowText { lane: 0, chips: Vec::new(), more: None, subject, whole: None, meta: None };
         };

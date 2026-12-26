@@ -2,7 +2,7 @@
 //! about it, how it goes on, and what to ask before it ends.
 
 use gud_git::ops::ending::{How, Losses, Why, Work};
-use gud_git::ops::BroughtBack;
+use gud_git::ops::{BroughtBack, Marked, Named, Reason};
 use gud_git::{Stopped, StoppedKind};
 
 use crate::composer::Files;
@@ -18,16 +18,79 @@ fn short(oid: Option<&str>) -> &str {
     oid.get(..7).unwrap_or(oid)
 }
 
+/// What a side is called: its branch, or else the commit.
+fn name(side: &Named) -> Option<&str> {
+    side.branch.as_deref().or(side.oid.as_deref().map(|oid| short(Some(oid)))).filter(|name| !name.is_empty())
+}
+
+/// What is going on, with the names of its branches as `name` and `into`.
 pub fn title(stopped: &Stopped) -> Label {
     let oid = stopped.oid.as_deref();
-    let theirs = stopped.theirs.branch.as_deref();
-    match (stopped.kind, oid) {
-        (StoppedKind::Rebase, _) => t("tabs.branches.rebasing").with("branch", theirs.unwrap_or_default()),
-        (StoppedKind::Merge, _) => t("merge.stopped.merging").with("name", theirs.unwrap_or(short(oid))),
-        (StoppedKind::CherryPick, Some(_)) => t("tabs.changes.cherryPicking").with("oid", short(oid)),
-        (StoppedKind::CherryPick, None) => t("merge.stopped.pickingMore"),
-        (StoppedKind::Revert, Some(_)) => t("merge.stopped.reverting").with("oid", short(oid)),
-        (StoppedKind::Revert, None) => t("merge.stopped.revertingMore"),
+    let theirs = name(&stopped.theirs);
+    let what = match (stopped.kind, oid) {
+        (StoppedKind::Merge | StoppedKind::Rebase, _) => theirs.unwrap_or(short(oid)),
+        (StoppedKind::CherryPick | StoppedKind::Revert, _) => short(oid),
+    };
+    let both = |label: Label, into: &str| label.with("name", what).with("into", into);
+    match (stopped.kind, oid, name(&stopped.ours)) {
+        (StoppedKind::CherryPick, None, _) => t("merge.stopped.pickingMore"),
+        (StoppedKind::Revert, None, _) => t("merge.stopped.revertingMore"),
+        (StoppedKind::Merge, _, Some(into)) => both(t("conflicts.merging"), into),
+        (StoppedKind::Rebase, _, Some(into)) => both(t("conflicts.rebasing"), into),
+        (StoppedKind::CherryPick, _, Some(into)) => both(t("conflicts.picking"), into),
+        (StoppedKind::Revert, _, Some(into)) => both(t("conflicts.reverting"), into),
+        (StoppedKind::Rebase, _, None) => t("tabs.branches.rebasing").with("branch", what),
+        (StoppedKind::Merge, _, None) => t("merge.stopped.merging").with("name", what),
+        (StoppedKind::CherryPick, _, None) => t("tabs.changes.cherryPicking").with("oid", what),
+        (StoppedKind::Revert, _, None) => t("merge.stopped.reverting").with("oid", what),
+    }
+}
+
+/// What to call ours and theirs where one of them is chosen. In a rebase they are
+/// the other way round, which only the names tell.
+pub fn sides(stopped: Option<&Stopped>) -> [Label; 2] {
+    let plain = [t("tabs.changes.ours"), t("tabs.changes.theirs")];
+    let Some(stopped) = stopped else { return plain };
+    let [ours, theirs] = plain;
+    let theirs = match (stopped.kind, name(&stopped.theirs)) {
+        // It brings back what was there before that commit.
+        (StoppedKind::Revert, _) => match stopped.oid.as_deref() {
+            Some(oid) => t("conflicts.theirsBefore").with("name", short(Some(oid))),
+            None => theirs,
+        },
+        (_, Some(name)) => t("conflicts.theirs").with("name", name),
+        (_, None) => theirs,
+    };
+    [name(&stopped.ours).map_or(ours, |name| t("conflicts.ours").with("name", name)), theirs]
+}
+
+/// Which of the buttons below the commit box is the main one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Main {
+    /// Makes the commit that a merge, cherry-pick or revert waits for, or any other
+    /// one when nothing waits.
+    Commit,
+    /// Goes on. A commit can be made before all the same.
+    Continue,
+    /// Leaves the commit out, as nothing is left of it.
+    Skip,
+}
+
+pub fn main(stopped: Option<&Stopped>, files: &Files) -> Main {
+    match stopped {
+        Some(stopped) if next(stopped, files) == Next::Skip => Main::Skip,
+        Some(_) if files.ends.is_none() => Main::Continue,
+        _ => Main::Commit,
+    }
+}
+
+/// What the button says that takes everything back.
+pub fn abort(kind: StoppedKind) -> Label {
+    match kind {
+        StoppedKind::Merge => t("conflicts.abortMerge"),
+        StoppedKind::CherryPick => t("conflicts.abortPick"),
+        StoppedKind::Revert => t("conflicts.abortRevert"),
+        StoppedKind::Rebase => t("conflicts.abortRebase"),
     }
 }
 
@@ -124,6 +187,32 @@ pub fn brought_back(back: &BroughtBack) -> Vec<Label> {
     let renamed = list(back.renamed.iter().map(|one| format!("{} → {}", one.path, one.to)));
     said.extend(renamed.map(|files| t("notices.broughtBackRenamed").with("files", files)));
     said
+}
+
+/// What to ask when no copy can be made of a solved file that goes back into conflict.
+pub fn before_undo(path: &str) -> Question {
+    let hint = t("conflicts.undoHint").with("path", path);
+    Question::new(t("conflicts.undoAsk"), hint).danger(t("conflicts.undo"))
+}
+
+/// What marking all files as solved has done. The files of `unsaved` and `unseen`
+/// were not even tried: with work that is in no file, and with suggestions of the
+/// AI that nobody has looked at.
+pub fn marked(marked: &Marked, unsaved: &[String], unseen: &[String]) -> Vec<Label> {
+    let left = |reason: Reason| {
+        list(marked.left.iter().filter(move |(_, why)| *why == reason).map(|(path, _)| path.clone()))
+    };
+    let done = marked.done.len();
+    let said = [
+        (done > 0).then(|| t("conflicts.marked").with("n", done)),
+        left(Reason::HasMarkers).map(|files| t("conflicts.leftMarkers").with("files", files)),
+        left(Reason::Choose).map(|files| t("conflicts.leftChoose").with("files", files)),
+        list(unsaved.iter().cloned()).map(|files| t("conflicts.leftUnsaved").with("files", files)),
+        list(unseen.iter().cloned()).map(|files| t("conflicts.leftUnseen").with("files", files)),
+        left(Reason::Unreadable).map(|files| t("conflicts.leftUnreadable").with("files", files)),
+        left(Reason::OtherConflict).map(|files| t("conflicts.leftOther").with("files", files)),
+    ];
+    said.into_iter().flatten().collect()
 }
 
 fn list(names: impl Iterator<Item = String>) -> Option<String> {

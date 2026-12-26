@@ -6,12 +6,19 @@ use gpui_base::TestSupportExt as _;
 use gud_merge::{Side, State, Step};
 use gud_ui_core::t;
 
+use super::colours::Whose;
 use super::session::Session;
+use super::sides::BAR;
 use super::{MergeView, Stage};
 use crate::changes::{self, Compact};
 use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
 use crate::ui::{caps, mono, tooltip, IconButton, IconName};
+
+/// At the left edge of a head, which has to be `relative`.
+fn edge(whose: Whose, cx: &App) -> gpui::Div {
+    div().absolute().left_0().top_0().h_full().w(BAR).bg(whose.colour(&tokens(cx)))
+}
 
 fn bar(cx: &App) -> gpui::Div {
     let tokens = tokens(cx);
@@ -45,6 +52,7 @@ impl MergeView {
             };
             (SharedString::from(label.text(&texts(cx))), open)
         });
+        let ask = count.as_ref().map(|(_, open)| *open).map(|open| self.ask_button(open, cx));
         let is_open = count.is_some();
         let step =
             |step| cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _, cx| this.step(step, cx));
@@ -100,6 +108,7 @@ impl MergeView {
                         .on_click(move |_, window, cx| changes::open_tool(&repo, &path, window, cx)),
                 )
             })
+            .children(ask)
     }
 
     /// What the user has to know before saving.
@@ -159,12 +168,14 @@ impl MergeView {
             Side::Theirs => ("theirs-name", cx.t("tabs.changes.theirs"), "all-theirs"),
         };
         let label = format!("{whose}: {name} {rest}");
+        let colour = Whose::from(side).colour(&tokens);
         let hint = t("merge.takeAllOf").with("name", &name).text(&texts(cx));
         div()
             .id(id)
             .test_support()
             .role(Role::Group)
             .aria_label(label.trim_end().to_owned())
+            .relative()
             .flex_1()
             .min_w_0()
             .flex()
@@ -176,7 +187,8 @@ impl MergeView {
             .border_b_1()
             .border_color(tokens.border)
             .text_size(tokens.text_md)
-            .child(caps(whose, cx).flex_none())
+            .child(edge(side.into(), cx))
+            .child(caps(whose, cx).flex_none().text_color(colour).font_weight(tokens.semibold))
             .child(
                 div()
                     .id("name")
@@ -186,7 +198,15 @@ impl MergeView {
                     .gap(px(6.))
                     .overflow_hidden()
                     .tooltip(tooltip(format!("{name} {rest}")))
-                    .child(div().flex_none().max_w_full().truncate().font_weight(tokens.medium).child(name))
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w_full()
+                            .truncate()
+                            .font_weight(tokens.medium)
+                            .text_color(colour)
+                            .child(name),
+                    )
                     .child(div().flex_1().min_w_0().truncate().text_color(tokens.fg_dim).child(rest)),
             )
             .child(
@@ -217,8 +237,12 @@ impl MergeView {
             open => t("merge.stillOpen").with("n", open).text(&texts(cx)).into(),
         };
         let is_decided = state.as_ref().is_some_and(|state| *state != State::Open);
+        let result = Whose::Result.colour(&tokens(cx));
+        let caption = caps(cx.t("merge.resultHead"), cx).flex_none().font_weight(tokens(cx).semibold);
         bar(cx)
-            .child(caps(cx.t("merge.resultHead"), cx).flex_none())
+            .relative()
+            .child(edge(Whose::Result, cx))
+            .child(caption.text_color(result))
             .children(is_unsaved.then(|| {
                 let text = cx.t("merge.unsaved");
                 div()

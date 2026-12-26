@@ -12,14 +12,16 @@ use gpui::{
     FocusHandle, Focusable, Hsla, KeyBinding, Role, SharedString, Subscription, Window,
 };
 use gpui_base::input::{
-    AddCursorAbove, AddCursorBelow, Editor, EditorState, Escape, InputAccessibility, InputEditsEvent,
-    LineDecoration, LineDecorationProvider, Redo, Rope, RopeExt as _, TabSize, Undo,
+    AddCursorAbove, AddCursorBelow, Editor, EditorState, Escape, GutterDecoration,
+    GutterDecorationCollection, InputAccessibility, InputEditorStyle, InputEditsEvent, LineDecoration,
+    LineDecorationProvider, Redo, Rope, RopeExt as _, TabSize, Undo,
 };
 use gud_highlight::LanguageId;
 
 use super::paint::Paint;
+use super::sides::BAR;
 use crate::theme::tokens;
-use crate::ui::{mono, prepare, OpenMenu};
+use crate::ui::{field_style, mono, prepare, IconName, OpenMenu};
 
 actions!(merge_result, [Save]);
 
@@ -49,7 +51,14 @@ pub enum ResultEvent {
 pub struct Mark {
     pub rows: Range<usize>,
     pub background: Hsla,
+    /// Beside the first of them, so that colours are not all that tells what was
+    /// decided.
+    pub icon: (IconName, Hsla),
 }
+
+/// Whose lines these bytes are, as a bar at the edge. An empty range is drawn
+/// between two lines.
+pub type Bar = (Range<usize>, Hsla);
 
 struct Marks(RefCell<Vec<Mark>>);
 
@@ -60,9 +69,20 @@ impl LineDecorationProvider for Marks {
         let seen = marks.iter().skip(first).take_while(|mark| mark.rows.start < rows.end);
         seen.flat_map(|mark| {
             let rows = mark.rows.start.max(rows.start)..mark.rows.end.min(rows.end);
-            rows.map(|row| LineDecoration::new(row).with_background(mark.background))
+            rows.map(|row| {
+                let line = LineDecoration::new(row).with_background(mark.background);
+                let (icon, colour) = mark.icon;
+                match row == mark.rows.start {
+                    true => line.with_gutter_icon(icon.path(), colour),
+                    false => line,
+                }
+            })
         })
         .collect()
+    }
+
+    fn has_gutter_icons(&self) -> bool {
+        true
     }
 }
 
@@ -70,6 +90,7 @@ pub struct ResultField {
     state: Entity<EditorState>,
     label: SharedString,
     marks: Rc<Marks>,
+    bars: GutterDecorationCollection,
     paint: Option<Paint>,
     /// While it is not zero, what the kit tells of is known: `show` has written
     /// it, or `take_untold` has found it.
@@ -140,6 +161,14 @@ impl ResultField {
             state
         });
         prepare(&state, cx);
+        // The numbers of the lines have to be read on a wash, too.
+        let colours = tokens(cx);
+        let style = InputEditorStyle { muted_foreground: colours.fg_dim, ..field_style(&colours) };
+        let bars = state.update(cx, |state, cx| {
+            state.set_editor_style(style);
+            state.set_gutter_decorations_width(BAR, cx);
+            state.create_gutter_decorations_collection(Vec::new(), cx)
+        });
         let typed = cx.subscribe(&state, |this, _, event: &InputEditsEvent, cx| {
             if this.deaf > 0 {
                 return;
@@ -152,7 +181,7 @@ impl ResultField {
             });
             cx.emit(ResultEvent::Typed(typed.collect(), after));
         });
-        Self { state, label: label.into(), marks, paint, deaf: 0, _typed: typed }
+        Self { state, label: label.into(), marks, bars, paint, deaf: 0, _typed: typed }
     }
 
     /// The kit tells of a change a moment after it, but before anything else can
@@ -232,8 +261,10 @@ impl ResultField {
         });
     }
 
-    /// Which lines belong to conflicts, from the top.
-    pub fn set_marks(&self, marks: Vec<Mark>, cx: &mut Context<Self>) {
+    /// Which lines belong to conflicts, from the top, and whose they are.
+    pub fn set_marks(&self, marks: Vec<Mark>, bars: Vec<Bar>, cx: &mut Context<Self>) {
+        let bars = bars.into_iter().map(|(range, colour)| GutterDecoration::new(range).with_color(colour));
+        self.bars.set(bars.collect(), cx);
         if *self.marks.0.borrow() != marks {
             self.marks.0.replace(marks);
             self.state.update(cx, |_, cx| cx.notify());
@@ -268,7 +299,7 @@ impl Render for ResultField {
             InputAccessibility::new(Some(Role::MultilineTextInput)).with_label(Some(self.label.clone()));
         self.state.update(cx, |state, _| {
             state.set_accessibility(accessibility);
-            state.set_editor_paddings(Edges { top: px(4.), right: px(0.), bottom: px(4.), left: px(8.) });
+            state.set_editor_paddings(Edges { top: px(4.), right: px(0.), bottom: px(4.), left: px(0.) });
         });
         let undo = |event: fn() -> ResultEvent| {
             cx.listener(move |this, _: &(), _, cx| {

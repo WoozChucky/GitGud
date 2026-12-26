@@ -113,7 +113,7 @@ async fn message(
             (repo.bridge().core().clone(), repo.path().to_owned())
         });
         let status = core.run(|core| async move { core.repo_status(path).await }).await?;
-        files = Files { is_merge: files.is_merge, ..Files::from(&split(&status)) };
+        files = Files { ends: files.ends, ..Files::from(&split(&status)) };
     }
     let answer = cx.update(|cx| {
         // The next profile may have another provider.
