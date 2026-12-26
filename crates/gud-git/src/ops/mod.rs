@@ -18,6 +18,7 @@ pub mod log;
 pub mod overview;
 pub mod rebase;
 pub mod reflog;
+pub mod solved;
 pub mod staging;
 pub mod stash;
 pub mod status;
@@ -63,6 +64,7 @@ pub use rebase::{
     serialize_todo, RebaseStatus, TodoAction, TodoLine,
 };
 pub use reflog::{reflog, ReflogEntry};
+pub use solved::{mark_solved, solved_files, undo_solved, Marked, Reason, SolvedFile, Undone};
 pub use staging::{apply_patch_file, commit, stage, stage_hunk, unstage, unstage_hunk, CommitOptions};
 pub use stash::{stash_apply, stash_drop, stash_list, stash_pop, stash_push, StashEntry};
 pub use status::{parse_porcelain_v2, status, StatusEntry, StatusReport};

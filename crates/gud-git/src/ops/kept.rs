@@ -27,7 +27,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 
 use crate::executor::{GitError, GitExecutor};
-use crate::ops::stopped::{Named, StoppedKind};
+use crate::ops::stopped::Named;
 
 const REFS: &str = "refs/gitgud/kept/";
 /// `<id>/<when>`: the copy was found to be old then.
@@ -126,12 +126,12 @@ pub(super) struct Precious {
     pub commits: Vec<String>,
 }
 
-/// Keeps it, and gives the id of the copy. Changes neither the index nor the
+/// Keeps it, and gives the id of the copy. `kind` is why. Changes neither the index nor the
 /// folder. No filter and no hook runs. When there is a copy, everything is in it.
 pub(super) async fn keep(
     exec: &GitExecutor,
     repo: &Path,
-    kind: StoppedKind,
+    kind: &str,
     branch: Option<&str>,
     what: &Precious,
 ) -> Result<String, GitError> {
@@ -149,7 +149,7 @@ pub(super) async fn keep(
         return Err(GitError::InvalidArg("A commit could not be read for the copy".into()));
     }
     let about = About {
-        kind: kind.command().into(),
+        kind: kind.into(),
         at: now,
         folder: repo.to_string_lossy().into_owned(),
         branch: branch.map(String::from),

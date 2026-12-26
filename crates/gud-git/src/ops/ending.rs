@@ -215,7 +215,7 @@ async fn end(
         let kept = match what.is_own {
             true => {
                 let precious = read_all(repo, what)?;
-                let id = keep(exec, repo, kind, branch.as_deref(), &precious).await?;
+                let id = keep(exec, repo, kind.command(), branch.as_deref(), &precious).await?;
                 Some((id, precious))
             }
             false => None,
@@ -270,7 +270,7 @@ async fn end(
 }
 
 /// A copy of something that is still there. If that fails, there is one too many.
-async fn forget(exec: &GitExecutor, repo: &Path, id: Option<String>) {
+pub(super) async fn forget(exec: &GitExecutor, repo: &Path, id: Option<String>) {
     if let Some(id) = id {
         let _ = delete(exec, repo, &id).await;
     }
@@ -1353,7 +1353,7 @@ fn read_all(repo: &Path, what: ToKeep) -> Result<Precious, GitError> {
 
 /// The mode and the bytes of a file, or where a link leads to. `None` when there
 /// is neither.
-fn read_file(repo: &Path, path: &[u8]) -> Result<Option<(&'static str, Vec<u8>)>, GitError> {
+pub(super) fn read_file(repo: &Path, path: &[u8]) -> Result<Option<(&'static str, Vec<u8>)>, GitError> {
     let Some(metadata) = metadata(repo, path)?.filter(|metadata| !metadata.is_dir()) else { return Ok(None) };
     let Some(at) = in_folder(repo, path) else { return Ok(None) };
     let read = match metadata.is_symlink() {
