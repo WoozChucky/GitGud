@@ -6,16 +6,21 @@ function global:Press-Native([int]$Key, [int]$Times = 1) {
     if ($Program -eq 'native') { foreach ($time in 1..$Times) { [Shots]::Key($Window, $Key); Wait 120 } }
 }
 
-# The native interface has "Solve" where the web one has "Open in tool", which
-# would start a program there.
+# The native interface has what solves a conflict elsewhere: a press on the first
+# line of the list opens it, and the button to abort is below the commit box.
 function global:Open-Conflict {
     if ($Program -eq 'web') { [void](Await 'Open in tool' { Find-Place 'Open in tool' }); Click 'Edit' }
     else {
-        $place = Await 'Open in tool' { }
-        foreach ($message in (0x200, 0), (0x201, 1), (0x202, 0)) { [Shots]::Mouse($Window, $message[0], $message[1], $place[0] - 15, $place[1]); Wait 60 }
+        [void](Await 'Open in tool' { })
+        Click-At 1130, 126
         [void](Await 'Edit' { })
     }
     Wait 1500
+}
+
+function global:Stop-Merge {
+    if ($Program -eq 'web') { Click 'Abort' }
+    else { [void](Await 'Abort' { }); Click-At 1216, 748 }
 }
 
 # A merge with three conflicts, the second with a very long line.
@@ -46,7 +51,7 @@ function global:Join-Merge {
 
 [ordered]@{
     'merge-rebase' = { Click 'stopped'; See 'Continue'; Wait 700; Open-Conflict }
-    'merge-abort'  = { Press Escape; Start-Merge; Click 'Abort'; See 'Cancel' }
+    'merge-abort'  = { Press Escape; Start-Merge; Stop-Merge; See 'Cancel' }
     'merge-kept'   = { Press Enter; See 'Bring back'; Wait 700 }
     'merge-bell'   = { Click 'Notifications'; Wait 500 }
     'merge'        = { Press Escape; Join-Merge; Open-Conflict }

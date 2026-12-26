@@ -2622,6 +2622,7 @@ fn many_conflicts_leave_the_rest_within_reach(cx: &mut TestAppContext) {
         let is_seen = |line: &ElementSnapshot| line.visible() && line.bounds().bottom() <= top;
         let seen = list(&mut ui, "conflicted").iter().filter(|line| is_seen(line)).count();
         assert!(seen >= 3, "{seen} at {width} by {height}");
+        assert!(list(&mut ui, "conflicted").len() < 45, "only what is in view is made");
         ui.press("end");
         let last = list(&mut ui, "staged").pop().unwrap();
         assert_eq!((last.label(), last.selected(), is_seen(&last)), (Some("A z.txt"), Some(true), true));
