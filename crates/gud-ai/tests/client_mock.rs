@@ -30,7 +30,7 @@ fn url_join() {
 
 #[test]
 fn prompt_version_is_pinned() {
-    assert_eq!(PROMPT_VERSION, 4);
+    assert_eq!(PROMPT_VERSION, 5);
 }
 
 fn on_main(diff: &str) -> CommitContext<'_> {

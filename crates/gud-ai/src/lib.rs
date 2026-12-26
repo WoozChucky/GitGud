@@ -8,11 +8,15 @@
 //! (GitGud differentiator); no telemetry.
 
 pub mod client;
+mod conflicts;
 pub mod prompts;
 
 use gud_http as http;
 
 pub use client::{complete, completions_url, AiError, ChatMessage};
+pub use conflicts::{
+    read_answers, solve_conflicts_prompt, what_fits, Answer, Conflict, AROUND, MAX_QUESTION,
+};
 pub use prompts::{
     clean_commit_message, clean_pull_request, commit_message_prompt, explain_changes_prompt,
     pull_request_prompt, recompose_prompt, CommitContext, PullRequestContext, MAX_DIFF_BYTES, PROMPT_VERSION,
