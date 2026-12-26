@@ -12,15 +12,17 @@ use std::sync::Arc;
 use gpui::{div, prelude::*, px, App, Context, Entity, Subscription, Window};
 use gpui_base::input::InputEvent;
 use gpui_base::TestSupportExt as _;
-use gud_git::{StatusReport, Stopped};
+use gud_git::ops::How;
+use gud_git::{StatusReport, Stopped, StoppedKind};
 use gud_ui_core::changes::{split, to_stage, Change};
 use gud_ui_core::composer::{self, Files};
 use gud_ui_core::drafts::CommitDraft;
 use gud_ui_core::repo::{head, Failure, Operation};
-use gud_ui_core::{stopped, t};
+use gud_ui_core::stopped::{self, Main, Next};
+use gud_ui_core::t;
 
 use crate::app::flow::{self, Ended};
-use crate::app::{drafts, settings, tell_error, RepoState};
+use crate::app::{actions, drafts, settings, tell_error, RepoState};
 use crate::assist::write_button;
 use crate::changes::{says, Compact};
 use crate::texts::{texts, words, Translate as _};
@@ -211,9 +213,19 @@ impl Composer {
         }
     }
 
+    /// What waits to be ended, and which button does that.
+    fn waits(&self) -> (Option<&Stopped>, Main) {
+        let stopped = self.stopped.as_deref().and_then(Option::as_ref);
+        (stopped, stopped::main(stopped, &self.files))
+    }
+
     // ---- committing ----
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Ctrl+Enter gets here also without a button for it.
+        if self.waits().1 == Main::Skip {
+            return;
+        }
         let draft = self.draft(cx).clone();
         if composer::ready(&draft, &self.files, self.repo.read(cx).is_committing()).is_err() {
             return;
@@ -321,6 +333,13 @@ async fn commit(flow: &mut flow::Flow, pressed: Pressed, questions: Vec<gud_ui_c
                 drafts.change(cx, |drafts| (drafts.committed(&path, &pressed.draft), ()));
             });
         });
+        if let Some(kind) = goes_on(flow, pressed.stopped.as_ref()).await {
+            let work =
+                |core: gud_app::Core, path| async move { core.repo_stopped_continue(path, kind).await };
+            let ended = flow.run(Operation::Continue, work).await;
+            flow.say(ended, t("toasts.committed"));
+            return;
+        }
         return flow.tell(t("toasts.committed"));
     }
     // The user looks at something else by now and would count on the commit.
@@ -333,6 +352,15 @@ async fn commit(flow: &mut flow::Flow, pressed: Pressed, questions: Vec<gud_ui_c
             tell_error(text, cx);
         });
     }
+}
+
+/// Whether other commits wait behind the one that was made, of several that are
+/// picked or reverted together.
+async fn goes_on(flow: &mut flow::Flow, was: Option<&Stopped>) -> Option<StoppedKind> {
+    let is_one_of_many = |of: &Stopped| matches!(of.kind, StoppedKind::CherryPick | StoppedKind::Revert);
+    let was = was.filter(|was| is_one_of_many(was) && was.oid.is_some())?;
+    let now = flow.get(|core, path| async move { core.repo_stopped(path).await }).await.flatten()?;
+    (now.kind == was.kind && now.oid.is_none()).then_some(was.kind)
 }
 
 /// The button was pressed when the lists were as it said, but a file may have
@@ -393,17 +421,73 @@ fn plain(text: &str) -> String {
     }
 }
 
+impl Composer {
+    /// To commit, to go on and to take everything back, the main one first, and
+    /// what has to be known before.
+    fn buttons(&self, draft: &CommitDraft, cx: &mut Context<Self>) -> (Vec<gpui::Div>, Option<String>) {
+        let (tokens, texts) = (tokens(cx), texts(cx));
+        let repo = self.repo.read(cx);
+        let (is_committing, is_busy) = (repo.is_committing(), repo.operations().is_any());
+        let ready = composer::ready(draft, &self.files, is_committing);
+        let reason = ready.err().and_then(|blocked| blocked.reason());
+        let button = |id: &'static str, label| Compact::new(id, label, (8., 8.)).size(tokens.text_lg);
+        let commit = button("commit", composer::label(draft, &self.files).text(&texts).into())
+            .tooltip(reason.map_or_else(|| "Ctrl+Enter".to_owned(), |reason| reason.text(&texts)))
+            .disabled(ready.is_err())
+            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)));
+        let wide =
+            |button: Compact| div().flex_grow(1.).flex_shrink(1.).min_w(px(130.)).child(button.success());
+        let (stopped, main) = self.waits();
+        let Some(what) = stopped else { return (vec![wide(commit)], None) };
+
+        let next = stopped::next(what, &self.files);
+        let hint = stopped::hint(what, next).text(&texts);
+        let can_go_on = !is_busy && !is_committing;
+        let mut buttons = Vec::new();
+        match main {
+            Main::Commit => buttons.push(wide(commit)),
+            Main::Continue => {
+                let (of, what) = (self.repo.clone(), what.clone());
+                let is_solved = !matches!(next, Next::Solve(_));
+                let title = if is_solved { cx.t("common.continueTitle") } else { hint.clone().into() };
+                let go_on = button("continue", cx.t("common.continue"))
+                    .tooltip(title)
+                    .disabled(!can_go_on || !is_solved)
+                    .on_click(move |_, window, cx| actions::go_on(&of, what.clone(), window, cx));
+                buttons.push(wide(go_on));
+                // Also with an own message, but not before Git takes one.
+                if is_solved {
+                    buttons.push(div().flex_none().child(commit));
+                }
+            }
+            Main::Skip => {
+                let (of, kind) = (self.repo.clone(), what.kind);
+                let skip = button("skip", cx.t("merge.stopped.skip"))
+                    .tooltip(cx.t("merge.stopped.skipTitle"))
+                    .disabled(!can_go_on)
+                    .on_click(move |_, window, cx| actions::end(&of, kind, How::Skip, window, cx));
+                buttons.push(wide(skip));
+            }
+        }
+        let (of, kind) = (self.repo.clone(), what.kind);
+        let abort = button("abort", stopped::abort(kind).text(&texts).into())
+            .danger()
+            .disabled(!can_go_on)
+            .on_click(move |_, window, cx| actions::end(&of, kind, How::Abort, window, cx));
+        buttons.push(div().flex_none().child(abort));
+        let is_told = main == Main::Skip || (main == Main::Continue && what.oid.is_none());
+        (buttons, Some(hint).filter(|_| is_told && what.kind != StoppedKind::Rebase))
+    }
+}
+
 impl Render for Composer {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tokens = tokens(cx);
         let draft = self.draft(cx).clone();
-        let is_committing = self.repo.read(cx).is_committing();
-        let ready = composer::ready(&draft, &self.files, is_committing);
-        let reason = ready.err().and_then(|blocked| blocked.reason());
         let has_commit = self.status.as_ref().is_some_and(|status| head(status).is_some());
         // With its padding and its frame.
         let height = px(17. * self.rows as f32 + 16.);
-        let (texts, length) = (texts(cx), composer::length(&draft.summary));
+        let length = composer::length(&draft.summary);
 
         let caption = div()
             .flex()
@@ -434,14 +518,9 @@ impl Render for Composer {
             }),
         );
         let amend = Checkbox::new("amend", cx.t("tabs.changes.amend"), draft.amend)
-            .disabled(!has_commit)
+            .disabled(!has_commit || (self.files.ends.is_some() && !draft.amend))
             .on_change(cx.listener(|this, on: &bool, _, cx| this.amend(*on, cx)));
-        let button = Compact::new("commit", composer::label(&draft, &self.files).text(&texts), (8., 8.))
-            .success()
-            .size(tokens.text_lg)
-            .tooltip(reason.map_or_else(|| "Ctrl+Enter".to_owned(), |reason| reason.text(&texts)))
-            .disabled(ready.is_err())
-            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx)));
+        let (buttons, hint) = self.buttons(&draft, cx);
         div()
             .id("composer")
             .role(gpui::Role::Group)
@@ -474,6 +553,9 @@ impl Render for Composer {
                     .child(amend)
                     .child(sign_off),
             )
-            .child(div().mt(px(10.)).child(button))
+            .children(hint.map(|hint| {
+                div().mt(px(10.)).text_size(tokens.text_md).text_color(tokens.fg_dim).child(hint)
+            }))
+            .child(div().mt(px(10.)).flex().flex_wrap().gap(px(8.)).children(buttons))
     }
 }

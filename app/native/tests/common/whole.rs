@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 
 use gitgud_native::app::AppModel;
 use gitgud_native::shell::{self, Shell};
-use gpui_kit::test::{ElementSnapshot, TestWindowExt as _};
-use gpui_kit::{point, px, Entity, TestAppContext};
+use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::{point, px, ElementId, Entity, MouseButton, TestAppContext};
 use gud_store::{Session, SessionTab};
 
 use super::place::{until, wait, Place};
@@ -60,6 +60,20 @@ pub fn is_read(ui: &mut Ui, model: &Entity<AppModel>) {
         })
     });
     ui.with(|_, _| ());
+}
+
+/// Picks this from the menu of this line.
+pub fn choose(ui: &mut Ui, line: &str, entry: &str) {
+    shows(ui, line, |ui| ui.has(line));
+    let at = ui.find(line).bounds().center();
+    ui.with(|window, cx| window.pointer_down(at, MouseButton::Right, cx));
+    ui.with(|window, cx| window.pointer_up(at, MouseButton::Right, cx));
+    let entry = ui.with(|window, _| {
+        let found = window.find_all_by_label(entry);
+        let found = found.into_iter().find(|one| one.path().contains(&ElementId::from("menu")));
+        found.map(|one| one.bounds()).unwrap_or_else(|| panic!("no {entry} in the menu"))
+    });
+    ui.click_at(entry.center());
 }
 
 /// `until` for what the window shows.

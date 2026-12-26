@@ -1,4 +1,4 @@
-use gud_git::StatusReport;
+use gud_git::{StatusReport, StoppedKind};
 use gud_i18n::Texts;
 use gud_store::ConfirmSettings;
 use gud_ui_core::changes::split;
@@ -12,7 +12,7 @@ fn draft(summary: &str, amend: bool) -> CommitDraft {
 }
 
 fn files(staged: usize, unstaged: usize, conflicted: usize) -> Files {
-    Files { staged, unstaged, conflicted, is_merge: false }
+    Files { staged, unstaged, conflicted, ends: None }
 }
 
 #[test]
@@ -45,17 +45,37 @@ fn it_is_ready_with_a_message_and_something_to_commit() {
     assert_eq!(ready(&draft("x", false), files(1, 0, 0), true), Err(Blocked::Committing));
 }
 
+/// Git waits for the commit of a cherry-pick or revert too, but not for an empty one.
+#[test]
+fn the_button_ends_what_waits() {
+    let texts = Texts::new("en");
+    for (kind, says) in [
+        (StoppedKind::Merge, "Commit merge"),
+        (StoppedKind::CherryPick, "Commit cherry-pick"),
+        (StoppedKind::Revert, "Commit revert"),
+    ] {
+        let files = |staged, unstaged| Files { ends: Some(kind), ..files(staged, unstaged, 0) };
+        assert_eq!(label(&draft("x", false), &files(2, 3)).text(&texts), says);
+        assert_eq!(ready(&draft("x", false), &files(2, 3), false), Ok(()));
+        assert_eq!(ready(&draft("x", true), &files(2, 3), false), Err(Blocked::Amends));
+        let is_empty = ready(&draft("x", false), &files(0, 3), false).is_err();
+        assert_eq!(is_empty, kind != StoppedKind::Merge, "{says}");
+    }
+}
+
 /// A merge that took everything from ours has nothing staged and is a commit all
 /// the same. What else is changed must not get into it unseen.
 #[test]
 fn a_merge_is_committed_without_other_changes() {
     let texts = Texts::new("en");
-    let merge =
-        |staged, unstaged, conflicted| Files { is_merge: true, ..files(staged, unstaged, conflicted) };
+    let merge = |staged, unstaged, conflicted| Files {
+        ends: Some(StoppedKind::Merge),
+        ..files(staged, unstaged, conflicted)
+    };
     for files in [merge(0, 0, 0), merge(0, 3, 0)] {
         assert_eq!(ready(&draft("x", false), &files, false), Ok(()));
         assert!(!stage_first(&draft("x", false), &files));
-        assert_eq!(label(&draft("x", false), &files).text(&texts), "Commit");
+        assert_eq!(label(&draft("x", false), &files).text(&texts), "Commit merge");
         assert_eq!(scope(&draft("x", false), &files), None);
     }
     assert_eq!(ready(&draft("x", false), &merge(0, 0, 1), false), Err(Blocked::Conflicts(1)));

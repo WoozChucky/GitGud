@@ -24,10 +24,6 @@ pub enum Wanted {
         file: String,
         target: &'static str,
     },
-    /// A file with conflicts, whose changes are not in parts that can be staged.
-    Conflict {
-        file: String,
-    },
     Commit {
         oid: String,
         file: String,
@@ -41,11 +37,6 @@ pub enum Wanted {
 
 pub enum Part {
     Sheet(Arc<Sheet>),
-    /// Instead of the code. The rest may have been left out.
-    Message {
-        text: String,
-        is_cut: bool,
-    },
     /// It is not text.
     Binary,
     /// It has no text to show.
@@ -77,8 +68,6 @@ const PATIENCE: Duration = Duration::from_millis(60);
 /// Files that have little in common are compared less exactly after this. Monaco
 /// takes five seconds, in which nothing is shown.
 const LONGEST: Duration = Duration::from_secs(1);
-/// More of a message than anyone reads.
-const LONGEST_MESSAGE: usize = 100_000;
 
 type Sender = mpsc::UnboundedSender<Part>;
 
@@ -112,11 +101,6 @@ async fn run(
     to: Sender,
 ) -> Result<(), String> {
     match wanted {
-        Wanted::Conflict { file } => {
-            let text = core.repo_diff(path, "staged".into(), Some(file)).await?;
-            let _ = to.unbounded_send(message(text));
-            Ok(())
-        }
         Wanted::Hunks { file, target } => {
             let view = core.repo_diff_hunks(path.clone(), target.into(), file.clone()).await?;
             if view.binary || view.hunks.is_empty() {
@@ -191,13 +175,6 @@ async fn run(
     }
 }
 
-fn message(mut text: String) -> Part {
-    let end = super::line::floor(&text, LONGEST_MESSAGE);
-    let is_cut = end < text.len();
-    text.truncate(end);
-    Part::Message { text, is_cut }
-}
-
 /// Hands over a sheet and then its colours, both sides in turn.
 fn paint(file: &str, sheet: Arc<Sheet>, bytes: [usize; 2], cancel: &AtomicBool, to: &Sender) {
     let start = Instant::now();
@@ -236,18 +213,6 @@ fn paint(file: &str, sheet: Arc<Sheet>, bytes: [usize; 2], cancel: &AtomicBool, 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_message_without_end_is_cut_between_characters() {
-        let cut = |text: String| match message(text) {
-            Part::Message { text, is_cut } => (text.len(), is_cut),
-            _ => panic!("no message"),
-        };
-        assert_eq!(cut("* Unmerged path a.txt".into()), (21, false));
-        assert_eq!(cut("a".repeat(LONGEST_MESSAGE)), (LONGEST_MESSAGE, false));
-        // Three bytes each, so that the limit is within one.
-        assert_eq!(cut("字".repeat(LONGEST_MESSAGE)), (LONGEST_MESSAGE - 1, true));
-    }
 
     #[test]
     fn a_job_that_nobody_wants_any_more_is_cancelled() {

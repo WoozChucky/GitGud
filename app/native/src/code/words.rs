@@ -58,7 +58,6 @@ words! {
     LineNumber: "Line number, from 1 to {total}", "Número de línea, de 1 a {total}", "Número da linha, de 1 a {total}";
     OnlyEndings: "Only the line ends differ.", "Solo cambian los finales de línea.", "Só mudam os fins de linha.";
     Coarse: "This comparison took too long, so it is less exact than usual.", "Esta comparación tardó demasiado, por lo que es menos exacta de lo habitual.", "Esta comparação demorou demasiado, por isso é menos exata do que o habitual.";
-    IsCut: "The rest is too long to be shown.", "El resto es demasiado largo para mostrarlo.", "O resto é demasiado longo para ser mostrado.";
     TooNarrow: "There is not enough room for it now.", "Ahora no hay espacio suficiente.", "Agora não há espaço suficiente.";
     Added: "added", "añadida", "adicionada";
     Removed: "removed", "eliminada", "removida";

@@ -78,11 +78,12 @@ impl<'a> Change<'a> {
         self.xy.chars().nth(at).unwrap_or('.')
     }
 
-    /// Whether the list of this side has the file. One in conflict is in both.
+    /// Whether the list of this side has the file. One in conflict is in a list of
+    /// its own.
     pub fn is_on(&self, side: Side) -> bool {
         match self.kind {
             Kind::Untracked => side == Side::Unstaged,
-            Kind::Conflicted => true,
+            Kind::Conflicted => false,
             Kind::Modified | Kind::Renamed => !matches!(self.flag(side), '.' | ' ' | '?'),
         }
     }
@@ -105,8 +106,18 @@ pub struct Split {
     pub staged: Vec<usize>,
     /// Changed files, each counted once.
     pub total: usize,
-    /// These are in both lists.
-    pub conflicted: usize,
+    /// In neither of the other two.
+    pub conflicted: Vec<usize>,
+}
+
+impl Split {
+    /// Without what is staged of files that were in conflict: those are in a list
+    /// of their own too, by these names.
+    pub fn without(mut self, status: &StatusReport, solved: &HashSet<&str>) -> Self {
+        let path = |at: &usize| status.entries.get(*at).and_then(Change::of).map(|change| change.path);
+        self.staged.retain(|at| !path(at).is_some_and(|path| solved.contains(path)));
+        self
+    }
 }
 
 pub fn split(status: &StatusReport) -> Split {
@@ -114,7 +125,9 @@ pub fn split(status: &StatusReport) -> Split {
     for (at, entry) in status.entries.iter().enumerate() {
         let Some(change) = Change::of(entry) else { continue };
         split.total += 1;
-        split.conflicted += usize::from(change.kind == Kind::Conflicted);
+        if change.kind == Kind::Conflicted {
+            split.conflicted.push(at);
+        }
         if change.is_on(Side::Unstaged) {
             split.unstaged.push(at);
         }
@@ -126,7 +139,7 @@ pub fn split(status: &StatusReport) -> Split {
 }
 
 /// Where a file is after the status changed: on the same side if possible,
-/// else on the other one, else nowhere.
+/// else on the other one, else nowhere, such as when it is in conflict now.
 pub fn locate(status: &StatusReport, file: &OpenFile) -> Option<OpenFile> {
     let change = status.entries.iter().filter_map(Change::of).find(|change| change.path == file.path)?;
     let side = [file.side, file.side.other()].into_iter().find(|&side| change.is_on(side))?;
@@ -144,7 +157,7 @@ pub fn to_stage<'a>(changes: impl IntoIterator<Item = Change<'a>>) -> Option<Vec
     some(
         changes
             .into_iter()
-            .filter(|change| change.kind != Kind::Conflicted && change.is_on(Side::Unstaged))
+            .filter(|change| change.is_on(Side::Unstaged))
             .flat_map(|change| change.names(Side::Unstaged))
             .collect(),
     )
@@ -155,7 +168,7 @@ pub fn to_unstage<'a>(changes: impl IntoIterator<Item = Change<'a>>) -> Option<V
     some(
         changes
             .into_iter()
-            .filter(|change| change.kind != Kind::Conflicted && change.is_on(Side::Staged))
+            .filter(|change| change.is_on(Side::Staged))
             .flat_map(|change| change.names(Side::Staged))
             .collect(),
     )

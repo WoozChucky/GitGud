@@ -851,8 +851,8 @@ pub fn end(repo: &Entity<RepoState>, kind: StoppedKind, how: How, window: &mut W
     });
 }
 
-/// Tells of a copy that was made before something was ended.
-fn tell_kept(path: String, copy: String, has_place: bool, cx: &mut App) {
+/// Tells of a copy that was made before something was taken away.
+pub(crate) fn tell_kept(path: String, copy: String, has_place: bool, cx: &mut App) {
     let repo = AppModel::get(cx).read(cx).label(&path);
     let facts = Facts::Kept { path: path.clone(), repo, copy: copy.clone() };
     if has_place {

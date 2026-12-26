@@ -9,7 +9,7 @@ use gud_git::{
     SubmoduleState, TagInfo, WorktreeInfo,
 };
 use gud_i18n::Texts;
-use gud_ui_core::changes::{Change, Discard, Side};
+use gud_ui_core::changes::{Change, Discard, Kind, Side};
 use gud_ui_core::menus::{self, Action, End, Entry, Facts, ResetMode, Start};
 use gud_ui_core::repo::{Failure, Push, RemoteCheckout, Review};
 use gud_ui_core::{Label, Question};
@@ -403,7 +403,8 @@ fn written() -> String {
         for entry in list(case, "changes", read_change) {
             let change = Change::of(&entry).unwrap();
             for (side, name) in [(Side::Unstaged, "unstaged"), (Side::Staged, "staged")] {
-                if change.is_on(side) {
+                // The web interface has those in conflict in both lists.
+                if change.is_on(side) || change.kind == Kind::Conflicted {
                     menu(format!("{name} {}", change.path), Some(menus::change(&change, side)));
                 }
             }

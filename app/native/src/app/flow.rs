@@ -217,6 +217,8 @@ impl Flow {
                 (None, _) => Ended::Worked,
                 (Some(_), Some(conflict)) => {
                     tell_error(conflict.text(&texts), cx);
+                    // There the files are.
+                    repo.update(cx, |repo, cx| repo.select(None, cx));
                     Ended::Told
                 }
                 (Some(failure), None) => Ended::Failed(failure),
