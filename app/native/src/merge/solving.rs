@@ -4,12 +4,15 @@
 
 use std::ops::Range;
 
-use gpui::{prelude::*, rgba, Entity, EventEmitter, Hsla, SharedString, Subscription, Window};
+use gpui::{prelude::*, Entity, EventEmitter, Hsla, SharedString, Subscription, Window};
 use gpui_base::input::{Rope, RopeExt as _};
 use gud_highlight::LanguageId;
 use gud_merge::{Merge, State, Step};
 
-use super::result::{Mark, ResultEvent, ResultField};
+use super::colours::Whose;
+use super::result::{Bar, Mark, ResultEvent, ResultField};
+use crate::theme::{tokens, Tokens};
+use crate::ui::IconName;
 
 pub struct Solving {
     merge: Merge,
@@ -28,15 +31,13 @@ pub enum SolvingEvent {
 
 impl EventEmitter<SolvingEvent> for Solving {}
 
-/// Behind the lines of a conflict in the result.
-fn wash(state: &State, is_current: bool) -> Hsla {
-    let colour = match (state, is_current) {
-        (State::Open, false) => 0xe5534b40,
-        (State::Open, true) => 0xe5534b80,
-        (_, false) => 0x57ab5a24,
-        (_, true) => 0x57ab5a4d,
-    };
-    rgba(colour).into()
+/// What a decision looks like, beside its first line.
+fn icon(state: &State, tokens: &Tokens) -> (IconName, Hsla) {
+    match state {
+        State::Open => (IconName::Ring, tokens.fg),
+        State::Typed => (IconName::Pencil, tokens.fg_dim),
+        State::Taken { .. } | State::Neither => (IconName::Check, tokens.fg_dim),
+    }
 }
 
 impl Solving {
@@ -197,24 +198,30 @@ impl Solving {
     }
 
     fn mark(&self, cx: &mut Context<Self>) {
-        let marks = {
+        let tokens = tokens(cx);
+        let (marks, bars) = {
             let state = self.field.read(cx).state().read(cx);
             let text = state.text();
             let row = |byte| text.offset_to_point(byte).row;
-            let marks = self.merge.conflicts().iter().enumerate().filter_map(|(at, conflict)| {
+            let (mut marks, mut bars) = (Vec::new(), Vec::new());
+            for (at, conflict) in self.merge.conflicts().iter().enumerate() {
                 let region = self.merge.region(at);
+                let start = row(region.start);
+                bars_of(&conflict.state, region.clone(), &mut bars, &tokens, |line| {
+                    text.line_start_offset(start + line).min(region.end)
+                });
                 if region.is_empty() {
-                    return None;
+                    continue;
                 }
-                let (start, end) = (row(region.start), row(region.end));
+                let end = row(region.end);
                 // The last line of a file may have no end.
                 let end = end + usize::from(text.line_start_offset(end) < region.end);
-                let background = wash(&conflict.state, self.current == Some(at));
-                Some(Mark { rows: start..end, background })
-            });
-            marks.collect()
+                let background = Whose::Result.wash(self.current == Some(at), &tokens);
+                marks.push(Mark { rows: start..end, background, icon: icon(&conflict.state, &tokens) });
+            }
+            (marks, bars)
         };
-        self.field.update(cx, |field, cx| field.set_marks(marks, cx));
+        self.field.update(cx, |field, cx| field.set_marks(marks, bars, cx));
     }
 
     /// Whoever clicks into a conflict in the result looks at it.
@@ -250,7 +257,59 @@ impl Solving {
     }
 }
 
+/// The bars beside a conflict: one for each stretch of lines of the same side.
+/// `line` tells where a line of it starts.
+fn bars_of(
+    state: &State,
+    region: Range<usize>,
+    bars: &mut Vec<Bar>,
+    tokens: &Tokens,
+    line: impl Fn(usize) -> usize,
+) {
+    let State::Taken { lines } = state else {
+        bars.push((region, Whose::Result.colour(tokens)));
+        return;
+    };
+    let mut from = 0;
+    for stretch in lines.chunk_by(|(one, _), (next, _)| one == next) {
+        let to = from + stretch.len();
+        // The last one of the file may have no end.
+        let end = if to == lines.len() { region.end } else { line(to) };
+        bars.push((line(from)..end, Whose::from(stretch[0].0).colour(tokens)));
+        from = to;
+    }
+}
+
 /// Which language a file has its colours from.
 pub fn language(path: &str, text: &str) -> Option<LanguageId> {
     gud_highlight::language_of(path, text.lines().next().unwrap_or(""))
+}
+
+#[cfg(test)]
+mod tests {
+    use gud_merge::Side::{self, Ours, Theirs};
+
+    use super::*;
+
+    /// Which side each stretch of the result is from. Not known is neither.
+    #[test]
+    fn the_bars_say_whose_the_lines_are() {
+        let tokens = Tokens::for_test();
+        let of = |state: State, region: Range<usize>| {
+            let mut bars = Vec::new();
+            // Every line has ten bytes, but for a last one without an end.
+            bars_of(&state, region.clone(), &mut bars, &tokens, |line| region.start + line * 10);
+            let whose = [Whose::Ours, Whose::Theirs, Whose::Result];
+            let named = |(range, colour): Bar| {
+                (range, whose.into_iter().find(|whose| whose.colour(&tokens) == colour).unwrap())
+            };
+            bars.into_iter().map(named).collect::<Vec<_>>()
+        };
+        let taken = |lines: &[(Side, u32)]| State::Taken { lines: lines.to_vec() };
+        let all = of(taken(&[(Ours, 0), (Ours, 3), (Theirs, 1), (Ours, 1)]), 100..137);
+        assert_eq!(all, [(100..120, Whose::Ours), (120..130, Whose::Theirs), (130..137, Whose::Ours)]);
+        assert_eq!(of(State::Typed, 100..137), [(100..137, Whose::Result)]);
+        // Between two lines, where something is left out.
+        assert_eq!(of(State::Neither, 100..100), [(100..100, Whose::Result)]);
+    }
 }

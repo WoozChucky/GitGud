@@ -20,7 +20,7 @@ use crate::overlay::{self, Menu, MenuItem};
 use crate::soon::{self, After};
 use crate::spelling::{self, Spelling};
 use crate::texts::{Translate as _, Words};
-use crate::theme::tokens;
+use crate::theme::{tokens, Tokens};
 
 actions!(field, [OpenMenu]);
 
@@ -376,17 +376,7 @@ pub(crate) fn prepare<M: InputModeKind, V: 'static>(state: &Entity<InputBaseStat
     write.detach();
     compose.detach();
     state.update(cx, |state, _| {
-        state.set_editor_style(InputEditorStyle {
-            foreground: tokens.fg,
-            muted_foreground: tokens.fg_faint,
-            background: tokens.bg_input,
-            border: tokens.border,
-            selection: tokens.accent_selection,
-            caret: tokens.fg,
-            // Under words that are spelled wrong.
-            diagnostics: DiagnosticColors { error: tokens.red, ..DiagnosticColors::default() },
-            ..InputEditorStyle::default()
-        });
+        state.set_editor_style(field_style(&tokens));
         state.on_context_menu(Rc::new(move |_, can, at, window, cx| {
             if let Some(field) = field.upgrade() {
                 let place = field.read(cx).context_menu_offset().unwrap_or(0);
@@ -394,6 +384,21 @@ pub(crate) fn prepare<M: InputModeKind, V: 'static>(state: &Entity<InputBaseStat
             }
         }));
     });
+}
+
+/// The colours of a field.
+pub(crate) fn field_style(tokens: &Tokens) -> InputEditorStyle {
+    InputEditorStyle {
+        foreground: tokens.fg,
+        muted_foreground: tokens.fg_faint,
+        background: tokens.bg_input,
+        border: tokens.border,
+        selection: tokens.accent_selection,
+        caret: tokens.fg,
+        // Under words that are spelled wrong.
+        diagnostics: DiagnosticColors { error: tokens.red, ..DiagnosticColors::default() },
+        ..InputEditorStyle::default()
+    }
 }
 
 /// The menu of a field at its caret, for the keyboard.

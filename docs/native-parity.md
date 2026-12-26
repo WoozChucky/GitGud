@@ -15,7 +15,7 @@ A file without a folder is in `app/native/tests`; `src/` is that of `app/native`
 
 | Id | Behaviour | Checked by |
 |---|---|---|
-| `theme.tokens` | Colours, sizes, corners and shadows are those of `tokens.css` | `src/theme.rs`: `every_value_is_that_of_the_web_interface` |
+| `theme.tokens` | Colours, sizes, corners and shadows are those of `tokens.css`, except for the editor for conflicts, which the web interface does not have | `src/theme.rs`: `every_value_is_that_of_the_web_interface` |
 | `theme.lanes` | The lanes of the graph have their colours, and start again after the last | `src/theme.rs`: `lanes_start_again_after_the_last` |
 | `icons.glyphs` | The icons are those of `Icon.tsx` | `src/ui/icon.rs`: `the_glyphs_are_those_of_the_web_interface` |
 | `controls.look` | Buttons, segments, toggles, boxes and badges: normal, under the mouse, pressed, with the keyboard, disabled | look: `controls` |
@@ -341,6 +341,7 @@ Tests are in `changes.rs`.
 | `commit.parents` | A merge has all of its parents | `a_merge_leads_to_both_of_its_parents` |
 | `commit.copy` | The message can be selected and copied | `the_message_of_a_commit_can_be_copied` |
 | `conflicts.look` | The panel and the editor | by eye, next to the web interface |
+| `conflicts.colours` | Each side and the result have a colour of their own, on which text can be read; the bars in the result say whose lines are there | `src/merge/colours.rs`: `text_can_be_read_on_every_wash`, `the_three_differ_also_without_red_and_green`; `src/merge/solving.rs`: `the_bars_say_whose_the_lines_are`; look |
 | `conflicts.room` | All buttons of a file are in one line where they are on the web page, and go on in the next one where there is less room | `the_buttons_of_a_conflict_stay_within_reach`; pair: `conflicts-many`, `conflicts-small` |
 | `conflicts.side` | Ours, theirs, resolved and deleted, each only where it is possible | `only_a_side_that_is_there_can_be_chosen`, `a_side_is_chosen_for_a_conflict`, `a_conflict_is_solved_in_each_way` |
 | `conflicts.rebase` | The hint says which side is which, and that a rebase swaps them; theirs is then the own commit. In a revert, theirs is what was before that commit | `a_rebase_says_that_theirs_is_the_own_commit`, `a_revert_says_that_theirs_is_what_was_before`; `merge.rs`: `a_revert_says_that_theirs_is_from_before` |

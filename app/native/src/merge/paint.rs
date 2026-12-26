@@ -7,11 +7,13 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{prelude::*, rgb, Context, FontStyle, FontWeight, HighlightStyle, SharedString, Task, Window};
+use gpui::{prelude::*, Context, FontStyle, FontWeight, HighlightStyle, SharedString, Task, Window};
 use gpui_base::input::{
     EditorState, FoldRange, HighlightStyleResolver, InputEdit, InputHighlighter, Rope, RopeExt as _,
 };
-use gud_highlight::{colour, Highlighter, LanguageId, State, Style, Token};
+use gud_highlight::{Highlighter, LanguageId, State, Style, Token};
+
+use super::colours::legible;
 
 /// What a key may take of the time until the next picture.
 const AT_ONCE: Duration = Duration::from_millis(3);
@@ -41,10 +43,8 @@ struct Painted {
 }
 
 fn style(style: Style) -> HighlightStyle {
-    let of = colour(style);
-    let colour = rgb(u32::from_be_bytes([0, of.red, of.green, of.blue]));
     HighlightStyle {
-        color: Some(colour.into()),
+        color: Some(legible(style)),
         font_weight: style.bold().then_some(FontWeight::BOLD),
         font_style: style.italic().then_some(FontStyle::Italic),
         ..HighlightStyle::default()
@@ -246,6 +246,8 @@ impl InputHighlighter for Paint {
 
 #[cfg(test)]
 mod tests {
+    use gud_highlight::colour;
+
     use super::*;
 
     const LANGUAGE: &str = "a.ts";

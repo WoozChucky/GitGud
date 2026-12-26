@@ -7,6 +7,7 @@
 //! Here is what goes to Git and comes back.
 
 mod bar;
+mod colours;
 mod paint;
 pub mod result;
 mod session;

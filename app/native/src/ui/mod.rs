@@ -53,7 +53,7 @@ pub use check::Checkbox;
 pub use chip::{Chip, ChipKind};
 pub use comments::{draft_row, CommentTexts, Commented, Comments, DraftArea};
 pub use empty_state::EmptyState;
-pub(crate) use field::{open_edit_menu, prepare, OpenMenu};
+pub(crate) use field::{field_style, open_edit_menu, prepare, OpenMenu};
 pub use field::{FieldEvent, ReadText, TextArea, TextField};
 pub use file_tree::{FileTree, SortedFiles, TreeRow};
 pub use hover_card::HoverCard;

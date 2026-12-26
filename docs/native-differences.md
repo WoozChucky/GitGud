@@ -103,6 +103,7 @@ differs is a mistake, or one of the [known limits](#known-limits).
 - **The buttons of a conflict** are a little narrower, because "Solve" is longer than "Edit".
 - **A row of a conflict** is disabled while its command runs. Before one side replaces a file that is not the one that was seen, or before that is deleted, it asks.
 - **A conflict is solved** in the place of the graph instead of in a field with the whole file: both sides with the names of their branches, a tick for each block and line, and the result below, which can be written in. Half of it can be saved. What is not saved stays when something else is opened, and closing asks. Saving asks first when the file was changed or solved elsewhere meanwhile.
+- **Each side of a conflict and the result have a colour of their own**, in the heads, as a bar at the edge and behind the lines. In the result the bar shows whose lines are there, and a sign whether they were taken, written or are still open, so that nothing depends on colours alone. The colours also differ for people who do not see red and green, and code that could not be read on them is a little lighter in this view.
 - **When the name of a file leaves no room for its folder**, dots in front of the name say that there is one.
 - **The first line of a commit message** keeps showing its end when the focus leaves it, instead of its beginning.
 
