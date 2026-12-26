@@ -98,10 +98,13 @@ differs is a mistake, or one of the [known limits](#known-limits).
 - **The file whose menu is open** stays marked and keeps its buttons.
 - **The description of a commit** grows with its text, from 3 to 10 lines.
 - **Spelling** is checked in the languages of Windows that have a dictionary, and in English; a word is right if one of them has it. A text of which most words are wrong, from eight on, is in another language and has no red lines. Names from code and what is in backticks have no red line. A word added to the dictionary is right in all programs.
-- **Commit is disabled while there are conflicts**, its tooltip says why, and it does not count files in conflict as staged.
+- **Commit is disabled while there are conflicts**, and its tooltip says why.
 - **"Amend last commit"** is disabled when there is no commit.
-- **The buttons of a conflict** are a little narrower, because "Solve" is longer than "Edit".
-- **A row of a conflict** is disabled while its command runs. Before one side replaces a file that is not the one that was seen, or before that is deleted, it asks.
+- **Files in conflict** are lines like all others, above them and in no other list. Everything that solves one is in the menu of its line, where the sides have the names of their branches, and a click opens it. "Mark all resolved" takes all that are ready with one command and says what is left.
+- **Files that were in conflict** stay in a list of their own, also those that were solved in another program, and "Undo" puts one back into conflict. What was in it is kept as a copy.
+- **What has stopped** is named in the head of the changes instead of in a banner, with its branches. The buttons to end it are below the commit box. A merge, a cherry-pick and a revert are ended by the commit button alone, with the message that is in the box; if more commits are waiting to be picked, it goes on with them.
+- **The row for changes in the history** says in amber how many files are in conflict, and opens the first one.
+- **A line of a conflict** is disabled while its command runs. Before one side replaces a file that is not the one that was seen, or before that is deleted, it asks.
 - **A conflict is solved** in the place of the graph instead of in a field with the whole file: both sides with the names of their branches, a tick for each block and line, and the result below, which can be written in. Half of it can be saved. What is not saved stays when something else is opened, and closing asks. Saving asks first when the file was changed or solved elsewhere meanwhile.
 - **When the name of a file leaves no room for its folder**, dots in front of the name say that there is one.
 - **The first line of a commit message** keeps showing its end when the focus leaves it, instead of its beginning.

@@ -232,7 +232,9 @@ The same in both interfaces.
   section header. Remotes are added, edited and removed here.
 - **Centre**: toolbar, then the graph, a commit's file or a changed file; in the
   native interface also a file whose conflicts are being solved.
-- **Right**: changes with the composer, or the selected commit.
+- **Right**: changes with the composer, or the selected commit. While files are in
+  conflict, or were in the step that waits, the native interface has all changes in
+  one list: those files, the solved ones, all others.
 - The window reopens with the size, position and maximized state it was left in
   (`window.json` in the config folder, shared by all profiles).
 - Pane widths are remembered but shrink in a small window (minimum 900 px), so
@@ -334,6 +336,14 @@ of a repository or the id of a profile where it is about one.
   `ui-state.json`. It outlives the view, the tab and a change of the profile, and
   GitGud asks before it ends. Saving with conflicts still open writes them with
   Git's markers, so it can go on later, also in another program.
+- Which files were in conflict in the step that waits is known to Git alone
+  (`ls-files --resolve-undo`), so files solved in a terminal are known too
+  (`ops::solved`). Git keeps that also after the commit, so only what the index has
+  and HEAD has not counts. Putting a file back into conflict writes the versions
+  back into the index, and the file with Git's markers if both sides have one; what
+  was in it goes into a copy first, as below. Files are marked as solved all in one
+  `git add`: not those with markers, those of which one side is missing, submodules,
+  and those that are still exactly ours, as nobody may have looked at them.
 - Ending a merge, revert or cherry-pick with `--abort` or `--skip` is a `git reset
   --merge`: Git throws away everything that is staged without a word, also
   changes from before and new files that were staged since. After a rebase it is
