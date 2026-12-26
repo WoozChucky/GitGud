@@ -2792,7 +2792,7 @@ dependencies = [
 
 [[package]]
 name = "gitgud-app"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "gud-app",
  "gud-git",
@@ -2813,7 +2813,7 @@ dependencies = [
 
 [[package]]
 name = "gitgud-native"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "embed-resource",
  "futures",
@@ -3998,7 +3998,7 @@ dependencies = [
 
 [[package]]
 name = "gud-ai"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "gud-http",
  "reqwest",
@@ -4010,7 +4010,7 @@ dependencies = [
 
 [[package]]
 name = "gud-app"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "gud-ai",
@@ -4037,7 +4037,7 @@ dependencies = [
 
 [[package]]
 name = "gud-askpass"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "embed-resource",
  "gud-app",
@@ -4053,7 +4053,7 @@ dependencies = [
 
 [[package]]
 name = "gud-cli"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "clap",
  "clap_complete",
@@ -4071,7 +4071,7 @@ dependencies = [
 
 [[package]]
 name = "gud-diff"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "regex-syntax",
  "serde_json",
@@ -4079,7 +4079,7 @@ dependencies = [
 
 [[package]]
 name = "gud-editor"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "embed-resource",
  "gud-git",
@@ -4093,7 +4093,7 @@ dependencies = [
 
 [[package]]
 name = "gud-git"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "gud-graph",
@@ -4108,14 +4108,14 @@ dependencies = [
 
 [[package]]
 name = "gud-graph"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "gud-highlight"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "fancy-regex",
  "regex",
@@ -4125,7 +4125,7 @@ dependencies = [
 
 [[package]]
 name = "gud-http"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "reqwest",
@@ -4134,14 +4134,14 @@ dependencies = [
 
 [[package]]
 name = "gud-i18n"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "gud-integrations"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -4157,7 +4157,7 @@ dependencies = [
 
 [[package]]
 name = "gud-ipc"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "gud-store",
  "serde",
@@ -4168,7 +4168,7 @@ dependencies = [
 
 [[package]]
 name = "gud-markdown"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "comrak",
  "regex",
@@ -4177,14 +4177,14 @@ dependencies = [
 
 [[package]]
 name = "gud-merge"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "gud-repos"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "serde",
  "walkdir 3.1.1",
@@ -4192,7 +4192,7 @@ dependencies = [
 
 [[package]]
 name = "gud-screen"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "alacritty_terminal",
  "gud-terminal",
@@ -4203,7 +4203,7 @@ dependencies = [
 
 [[package]]
 name = "gud-seqeditor"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "embed-resource",
  "gud-ipc",
@@ -4216,7 +4216,7 @@ dependencies = [
 
 [[package]]
 name = "gud-store"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "dirs 7.0.0",
  "keyring",
@@ -4230,7 +4230,7 @@ dependencies = [
 
 [[package]]
 name = "gud-terminal"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "portable-pty",
@@ -4242,7 +4242,7 @@ dependencies = [
 
 [[package]]
 name = "gud-ui-core"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "gud-git",
  "gud-i18n",
@@ -4254,7 +4254,7 @@ dependencies = [
 
 [[package]]
 name = "gud-unzip"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "embed-resource",
  "static_vcruntime",
@@ -4264,7 +4264,7 @@ dependencies = [
 
 [[package]]
 name = "gud-update"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "base64 0.23.1",
  "gud-update",
@@ -4281,7 +4281,7 @@ dependencies = [
 
 [[package]]
 name = "gud-watch"
-version = "0.1.4"
+version = "0.2.0"
 dependencies = [
  "notify",
 ]
