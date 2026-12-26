@@ -2981,6 +2981,41 @@ fn sides(ui: &mut Ui) -> (bool, bool) {
     (ui.has(SUMMARY), ui.has("Back to changes"))
 }
 
+/// The row for changes says so, and takes no more room than before.
+#[gpui_kit::test]
+fn the_history_leads_to_the_first_conflict(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    conflicts_in(&path, 3);
+    write(&path, "own.txt", "own\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    let solving = |ui: &mut Ui| repo.read_with(ui.cx, |repo, _| repo.solving().map(str::to_owned));
+    let rows = history(&mut ui);
+    assert_eq!((rows[0].0.as_str(), rows.len()), ("Files in conflict: 3", 5));
+    press_row(&mut ui, 1);
+    ui.press("up");
+    assert_eq!((sides(&mut ui), solving(&mut ui)), ((true, false), None), "it was only passed by");
+    ui.press("enter");
+    sees(&mut ui, "Lines of both sides");
+    assert_eq!(solving(&mut ui).as_deref(), Some("file00.txt"));
+    ui.click("Both changed: file00.txt");
+    assert_eq!(solving(&mut ui), None);
+
+    // Beside a commit it says what waits, and leads there.
+    press_row(&mut ui, 1);
+    let waits = ui.elements().into_iter().filter_map(|one| one.label().map(str::to_owned));
+    let waits = waits.into_iter().find(|name| name.starts_with("Rebasing main onto ")).unwrap();
+    assert!(waits.ends_with(" · Files in conflict: 3"), "{waits}");
+    press_row(&mut ui, 0);
+    sees(&mut ui, "Lines of both sides");
+
+    git(&path, &["add", "."]);
+    until(ui.cx, "it is solved", |cx| repo.read_with(cx, |repo, _| repo.data().conflicts.is_empty()));
+    ui.with(|_, cx| repo.update(cx, |repo, cx| repo.solve(None, cx)));
+    assert_eq!(history(&mut ui)[0].0, "Uncommitted changes (4)");
+}
+
 #[gpui_kit::test]
 fn the_history_and_the_right_pane_show_the_same(cx: &mut TestAppContext) {
     let place = Place::new(cx);

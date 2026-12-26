@@ -65,6 +65,8 @@ struct Shown {
     model: Arc<GraphModel>,
     /// How many files are changed.
     changes: usize,
+    /// How many of them are in conflict.
+    conflicts: usize,
     /// None stands for the changes.
     selected: Option<Oid>,
     is_reading: bool,
@@ -76,6 +78,7 @@ impl Shown {
         Self {
             model: repo.data().history.clone().unwrap_or_default(),
             changes: repo.data().status.as_ref().map_or(0, |status| status.entries.len()),
+            conflicts: repo.data().conflicts.len(),
             selected: repo.view().commit().and_then(Oid::from_hex),
             is_reading: repo.is_reading_history(),
             is_growing: repo.is_loading_more(),
@@ -84,7 +87,8 @@ impl Shown {
 
     fn is_same(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.model, &other.model)
-            && (self.changes, self.selected) == (other.changes, other.selected)
+            && (self.changes, self.conflicts, self.selected)
+                == (other.changes, other.conflicts, other.selected)
             && (self.is_reading, self.is_growing) == (other.is_reading, other.is_growing)
     }
 
@@ -291,6 +295,18 @@ impl GraphView {
         }
     }
 
+    /// The same for whoever means that row, and does not just come past it: what has
+    /// to be solved opens at once.
+    fn pick(&mut self, row: Row, cx: &mut Context<Self>) {
+        self.select(row, cx);
+        if row == Row::Changes {
+            let first = self.repo.read(cx).data().conflicts.first().map(|file| file.path.clone());
+            if let Some(first) = first {
+                crate::merge::open(&self.repo, &first, cx);
+            }
+        }
+    }
+
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let (key, extent) = (&event.keystroke, self.frame.extent);
         if key.key == "menu" || (key.key == "f10" && key.modifiers.shift) {
@@ -314,6 +330,11 @@ impl GraphView {
             // As in a browser: it only looks further.
             let page = (extent.height - ROW_HEIGHT).max(0.);
             self.scroll_by(if key.modifiers.shift { -page } else { page }, false, cx);
+            cx.stop_propagation();
+            return;
+        }
+        if key.key == "enter" && !event.is_held && self.selected == Some(Row::Changes) {
+            self.pick(Row::Changes, cx);
             cx.stop_propagation();
             return;
         }
@@ -505,6 +526,7 @@ impl GraphView {
             columns,
             width,
             changes: self.shown.changes,
+            conflicts: self.shown.conflicts,
             minute: now() / 60_000,
             absolute: self.author_date == "absolute",
             texts: Arc::as_ptr(&texts(cx)) as usize,
