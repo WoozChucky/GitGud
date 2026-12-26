@@ -73,6 +73,7 @@ differs is a mistake, or one of the [known limits](#known-limits).
 - **The fields for project and text** of a tracker are as wide as the sidebar.
 - **An explanation that is closed** ends the request at the provider too.
 - **An explanation** is said to a screen reader without its signs, up to 2,000 letters, and scrolls with the arrows, the page keys, Home and End while its Close button has the keyboard.
+- **"Auto-resolve with AI"** suggests a text for the conflicts of a file that are still open. The web interface has nothing like it. What is sent is in `site/ai.md`.
 - **A message of the AI** never takes the place of what was typed while it was written: then it is offered, and one press uses it.
 - **A look for news** ends as soon as the window cannot be seen any more.
 

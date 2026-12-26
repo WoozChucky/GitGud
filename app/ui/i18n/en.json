@@ -107,6 +107,28 @@
       "submodule": "It is a submodule: choose one of the two commits.",
       "noConflict": "Git has no conflict for it any more."
     },
+    "ai": {
+      "resolve": "Auto-resolve with AI",
+      "resolveTitle": "Asks {provider} for a text for every conflict that is still open. It gets the name of this file, these conflicts with what both sides and their common ancestor have there, and up to {lines} lines before and after each. What you decided stays, and nothing is saved.",
+      "setUpTitle": "Choose an AI provider that can suggest how to solve conflicts",
+      "nothingOpen": "Every conflict is decided",
+      "waiting": "The AI is working on conflicts: {n}",
+      "suggested": "Suggested by AI",
+      "suggestedBecause": "Suggested by AI: {reason}",
+      "keep": "Keep",
+      "keepTitle": "You have checked it, so it is no longer marked as a suggestion",
+      "undecided": "The AI could not decide this one",
+      "undecidedBecause": "The AI could not decide this one: {reason}",
+      "unusable": "The AI gave no answer for this one that can be used",
+      "tooLong": "This one is too long for the AI",
+      "done": "Suggested by AI: {n}",
+      "doneUndecided": "could not decide: {n}",
+      "doneUnusable": "no usable answer: {n}",
+      "doneTooLong": "too long: {n}",
+      "other": "The answer of the AI was dropped: this file is in another conflict now, or was solved meanwhile.",
+      "unseenTitle": "Save without looking at every suggestion?",
+      "unseenHint": "Suggestions of the AI in {path} that nobody has looked at yet: {n}"
+    },
     "stopped": {
       "merging": "Merging {name}",
       "reverting": "Reverting {oid}",

@@ -26,11 +26,28 @@ It only ever writes text. You commit, and you create the pull request.
 All of this is also in the [native interface](./install#try-the-native-interface), with the same providers and
 keys. If you go on typing there while a message is written, yours stays, and one press uses that of the AI.
 
+### Conflicts, in the native interface
+
+**Auto-resolve with AI**, above a file whose conflicts you are solving, suggests a text for every conflict
+that is still open. What you ticked or typed stays as it is, also while the AI works, and **Cancel** ends it.
+
+- Each suggestion is marked as one, with the reason that the AI gives for it, until you change it or press
+  **Keep**. Ctrl+Z takes all of them back at once.
+- A conflict stays open when the AI cannot decide, when its answer cannot be used, or when the conflict is too
+  long to be sent. The editor says which of these it was.
+- Nothing is saved or staged. "Save and mark resolved" asks first while there are suggestions that you have
+  not looked at.
+
 ## What leaves your machine
 
 Nothing, until you press one of these buttons. Then the commits or changes concerned go to the provider you
 chose, shortened if they are long. A new file that you have not staged is mentioned by name only, because it
 may hold secrets. Once staged, its content is sent too.
+
+For conflicts, the provider gets your instructions, the name of the file without its folder, and of each
+conflict that is still open what both sides and their common ancestor have there, with up to 10 lines before
+and after it. In a small file that can be all of it. The rest of the file, other files, commits and the names
+of branches are not sent.
 
 For code that must stay with you, use a local model.
 

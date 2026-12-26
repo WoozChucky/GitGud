@@ -334,6 +334,12 @@ of a repository or the id of a profile where it is about one.
   `ui-state.json`. It outlives the view, the tab and a change of the profile, and
   GitGud asks before it ends. Saving with conflicts still open writes them with
   Git's markers, so it can go on later, also in another program.
+- The AI is asked about open conflicts in JSON and answers with one JSON object for
+  each (`gud-ai`, `conflicts.rs`), so a file cannot change the form, and whatever
+  does not fit it leaves its conflict open. `ai_solve_conflicts` adds the common
+  ancestor, which Git's markers seldom have, and answers only while the file is in
+  the conflict that was asked about. The editor puts the texts only where nothing
+  is decided by then.
 - Ending a merge, revert or cherry-pick with `--abort` or `--skip` is a `git reset
   --merge`: Git throws away everything that is staged without a word, also
   changes from before and new files that were staged since. After a rebase it is

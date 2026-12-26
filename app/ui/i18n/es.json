@@ -298,6 +298,28 @@
       "submodule": "Es un submódulo: elige uno de los dos commits.",
       "noConflict": "Git ya no tiene ningún conflicto para él."
     },
+    "ai": {
+      "resolve": "Resolver con IA",
+      "resolveTitle": "Pide a {provider} un texto para cada conflicto sin resolver. Recibe el nombre de este archivo, esos conflictos con lo que tienen ahí ambos lados y su antecesor común, y hasta {lines} líneas antes y después de cada uno. Lo que decidiste se queda y no se guarda nada.",
+      "setUpTitle": "Elige un proveedor de IA que pueda sugerir cómo resolver conflictos",
+      "nothingOpen": "Todos los conflictos están decididos",
+      "waiting": "La IA trabaja en conflictos: {n}",
+      "suggested": "Sugerido por la IA",
+      "suggestedBecause": "Sugerido por la IA: {reason}",
+      "keep": "Conservar",
+      "keepTitle": "Lo has revisado, así que deja de estar marcado como sugerencia",
+      "undecided": "La IA no pudo decidir este",
+      "undecidedBecause": "La IA no pudo decidir este: {reason}",
+      "unusable": "La IA no dio para este ninguna respuesta que se pueda usar",
+      "tooLong": "Este es demasiado largo para la IA",
+      "done": "Sugeridos por la IA: {n}",
+      "doneUndecided": "sin decidir: {n}",
+      "doneUnusable": "sin respuesta útil: {n}",
+      "doneTooLong": "demasiado largos: {n}",
+      "other": "Se descartó la respuesta de la IA: este archivo tiene ahora otro conflicto o se resolvió mientras tanto.",
+      "unseenTitle": "¿Guardar sin mirar todas las sugerencias?",
+      "unseenHint": "Sugerencias de la IA en {path} que nadie ha mirado todavía: {n}"
+    },
     "stopped": {
       "merging": "Fusión de {name}",
       "reverting": "Reversión de {oid}",

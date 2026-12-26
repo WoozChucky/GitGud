@@ -77,7 +77,7 @@ It is new, so it is a preview; the standard one stays the default.
 
 Only there:
 
-- Conflicts line by line, with the result below.
+- Conflicts line by line, with the result below, and [suggestions of an AI](./ai) if you want them.
 - The whole history to scroll and search, up to a million commits.
 
 ## Also

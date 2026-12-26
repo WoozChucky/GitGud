@@ -107,6 +107,28 @@
       "submodule": "É um submódulo: escolha um dos dois commits.",
       "noConflict": "O Git já não tem nenhum conflito para ele."
     },
+    "ai": {
+      "resolve": "Resolver com IA",
+      "resolveTitle": "Pede a {provider} um texto para cada conflito por resolver. Recebe o nome deste ficheiro, esses conflitos com o que os dois lados e o seu antecessor comum têm aí, e até {lines} linhas antes e depois de cada um. O que decidiu fica e nada é guardado.",
+      "setUpTitle": "Escolha um fornecedor de IA que possa sugerir como resolver conflitos",
+      "nothingOpen": "Todos os conflitos estão decididos",
+      "waiting": "A IA está a trabalhar em conflitos: {n}",
+      "suggested": "Sugerido pela IA",
+      "suggestedBecause": "Sugerido pela IA: {reason}",
+      "keep": "Manter",
+      "keepTitle": "Já o verificou, por isso deixa de estar marcado como sugestão",
+      "undecided": "A IA não conseguiu decidir este",
+      "undecidedBecause": "A IA não conseguiu decidir este: {reason}",
+      "unusable": "A IA não deu para este nenhuma resposta que se possa usar",
+      "tooLong": "Este é demasiado longo para a IA",
+      "done": "Sugeridos pela IA: {n}",
+      "doneUndecided": "por decidir: {n}",
+      "doneUnusable": "sem resposta útil: {n}",
+      "doneTooLong": "demasiado longos: {n}",
+      "other": "A resposta da IA foi descartada: este ficheiro tem agora outro conflito ou foi resolvido entretanto.",
+      "unseenTitle": "Guardar sem ver todas as sugestões?",
+      "unseenHint": "Sugestões da IA em {path} que ninguém viu ainda: {n}"
+    },
     "stopped": {
       "merging": "Merge de {name} em curso",
       "reverting": "Reversão de {oid} em curso",

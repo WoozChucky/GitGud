@@ -589,6 +589,7 @@ impl Sides {
         let conflict = self.solving.read(cx).merge().conflicts().get(conflict)?;
         let text = match conflict.state {
             State::Typed => cx.t("merge.typed"),
+            State::Suggested { is_confirmed: false } => cx.t("merge.ai.suggested"),
             _ if conflict.looks_the_same() => cx.t("merge.sameText"),
             _ => return None,
         };

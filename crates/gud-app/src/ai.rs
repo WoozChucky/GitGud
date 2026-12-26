@@ -1,6 +1,6 @@
 //! AI providers, and what they are asked to write or explain.
 
-pub use gud_ai::{Answer, Conflict as OpenConflict};
+pub use gud_ai::{Answer, Conflict as OpenConflict, AROUND};
 use gud_git::ops;
 use gud_http::{has_login, is_same_server, without, ADDRESS_WITH_LOGIN};
 use gud_merge::{Line, Merge};

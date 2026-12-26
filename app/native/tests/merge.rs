@@ -1046,9 +1046,15 @@ fn all_buttons_are_within_reach_in_a_small_window(cx: &mut TestAppContext) {
     ui.click("main, conflict 1: Lines: 2");
     ui.resize(900., 600.);
     let view = ui.find("Solve conflicts in a.txt").bounds();
-    for name in
-        ["Back to the graph", "Next conflict", "Start again", "Neither", "Save", "Save and mark resolved"]
-    {
+    for name in [
+        "Back to the graph",
+        "Next conflict",
+        "Start again",
+        "Auto-resolve with AI",
+        "Neither",
+        "Save",
+        "Save and mark resolved",
+    ] {
         let button = ui.find(name).bounds();
         assert!(
             button.right() <= view.right() && button.bottom() <= view.bottom(),

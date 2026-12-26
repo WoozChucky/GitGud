@@ -52,6 +52,7 @@ impl MergeView {
             };
             (SharedString::from(label.text(&texts(cx))), open)
         });
+        let ask = count.as_ref().map(|(_, open)| *open).map(|open| self.ask_button(open, cx));
         let is_open = count.is_some();
         let step =
             |step| cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, _, cx| this.step(step, cx));
@@ -107,6 +108,7 @@ impl MergeView {
                         .on_click(move |_, window, cx| changes::open_tool(&repo, &path, window, cx)),
                 )
             })
+            .children(ask)
     }
 
     /// What the user has to know before saving.
