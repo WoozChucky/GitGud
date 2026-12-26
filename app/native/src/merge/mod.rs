@@ -88,6 +88,8 @@ pub struct MergeView {
     conflicts: Arc<Vec<ConflictFile>>,
     share: Entity<PaneSize>,
     focus: FocusHandle,
+    /// Of the button that opens the next file.
+    next: FocusHandle,
     /// It is new, and the keyboard goes into it.
     is_new: bool,
     /// While the AI works on it.
@@ -100,6 +102,7 @@ impl Focusable for MergeView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         match &self.stage {
             Stage::Open { session, .. } => session.read(cx).sides.focus_handle(cx),
+            Stage::Solved(_) => self.next.clone(),
             _ => self.focus.clone(),
         }
     }
@@ -131,6 +134,7 @@ impl MergeView {
             conflicts: repo.read(cx).data().conflicts.clone(),
             share,
             focus: cx.focus_handle(),
+            next: cx.focus_handle(),
             is_new: true,
             asking: None,
             key,
@@ -265,6 +269,8 @@ impl MergeView {
         match self.stage {
             // It is in conflict once more.
             Stage::Solved(_) if now.is_some() && now != before => self.read(false, window, cx),
+            // The panel can have solved the one that is offered.
+            Stage::Solved(_) => self.offer_next(cx),
             _ => self.follow_file(window, cx),
         }
         self.follow_asking(cx);
@@ -431,8 +437,17 @@ impl MergeView {
         });
     }
 
+    /// The button that was pressed is gone, so the keyboard goes to the next one.
     fn has_solved(&mut self, cx: &mut Context<Self>) {
-        match self.conflicts.iter().find(|file| file.path != self.file) {
+        self.offer_next(cx);
+        self.is_new = matches!(self.stage, Stage::Solved(_));
+    }
+
+    fn offer_next(&mut self, cx: &mut Context<Self>) {
+        let is_offered =
+            |file: &&ConflictFile| matches!(&self.stage, Stage::Solved(next) if *next == file.path);
+        let mut others = self.conflicts.iter().filter(|file| file.path != self.file);
+        match others.clone().find(is_offered).or_else(|| others.next()) {
             Some(next) => self.stage = Stage::Solved(next.path.clone()),
             None => self.leave(cx),
         }
@@ -596,6 +611,7 @@ impl MergeView {
                     .child(
                         Button::new("next-file", label)
                             .kind(ButtonKind::Primary)
+                            .track_focus(&self.next)
                             .on_click(move |_, _, cx| open(&repo, &path, cx)),
                     )
                     .child(

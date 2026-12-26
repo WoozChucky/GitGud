@@ -113,7 +113,8 @@ pub async fn mark_solved(
                     Err(Reason::HasMarkers)
                 } else if !(sides.0[1].as_ref().is_some_and(is_file)
                     && sides.0[2].as_ref().is_some_and(is_file)
-                    && (file.binary || file.worktree.is_some()))
+                    && (file.binary || file.worktree.is_some())
+                    && !file.is_still_ours)
                 {
                     Err(Reason::Choose)
                 } else {
@@ -125,35 +126,14 @@ pub async fn mark_solved(
         all.push((path, answer));
     }
 
-    // What Git cannot merge, such as a picture, it leaves as ours has it.
-    let (asked, ours): (Vec<_>, Vec<_>) = all
-        .iter()
-        .filter_map(|(path, answer)| Some((*path, answer.ok()?.0[1].as_ref()?.1.clone())))
-        .filter(|(path, _)| !path.contains('\n'))
-        .unzip();
-    let input = asked.iter().map(|path| format!("{path}\n")).collect::<String>();
-    let hashes = match asked.is_empty() {
-        true => String::new(),
-        false => {
-            succeeded(exec.run_with_stdin(repo, &["hash-object", "--stdin-paths"], input.as_bytes()).await?)?
-                .stdout
-        }
-    };
-    let touched: std::collections::HashSet<_> = asked
-        .iter()
-        .zip(hashes.lines().zip(&ours))
-        .filter(|(_, (is, was))| is != was)
-        .map(|(at, _)| *at)
-        .collect();
     let mut marked = Marked::default();
     let mut modes = Vec::new();
     for (path, answer) in &all {
         match answer {
-            Ok(sides) if touched.contains(path) => {
+            Ok(sides) => {
                 marked.done.push((*path).to_owned());
                 modes.extend(sides.mode().map(|mode| (*path, mode)));
             }
-            Ok(_) => marked.left.push(((*path).to_owned(), Reason::Choose)),
             Err(reason) => marked.left.push(((*path).to_owned(), *reason)),
         }
     }

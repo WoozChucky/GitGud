@@ -17,6 +17,8 @@ use crate::texts::{texts, Translate as _};
 /// committed, and what is in the editor would not.
 pub(super) fn not_markable(file: &ConflictFile, repo: &RepoState, cx: &App) -> Option<SharedString> {
     let is_there = file.binary || file.worktree.is_some();
+    // Theirs would be gone without a word.
+    let is_untouched = file.is_still_ours && file.has_theirs;
     if merge::is_unsaved(repo, &file.path, cx) {
         Some(cx.t("conflicts.unsaved"))
     } else if let Some(error) = &file.error {
@@ -24,7 +26,7 @@ pub(super) fn not_markable(file: &ConflictFile, repo: &RepoState, cx: &App) -> O
     } else if file.has_markers {
         Some(cx.t("conflicts.hasMarkers"))
     } else {
-        (!is_there).then(|| cx.t("conflicts.mustChoose"))
+        (!is_there || is_untouched).then(|| cx.t("conflicts.mustChoose"))
     }
 }
 

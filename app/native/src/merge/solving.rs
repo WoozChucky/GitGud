@@ -391,7 +391,8 @@ impl Solving {
             let region = self.merge.region(at);
             region.contains(&caret) || region.start == caret
         };
-        if self.current.is_some_and(is_in) {
+        if let Some(current) = self.current.filter(|&at| is_in(at)) {
+            self.looked.insert(current);
             return;
         }
         let count = self.merge.conflicts().len();

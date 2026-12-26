@@ -2831,6 +2831,92 @@ fn a_solved_file_is_shown_and_goes_back_into_conflict(cx: &mut TestAppContext) {
     sees(&mut ui, "Bring back");
 }
 
+/// Its markers would be committed, and of a picture that nobody has touched one side
+/// would be gone without a word.
+#[gpui_kit::test]
+fn what_is_no_text_is_not_marked_by_mistake(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    write(&path, ".gitattributes", "*.rc text working-tree-encoding=UTF-16LE-BOM eol=crlf\n");
+    let side = |who: &str| {
+        let wide: Vec<u8> = format!("\u{feff}{who}\r\n").encode_utf16().flat_map(u16::to_le_bytes).collect();
+        std::fs::write(format!("{path}/wide.rc"), wide).unwrap();
+        std::fs::write(format!("{path}/picture.png"), [b"\0\xff", who.as_bytes()].concat()).unwrap();
+        git(&path, &["add", "."]);
+        git(&path, &["commit", "-q", "-m", who]);
+    };
+    side("base");
+    git(&path, &["checkout", "-q", "-b", "other"]);
+    side("theirs");
+    git(&path, &["checkout", "-q", "main"]);
+    side("ours");
+    stops(&path, &["merge", "-q", "other"]);
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    let [picture, wide] = ["picture.png", "wide.rc"].map(|name| format!("Both changed: {name}"));
+    for (file, line, why) in [
+        ("wide.rc", &wide, "Not yet: the file still has conflict markers"),
+        ("picture.png", &picture, "Choose a version, or delete the file"),
+    ] {
+        assert!(!ways(&mut ui, line).contains(&"Mark resolved".to_owned()), "{line}");
+        ui.wait(700); // the last press is over
+        let at = ui.find(line).bounds().center();
+        ui.move_to(at);
+        let file = ElementId::from(file);
+        let mut all = ui.elements().into_iter().filter(|one| one.path().contains(&file));
+        let at = all.find(|one| one.label() == Some("Mark resolved")).unwrap().bounds().center();
+        ui.move_to(at);
+        ui.wait(1000);
+        assert_eq!(ui.tooltips(), [why]);
+    }
+    // Somebody has made one of both.
+    std::fs::write(format!("{path}/picture.png"), b"\0\xffboth").unwrap();
+    refresh(&mut ui, &repo);
+    let can = |ui: &mut Ui| ways(ui, &picture).contains(&"Mark resolved".to_owned());
+    until_there(&mut ui, can);
+    choose(&mut ui, &picture, "Mark resolved");
+    stand(&mut ui, &[&wide], &["Resolved: picture.png"]);
+}
+
+fn until_there(ui: &mut Ui, is_there: impl Fn(&mut Ui) -> bool) {
+    let start = Instant::now();
+    while !is_there(ui) {
+        assert!(start.elapsed() < PATIENCE);
+        wait(ui.cx, 20);
+    }
+}
+
+/// The rebase goes on in a terminal and stops at the same file.
+#[gpui_kit::test]
+fn a_side_is_not_taken_in_the_next_conflict(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    commit(&path, "a.txt", "base\n", "Base");
+    git(&path, &["checkout", "-q", "-b", "topic"]);
+    commit(&path, "a.txt", "one\n", "One");
+    commit(&path, "a.txt", "two\n", "Two");
+    git(&path, &["checkout", "-q", "main"]);
+    commit(&path, "a.txt", "main\n", "Main");
+    git(&path, &["checkout", "-q", "topic"]);
+    stops(&path, &["rebase", "-q", "main"]);
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    right_click(&mut ui, BOTH);
+    let at = ui.find("Theirs: topic").bounds().center();
+    ui.with(|window, cx| window.pointer_down(at, MouseButton::Left, cx));
+    ui.with(|window, cx| {
+        write(&path, "a.txt", "between\n");
+        git(&path, &["add", "."]);
+        stops(&path, &["-c", "core.editor=true", "rebase", "--continue"]);
+        window.pointer_up(at, MouseButton::Left, cx);
+    });
+    until(ui.cx, "it says so", |cx| cx.update(last_error).is_some());
+    is_quiet(&mut ui, &repo);
+    assert!(!ui.is_open(), "it is refused and not asked");
+    assert!(on_disk(&path, "a.txt").unwrap().contains("<<<<<<<"));
+    assert!(git(&path, &["status", "--short"]).contains("UU a.txt"));
+}
+
 /// Nothing says so but Git itself.
 #[gpui_kit::test]
 fn what_a_terminal_has_solved_is_seen(cx: &mut TestAppContext) {

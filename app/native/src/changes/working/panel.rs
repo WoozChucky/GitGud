@@ -346,7 +346,7 @@ impl ChangesView {
             if strategy == "accept" {
                 mark(flow, file).await;
             } else {
-                replace(flow, &path, None, &[file.worktree], strategy, None).await;
+                replace(flow, &path, Some(&file.stages), &[file.worktree], strategy, None).await;
             }
             flow.with(|cx| is_done(&this, &path, cx));
         });

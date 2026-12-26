@@ -1777,6 +1777,11 @@
         "has_markers": "bool",
         "has_ours": "bool",
         "has_theirs": "bool",
+        "is_still_ours": {
+          "serde": [
+            "skip"
+          ]
+        },
         "path": "String",
         "stages": "Stages",
         "worktree": "Option<String>",

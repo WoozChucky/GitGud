@@ -305,6 +305,51 @@ fn the_panel_asks_about_suggestions_too(cx: &mut TestAppContext) {
     shows(&mut ui, "what was looked at is staged", |_| is_staged());
 }
 
+/// The one in view is there without a step to it.
+#[gpui_kit::test]
+fn a_click_into_a_suggestion_looks_at_it(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let _host = host_with(BOTH);
+    let path = conflicted(&place, "\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    solve(&mut ui, &model);
+    ui.click(ASK);
+    sees(&mut ui, "Suggested by AI: One of each.");
+    let count = |ui: &mut Ui, count: usize| {
+        ui.click(RESOLVE);
+        sees(ui, UNSEEN);
+        let hint = format!("Suggestions of the AI in a.txt that nobody has looked at yet: {count}");
+        assert!(told(ui).contains(&hint), "{}", told(ui));
+        ui.press("escape");
+        ui.wait(1);
+    };
+    count(&mut ui, 2);
+    let field = ui.find(FIELD).bounds();
+    // Into the third line, which is the second one of the first conflict.
+    ui.click_at(gpui_kit::point(field.center().x, field.top() + gpui_kit::px(4. + 2.5 * 18.)));
+    count(&mut ui, 1);
+}
+
+/// The keyboard goes on from where it was, and what the panel solves meanwhile is
+/// not offered any more.
+#[gpui_kit::test]
+fn after_a_file_comes_the_next_one(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = conflicted(&place, "\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    solve(&mut ui, &model);
+    ui.click("main, conflict 1: Lines: 2");
+    ui.click("main, conflict 2: Lines: 1");
+    ui.tab_to(RESOLVE);
+    ui.press("enter");
+    shows(&mut ui, "the next one", |ui| ui.focused().contains(&"Next: b.txt".into()));
+    choose(&mut ui, "Both changed: b.txt", "Ours: main");
+    until(ui.cx, "all are solved", |cx| repo.read_with(cx, |repo, _| repo.data().conflicts.is_empty()));
+    shows(&mut ui, "the graph", |ui| !ui.has("Next: b.txt"));
+    assert_eq!(repo.read_with(ui.cx, |repo, _| repo.solving().map(str::to_owned)), None);
+}
+
 /// Neither what is ticked nor what is typed while the AI works.
 #[gpui_kit::test]
 fn a_decision_is_never_changed(cx: &mut TestAppContext) {

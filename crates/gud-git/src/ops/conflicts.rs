@@ -55,6 +55,10 @@ pub struct ConflictFile {
     /// Bare `=======` lines are ambiguous (markdown) and ignored. Also for
     /// content that is not UTF-8, in UTF-16 for example.
     pub has_markers: bool,
+    /// Nobody has solved it yet: it has no markers, and is still as ours has it.
+    /// Git leaves what it cannot merge like that, a picture for example.
+    #[serde(skip)]
+    pub is_still_ours: bool,
     /// Why the file cannot be read now, for example because another program has it
     /// open. Then nothing is known about its content.
     pub error: Option<String>,
@@ -168,10 +172,39 @@ pub async fn conflict_files(exec: &GitExecutor, repo: &Path) -> Result<Vec<Confl
             binary,
             worktree,
             has_markers,
+            is_still_ours: false,
             error,
         });
     }
+    find_still_ours(exec, repo, &mut out).await?;
     Ok(out)
+}
+
+async fn find_still_ours(
+    exec: &GitExecutor,
+    repo: &Path,
+    files: &mut [ConflictFile],
+) -> Result<(), GitError> {
+    // A name with the end of a line in it is not on Windows.
+    let is_asked = |file: &&mut ConflictFile| {
+        (file.binary || file.worktree.is_some())
+            && !file.has_markers
+            && file.has_ours
+            && !file.path.contains('\n')
+    };
+    let asked: Vec<_> = files.iter_mut().filter(is_asked).collect();
+    if asked.is_empty() {
+        return Ok(());
+    }
+    let input = asked.iter().map(|file| format!("{}\n", file.path)).collect::<String>();
+    let run = exec.run_with_stdin(repo, &["hash-object", "--stdin-paths"], input.as_bytes()).await?;
+    // It ends at the first one that a filter refuses. Of what is not known, only a
+    // text is taken for solved, as Git writes markers into those.
+    let mut now = run.stdout.lines();
+    for file in asked {
+        file.is_still_ours = now.next().map_or(file.binary, |now| file.stages.ours.as_deref() == Some(now));
+    }
+    Ok(())
 }
 
 /// The mode and the object of base, ours and theirs.
