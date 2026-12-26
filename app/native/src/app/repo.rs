@@ -13,6 +13,7 @@ use futures::channel::oneshot;
 use gpui::{prelude::*, SharedString};
 use gud_app::{Core, ProfileId};
 use gud_git::ops::conflicts::ConflictFile;
+use gud_git::ops::SolvedFile;
 use gud_git::ops::{RepoFiles, Stopped};
 use gud_git::{
     BranchInfo, GraphFeed, GraphRow, RemoteBranchInfo, RemoteInfo, StashEntry, StatusReport, SubmoduleInfo,
@@ -39,6 +40,9 @@ pub struct Data {
     pub history: Option<Arc<GraphModel>>,
     pub branches: Option<Arc<Vec<BranchInfo>>>,
     pub conflicts: Arc<Vec<ConflictFile>>,
+    /// Were in conflict and are not committed yet. Only while others are, or while
+    /// something waits: Git also remembers them later.
+    pub solved: Arc<Vec<SolvedFile>>,
     /// In it None when no merge, revert, cherry-pick or rebase waits.
     pub stopped: Option<Arc<Option<Stopped>>>,
     // Only read while the repository is in front.
@@ -83,6 +87,7 @@ impl Data {
             && same(&self.history, &other.history)
             && same(&self.branches, &other.branches)
             && Arc::ptr_eq(&self.conflicts, &other.conflicts)
+            && Arc::ptr_eq(&self.solved, &other.solved)
             && same(&self.stopped, &other.stopped)
             && same(&self.remotes, &other.remotes)
             && same(&self.remote_branches, &other.remote_branches)
@@ -449,10 +454,10 @@ impl RepoState {
 
     fn has_files(&mut self, read: Result<Files, String>, cx: &mut Context<Self>) {
         match read {
-            Ok((status, conflicts)) => {
-                self.view.follow_status(&status);
+            Ok((status, conflicts, solved)) => {
+                self.view.follow_status(&status, &solved);
                 self.set_error(None, cx);
-                self.set_data(Data { status: Some(status), conflicts, ..self.data.clone() }, cx);
+                self.set_data(Data { status: Some(status), conflicts, solved, ..self.data.clone() }, cx);
             }
             Err(error) => self.set_error(Some(error), cx),
         }
@@ -460,10 +465,10 @@ impl RepoState {
 
     fn has_overview(&mut self, read: Result<(Data, bool), String>, cx: &mut Context<Self>) {
         match read {
-            Ok((Data { status, branches, conflicts, stopped, .. }, _)) => {
+            Ok((Data { status, branches, conflicts, solved, stopped, .. }, _)) => {
                 self.set_error(None, cx);
                 let now = self.data.clone();
-                self.set_data(Data { status, branches, conflicts, stopped, ..now }, cx);
+                self.set_data(Data { status, branches, conflicts, solved, stopped, ..now }, cx);
             }
             Err(error) => self.set_error(Some(error), cx),
         }
@@ -485,7 +490,7 @@ impl RepoState {
             return;
         }
         if let Some(status) = &self.data.status {
-            self.view.follow_status(status);
+            self.view.follow_status(status, &self.data.solved);
         }
         match (&self.data.history, &self.data.graph) {
             (Some(_), _) => self.follow_history(false),
@@ -623,20 +628,32 @@ impl RepoState {
     }
 }
 
-type Files = (Arc<StatusReport>, Arc<Vec<ConflictFile>>);
+type Files = (Arc<StatusReport>, Arc<Vec<ConflictFile>>, Arc<Vec<SolvedFile>>);
 
 async fn read_files(core: Core, path: String, old: Data) -> Result<Files, String> {
-    let RepoFiles { status, conflicts } = core.repo_files(path).await?;
-    Ok((kept(old.status, status), kept(Some(old.conflicts), conflicts)))
+    let RepoFiles { status, conflicts } = core.repo_files(path.clone()).await?;
+    let waits = old.stopped().is_some();
+    let solved = read_solved(&core, path, waits || !conflicts.is_empty()).await?;
+    Ok((kept(old.status, status), kept(Some(old.conflicts), conflicts), kept(Some(old.solved), solved)))
+}
+
+async fn read_solved(core: &Core, path: String, is_shown: bool) -> Result<Vec<SolvedFile>, String> {
+    if is_shown {
+        core.repo_solved(path).await
+    } else {
+        Ok(Vec::new())
+    }
 }
 
 /// With whether nothing is missing because it could not be read.
 async fn read_overview(core: Core, path: String, old: Data) -> Result<(Data, bool), String> {
-    let new = core.repo_overview(path).await?;
+    let new = core.repo_overview(path.clone()).await?;
+    let solved = read_solved(&core, path, new.stopped.is_some() || !new.conflicts.is_empty()).await?;
     let data = Data {
         status: Some(kept(old.status, new.status)),
         branches: Some(kept(old.branches, new.branches)),
         conflicts: kept(Some(old.conflicts), new.conflicts),
+        solved: kept(Some(old.solved), solved),
         // None can also mean that it could not be read.
         stopped: (new.complete || new.stopped.is_some()).then(|| kept(old.stopped, new.stopped)),
         ..Data::default()

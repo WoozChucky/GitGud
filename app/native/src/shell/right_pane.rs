@@ -1,14 +1,13 @@
-//! The frame of the right pane: what stopped on the way, the head, and below
-//! it the changes in the folder or the commit that is selected.
+//! The frame of the right pane: the head, which says what has stopped on the way,
+//! and below it the changes in the folder or the commit that is selected.
 
 use gpui::{
     div, prelude::*, px, AnyElement, Context, Entity, ScrollHandle, SharedString, Subscription, Window,
 };
 use gpui_base::{Scrollbar, TestSupportExt as _};
-use gud_git::ops::How;
+use gud_git::{Stopped, StoppedKind};
 use gud_ui_core::changes::split;
-use gud_ui_core::composer::Files;
-use gud_ui_core::stopped::{self, Next};
+use gud_ui_core::{stopped, Label};
 
 use super::guard::Guard;
 use super::parts::{pane_head, pane_title};
@@ -16,13 +15,14 @@ use super::repo_view::filling;
 use crate::app::actions;
 use crate::app::RepoState;
 use crate::assist;
-use crate::changes::{ChangesView, CommitView, ConflictsView, LEAST_BOTH};
+use crate::changes::{ChangesView, CommitView, LEAST_BOTH};
 use crate::composer::Composer;
 use crate::overlay;
 use crate::texts::{texts, Translate as _};
 use crate::theme::tokens;
 use crate::ui::{
-    in_sight, kept, room_for_bar, Anchor, Button, ButtonKind, IconButton, IconName, Press, Segment, SCROLLBAR,
+    badge, in_sight, kept, room_for_bar, tooltip, Anchor, Button, IconButton, IconName, Press, Segment,
+    SCROLLBAR,
 };
 
 pub struct RightPane {
@@ -30,7 +30,6 @@ pub struct RightPane {
     changes: Entity<Guard<ChangesView>>,
     composer: Entity<Guard<Composer>>,
     commit: Option<(String, Entity<Guard<CommitView>>)>,
-    conflicts: Option<Entity<Guard<ConflictsView>>>,
     /// Everything but the commit box, which is always in view.
     column: ScrollHandle,
     /// Whether that has a scrollbar, for which there has to be room.
@@ -53,7 +52,6 @@ impl RightPane {
             changes,
             composer,
             commit: None,
-            conflicts: None,
             column,
             has_bar: false,
             more: Anchor::default(),
@@ -66,15 +64,7 @@ impl RightPane {
 
     fn update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let repo = self.repo.read(cx);
-        let (has_conflicts, oid) =
-            (!repo.data().conflicts.is_empty(), repo.view().commit().map(str::to_owned));
-        if !has_conflicts {
-            self.conflicts = None;
-        } else if self.conflicts.is_none() {
-            let of = self.repo.clone();
-            self.conflicts =
-                Some(Guard::new(move |window, cx| ConflictsView::new(&of, window, cx), window, cx));
-        }
+        let oid = repo.view().commit().map(str::to_owned);
         if self.commit.as_ref().map(|(oid, _)| oid) != oid.as_ref() {
             self.commit = oid.map(|oid| {
                 let (of, shown) = (self.repo.clone(), oid.clone());
@@ -87,71 +77,15 @@ impl RightPane {
         cx.notify();
     }
 
-    /// What stopped, with the way forward and the way out.
-    fn banner(&self, cx: &Context<Self>) -> Option<impl IntoElement> {
-        let repo = self.repo.read(cx);
-        let data = repo.data();
-        let what = data.stopped()?.clone();
-        let files = data.status.as_ref().map(|status| Files::from(&split(status))).unwrap_or_default();
-        let next = stopped::next(&what, &files);
-        let texts = texts(cx);
-        let text: SharedString = stopped::title(&what).text(&texts).into();
-        let hint = stopped::hint(&what, next).text(&texts);
-        let kind = what.kind;
-        let is_busy = repo.operations().is_any();
-        let (go_on, abort) = (self.repo.clone(), self.repo.clone());
-        let forward = match next {
-            Next::Skip => Button::new("skip", cx.t("merge.stopped.skip"))
-                .tooltip(cx.t("merge.stopped.skipTitle"))
-                .on_click(move |_, window, cx| actions::end(&go_on, kind, How::Skip, window, cx)),
-            _ => Button::new("continue", cx.t("common.continue"))
-                .tooltip(cx.t("common.continueTitle"))
-                .on_click(move |_, window, cx| actions::go_on(&go_on, what.clone(), window, cx)),
-        };
-        let can_go_on = !matches!(next, Next::Solve(_)) && !is_busy;
-        let tokens = tokens(cx);
-        Some(
-            div()
-                .id("operation-banner")
-                .test_support()
-                .role(gpui::Role::Status)
-                .aria_label(text.clone())
-                .relative()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .px(px(12.))
-                .py(px(9.))
-                .bg(tokens.bg_alt)
-                .border_b_1()
-                .border_color(tokens.border)
-                .child(div().absolute().left_0().top_0().bottom_0().w(px(3.)).bg(tokens.amber))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(div().font_weight(gpui::FontWeight::BOLD).child(text))
-                        .child(div().text_color(tokens.fg_dim).child(hint)),
-                )
-                .child(forward.kind(ButtonKind::Primary).disabled(!can_go_on))
-                .child(
-                    Button::new("abort", cx.t("common.abort"))
-                        .kind(ButtonKind::Danger)
-                        .disabled(is_busy)
-                        .on_click(move |_, window, cx| actions::end(&abort, kind, How::Abort, window, cx)),
-                ),
-        )
-    }
-
     fn total(&self, cx: &Context<Self>) -> usize {
         self.repo.read(cx).data().status.as_ref().map_or(0, |status| split(status).total)
     }
 
     fn changes_head(&self, cx: &Context<Self>) -> impl IntoElement {
+        let toggle = view_toggle("changes-view", &self.repo, cx);
+        if let Some(what) = self.repo.read(cx).data().stopped() {
+            return pane_head(cx).flex_wrap().py(px(6.)).child(stopped_title(what, cx)).child(toggle);
+        }
         let texts = texts(cx);
         let repo = self.repo.read(cx);
         let n = self.total(cx);
@@ -161,7 +95,7 @@ impl RightPane {
             Some(branch) => texts.with("tabs.changes.headerOnBranch", &[("n", &n), ("branch", &branch)]),
             None => texts.with("tabs.changes.headerNoBranch", &[("n", &n)]),
         };
-        pane_head(cx).child(pane_title(title, cx)).child(view_toggle("changes-view", &self.repo, cx))
+        pane_head(cx).child(pane_title(title, cx)).child(toggle)
     }
 
     fn commit_head(&self, oid: &str, cx: &mut Context<Self>) -> impl IntoElement {
@@ -224,14 +158,24 @@ impl RightPane {
         window.defer(cx, move |window, cx| actions::open_menu_below(below, items, closed, window, cx));
     }
 
-    /// Above a commit: there are changes that are not in one yet.
+    /// Above a commit: there are changes that are not in one yet, or something waits
+    /// there to be ended.
     fn dirty(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let n = self.total(cx);
-        if n == 0 {
+        let data = self.repo.read(cx).data();
+        let texts = texts(cx);
+        let waits = data.stopped().map(|what| stopped::title(what).text(&texts));
+        let conflicts = data.status.as_ref().map_or(0, |status| split(status).conflicted.len());
+        let conflicts = (conflicts > 0).then(|| texts.with("conflicts.waiting", &[("n", &conflicts)]));
+        let is_waiting = waits.is_some() || conflicts.is_some();
+        if n == 0 && !is_waiting {
             return None;
         }
         let tokens = tokens(cx);
-        let text: SharedString = texts(cx).with("tabs.changes.bannerDirty", &[("n", &n)]).into();
+        let text: SharedString = match is_waiting {
+            true => waits.into_iter().chain(conflicts).collect::<Vec<_>>().join(" \u{b7} ").into(),
+            false => texts.with("tabs.changes.bannerDirty", &[("n", &n)]).into(),
+        };
         let back = self.repo.clone();
         let mut press = Press::new("dirty", text.clone());
         press.on_click = Some(Box::new(move |_, _, cx| back.update(cx, |repo, cx| repo.select(None, cx))));
@@ -247,11 +191,58 @@ impl RightPane {
                 .border_b_1()
                 .border_color(tokens.border)
                 .text_size(tokens.text_md)
-                .text_color(tokens.fg)
-                .child(text)
-                .child(div().text_color(tokens.accent).child(cx.t("tabs.changes.viewChange"))),
+                .text_color(if is_waiting { tokens.amber } else { tokens.fg })
+                .child(div().flex_1().min_w_0().child(text))
+                .child(div().flex_none().text_color(tokens.accent).child(cx.t("tabs.changes.viewChange"))),
         )
     }
+}
+
+/// What waits to be ended, with the names of its branches as labels. What ours and
+/// theirs are is said in its tooltip.
+fn stopped_title(what: &Stopped, cx: &gpui::App) -> impl IntoElement {
+    let (tokens, texts) = (tokens(cx), texts(cx));
+    let title = stopped::title(what);
+    let whole = title.text(&texts);
+    let hint = match what.kind {
+        StoppedKind::Rebase => cx.t("tabs.changes.conflictsHintRebase"),
+        StoppedKind::Revert => cx.t("tabs.changes.conflictsHintRevert"),
+        StoppedKind::Merge | StoppedKind::CherryPick => cx.t("tabs.changes.conflictsHint"),
+    };
+    let mut parts = Vec::new();
+    if let Label::Text { key, values } = &title {
+        let word = |text: &str| {
+            let text = text.trim().to_owned();
+            (!text.is_empty()).then(|| div().flex_none().child(text).into_any_element())
+        };
+        let mut rest = texts.get(key);
+        while let Some((before, after)) = rest.split_once('{') {
+            let (name, after) = after.split_once('}').unwrap_or((after, ""));
+            parts.extend(word(before));
+            let value = values.iter().find(|(known, _)| *known == name).map(|(_, value)| value.clone());
+            let chip = badge(value.unwrap_or_default(), cx).min_w_0().max_w_full().flex_shrink(1.).truncate();
+            parts.push(chip.text_color(tokens.fg).into_any_element());
+            rest = after;
+        }
+        parts.extend(word(rest));
+    }
+    div()
+        .id("stopped")
+        .test_support()
+        .role(gpui::Role::Status)
+        .aria_label(whole.clone())
+        .aria_description(hint.clone())
+        .tooltip(tooltip(format!("{whole}\n{hint}")))
+        .flex_1()
+        .min_w(px(150.))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(px(6.))
+        .gap_y(px(3.))
+        .font_weight(tokens.medium)
+        .child(div().flex_none().text_color(tokens.amber).font_weight(gpui::FontWeight::BOLD).child("!"))
+        .children(parts)
 }
 
 /// Files with their paths, or in folders. The detail of a commit has it too.
@@ -295,8 +286,6 @@ impl Render for RightPane {
             .overflow_y_scroll()
             .track_scroll(&self.column)
             .when(scrolls, |this| this.pr(SCROLLBAR))
-            .children(self.banner(cx))
-            .children(self.conflicts.clone().map(|view| div().flex_none().child(view)))
             .child(content);
         let now = self.column.clone();
         let look = room_for_bar(

@@ -9,17 +9,17 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use common::place::{commit, git, many_commits, soon, until, wait, write, Place};
+use common::whole::choose;
 use common::{has_dictionary, Ui};
 use gitgud_native::app::{self, actions, flow, AppModel, RepoState};
 use gitgud_native::composer::Composer;
 use gitgud_native::shell::{self, Shell};
 use gitgud_native::ui::pictures::{self, PictureOf};
-use gitgud_native::ui::SCROLLBAR;
 use gitgud_native::{memory, texts};
 use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestInput, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
     point, prelude::*, px, App, Bounds, Context, ElementId, ElementInputHandler, Entity, FocusHandle,
-    Focusable, MouseButton, Render, Role, ScrollDelta, Task, TestAppContext, Window,
+    Focusable, MouseButton, Render, Role, Task, TestAppContext, Window,
 };
 use gud_app::Event;
 use gud_git::{StatusEntry, StatusReport};
@@ -96,6 +96,8 @@ fn names(lines: Vec<ElementSnapshot>) -> Vec<String> {
 fn both(ui: &mut Ui) -> [Vec<String>; 2] {
     [names(list(ui, "unstaged")), names(list(ui, "staged"))]
 }
+
+const SPLITTER: &str = "Resize the unstaged and staged files";
 
 /// As long as [`until`] waits: other work can make this computer slow.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -454,7 +456,6 @@ fn an_old_list_does_not_replace_a_newer_one(cx: &mut TestAppContext) {
 /// next time.
 #[gpui_kit::test]
 fn the_share_of_the_lists_is_remembered(cx: &mut TestAppContext) {
-    const SPLITTER: &str = "Resize the unstaged and staged files";
     let place = Place::new(cx);
     let path = place.repo("a");
     write(&path, "b.txt", "new\n");
@@ -488,12 +489,15 @@ fn conflicts_are_not_staged_by_mistake(cx: &mut TestAppContext) {
     write(&path, "new.txt", "new\n");
     let (mut ui, model) = start(&place, &[&path], cx);
     let repo = front(&mut ui, &model);
-    are(&mut ui, &["! a.txt", "+ new.txt"], &["! a.txt"]);
-    let line = list(&mut ui, "unstaged").remove(0);
-    ui.click_at(line.bounds().center());
+    are(&mut ui, &["+ new.txt"], &[]);
+    assert_eq!(names(list(&mut ui, "conflicted")), ["Both changed: a.txt"]);
+    to_lists(&mut ui);
+    ui.press("home");
     ui.press("space");
     ui.click("Stage all");
-    are(&mut ui, &["! a.txt"], &["A new.txt", "! a.txt"]);
+    are(&mut ui, &[], &["A new.txt"]);
+    ui.click("Unstage all");
+    are(&mut ui, &["+ new.txt"], &[]);
     is_quiet(&mut ui, &repo);
     assert!(git(&path, &["status", "--short"]).contains("UU a.txt"));
 }
@@ -1844,7 +1848,8 @@ fn a_side_does_not_replace_what_was_written_meanwhile(cx: &mut TestAppContext) {
     let path = conflicted(&place, "a", "base\n");
     let (mut ui, model) = start(&place, &[&path], cx);
     let repo = front(&mut ui, &model);
-    for button in ["Theirs", "Delete"] {
+    const LINE: &str = "Both changed: a.txt";
+    for button in ["Theirs: other", "Delete"] {
         write(&path, "a.txt", &format!("before {button}\n"));
         refresh(&mut ui, &repo);
         until(ui.cx, "it is seen", |cx| {
@@ -1861,7 +1866,7 @@ fn a_side_does_not_replace_what_was_written_meanwhile(cx: &mut TestAppContext) {
                 flow.say(ended, None);
             });
         });
-        ui.click(button);
+        choose(&mut ui, LINE, button);
         let said = ui.cx.update(last_error).unwrap();
         assert!(
             said.starts_with("The conflict was not resolved, because this is not finished yet: Commit."),
@@ -1874,6 +1879,7 @@ fn a_side_does_not_replace_what_was_written_meanwhile(cx: &mut TestAppContext) {
 
         // Nobody has noticed yet that it was changed again: the watcher has no
         // time to between this and the click.
+        right_click(&mut ui, LINE);
         let at = ui.find(button).bounds().center();
         ui.with(|window, cx| window.pointer_down(at, MouseButton::Left, cx));
         ui.with(|window, cx| {
@@ -1892,7 +1898,7 @@ fn a_side_does_not_replace_what_was_written_meanwhile(cx: &mut TestAppContext) {
         repo.read_with(cx, |repo, _| repo.data().conflicts[0].worktree.as_deref() == Some("even more\n"))
     });
     is_quiet(&mut ui, &repo);
-    ui.click("Theirs");
+    choose(&mut ui, LINE, "Theirs: other");
     until(ui.cx, "it is solved", |cx| repo.read_with(cx, |repo, _| repo.data().conflicts.is_empty()));
     assert_eq!(read(&path, "a.txt"), "theirs\nbase\n");
 }
@@ -2469,15 +2475,49 @@ fn the_files_of_a_large_commit_change_at_once(cx: &mut TestAppContext) {
 
 // ---- conflicts ----
 
-/// Which of the ways to solve the only conflict can be pressed.
-fn ways(ui: &mut Ui) -> Vec<&'static str> {
-    let all = ["Open in tool", "Mark resolved", "Ours", "Theirs", "Solve", "Delete"];
-    all.into_iter().filter(|name| ui.find(name).disabled() != Some(true)).collect()
+const BOTH: &str = "Both changed: a.txt";
+
+/// Which of the ways to solve this file can be chosen.
+fn ways(ui: &mut Ui, line: &str) -> Vec<String> {
+    right_click(ui, line);
+    let menu = ElementId::from("menu");
+    let all = ui.elements().into_iter().filter(|one| one.path().contains(&menu) && one.label().is_some());
+    let all = all.filter(|one| one.role() == Some(Role::MenuItem) && one.disabled() != Some(true));
+    let all: Vec<_> = all.filter_map(|one| one.label().map(str::to_owned)).collect();
+    ui.press("escape");
+    let own = all.iter().take_while(|name| *name != "Open in external editor");
+    own.cloned().collect()
 }
 
 fn is_solved(ui: &mut Ui, repo: &Entity<RepoState>) {
     until(ui.cx, "it is solved", |cx| repo.read_with(cx, |repo, _| repo.data().conflicts.is_empty()));
     is_quiet(ui, repo);
+}
+
+/// Waits until these are in conflict, and these solved.
+fn stand(ui: &mut Ui, conflicted: &[&str], solved: &[&str]) {
+    let wanted =
+        [conflicted, solved].map(|names| names.iter().map(|name| name.to_string()).collect::<Vec<_>>());
+    let start = Instant::now();
+    let now = |ui: &mut Ui| ["conflicted", "resolved"].map(|name| names(list(ui, name)));
+    while now(ui) != wanted && start.elapsed() < PATIENCE {
+        wait(ui.cx, 10);
+    }
+    assert_eq!(now(ui), wanted);
+}
+
+/// The button of a line, which has to be under the mouse for it.
+fn press_on(ui: &mut Ui, line: &str, button: &str) {
+    let at = ui.find(line).bounds().center();
+    ui.move_to(at);
+    let actions = ElementId::from("actions");
+    let all = ui.elements().into_iter().filter(|one| one.path().contains(&actions));
+    let button = all.into_iter().find(|one| one.label() == Some(button)).unwrap();
+    ui.click_at(button.bounds().center());
+}
+
+fn on_disk(path: &str, file: &str) -> Option<String> {
+    std::fs::read_to_string(format!("{path}/{file}")).ok()
 }
 
 /// Stopped in a merge: this file was deleted on one side and changed on the
@@ -2513,39 +2553,39 @@ fn stops(path: &str, args: &[&str]) {
 /// Git would refuse the side that has no file.
 #[gpui_kit::test]
 fn only_a_side_that_is_there_can_be_chosen(cx: &mut TestAppContext) {
+    const OURS: &str = "Deleted by ours: a.txt";
+    const THEIRS: &str = "Deleted by theirs: a.txt";
     let place = Place::new(cx);
     let [kept, gone] = ["kept", "gone"].map(|name| deleted(&place, name, true));
     let by_theirs = deleted(&place, "by theirs", false);
     let (mut ui, model) = start(&place, &[&by_theirs, &gone, &kept], cx);
-    let file = |path: &str| std::fs::read_to_string(format!("{path}/a.txt")).ok();
     let changed = Some("changed\n".to_owned());
 
-    assert!(ui.has("Deleted by ours: a.txt"));
-    assert_eq!(ways(&mut ui), ["Open in tool", "Mark resolved", "Theirs", "Solve", "Delete"]);
-    ui.click("Theirs");
+    assert_eq!(ways(&mut ui, OURS), ["Solve", "Open in tool", "Mark resolved", "Theirs: other", "Delete"]);
+    choose(&mut ui, OURS, "Theirs: other");
     let repo = front(&mut ui, &model);
     is_solved(&mut ui, &repo);
-    assert_eq!(file(&kept), changed);
+    assert_eq!(on_disk(&kept, "a.txt"), changed);
     assert_eq!(git(&kept, &["status", "--short"]), "A  a.txt");
+    stand(&mut ui, &[], &["Resolved: a.txt"]);
 
     ui.click("gone");
     is_read(&mut ui, &model);
     let repo = front(&mut ui, &model);
-    ui.click("Delete");
+    choose(&mut ui, OURS, "Delete");
     is_solved(&mut ui, &repo);
-    assert_eq!((file(&gone), git(&gone, &["status", "--short"])), (None, String::new()));
+    assert_eq!((on_disk(&gone, "a.txt"), git(&gone, &["status", "--short"])), (None, String::new()));
 
     ui.click("by theirs");
     is_read(&mut ui, &model);
     let repo = front(&mut ui, &model);
-    assert!(ui.has("Deleted by theirs: a.txt"));
-    assert_eq!(ways(&mut ui), ["Open in tool", "Mark resolved", "Ours", "Solve", "Delete"]);
-    ui.click("Ours");
+    assert_eq!(ways(&mut ui, THEIRS), ["Solve", "Open in tool", "Mark resolved", "Ours: main", "Delete"]);
+    choose(&mut ui, THEIRS, "Ours: main");
     is_solved(&mut ui, &repo);
-    assert_eq!(file(&by_theirs), changed);
+    assert_eq!(on_disk(&by_theirs, "a.txt"), changed);
 }
 
-/// A rebase that has stopped at conflicts in this many files.
+/// Files of this many are in conflict in a rebase.
 fn conflicts_in(path: &str, files: usize) {
     let change = |text: &str| {
         (0..files).for_each(|at| write(path, &format!("file{at:02}.txt"), text));
@@ -2560,145 +2600,84 @@ fn conflicts_in(path: &str, files: usize) {
     stops(path, &["rebase", "-q", "other"]);
 }
 
-/// They are above everything else, and must not push it out of the window: both
-/// lists show a file at least, and the button to commit is always there.
+/// All parts are in one list, so none is squeezed, and the buttons below never go.
 #[gpui_kit::test]
 fn many_conflicts_leave_the_rest_within_reach(cx: &mut TestAppContext) {
     let place = Place::new(cx);
     let path = place.repo("a");
-    conflicts_in(&path, 5);
+    conflicts_in(&path, 60);
     write(&path, "z.txt", "new\n");
     git(&path, &["add", "z.txt"]);
+    write(&path, "y.txt", "new\n");
     let (mut ui, _) = start(&place, &[&path], cx);
-
-    // The first picture in which the pane scrolls has no room for the bar yet.
-    // Another one has to follow by itself.
-    let wide = ui.resize_and_find(1280., 1200., "abort");
-    let narrow = ui.resize_and_find(1280., 800., "abort");
-    assert_eq!(wide.right() - narrow.right(), SCROLLBAR);
-
-    // Without the keyboard, which goes to the list by itself.
-    for (width, height) in [(1280., 800.), (900., 600.)] {
+    for (width, height) in [(1600., 1000.), (1000., 700.), (900., 600.)] {
         ui.resize(width, height);
-        let below = |ui: &mut Ui| ui.with(|window, _| window.find("commit-box").bounds().top());
-        let all = ui.elements();
-        let is_commit = |one: &&ElementSnapshot| {
-            one.role() == Some(Role::Button) && one.label().is_some_and(|label| label.starts_with("Commit"))
-        };
-        let button = all.iter().rfind(is_commit).unwrap();
-        assert!(button.bounds().bottom() <= px(height), "{button:?} in {height}");
-        ui.with(|window, cx| window.scroll("right-pane", ScrollDelta::Pixels(point(px(0.), px(-2000.))), cx));
-        for name in ["unstaged", "staged"] {
-            let top = below(&mut ui);
-            let lines = list(&mut ui, name);
-            let is_seen = |line: &&ElementSnapshot| line.visible() && line.bounds().bottom() <= top;
-            assert!(lines.iter().any(|line| is_seen(&line)), "{name} at {width} by {height}: {lines:?}");
+        for name in ["Continue", "Abort rebase"] {
+            let button = ui.find(name);
+            assert!(button.visible() && button.bounds().bottom() <= px(height), "{button:?} in {height}");
         }
-        ui.with(|window, cx| window.scroll("right-pane", ScrollDelta::Pixels(point(px(0.), px(2000.))), cx));
-        let is_shown = |one: ElementSnapshot| one.label() == Some("Continue") && one.visible();
-        assert!(ui.elements().into_iter().any(is_shown), "and back to what stopped");
+        to_lists(&mut ui);
+        ui.press("home");
+        let top = ui.with(|window, _| window.find("commit-box").bounds().top());
+        let is_seen = |line: &ElementSnapshot| line.visible() && line.bounds().bottom() <= top;
+        let seen = list(&mut ui, "conflicted").iter().filter(|line| is_seen(line)).count();
+        assert!(seen >= 3, "{seen} at {width} by {height}");
+        assert!(list(&mut ui, "conflicted").len() < 45, "only what is in view is made");
+        ui.press("end");
+        let last = list(&mut ui, "staged").pop().unwrap();
+        assert_eq!((last.label(), last.selected(), is_seen(&last)), (Some("A z.txt"), Some(true), true));
+        ui.press("up");
+        assert_eq!(list(&mut ui, "unstaged").pop().unwrap().selected(), Some(true));
     }
-
-    // The keyboard brings the line it is on into sight.
-    ui.click("Commit summary");
-    while ui.focused() != ["Changes"] {
-        ui.press("shift-tab");
-    }
-    ui.press("end");
-    let top = ui.with(|window, _| window.find("commit-box").bounds().top());
-    let last = list(&mut ui, "staged").pop().unwrap();
-    assert_eq!(last.selected(), Some(true), "{last:?}");
-    assert!(last.visible() && last.bounds().bottom() <= top, "{last:?} above {top}");
 }
 
-/// Whether there is a scrollbar says the room for the files, and not whether
-/// there was one before.
+/// One stop for Tab, as for all other files. Walking past opens nothing, which
+/// would take the keyboard along.
 #[gpui_kit::test]
-fn conflicts_look_the_same_after_the_window_was_small(cx: &mut TestAppContext) {
+fn the_keyboard_solves_conflicts(cx: &mut TestAppContext) {
     let place = Place::new(cx);
     let path = place.repo("a");
-    conflicts_in(&path, 5);
-    let (mut ui, _) = start(&place, &[&path], cx);
-    let places = |ui: &mut Ui| {
-        let all = ui.elements().into_iter().filter(|one| one.role() == Some(Role::Button));
-        all.map(|one| (one.label().map(str::to_owned), one.bounds())).collect::<Vec<_>>()
-    };
-    let ends = |ui: &mut Ui| {
-        let top = |label| ui.with(|window, _| window.find_all_by_label(label)[0].bounds().top());
-        ["Open in tool", "Delete"].map(top)
-    };
-    // The step is less than a scrollbar, so one of these widths has room for
-    // the buttons only without one.
-    ui.resize(1500., 900.);
-    ui.tab_to("Resize the right panel");
-    let mut fitted = Vec::new();
-    for _ in 0..25 {
-        ui.press("left");
-        ui.resize(1500., 1600.);
-        ui.resize(1500., 900.);
-        let before = places(&mut ui);
-        let [first, last] = ends(&mut ui);
-        fitted.push(first == last);
-        ui.resize(1500., 600.);
-        ui.resize(1500., 900.);
-        assert_eq!(places(&mut ui), before);
-    }
-    assert!(fitted.contains(&false) && fitted.contains(&true), "{fitted:?}");
+    conflicts_in(&path, 30);
+    write(&path, "file02.txt", "by hand\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    to_lists(&mut ui);
+    ui.press("home");
+    ui.press("down");
+    ui.press("down");
+    assert_eq!(repo.read_with(ui.cx, |repo, _| repo.solving().map(str::to_owned)), None);
+    // Its buttons are there for whoever looks, and the menu for whoever types.
+    assert!(ui.has("Mark resolved"));
+    ui.press("menu");
+    ui.press("down");
+    ui.press("down");
+    ui.press("down");
+    ui.press("enter");
+    let is_marked = |repo: &RepoState| repo.data().solved.iter().any(|file| file.path == "file02.txt");
+    until(ui.cx, "it is marked", |cx| repo.read_with(cx, |repo, _| is_marked(repo)));
+    is_quiet(&mut ui, &repo);
+    assert_eq!(git(&path, &["show", ":file02.txt"]), "by hand");
+    to_lists(&mut ui);
+    ui.press("home");
+    ui.press("enter");
+    sees(&mut ui, "Lines of both sides");
+    assert_eq!(
+        repo.read_with(ui.cx, |repo, _| repo.solving().map(str::to_owned)).as_deref(),
+        Some("file00.txt")
+    );
 }
 
-/// All of them are drawn, but in a small window most of them out of sight.
-#[gpui_kit::test]
-fn the_keyboard_brings_a_conflict_into_view(cx: &mut TestAppContext) {
-    let place = Place::new(cx);
-    let path = place.repo("a");
-    conflicts_in(&path, 5);
-    let (mut ui, _) = start(&place, &[&path], cx);
-    ui.resize(900., 600.);
-    ui.tab_to("Solve");
-    for _ in 1..5 * 5 {
-        ui.press("tab");
-        ui.on();
+fn shows_no(ui: &mut Ui, label: &str) {
+    let start = Instant::now();
+    while ui.has(label) {
+        assert!(start.elapsed() < PATIENCE, "{label} stays");
+        wait(ui.cx, 10);
     }
-    assert_eq!(ui.on().label(), Some("Delete"));
-    // It is not held there.
-    let at = ui.on().bounds().center();
-    ui.wheel(at, 5000.);
-    ui.move_to(point(px(5.), px(300.)));
-    let is_there = |one: &ElementSnapshot| one.label() == Some("Delete") && one.focused() == Some(true);
-    assert!(!ui.elements().iter().find(|one| is_there(one)).unwrap().visible());
 }
 
-/// Only those in view are drawn then.
-#[gpui_kit::test]
-fn the_keyboard_goes_through_very_many_conflicts(cx: &mut TestAppContext) {
-    const FILES: usize = 60;
-    let place = Place::new(cx);
-    let path = place.repo("a");
-    conflicts_in(&path, FILES);
-    let (mut ui, _) = start(&place, &[&path], cx);
-    let ways = ["Solve", "Open in tool", "Ours", "Theirs", "Delete"];
-    ui.tab_to(ways[0]);
-    let first = ui.on().bounds();
-    for at in 0..FILES * ways.len() {
-        assert_eq!(ui.on().label(), Some(ways[at % ways.len()]), "{at}");
-        ui.press("tab");
-    }
-    ui.press("shift-tab");
-    assert_eq!(ui.on().label(), Some("Delete"), "of the last");
-
-    ui.wheel(first.center(), 50000.);
-    assert_eq!(ui.focused(), ["Delete"], "it is not lost out of view");
-    ui.press("shift-tab");
-    assert_eq!(ui.on().label(), Some("Theirs"));
-}
-
-/// Git swaps the sides in a rebase, and only the hint says so.
+/// Git swaps the sides in a rebase, so the names of the branches are there.
 #[gpui_kit::test]
 fn a_rebase_says_that_theirs_is_the_own_commit(cx: &mut TestAppContext) {
-    const REBASE: &str =
-        "Ours is the branch you are rebasing onto, theirs is your own commit. Resolve every file to continue.";
-    const MERGE: &str =
-        "Ours is the current branch, theirs is what is being brought in. Resolve every file to continue.";
     let place = Place::new(cx);
     let merging = conflicted(&place, "merging", "base\n");
     let path = place.repo("a");
@@ -2710,13 +2689,20 @@ fn a_rebase_says_that_theirs_is_the_own_commit(cx: &mut TestAppContext) {
     stops(&path, &["rebase", "main"]);
     let (mut ui, model) = start(&place, &[&merging, &path], cx);
     let repo = front(&mut ui, &model);
-    assert!(ui.has(REBASE) && !ui.has(MERGE));
-    ui.click("Theirs");
+    let hint = ui.described("Rebasing mine onto main").unwrap();
+    assert!(
+        hint.starts_with("Ours is the branch you are rebasing onto, theirs is your own commit."),
+        "{hint}"
+    );
+    let all = ways(&mut ui, BOTH);
+    assert_eq!(all, ["Solve", "Open in tool", "Ours: main", "Theirs: mine", "Delete"]);
+    choose(&mut ui, BOTH, "Theirs: mine");
     is_solved(&mut ui, &repo);
-    assert_eq!(std::fs::read_to_string(format!("{path}/a.txt")).unwrap(), "mine\n");
+    assert_eq!(on_disk(&path, "a.txt").as_deref(), Some("mine\n"));
     ui.click("merging");
     is_read(&mut ui, &model);
-    assert!(ui.has(MERGE) && !ui.has(REBASE));
+    let hint = ui.described("Merging other into main").unwrap();
+    assert!(hint.starts_with("Ours is the current branch, theirs is what is being brought in."), "{hint}");
 }
 
 #[gpui_kit::test]
@@ -2729,42 +2715,40 @@ fn a_revert_says_that_theirs_is_what_was_before(cx: &mut TestAppContext) {
     stops(&path, &["revert", "--no-edit", "HEAD~1"]);
     let (mut ui, model) = start(&place, &[&path], cx);
     let repo = front(&mut ui, &model);
-    assert!(ui.has("Ours is the current branch, theirs is the file as it was before the commit you are reverting. Resolve every file to continue."));
-    ui.click("Theirs");
+    let short = git(&path, &["rev-parse", "--short=7", "HEAD~1"]);
+    assert!(ui.has(&format!("Reverting {short} on main")));
+    choose(&mut ui, BOTH, &format!("Theirs: before {short}"));
     is_solved(&mut ui, &repo);
-    assert_eq!(std::fs::read_to_string(format!("{path}/a.txt")).unwrap(), "base\n");
+    assert_eq!(on_disk(&path, "a.txt").as_deref(), Some("base\n"));
 }
 
-/// They are in one line, and where there is no room for that they go on in the next.
+/// Also at the least width of the pane: the name gives way, and is cut.
 #[gpui_kit::test]
 fn the_buttons_of_a_conflict_stay_within_reach(cx: &mut TestAppContext) {
     let place = Place::new(cx);
     let path = place.repo("a");
     conflicts_in(&path, 2);
     let (mut ui, _) = start(&place, &[&path], cx);
-    let buttons = |ui: &mut Ui| {
-        ["Solve", "Open in tool", "Mark resolved", "Ours", "Theirs", "Delete"]
-            .map(|label| ui.with(|window, _| window.find_all_by_label(label)[0].bounds()))
-    };
-    ui.resize(1500., 900.);
-    ui.tab_to("Resize the right panel");
-    let mut lines = Vec::new();
-    for _ in 0..60 {
+    for (width, height) in [(1600., 1000.), (1000., 700.)] {
+        ui.resize(width, height);
+        ui.tab_to("Resize the right panel");
+        ui.press("home");
+        ui.press("end");
+        for _ in 0..40 {
+            ui.press("right");
+        }
+        let line = ui.find("Both changed: file00.txt").bounds();
+        ui.move_to(line.center());
         let pane = ui.with(|window, _| window.find("right-pane").bounds());
-        let all = buttons(&mut ui);
-        let tops: std::collections::BTreeSet<_> = all.iter().map(|one| f32::from(one.top()) as i32).collect();
-        lines.push(tops.len());
-        for (at, one) in all.iter().enumerate() {
-            assert!(one.left() >= pane.left() && one.right() <= pane.right(), "{at}: {one:?} in {pane:?}");
-            assert!(all[..at].iter().all(|other| !other.intersects(one)), "{at} lies on another");
+        for name in ["Mark resolved", "More actions", "Mark all resolved", "Continue", "Abort rebase"] {
+            let found = ui.with(|window, _| window.find_all_by_label(name));
+            let one = found.last().unwrap().bounds();
+            assert!(one.left() >= pane.left() && one.right() <= pane.right(), "{name}: {one:?} in {pane:?}");
         }
-        if tops.len() == 1 {
-            let mut gaps = all.windows(2).map(|two| f32::from(two[1].left() - two[0].right()));
-            assert!(gaps.all(|gap| (gap - 4.).abs() < 0.6), "{all:?}");
-        }
-        ui.press(if lines.len() < 30 { "left" } else { "right" });
+        let after = ui.find("Both changed: file00.txt").bounds();
+        assert_eq!(line, after, "nothing moves under the mouse");
+        ui.move_to(point(px(5.), px(300.)));
     }
-    assert!(lines.contains(&1) && lines.iter().any(|&count| count > 1), "{lines:?}");
 }
 
 #[gpui_kit::test]
@@ -2773,17 +2757,16 @@ fn a_conflict_waits_while_it_is_being_solved(cx: &mut TestAppContext) {
     let path = conflicted(&place, "a", "base\n");
     let (mut ui, model) = start(&place, &[&path], cx);
     let repo = front(&mut ui, &model);
-    assert_eq!(ways(&mut ui), ["Open in tool", "Ours", "Theirs", "Solve", "Delete"]);
+    assert_eq!(ways(&mut ui, BOTH), ["Solve", "Open in tool", "Ours: main", "Theirs: other", "Delete"]);
     write(&path, ".git/slow.sh", &format!("{HOLD}\ncat\n"));
     git(&path, &["config", "filter.slow.clean", "sh .git/slow.sh"]);
     write(&path, ".git/info/attributes", "a.txt filter=slow\n");
-    ui.click("Theirs");
+    choose(&mut ui, BOTH, "Theirs: other");
     has_begun(&mut ui, &path);
-    assert_eq!(ways(&mut ui), [""; 0]);
-    ui.click("Ours");
+    assert_eq!(ways(&mut ui, BOTH), [""; 0]);
     let_on(&path);
     is_solved(&mut ui, &repo);
-    assert_eq!(std::fs::read_to_string(format!("{path}/a.txt")).unwrap(), "theirs\nbase\n");
+    assert_eq!(on_disk(&path, "a.txt").as_deref(), Some("theirs\nbase\n"));
 }
 
 #[gpui_kit::test]
@@ -2792,14 +2775,14 @@ fn a_conflict_can_be_solved_after_git_refused(cx: &mut TestAppContext) {
     let path = conflicted(&place, "a", "base\n");
     let (mut ui, model) = start(&place, &[&path], cx);
     let repo = front(&mut ui, &model);
-    let before = ways(&mut ui);
+    let before = ways(&mut ui, BOTH);
     write(&path, ".git/index.lock", "");
-    ui.click("Theirs");
+    choose(&mut ui, BOTH, "Theirs: other");
     until(ui.cx, "it says so", |cx| cx.update(last_error).is_some());
     is_quiet(&mut ui, &repo);
     std::fs::remove_file(format!("{path}/.git/index.lock")).unwrap();
-    assert_eq!(ways(&mut ui), before);
-    ui.click("Theirs");
+    assert_eq!(ways(&mut ui, BOTH), before);
+    choose(&mut ui, BOTH, "Theirs: other");
     is_solved(&mut ui, &repo);
 }
 
@@ -2811,52 +2794,158 @@ fn a_merge_tool_is_started(cx: &mut TestAppContext) {
     git(&path, &["config", "merge.guitool", "probe"]);
     git(&path, &["config", "mergetool.probe.cmd", "git version"]);
     let (mut ui, _) = start(&place, &[&path], cx);
-    ui.click("Open in tool");
+    choose(&mut ui, BOTH, "Open in tool");
     sees(&mut ui, "Launched probe");
 }
 
+/// What is solved is no change like the others: unstaging it would drop the other
+/// side without a word.
 #[gpui_kit::test]
-fn a_side_is_chosen_for_a_conflict(cx: &mut TestAppContext) {
+fn a_solved_file_is_shown_and_goes_back_into_conflict(cx: &mut TestAppContext) {
     let place = Place::new(cx);
     let path = conflicted(&place, "a", "base\n");
     let (mut ui, model) = start(&place, &[&path], cx);
     let repo = front(&mut ui, &model);
-    assert!(ui.has("Both changed: a.txt"));
+    let marks = on_disk(&path, "a.txt").unwrap();
+    press_on(&mut ui, BOTH, "Mark resolved");
     assert_eq!(ui.find("Mark resolved").disabled(), Some(true), "the marks are still there");
-    ui.click("Theirs");
-    until(ui.cx, "it is solved", |cx| repo.read_with(cx, |repo, _| repo.data().conflicts.is_empty()));
+    assert!(repo.read_with(ui.cx, |repo, _| repo.solving().is_none()), "that is no click on the line");
+    write(&path, "a.txt", "by hand\n");
+    until(ui.cx, "it is seen", |cx| {
+        repo.read_with(cx, |repo, _| repo.data().conflicts[0].worktree.as_deref() == Some("by hand\n"))
+    });
+    press_on(&mut ui, BOTH, "Mark resolved");
+    stand(&mut ui, &[], &["Resolved: a.txt"]);
     is_quiet(&mut ui, &repo);
-    assert!(!ui.has("Mark resolved"));
-    assert_eq!(std::fs::read_to_string(format!("{path}/a.txt")).unwrap(), "theirs\nbase\n");
-    are(&mut ui, &[], &["M a.txt"]);
+    are(&mut ui, &[], &[]);
+
+    ui.click("Resolved: a.txt");
+    assert_eq!(shown(&mut ui, &repo), Some(("a.txt".into(), Side::Staged)));
+    sees(&mut ui, "Undo");
+    assert!(!ui.has("Unstage file") && !ui.has("Unstage this hunk"));
+    press_on(&mut ui, "Resolved: a.txt", "Undo");
+    stand(&mut ui, &[BOTH], &[]);
+    is_quiet(&mut ui, &repo);
+    assert!(on_disk(&path, "a.txt").unwrap().contains("<<<<<<<") && marks.contains("<<<<<<<"));
+    // What was typed by hand is not lost with it.
+    sees(&mut ui, "Bring back");
 }
 
+/// Nothing says so but Git itself.
 #[gpui_kit::test]
-fn a_conflict_is_solved_in_each_way(cx: &mut TestAppContext) {
+fn what_a_terminal_has_solved_is_seen(cx: &mut TestAppContext) {
     let place = Place::new(cx);
-    let paths = ["ours", "deleted", "by hand"].map(|name| conflicted(&place, name, "base\n"));
-    let [ours, deleted, by_hand] = &paths;
-    write(by_hand, "a.txt", "solved elsewhere\n");
-    let (mut ui, model) = start(&place, &[ours, deleted, by_hand], cx);
-    for (path, name, press) in
-        [(by_hand, "by hand", "Mark resolved"), (ours, "ours", "Ours"), (deleted, "deleted", "Delete")]
-    {
-        ui.click(name);
-        is_read(&mut ui, &model);
-        let repo = front(&mut ui, &model);
-        assert_eq!(repo.read_with(ui.cx, |repo, _| repo.path().to_owned()), *path);
-        sees(&mut ui, "Both changed: a.txt");
-        ui.click(press);
-        until(ui.cx, press, |cx| repo.read_with(cx, |repo, _| repo.data().conflicts.is_empty()));
+    let path = place.repo("a");
+    conflicts_in(&path, 3);
+    write(&path, "own.txt", "own\n");
+    let (mut ui, _) = start(&place, &[&path], cx);
+    let line = |at| format!("Both changed: file{at:02}.txt");
+    stand(&mut ui, &[&line(0), &line(1), &line(2)], &[]);
+    write(&path, "file01.txt", "in a terminal\n");
+    git(&path, &["add", "."]);
+    // `git add .` took all of them, with what is in them.
+    let solved = |at| format!("Resolved: file{at:02}.txt");
+    stand(&mut ui, &[], &[&solved(0), &solved(1), &solved(2)]);
+    are(&mut ui, &[], &["A own.txt"]);
+    assert_ne!(ui.find("Continue").disabled(), Some(true));
+    git(&path, &["checkout", "--merge", "--", "file02.txt"]);
+    stand(&mut ui, &[&line(2)], &[&solved(0), &solved(1)]);
+    // The parts can be folded, and nothing of them is lost with that.
+    ui.click("Resolved (2)");
+    stand(&mut ui, &[&line(2)], &[]);
+    ui.click("Resolved (2)");
+    stand(&mut ui, &[&line(2)], &[&solved(0), &solved(1)]);
+    git(&path, &["reset", "-q", "own.txt"]);
+    git(&path, &["rebase", "--abort"]);
+    are(&mut ui, &["+ own.txt"], &[]);
+    assert!(!ui.has("Conflicted (0)") && ui.has(SPLITTER), "the two lists are back");
+}
+
+/// Every kind there is, all at once, and it says what is left.
+#[gpui_kit::test]
+fn all_that_are_ready_are_marked_at_once(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    let names = ["marks.txt", "ready.txt", "gone.txt", "typed.txt"];
+    let change = |text: &str| {
+        names.iter().for_each(|name| write(&path, name, text));
+        write(&path, "both.txt", &format!("{text}, in both\n"));
+        std::fs::write(format!("{path}/data.bin"), [b"\0", text.as_bytes()].concat()).unwrap();
+        git(&path, &["add", "."]);
+    };
+    let save = |message: &str| git(&path, &["commit", "-q", "-m", message]);
+    change("base\n");
+    git(&path, &["rm", "-q", "--cached", "both.txt"]);
+    std::fs::remove_file(format!("{path}/both.txt")).unwrap();
+    save("Base");
+    git(&path, &["checkout", "-q", "-b", "other"]);
+    change("theirs\n");
+    save("Theirs");
+    git(&path, &["checkout", "-q", "main"]);
+    change("ours\n");
+    git(&path, &["rm", "-q", "-f", "gone.txt"]);
+    save("Ours");
+    stops(&path, &["merge", "-q", "other"]);
+    write(&path, "ready.txt", "by hand\n");
+    write(&path, "typed.txt", "by hand\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    let binary = "Both changed: data.bin";
+    let gone = "Deleted by ours: gone.txt";
+    let marks = "Both changed: marks.txt";
+    let all =
+        ["Both added: both.txt", binary, gone, marks, "Both changed: ready.txt", "Both changed: typed.txt"];
+    stand(&mut ui, &all, &[]);
+    ui.click("Mark all resolved");
+    // The binary file is still ours, so nobody has looked at it.
+    stand(&mut ui, &all[..4], &["Resolved: ready.txt", "Resolved: typed.txt"]);
+    is_quiet(&mut ui, &repo);
+    let said: Vec<_> = ui.elements().iter().filter_map(|one| one.label().map(str::to_owned)).collect();
+    let said = said.iter().find(|one| one.starts_with("Marked as resolved: 2")).expect("it says so");
+    assert!(said.contains("Still with conflict markers:\nboth.txt\nmarks.txt"), "{said}");
+    assert!(said.contains("Need a version to be chosen:\ndata.bin\ngone.txt"), "{said}");
+
+    let sides =
+        [(binary, "Theirs: other"), (gone, "Theirs: other"), (marks, "Ours: main"), (all[0], "Ours: main")];
+    for (line, side) in sides {
+        choose(&mut ui, line, side);
+        shows_no(&mut ui, line);
         is_quiet(&mut ui, &repo);
     }
-    let file = |path: &str| std::fs::read_to_string(format!("{path}/a.txt")).ok();
-    assert_eq!(file(by_hand).as_deref(), Some("solved elsewhere\n"));
-    assert_eq!(file(ours).as_deref(), Some("ours\nbase\n"));
-    assert_eq!(file(deleted), None);
-    for path in &paths {
-        assert_eq!(git(path, &["diff", "--name-only", "--diff-filter=U"]), "", "{path}");
+    is_solved(&mut ui, &repo);
+    let staged = |file: &str| git(&path, &["show", &format!(":{file}")]);
+    assert_eq!((staged("gone.txt").as_str(), staged("marks.txt").as_str()), ("theirs", "ours"));
+    for (at, line) in ["both.txt", "data.bin", "gone.txt"].iter().zip(all) {
+        press_on(&mut ui, &format!("Resolved: {at}"), "Undo");
+        sees(&mut ui, line);
+        is_quiet(&mut ui, &repo);
     }
+}
+
+/// Between two commits Git wants to go on, and nothing is committed twice.
+#[gpui_kit::test]
+fn several_picks_are_committed_one_by_one(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    commit(&path, "a.txt", "base\n", "Base");
+    git(&path, &["checkout", "-q", "-b", "other"]);
+    commit(&path, "a.txt", "one\n", "First pick");
+    commit(&path, "b.txt", "two\n", "Second pick");
+    git(&path, &["checkout", "-q", "main"]);
+    commit(&path, "a.txt", "ours\n", "Ours");
+    stops(&path, &["cherry-pick", "other~1", "other"]);
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    let short = git(&path, &["rev-parse", "--short=7", "other~1"]);
+    choose(&mut ui, BOTH, &format!("Theirs: {short}"));
+    is_solved(&mut ui, &repo);
+    assert!(ui.has(&format!("Cherry-picking {short} onto main")));
+    assert!(!ui.has("Continue"), "there is one way only");
+    ui.click("Commit cherry-pick");
+    until(ui.cx, "it is over", |cx| {
+        repo.read_with(cx, |repo, _| repo.data().stopped().is_none() && !repo.operations().is_any())
+    });
+    assert_eq!(git(&path, &["log", "-3", "--format=%s"]), "Second pick\nFirst pick\nOurs");
 }
 
 /// A repository that stopped in a merge, with a.txt changed on both sides.
@@ -2891,6 +2980,41 @@ fn press_row(ui: &mut Ui, row: usize) {
 /// Whether the message of the next commit can be written, or a commit is shown.
 fn sides(ui: &mut Ui) -> (bool, bool) {
     (ui.has(SUMMARY), ui.has("Back to changes"))
+}
+
+/// The row for changes says so, and takes no more room than before.
+#[gpui_kit::test]
+fn the_history_leads_to_the_first_conflict(cx: &mut TestAppContext) {
+    let place = Place::new(cx);
+    let path = place.repo("a");
+    conflicts_in(&path, 3);
+    write(&path, "own.txt", "own\n");
+    let (mut ui, model) = start(&place, &[&path], cx);
+    let repo = front(&mut ui, &model);
+    let solving = |ui: &mut Ui| repo.read_with(ui.cx, |repo, _| repo.solving().map(str::to_owned));
+    let rows = history(&mut ui);
+    assert_eq!((rows[0].0.as_str(), rows.len()), ("Files in conflict: 3", 5));
+    press_row(&mut ui, 1);
+    ui.press("up");
+    assert_eq!((sides(&mut ui), solving(&mut ui)), ((true, false), None), "it was only passed by");
+    ui.press("enter");
+    sees(&mut ui, "Lines of both sides");
+    assert_eq!(solving(&mut ui).as_deref(), Some("file00.txt"));
+    ui.click("Both changed: file00.txt");
+    assert_eq!(solving(&mut ui), None);
+
+    // Beside a commit it says what waits, and leads there.
+    press_row(&mut ui, 1);
+    let waits = ui.elements().into_iter().filter_map(|one| one.label().map(str::to_owned));
+    let waits = waits.into_iter().find(|name| name.starts_with("Rebasing main onto ")).unwrap();
+    assert!(waits.ends_with(" · Files in conflict: 3"), "{waits}");
+    press_row(&mut ui, 0);
+    sees(&mut ui, "Lines of both sides");
+
+    git(&path, &["add", "."]);
+    until(ui.cx, "it is solved", |cx| repo.read_with(cx, |repo, _| repo.data().conflicts.is_empty()));
+    ui.with(|_, cx| repo.update(cx, |repo, cx| repo.solve(None, cx)));
+    assert_eq!(history(&mut ui)[0].0, "Uncommitted changes (4)");
 }
 
 #[gpui_kit::test]

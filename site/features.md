@@ -33,7 +33,8 @@ title: Features
 - Cherry-pick, revert and reset.
 - The reflog, for commits that seem to be gone.
 - Conflicts: edit the file in GitGud, or open it in your own merge tool. The
-  [native interface](#native-interface-preview) also lets you choose line by line from both sides.
+  [native interface](#native-interface-preview) also lets you choose line by line from both sides,
+  keeps the solved files in sight, and puts one back into conflict when you change your mind.
 - Abort a merge, rebase, cherry-pick or revert. GitGud says which of your work would go, keeps a copy of it
   for 30 days, and **Bring back** puts it into a new folder. What is too large for the copy is named first.
 
@@ -78,6 +79,7 @@ It is new, so it is a preview; the standard one stays the default.
 Only there:
 
 - Conflicts line by line, with the result below, and [suggestions of an AI](./ai) if you want them.
+- Conflicted and resolved files in lists of their own, and one button for all that are ready.
 - The whole history to scroll and search, up to a million commits.
 
 ## Also

@@ -313,10 +313,16 @@ fn front(ui: &mut Ui, model: &Entity<AppModel>) -> Entity<RepoState> {
     model.read_with(ui.cx, |model, _| model.active().cloned().unwrap())
 }
 
-/// Presses "Solve" of the only file, or of the first.
+/// Presses the only file in conflict, or the first.
 fn solve(ui: &mut Ui) {
-    sees(ui, "Solve");
-    ui.click("Solve");
+    let first = |ui: &mut Ui| {
+        let all = ui.elements();
+        let mut names = all.iter().filter_map(|one| one.label());
+        names.find(|name| name.starts_with("Both changed: ")).map(str::to_owned)
+    };
+    shows(ui, "a conflict", |ui| first(ui).is_some());
+    let first = first(ui).unwrap();
+    ui.click(&first);
     sees(ui, "Lines of both sides");
 }
 
@@ -886,8 +892,9 @@ fn the_keyboard_reaches_everything(cx: &mut TestAppContext) {
     let path = conflicted(&place, "a", "a.txt", "\n");
     let (mut ui, model) = start(&place, &[&path], cx);
     let repo = front(&mut ui, &model);
-    sees(&mut ui, "Solve");
-    ui.tab_to("Solve");
+    sees(&mut ui, "Both changed: a.txt");
+    ui.tab_to("Changes");
+    ui.press("down");
     ui.press("enter");
     sees(&mut ui, "Lines of both sides");
     assert_eq!(ui.focused(), ["Lines of both sides"]);
@@ -931,8 +938,8 @@ fn what_cannot_be_merged_as_text_says_why_and_offers_sides_and_tool(cx: &mut Tes
     stops(&path, &["merge", "-q", "other"]);
     let (mut ui, model) = start(&place, &[&path], cx);
     let repo = front(&mut ui, &model);
-    sees(&mut ui, "Solve");
-    ui.click("Solve");
+    sees(&mut ui, "Both added: a.bin");
+    ui.click("Both added: a.bin");
     sees(&mut ui, "This file cannot be solved line by line");
     assert!(!ui.has("Result for a.bin"));
     assert!(ui.has("Open in tool"));

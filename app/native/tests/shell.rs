@@ -703,7 +703,7 @@ fn a_stopped_rebase_has_a_way_on_and_a_way_back(cx: &mut TestAppContext) {
     };
     until(ui.cx, "it is seen", is_stopped);
     assert_eq!(ui.find("Continue").disabled(), Some(true), "one file is in conflict");
-    ui.click("Abort");
+    ui.click("Abort rebase");
     shows(&mut ui, "it asks", |ui| ui.has("Abort the rebase?"));
     ui.press("enter");
     until(ui.cx, "it is over", |cx| !is_stopped(cx));

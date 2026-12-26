@@ -316,25 +316,6 @@ fn files_without_hunks_say_why(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_file_with_conflicts_shows_what_git_says(cx: &mut TestAppContext) {
-    let place = Place::new(cx);
-    let path = place.repo("one");
-    git(&path, &["checkout", "-qb", "other"]);
-    commit(&path, "a.txt", "theirs\n", "Theirs");
-    git(&path, &["checkout", "-q", "main"]);
-    commit(&path, "a.txt", "ours\n", "Ours");
-    std::process::Command::new("git").args(["merge", "other"]).current_dir(&path).output().unwrap();
-    let mut all = open(&place, &path, cx);
-    all.changed("a.txt", Side::Unstaged);
-    all.until("what git says", |ui| {
-        ui.elements()
-            .iter()
-            .any(|element| element.label().is_some_and(|label| label.contains("Unmerged path")))
-    });
-    assert!(!all.ui.has("Stage file"));
-}
-
-#[gpui_kit::test]
 fn changes_on_the_disk_are_followed(cx: &mut TestAppContext) {
     let place = Place::new(cx);
     let path = place.repo("one");
@@ -1125,27 +1106,26 @@ fn the_keyboard_and_screen_readers_have_the_edges_of_a_bar(cx: &mut TestAppConte
 fn messages_and_the_path_can_be_copied(cx: &mut TestAppContext) {
     let place = Place::new(cx);
     let path = place.repo("one");
-    git(&path, &["checkout", "-qb", "other"]);
-    commit(&path, "a.txt", "theirs\n", "Theirs");
-    git(&path, &["checkout", "-q", "main"]);
-    commit(&path, "a.txt", "ours\n", "Ours");
-    std::process::Command::new("git").args(["merge", "other"]).current_dir(&path).output().unwrap();
+    // A repository within this one is all one entry, without any lines.
+    std::fs::create_dir(format!("{path}/inner")).unwrap();
+    git(&format!("{path}/inner"), &["init", "-q"]);
     let mut all = open(&place, &path, cx);
-    all.changed("a.txt", Side::Unstaged);
-    all.focus("a.txt");
-    assert_eq!(all.copied(&["ctrl-a"]).trim(), "* Unmerged path a.txt");
-    // Two words of it.
+    all.changed("inner/", Side::Unstaged);
+    all.focus("inner/");
+    let text = "Untracked directory — stage the entire directory.";
+    assert_eq!(all.copied(&["ctrl-a"]).trim(), text);
+    // One word of it.
     let code = all.code();
     all.click_times(point(code.left() + px(16. + 6.6 * 4.), code.top() + px(18.)), 2);
-    assert_eq!(all.copied(&[]), "Unmerged");
+    assert_eq!(all.copied(&[]), "Untracked");
 
-    let name = all.ui.elements().into_iter().filter(|element| element.label() == Some("a.txt"));
+    let name = all.ui.elements().into_iter().filter(|element| element.label() == Some("inner/"));
     let name = name.min_by_key(|element| f32::from(element.bounds().top()) as i32).unwrap().bounds();
     all.ui.with(|window, cx| window.pointer_down(name.center(), MouseButton::Right, cx));
     all.has("Copy path");
     all.ui.click("Copy path");
     let text = all.ui.cx.read_from_clipboard().and_then(|item| item.text());
-    assert_eq!(text.as_deref(), Some("a.txt"));
+    assert_eq!(text.as_deref(), Some("inner/"));
 }
 
 #[gpui_kit::test]

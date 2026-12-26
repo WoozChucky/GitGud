@@ -22,6 +22,8 @@ struct FileList {
     paths: Arc<dyn Paths>,
     /// None when each line is a file with its whole path.
     tree: Option<Tree>,
+    /// Only its heading is shown.
+    folded: bool,
 }
 
 struct Tree {
@@ -31,11 +33,15 @@ struct Tree {
 
 impl FileList {
     fn len(&self) -> usize {
+        if self.folded {
+            return 0;
+        }
         self.tree.as_ref().map_or_else(|| self.paths.count(), |tree| tree.rows.len())
     }
 
     fn row(&self, line: usize) -> Option<TreeRow> {
         match &self.tree {
+            _ if self.folded => None,
             Some(tree) => tree.rows.get(line).cloned(),
             None => (line < self.paths.count()).then_some(TreeRow::File { index: line, depth: 0 }),
         }
@@ -58,6 +64,7 @@ impl FileList {
 
     fn find(&self, key: &Key) -> Option<usize> {
         match &self.tree {
+            _ if self.folded => None,
             Some(tree) => tree.rows.iter().position(|row| self.is(row, key)),
             None => (0..self.paths.count()).find(|&index| self.is(&TreeRow::File { index, depth: 0 }, key)),
         }
@@ -140,7 +147,7 @@ impl Files {
                 let sorted = SortedFiles::new((0..paths.count()).map(|index| paths.path(index)));
                 Tree { rows: sorted.rows(closed), sorted }
             });
-            FileList { paths, tree }
+            FileList { paths, tree, folded: false }
         };
         Self(lists.into_iter().map(list).collect())
     }
@@ -150,6 +157,11 @@ impl Files {
         for tree in self.0.iter_mut().filter_map(|list| list.tree.as_mut()) {
             tree.rows = tree.sorted.rows(closed);
         }
+    }
+
+    /// Shows the lines of all lists but these.
+    pub fn fold(&mut self, folded: &HashSet<usize>) {
+        self.0.iter_mut().enumerate().for_each(|(at, list)| list.folded = folded.contains(&at));
     }
 
     pub fn len(&self, list: usize) -> usize {
@@ -400,6 +412,18 @@ mod tests {
         tree.close(&HashSet::from(["src".to_owned()]));
         assert_eq!(tree.len(0), 2);
         assert!(matches!(tree.row(0, 0), Some(TreeRow::Folder { collapsed: true, files: 2, .. })));
+    }
+
+    #[test]
+    fn a_folded_list_is_passed_by() {
+        use Step::*;
+        let mut all = files(&[&["a"], &["b"], &["c"]], false, &[]);
+        let on = all.at(1, 0).unwrap();
+        all.fold(&HashSet::from([1]));
+        assert_eq!(walk(&all, &[Down, Down, Down, Up]), ["0 a", "2 c", "2 c", "0 a"]);
+        assert_eq!(name(all.follow(&on)), "2 c");
+        all.fold(&HashSet::new());
+        assert_eq!(name(all.follow(&on)), "1 b");
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use common::place::{commit, git, many_commits, soon, until, write, Place};
-use common::whole::{is_read, shows, start};
+use common::whole::{choose, is_read, shows, start};
 use common::Ui;
 use gitgud_native::app::{AppModel, DraggedRef, Grip, RepoState};
 use gitgud_native::code::CodeView;
@@ -459,9 +459,8 @@ fn branches_stashes_and_a_merge(cx: &mut TestAppContext) {
     let_go(&mut whole.ui, to);
     whole.ui.click("Merge topic into main");
     whole.quiet("it stops", |repo| repo.data().conflicts.len() == 1);
-    whole.ui.click("Theirs");
+    choose(&mut whole.ui, "Both changed: a.txt", "Theirs: topic");
     whole.quiet("it is solved", |repo| repo.data().conflicts.is_empty());
-    whole.ui.click("Back to changes"); // a press on a branch shows its commit
     whole.ui.click(SUMMARY);
     whole.ui.write("Merged");
     whole.ui.press("ctrl-enter");

@@ -1,7 +1,10 @@
 //! The changed files of a repository, those that are not staged above those
-//! that are.
+//! that are. While some are in conflict, or were until a moment ago, `panel` puts
+//! all of them into one list with those on top.
 
-use std::collections::HashSet;
+mod panel;
+
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -11,6 +14,8 @@ use gpui::{
     Subscription, UniformListScrollHandle, Window,
 };
 use gpui_base::{Scrollbar, TestSupportExt as _};
+use gud_git::ops::conflicts::ConflictFile;
+use gud_git::ops::SolvedFile;
 use gud_git::StatusReport;
 use gud_ui_core::changes::{split, to_discard, to_stage, to_unstage, Change, Kind, OpenFile, Side, Split};
 use gud_ui_core::menus::{self, Action};
@@ -33,8 +38,10 @@ use crate::ui::{
 };
 
 /// The lists in their order.
-const UNSTAGED: usize = 0;
-const STAGED: usize = 1;
+const CONFLICTED: usize = 0;
+const SOLVED: usize = 1;
+const UNSTAGED: usize = 2;
+const STAGED: usize = 3;
 
 fn side(list: usize) -> Side {
     if list == UNSTAGED {
@@ -49,18 +56,32 @@ const LEAST: Pixels = px(58.);
 /// Of both lists, with the line between them.
 pub const LEAST_BOTH: Pixels = px(2. * 58. + 5.);
 
-/// The files of one side.
+/// The files of one list, but for the solved ones.
 struct OneSide {
     status: Arc<StatusReport>,
     split: Arc<Split>,
     list: usize,
 }
 
+struct SolvedFiles(Arc<Vec<SolvedFile>>);
+
+impl Paths for SolvedFiles {
+    fn count(&self) -> usize {
+        self.0.len()
+    }
+
+    fn path(&self, index: usize) -> &str {
+        self.0.get(index).map_or("", |file| &file.path)
+    }
+}
+
+/// Which entries of the status a list has.
 fn places(split: &Split, list: usize) -> &[usize] {
-    if list == UNSTAGED {
-        &split.unstaged
-    } else {
-        &split.staged
+    match list {
+        CONFLICTED => &split.conflicted,
+        UNSTAGED => &split.unstaged,
+        STAGED => &split.staged,
+        _ => &[],
     }
 }
 
@@ -83,18 +104,48 @@ impl Paths for OneSide {
 struct Listing {
     status: Arc<StatusReport>,
     split: Arc<Split>,
+    conflicts: Arc<Vec<ConflictFile>>,
+    /// Where a file is in these.
+    known: HashMap<String, usize>,
+    solved: Arc<Vec<SolvedFile>>,
+    /// How many files are in neither. One on both sides counts once.
+    others: usize,
     files: Files,
     in_folders: bool,
     closed: HashSet<String>,
 }
 
+/// What a [`Listing`] is made from.
+#[derive(Clone)]
+struct Source {
+    status: Arc<StatusReport>,
+    conflicts: Arc<Vec<ConflictFile>>,
+    solved: Arc<Vec<SolvedFile>>,
+    in_folders: bool,
+}
+
+impl Source {
+    fn is_same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.status, &other.status)
+            && Arc::ptr_eq(&self.conflicts, &other.conflicts)
+            && Arc::ptr_eq(&self.solved, &other.solved)
+            && self.in_folders == other.in_folders
+    }
+}
+
 impl Listing {
-    fn new(status: Arc<StatusReport>, split: Arc<Split>, in_folders: bool, closed: HashSet<String>) -> Self {
+    fn new(source: Source, split: Arc<Split>, closed: HashSet<String>) -> Self {
+        let Source { status, conflicts, solved, in_folders } = source;
         let side = |list| -> Arc<dyn Paths> {
             Arc::new(OneSide { status: status.clone(), split: split.clone(), list })
         };
-        let files = Files::new(vec![side(UNSTAGED), side(STAGED)], in_folders, &closed);
-        Self { status, split, files, in_folders, closed }
+        let lists =
+            vec![side(CONFLICTED), Arc::new(SolvedFiles(solved.clone())), side(UNSTAGED), side(STAGED)];
+        let files = Files::new(lists, in_folders, &closed);
+        let known = conflicts.iter().enumerate().map(|(at, file)| (file.path.clone(), at)).collect();
+        let both = split.unstaged.iter().filter(|at| split.staged.binary_search(at).is_ok()).count();
+        let others = split.unstaged.len() + split.staged.len() - both;
+        Self { status, split, conflicts, known, solved, others, files, in_folders, closed }
     }
 
     fn change(&self, list: usize, index: usize) -> Option<Change<'_>> {
@@ -108,13 +159,18 @@ impl Listing {
         }
     }
 
-    /// All files that are not in conflict.
-    fn movable(&self, list: usize) -> usize {
-        places(&self.split, list).len().saturating_sub(self.split.conflicted)
+    /// The files of a list, also when only its heading is shown.
+    fn count(&self, list: usize) -> usize {
+        if list == SOLVED {
+            self.solved.len()
+        } else {
+            places(&self.split, list).len()
+        }
     }
 
-    fn all(&self) -> impl Iterator<Item = Change<'_>> {
-        self.status.entries.iter().filter_map(Change::of)
+    /// Those of a list, for its buttons.
+    fn all(&self, list: usize) -> impl Iterator<Item = Change<'_>> {
+        places(&self.split, list).iter().filter_map(|&at| Change::of(self.status.entries.get(at)?))
     }
 }
 
@@ -144,11 +200,17 @@ pub struct ChangesView {
     focus: FocusHandle,
     listing: Option<Listing>,
     /// What [`Self::listing`] was made from, or will be.
-    asked: Option<(Arc<StatusReport>, bool)>,
+    asked: Option<Source>,
     making: Epoch,
-    /// Closed folders, in both lists.
+    /// Closed folders, in all lists.
     closed: HashSet<String>,
+    /// Lists of which only the heading is shown while there are conflicts.
+    folded: HashSet<usize>,
     open: Option<OpenFile>,
+    /// The file in conflict that is being solved in the middle.
+    solving: Option<String>,
+    /// Files in conflict, or solved ones, that something is done to.
+    busy: HashSet<String>,
     hand: Hand,
     hovered: Option<(usize, usize)>,
     /// Whose menu is open: the list and the path.
@@ -159,7 +221,9 @@ pub struct ChangesView {
     share: Entity<PaneSize>,
     unstaged: UniformListScrollHandle,
     staged: UniformListScrollHandle,
-    /// The pane around the lists, which scrolls when conflicts leave no room.
+    /// The one list with conflicts in it.
+    all: UniformListScrollHandle,
+    /// The pane around the lists, which scrolls when it has no room for them.
     /// They are the last thing in it.
     around: ScrollHandle,
     _changes: [Subscription; 4],
@@ -186,7 +250,10 @@ impl ChangesView {
             asked: None,
             making: Epoch::default(),
             closed: HashSet::new(),
+            folded: HashSet::new(),
             open: None,
+            solving: None,
+            busy: HashSet::new(),
             hand: Hand::default(),
             hovered: None,
             menu_of: None,
@@ -194,6 +261,7 @@ impl ChangesView {
             share,
             unstaged: UniformListScrollHandle::new(),
             staged: UniformListScrollHandle::new(),
+            all: UniformListScrollHandle::new(),
             around,
             _changes: changes,
         };
@@ -203,26 +271,31 @@ impl ChangesView {
 
     fn read(&mut self, cx: &mut Context<Self>) {
         let repo = self.repo.read(cx);
-        let (open, in_folders) = (repo.view().changed_file.clone(), repo.view().is_tree());
-        let status = repo.data().status.clone();
-        if self.open != open {
-            self.open = open;
+        let (open, solving) = (repo.view().changed_file.clone(), repo.solving().map(str::to_owned));
+        let data = repo.data();
+        let source = data.status.clone().map(|status| Source {
+            status,
+            conflicts: data.conflicts.clone(),
+            solved: data.solved.clone(),
+            in_folders: repo.view().is_tree(),
+        });
+        if (&self.open, &self.solving) != (&open, &solving) {
+            (self.open, self.solving) = (open, solving);
             cx.notify();
         }
-        let Some(status) = status else { return };
-        let is_same =
-            |(old, tree): &(Arc<StatusReport>, bool)| Arc::ptr_eq(old, &status) && *tree == in_folders;
-        if self.asked.as_ref().is_some_and(is_same) {
+        let Some(source) = source else { return };
+        if self.asked.as_ref().is_some_and(|asked| asked.is_same(&source)) {
             return;
         }
-        self.asked = Some((status.clone(), in_folders));
+        self.asked = Some(source.clone());
         let ticket = self.making.next();
-        let (files, closed) = (Arc::new(split(&status)), self.closed.clone());
-        if !in_folders || files.total <= MANY {
-            return self.show(Listing::new(status, files, in_folders, closed), cx);
+        let solved = source.solved.iter().map(|file| &*file.path).collect();
+        let files = Arc::new(split(&source.status).without(&source.status, &solved));
+        let closed = self.closed.clone();
+        if !source.in_folders || files.total <= MANY {
+            return self.show(Listing::new(source, files, closed), cx);
         }
-        let made =
-            cx.background_executor().spawn(async move { Listing::new(status, files, in_folders, closed) });
+        let made = cx.background_executor().spawn(async move { Listing::new(source, files, closed) });
         cx.spawn(async move |this, cx| {
             let listing = made.await;
             let _ = this.update(cx, |this, cx| {
@@ -239,16 +312,28 @@ impl ChangesView {
             listing.files.close(&self.closed);
             listing.closed = self.closed.clone();
         }
+        if !listing.is_one() {
+            self.folded.clear();
+        }
+        listing.files.fold(&self.folded);
         self.hand.at = self.hand.at.as_ref().and_then(|at| listing.files.follow(at));
         self.listing = Some(listing);
         cx.notify();
     }
 
     fn scroll(&self, list: usize) -> &UniformListScrollHandle {
-        if list == UNSTAGED {
-            &self.unstaged
-        } else {
-            &self.staged
+        match list {
+            _ if self.listing.as_ref().is_some_and(Listing::is_one) => &self.all,
+            UNSTAGED => &self.unstaged,
+            _ => &self.staged,
+        }
+    }
+
+    /// Where a line is in what [`Self::scroll`] scrolls.
+    fn place(&self, at: &Cursor) -> usize {
+        match self.listing.as_ref().filter(|listing| listing.is_one()) {
+            Some(listing) => listing.place(at.list, at.line),
+            None => at.line,
         }
     }
 
@@ -258,9 +343,15 @@ impl ChangesView {
     fn has_focus(&mut self, cx: &mut Context<Self>) {
         let Some(listing) = &self.listing else { return };
         if self.hand.at.is_none() && is_by_keyboard(cx) {
-            let open = self.open.as_ref().and_then(|file| {
-                let list = if file.side == Side::Unstaged { UNSTAGED } else { STAGED };
-                listing.files.find(list, &Key::File(file.path.clone()))
+            let solving = self
+                .solving
+                .as_ref()
+                .and_then(|path| listing.files.find(CONFLICTED, &Key::File(path.clone())));
+            let open = solving.or_else(|| {
+                let file = self.open.as_ref()?;
+                let lists: &[usize] =
+                    if file.side == Side::Unstaged { &[UNSTAGED] } else { &[STAGED, SOLVED] };
+                lists.iter().find_map(|&list| listing.files.find(list, &Key::File(file.path.clone())))
             });
             self.hand.at = open.or_else(|| listing.files.step(None, super::files::Step::First, 1));
         }
@@ -272,7 +363,7 @@ impl ChangesView {
 
     fn reveal(&self) {
         if let Some(at) = &self.hand.at {
-            self.scroll(at.list).scroll_to_item(at.line, ScrollStrategy::Nearest);
+            self.scroll(at.list).scroll_to_item(self.place(at), ScrollStrategy::Nearest);
             self.around.scroll_to_bottom();
         }
     }
@@ -304,7 +395,7 @@ impl ChangesView {
             Does::Fold(path, close) => self.fold(path, close, cx),
             Does::Menu(at) => {
                 let bounds = self.scroll(at.list).0.borrow().base_handle.bounds();
-                let down = rows::LINE * (at.line + 1) as f32
+                let down = rows::LINE * (self.place(&at) + 1) as f32
                     + self.scroll(at.list).0.borrow().base_handle.offset().y;
                 self.open_menu(&at, bounds.origin + point(px(24.), down), window, cx);
             }
@@ -319,9 +410,22 @@ impl ChangesView {
     /// Shows it in the middle. `toggles` gives the graph back when it is there.
     fn open_at(&mut self, at: &Cursor, toggles: bool, cx: &mut Context<Self>) {
         let Key::File(path) = &at.key else { return };
+        if at.list == CONFLICTED {
+            // It takes the keyboard, so walking past does not open it.
+            if toggles {
+                let path = Some(path.clone()).filter(|path| self.solving.as_ref() != Some(path));
+                self.repo.update(cx, |repo, cx| repo.solve(path, cx));
+            }
+            return;
+        }
         let file = OpenFile { path: path.clone(), side: side(at.list) };
-        let file = Some(file).filter(|file| !toggles || self.open.as_ref() != Some(file));
-        self.repo.update(cx, |repo, cx| repo.open_changed_file(file, cx));
+        let is_shown = self.solving.is_none() && self.open.as_ref() == Some(&file);
+        let file = (!toggles || !is_shown).then_some(file);
+        self.repo.update(cx, |repo, cx| {
+            // It can be the one that is below the conflict.
+            repo.solve(None, cx);
+            repo.open_changed_file(file, cx);
+        });
     }
 
     fn fold(&mut self, path: String, close: bool, cx: &mut Context<Self>) {
@@ -341,6 +445,10 @@ impl ChangesView {
     /// Stages or unstages the file with a key, and goes on to the next one.
     fn move_at(&mut self, at: &Cursor, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(listing), Key::File(path)) = (&self.listing, &at.key) else { return };
+        // What is solved goes back with a button of its own, and into conflict.
+        if matches!(at.list, CONFLICTED | SOLVED) {
+            return;
+        }
         let Some(action) = listing.at(at).and_then(|change| move_one(change, at.list)) else { return };
         let key = (at.list, path.clone());
         if !self.leaving.insert(key.clone()) {
@@ -358,13 +466,18 @@ impl ChangesView {
     }
 
     fn open_menu(&mut self, at: &Cursor, place: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(change) = self.listing.as_ref().and_then(|listing| listing.at(at)) else { return };
-        let (entries, repo) = (menus::change(&change, side(at.list)), self.repo.clone());
-        let of = (at.list, change.path.to_owned());
+        let (Some(listing), Key::File(path)) = (&self.listing, &at.key) else { return };
+        let items = if matches!(at.list, CONFLICTED | SOLVED) {
+            self.solving_items(listing, at.list, path, cx)
+        } else {
+            let Some(change) = listing.at(at) else { return };
+            actions::menu_items(&self.repo, menus::change(&change, side(at.list)), cx)
+        };
+        let of = (at.list, path.clone());
         let this = cx.weak_entity();
         window.defer(cx, move |window, cx| {
             // One that was open before closes now, and tells that first.
-            let menu = Menu::new(place, actions::menu_items(&repo, entries, cx));
+            let menu = Menu::new(place, items);
             let mark = |of: Option<(usize, String)>| {
                 let this = this.clone();
                 move |cx: &mut gpui::App| {
@@ -382,7 +495,8 @@ impl ChangesView {
 
     // ---- drawing ----
 
-    fn head(&self, listing: &Listing, list: usize, cx: &Context<Self>) -> impl IntoElement {
+    /// What can be done with all files of a list.
+    fn head_buttons(&self, listing: &Listing, list: usize, cx: &Context<Self>) -> Vec<Compact> {
         let tokens = tokens(cx);
         let button = |id: &'static str, label: SharedString| {
             Compact::new(id, label, (8., 1.)).size(tokens.text_xs).dim()
@@ -394,19 +508,24 @@ impl ChangesView {
                 }
             })
         };
-        let buttons = match list {
-            _ if listing.movable(list) == 0 => vec![],
+        match list {
+            _ if listing.count(list) == 0 => vec![],
             UNSTAGED => vec![
                 button("discard-all", cx.t("tabs.changes.discardAll"))
                     .ghost()
-                    .on_click(all(|listing| to_discard(listing.all()).map(Action::Discard))),
+                    .on_click(all(|listing| to_discard(listing.all(UNSTAGED)).map(Action::Discard))),
                 button("stage-all", cx.t("tabs.changes.stageAll"))
                     .tooltip(cx.t("tabs.changes.stageAllTitle"))
-                    .on_click(all(|listing| to_stage(listing.all()).map(Action::Stage))),
+                    .on_click(all(|listing| to_stage(listing.all(UNSTAGED)).map(Action::Stage))),
             ],
             _ => vec![button("unstage-all", cx.t("tabs.changes.unstageAll"))
-                .on_click(all(|listing| to_unstage(listing.all()).map(Action::Unstage)))],
-        };
+                .on_click(all(|listing| to_unstage(listing.all(STAGED)).map(Action::Unstage)))],
+        }
+    }
+
+    fn head(&self, listing: &Listing, list: usize, cx: &Context<Self>) -> impl IntoElement {
+        let tokens = tokens(cx);
+        let buttons = self.head_buttons(listing, list, cx);
         let text = heading(listing, list, cx);
         div()
             .flex_none()
@@ -520,31 +639,22 @@ impl ChangesView {
                 );
             }
         };
+        if matches!(list, CONFLICTED | SOLVED) {
+            return self.solving_line(listing, (list, line), (role, index, depth), marks, window, cx);
+        }
         let change = listing.change(list, index)?;
-        let selected =
-            self.open.as_ref().is_some_and(|open| open.path == change.path && open.side == side(list));
+        let selected = self.is_open(change.path, list);
         let letter = letter(&change, list, cx);
         let label = format!("{} {}", letter.text, change.path);
         let hint =
             change.old_path.map_or_else(|| change.path.to_owned(), |old| format!("{old} → {}", change.path));
-        let hovers = cx.listener(move |this, inside: &bool, _, cx| {
-            if *inside {
-                this.hovered = Some((list, line));
-            } else if this.hovered == Some((list, line)) {
-                this.hovered = None;
-            }
-            cx.notify();
-        });
+        let hovers = cx.listener(hovers(list, line));
         let open = cx.listener(move |this, _, _, cx| {
             if let Some(at) = this.listing.as_ref().and_then(|listing| listing.files.at(list, line)) {
                 this.open_at(&at, true, cx);
             }
         });
-        let menu = cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-            if let Some(at) = this.listing.as_ref().and_then(|listing| listing.files.at(list, line)) {
-                this.open_menu(&at, event.position, window, cx);
-            }
-        });
+        let menu = cx.listener(opens_menu(list, line));
         let lit = self.menu_of.as_ref().is_some_and(|(of, path)| *of == list && path == change.path);
         let shows_actions = lit || self.hovered == Some((list, line)) || (active && has_focus);
         let buttons = if shows_actions { self.buttons(change, list, cx) } else { Vec::new() };
@@ -570,6 +680,12 @@ impl ChangesView {
         )
     }
 
+    /// Whether the middle shows this side of the file.
+    fn is_open(&self, path: &str, list: usize) -> bool {
+        let open = self.open.as_ref().filter(|_| self.solving.is_none());
+        open.is_some_and(|open| open.path == path && open.side == side(list))
+    }
+
     fn buttons(&self, change: Change, list: usize, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let discard = cx.t("menu.discardFile");
         let (stage, unstage) = (cx.t("tabs.changes.stage"), cx.t("tabs.changes.unstage"));
@@ -592,7 +708,31 @@ impl ChangesView {
     }
 }
 
-/// Only resolving a conflict stages it, so there is nothing to do for one.
+fn hovers(
+    list: usize,
+    line: usize,
+) -> impl Fn(&mut ChangesView, &bool, &mut Window, &mut Context<ChangesView>) {
+    move |this, inside, _, cx| {
+        if *inside {
+            this.hovered = Some((list, line));
+        } else if this.hovered == Some((list, line)) {
+            this.hovered = None;
+        }
+        cx.notify();
+    }
+}
+
+fn opens_menu(
+    list: usize,
+    line: usize,
+) -> impl Fn(&mut ChangesView, &MouseDownEvent, &mut Window, &mut Context<ChangesView>) {
+    move |this, event, window, cx| {
+        if let Some(at) = this.listing.as_ref().and_then(|listing| listing.files.at(list, line)) {
+            this.open_menu(&at, event.position, window, cx);
+        }
+    }
+}
+
 fn move_one(change: Change, list: usize) -> Option<Action> {
     if list == UNSTAGED {
         to_stage([change]).map(Action::Stage)
@@ -629,9 +769,11 @@ fn run(
 }
 
 fn heading(listing: &Listing, list: usize, cx: &gpui::App) -> SharedString {
-    let n = places(&listing.split, list).len();
+    let n = listing.count(list);
     let texts = texts(cx);
     match list {
+        CONFLICTED => texts.with("conflicts.conflicted", &[("n", &n)]),
+        SOLVED => texts.with("conflicts.resolved", &[("n", &n)]),
         UNSTAGED => texts.with("tabs.changes.unstagedFiles", &[("n", &n)]),
         _ => texts.with("tabs.changes.stagedFiles", &[("n", &n)]),
     }
@@ -656,7 +798,8 @@ fn letter(change: &Change, list: usize, cx: &gpui::App) -> Letter {
 
 impl Render for ChangesView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let is_empty = self.listing.as_ref().is_some_and(|listing| listing.split.total == 0);
+        let is_empty =
+            self.listing.as_ref().is_some_and(|listing| listing.split.total == 0 && !listing.is_one());
         let (in_folders, has_files) = (
             self.listing.as_ref().is_some_and(|listing| listing.in_folders),
             self.listing.is_some() && !is_empty,
@@ -682,6 +825,9 @@ impl Render for ChangesView {
                     .hint(cx.t("empty.changesHint"))
                     .compact(),
             );
+        }
+        if listing.is_one() {
+            return content.child(self.one_list(listing, cx));
         }
         let share = self.share.read(cx).size() / 100.;
         let above =

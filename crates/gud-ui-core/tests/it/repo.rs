@@ -1,3 +1,4 @@
+use gud_git::ops::{SolvedFile, Stages};
 use gud_git::{BranchInfo, GraphFeed, GraphRow, RemoteBranchInfo, RemoteInfo, StashEntry, StatusReport};
 use gud_i18n::Texts;
 use gud_ui_core::changes::{OpenFile, Side};
@@ -414,9 +415,12 @@ mod view {
     fn a_changed_file_moves_to_the_other_list_and_closes_after_its_commit() {
         let mut view = view();
         view.changed_file = Some(file(Side::Unstaged));
-        view.follow_status(&status(vec![modified("a", "M.")]));
+        view.follow_status(&status(vec![modified("a", "M.")]), &[]);
         assert_eq!(view.changed_file, Some(file(Side::Staged)));
-        view.follow_status(&status(vec![]));
+        let solved = [SolvedFile { path: "a".into(), stages: Stages::default() }];
+        view.follow_status(&status(vec![]), &solved);
+        assert!(view.changed_file.is_some(), "it is solved as it was before");
+        view.follow_status(&status(vec![]), &[]);
         assert_eq!(view.changed_file, None);
         view.changed_file = Some(file(Side::Staged));
         view.select(Some(oid(1)));

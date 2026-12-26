@@ -12,6 +12,8 @@ enum Kind {
     Ghost,
     /// Commits.
     Success,
+    /// Takes something back.
+    Danger,
 }
 
 #[derive(IntoElement)]
@@ -45,6 +47,11 @@ impl Compact {
         self
     }
 
+    pub fn danger(mut self) -> Self {
+        self.kind = Kind::Danger;
+        self
+    }
+
     /// Only as wide as its text.
     pub fn fit(mut self) -> Self {
         self.wide = false;
@@ -67,6 +74,12 @@ impl Compact {
     pub fn link(mut self) -> Self {
         self.link = true;
         self.dim()
+    }
+
+    /// The keyboard has another way to do the same.
+    pub fn mouse_only(mut self) -> Self {
+        self.press.mouse_only = true;
+        self
     }
 
     pub fn tooltip(mut self, text: impl Into<SharedString>) -> Self {
@@ -100,10 +113,12 @@ impl RenderOnce for Compact {
                 [tokens.btn_success_bg, tokens.btn_success_bg_hover, tokens.btn_success_bg_hover],
                 [tokens.btn_success_border, tokens.green],
             ),
+            Kind::Danger => ([none, tokens.wash_diff_del, tokens.wash_diff_del], [tokens.border, tokens.red]),
         };
         let text = match self.kind {
             _ if self.link => [tokens.fg_dim, tokens.accent],
             Kind::Success => [tokens.green, tokens.green],
+            Kind::Danger => [tokens.red, tokens.red],
             Kind::Ghost => [tokens.fg_dim, tokens.fg],
             Kind::Plain => [if self.dim { tokens.fg_dim } else { tokens.fg }, tokens.fg],
         };

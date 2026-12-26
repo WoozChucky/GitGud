@@ -17,34 +17,31 @@ pub struct Files {
     pub unstaged: usize,
     /// Not in the other two.
     pub conflicted: usize,
-    /// The commit ends a merge.
-    pub is_merge: bool,
+    /// The merge, cherry-pick or revert that waits for the commit.
+    pub ends: Option<StoppedKind>,
 }
 
 impl From<&Split> for Files {
     fn from(split: &Split) -> Self {
-        let without = |files: usize| files.saturating_sub(split.conflicted);
-        Files {
-            staged: without(split.staged.len()),
-            unstaged: without(split.unstaged.len()),
-            conflicted: split.conflicted,
-            is_merge: false,
-        }
+        let Split { unstaged, staged, conflicted, .. } = split;
+        Files { staged: staged.len(), unstaged: unstaged.len(), conflicted: conflicted.len(), ends: None }
     }
 }
 
 impl Files {
     pub fn new(split: &Split, stopped: Option<&Stopped>) -> Self {
-        let is_merge = stopped.is_some_and(|stopped| stopped.kind == StoppedKind::Merge);
-        Files { is_merge, ..Files::from(split) }
+        // A rebase goes on with commits of its own, and between two others nothing
+        // waits for one.
+        let waits = stopped.filter(|stopped| stopped.kind != StoppedKind::Rebase && stopped.oid.is_some());
+        Files { ends: waits.map(|stopped| stopped.kind), ..Files::from(split) }
     }
 }
 
 /// Nothing is staged, so the commit takes everything. Amending may change only
-/// the message, and a merge can have taken everything from ours: other changes
-/// are no part of it.
+/// the message, and what is solved can be all as ours had it: other changes are no
+/// part of a merge, cherry-pick or revert.
 pub fn stage_first(draft: &CommitDraft, files: &Files) -> bool {
-    files.staged == 0 && files.unstaged > 0 && !draft.amend && !files.is_merge
+    files.staged == 0 && files.unstaged > 0 && !draft.amend && files.ends.is_none()
 }
 
 /// Why the button waits.
@@ -53,6 +50,8 @@ pub enum Blocked {
     Committing,
     /// Git makes no commit while files are in conflict.
     Conflicts(usize),
+    /// Nor does it amend one while it waits for another one.
+    Amends,
     NoMessage,
     Nothing,
 }
@@ -62,6 +61,7 @@ impl Blocked {
     pub fn reason(&self) -> Option<Label> {
         match self {
             Blocked::Conflicts(files) => Some(t("tabs.changes.conflictsLeft").with("n", files)),
+            Blocked::Amends => Some(t("conflicts.noAmend")),
             Blocked::Committing | Blocked::NoMessage | Blocked::Nothing => None,
         }
     }
@@ -72,9 +72,11 @@ pub fn ready(draft: &CommitDraft, files: &Files, committing: bool) -> Result<(),
         Err(Blocked::Committing)
     } else if files.conflicted > 0 {
         Err(Blocked::Conflicts(files.conflicted))
+    } else if draft.amend && files.ends.is_some() {
+        Err(Blocked::Amends)
     } else if draft.summary.trim().is_empty() {
         Err(Blocked::NoMessage)
-    } else if scope(draft, files).is_none() && !files.is_merge {
+    } else if scope(draft, files).is_none() && files.ends != Some(StoppedKind::Merge) {
         Err(Blocked::Nothing)
     } else {
         Ok(())
@@ -83,6 +85,12 @@ pub fn ready(draft: &CommitDraft, files: &Files, committing: bool) -> Result<(),
 
 /// What the button says.
 pub fn label(draft: &CommitDraft, files: &Files) -> Label {
+    match files.ends {
+        Some(StoppedKind::Merge) => return t("conflicts.commitMerge"),
+        Some(StoppedKind::CherryPick) => return t("conflicts.commitPick"),
+        Some(StoppedKind::Revert) => return t("conflicts.commitRevert"),
+        Some(StoppedKind::Rebase) | None => {}
+    }
     if draft.amend {
         t("tabs.changes.commitAmend")
     } else if stage_first(draft, files) {

@@ -20,6 +20,9 @@ use crate::executor::{GitError, GitExecutor, GitRun};
 use crate::ops::ending::metadata;
 use crate::ops::status::{status, StatusEntry};
 
+/// The mode of a submodule, whose object is a commit of its own repository.
+pub(super) const MODULE: &str = "160000";
+
 /// The objects of the versions in a conflict. They tell it from the next one of
 /// the same file.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,8 +52,8 @@ pub struct ConflictFile {
     /// Worktree content still carries conflict markers: a line
     /// starting with ≥7 `<` or ≥7 `>`. Gates the external-tool "Stage"
     /// (accept) button — staging a file with markers stages the conflict.
-    /// Bare `=======` lines are ambiguous (markdown) and ignored; binary
-    /// content is always `false` (unreadable).
+    /// Bare `=======` lines are ambiguous (markdown) and ignored. Also for
+    /// content that is not UTF-8.
     pub has_markers: bool,
     /// Why the file cannot be read now, for example because another program has it
     /// open. Then nothing is known about its content.
@@ -60,7 +63,12 @@ pub struct ConflictFile {
 /// Does `content` still contain unresolved conflict markers? Two distinctive
 /// shapes count: `<<<<<<< ` (7+) and `>>>>>>> ` (7+). Pure fn, unit-tested.
 pub fn has_conflict_markers(content: &str) -> bool {
-    content.lines().any(|line| line.starts_with("<<<<<<<") || line.starts_with(">>>>>>>"))
+    has_markers(content.as_bytes())
+}
+
+fn has_markers(content: &[u8]) -> bool {
+    let mut lines = content.split(|byte| *byte == b'\n');
+    lines.any(|line| line.starts_with(b"<<<<<<<") || line.starts_with(b">>>>>>>"))
 }
 
 /// How the user resolved a conflicted file.
@@ -125,17 +133,18 @@ pub async fn conflict_files(exec: &GitExecutor, repo: &Path) -> Result<Vec<Confl
     // NUL-terminated and unquoted (safe for non-ASCII); split at the
     // FIRST tab (the left part is fixed-format, paths may contain tabs).
     let run = exec.run_ok(repo, &["ls-files", "-u", "-z"]).await?;
-    let mut stages = stages_in(&run.stdout);
+    let mut stages = sides_in(&run.stdout);
 
     let mut out = Vec::new();
     for (path, xy) in conflicted {
-        let stages = stages.remove(&path).unwrap_or_default();
+        let stages = stages.remove(&path).unwrap_or_default().stages();
         let mut binary = false;
         let (bytes, error) = match read_if_there(repo, &path) {
             Ok(bytes) => (bytes, None),
             // The others can be solved meanwhile.
             Err(error) => (None, Some(error.to_string())),
         };
+        let has_markers = bytes.as_deref().is_some_and(has_markers);
         let worktree = bytes.and_then(|bytes| match String::from_utf8(bytes) {
             Ok(s) => Some(s),
             Err(_) => {
@@ -143,7 +152,6 @@ pub async fn conflict_files(exec: &GitExecutor, repo: &Path) -> Result<Vec<Confl
                 None
             }
         });
-        let has_markers = worktree.as_deref().map(has_conflict_markers).unwrap_or(false);
         out.push(ConflictFile {
             path,
             xy,
@@ -160,20 +168,46 @@ pub async fn conflict_files(exec: &GitExecutor, repo: &Path) -> Result<Vec<Confl
     Ok(out)
 }
 
-fn stages_in(list: &str) -> HashMap<String, Stages> {
-    let mut all: HashMap<_, Stages> = HashMap::new();
-    for record in list.split('\0') {
-        let Some((about, path)) = record.split_once('\t') else { continue };
-        let [_, oid, stage] = about.split(' ').collect::<Vec<_>>()[..] else { continue };
-        let of = all.entry(path.to_owned()).or_default();
-        match stage {
-            "1" => of.base = Some(oid.to_owned()),
-            "2" => of.ours = Some(oid.to_owned()),
-            "3" => of.theirs = Some(oid.to_owned()),
-            _ => {}
+/// The mode and the object of base, ours and theirs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Sides(pub [Option<(String, String)>; 3]);
+
+impl Sides {
+    pub fn stages(&self) -> Stages {
+        let [base, ours, theirs] = &self.0;
+        let oid = |side: &Option<(String, String)>| side.as_ref().map(|(_, oid)| oid.clone());
+        Stages { base: oid(base), ours: oid(ours), theirs: oid(theirs) }
+    }
+
+    /// The mode of a file that somebody has solved: whoever has changed it is right.
+    pub fn mode(&self) -> Option<&str> {
+        let [base, ours, theirs] = self.0.each_ref().map(|side| side.as_ref().map(|(mode, _)| &**mode));
+        if ours == base {
+            theirs
+        } else {
+            ours
         }
     }
+}
+
+/// What `git ls-files -z` says with `-u` or `--resolve-undo`:
+/// `<mode> SP <oid> SP <stage> TAB <path> NUL`.
+pub(super) fn sides_in(list: &str) -> HashMap<String, Sides> {
+    let mut all: HashMap<_, Sides> = HashMap::new();
+    for record in list.split('\0') {
+        let Some((about, path)) = record.split_once('\t') else { continue };
+        let [mode, oid, stage] = about.split(' ').collect::<Vec<_>>()[..] else { continue };
+        let of = all.entry(path.to_owned()).or_default();
+        let stage = stage.parse::<usize>().ok().and_then(|stage| of.0.get_mut(stage.wrapping_sub(1)));
+        stage.into_iter().for_each(|stage| *stage = Some((mode.to_owned(), oid.to_owned())));
+    }
     all
+}
+
+/// Those of one file in conflict; none at all when it is in none.
+async fn sides(exec: &GitExecutor, repo: &Path, path: &str) -> Result<Sides, GitError> {
+    let run = exec.run_ok_lossy(repo, &["--literal-pathspecs", "ls-files", "-u", "-z", "--", path]).await?;
+    Ok(sides_in(&run.stdout).remove(path).unwrap_or_default())
 }
 
 /// [`resolve_conflict`], but only of the conflict with these versions, looked at
@@ -185,8 +219,7 @@ pub async fn resolve_this_conflict(
     strategy: ResolveStrategy,
     expected: &Stages,
 ) -> Result<GitRun, GitError> {
-    let run = exec.run_ok_lossy(repo, &["--literal-pathspecs", "ls-files", "-u", "-z", "--", path]).await?;
-    if stages_in(&run.stdout).remove(path).unwrap_or_default() != *expected {
+    if sides(exec, repo, path).await?.stages() != *expected {
         return Err(GitError::OtherConflict);
     }
     resolve_conflict(exec, repo, path, strategy).await
@@ -206,20 +239,22 @@ pub async fn resolve_conflict(
     path: &str,
     strategy: ResolveStrategy,
 ) -> Result<GitRun, GitError> {
-    let modes = modes(exec, repo, path).await?;
+    let sides = sides(exec, repo, path).await?;
+    let taken = match strategy {
+        ResolveStrategy::Ours => sides.0[1].as_ref(),
+        ResolveStrategy::Theirs => sides.0[2].as_ref(),
+        _ => None,
+    };
+    if let Some((_, oid)) = taken.filter(|(mode, _)| mode == MODULE) {
+        // Its commit. What is checked out there may be another one, which `git add`
+        // would take, and it stays as it is.
+        let entry = format!("{MODULE},{oid},{path}");
+        return exec.run(repo, &["update-index", "--cacheinfo", &entry]).await;
+    }
     let mode = match strategy {
-        ResolveStrategy::Ours => modes[1].clone(),
-        ResolveStrategy::Theirs => modes[2].clone(),
-        ResolveStrategy::Manual(_) | ResolveStrategy::Accept => {
-            let [base, ours, theirs] = modes;
-            // Who has changed it is right.
-            if ours == base {
-                theirs
-            } else {
-                ours
-            }
-        }
-        ResolveStrategy::Keep(_) if modes.iter().all(Option::is_none) => {
+        ResolveStrategy::Ours | ResolveStrategy::Theirs => taken.map(|(mode, _)| &**mode),
+        ResolveStrategy::Manual(_) | ResolveStrategy::Accept => sides.mode(),
+        ResolveStrategy::Keep(_) if sides == Sides::default() => {
             // Its text has markers, which have no place in a file that is solved.
             return Err(GitError::InvalidArg(format!("{path} is not in conflict: nothing was written")));
         }
@@ -284,41 +319,41 @@ async fn also_sparse(
     exec.run(repo, &[&["--literal-pathspecs"], command, &["--", path]].concat()).await
 }
 
-/// The modes of base, ours and theirs.
-async fn modes(exec: &GitExecutor, repo: &Path, path: &str) -> Result<[Option<String>; 3], GitError> {
-    let run = exec.run_ok_lossy(repo, &["--literal-pathspecs", "ls-files", "-u", "-z", "--", path]).await?;
-    let mut modes = [None, None, None];
-    for record in run.stdout.split('\0') {
-        let Some((about, _)) = record.split_once('\t').filter(|(_, of)| *of == path) else { continue };
-        let [mode, _, stage] = about.split(' ').collect::<Vec<_>>()[..] else { continue };
-        let stage = stage.parse::<usize>().ok().and_then(|stage| modes.get_mut(stage.wrapping_sub(1)));
-        stage.into_iter().for_each(|stage| *stage = Some(mode.to_owned()));
-    }
-    Ok(modes)
-}
-
 /// On Windows a file cannot say whether it is a program, and Git would take the
 /// mode of ours.
-async fn keep_mode(
+async fn keep_mode(exec: &GitExecutor, repo: &Path, path: &str, mode: Option<&str>) -> Result<(), GitError> {
+    let Some(mode) = mode else { return Ok(()) };
+    keep_modes(exec, repo, &[(path, mode)]).await
+}
+
+/// The same for many files that were staged.
+pub(super) async fn keep_modes(
     exec: &GitExecutor,
     repo: &Path,
-    path: &str,
-    mode: Option<String>,
+    files: &[(&str, &str)],
 ) -> Result<(), GitError> {
-    let flag = match mode.as_deref() {
-        Some("100755") => "--chmod=+x",
-        Some("100644") => "--chmod=-x",
-        _ => return Ok(()),
-    };
     let has_modes = exec.run(repo, &["config", "--type=bool", "core.fileMode"]).await?;
     if has_modes.stdout.trim() != "false" {
         return Ok(());
     }
-    let args = ["--literal-pathspecs", "ls-files", "-s", "-z", "--", path];
-    let staged = exec.run_ok_lossy(repo, &args).await?.stdout;
-    let is_file = staged.starts_with("100755 ") || staged.starts_with("100644 ");
-    if is_file && !staged.starts_with(mode.as_deref().unwrap_or_default()) {
-        exec.run_ok(repo, &["update-index", flag, "--", path]).await?;
+    let one = ["--", files.first().map_or("", |(path, _)| path)];
+    let args = [&["--literal-pathspecs", "ls-files", "-s", "-z"][..], &one[..]].concat();
+    let staged = exec.run_ok_lossy(repo, if files.len() == 1 { &args } else { &args[..4] }).await?.stdout;
+    let staged: HashMap<_, _> = staged
+        .split('\0')
+        .filter_map(|record| record.split_once('\t'))
+        .filter_map(|(about, path)| Some((path, about.split(' ').next()?)))
+        .collect();
+    for (flag, mode, other) in [("--chmod=+x", "100755", "100644"), ("--chmod=-x", "100644", "100755")] {
+        let is_wrong = |(path, wanted): &&(&str, &str)| *wanted == mode && staged.get(path) == Some(&other);
+        let paths: Vec<_> = files.iter().filter(is_wrong).map(|(path, _)| *path).collect();
+        if !paths.is_empty() {
+            let (args, input) = (["update-index", flag, "-z", "--stdin"], paths.join("\0") + "\0");
+            let run = exec.run_with_stdin(repo, &args, input.as_bytes()).await?;
+            if run.code != Some(0) {
+                return Err(GitError::Failed { code: run.code, stderr: run.stderr });
+            }
+        }
     }
     Ok(())
 }
@@ -331,9 +366,9 @@ mod tests {
     /// verified against git 2.56 in tests/conflicts.rs (real fixtures).
     #[test]
     fn stage_record_shape() {
-        let stages = stages_in("100644 aaaa 1\ta.txt\u{0}100644 bbbb 2\ta.txt\u{0}");
+        let sides = sides_in("100644 aaaa 1\ta.txt\u{0}100644 bbbb 2\ta.txt\u{0}");
         assert_eq!(
-            stages["a.txt"],
+            sides["a.txt"].stages(),
             Stages { base: Some("aaaa".into()), ours: Some("bbbb".into()), theirs: None }
         );
     }

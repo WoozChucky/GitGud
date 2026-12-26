@@ -25,9 +25,16 @@ fn each_file_is_on_the_sides_where_it_changed() {
     let names = |list: &[usize]| {
         list.iter().map(|&at| Change::of(&report.entries[at]).unwrap().path).collect::<Vec<_>>()
     };
-    assert_eq!(names(&split.unstaged), ["new", "both", "open", "now", "fight"]);
-    assert_eq!(names(&split.staged), ["both", "staged", "spaces", "now", "fight"]);
-    assert_eq!((split.total, split.conflicted), (7, 1));
+    assert_eq!(names(&split.unstaged), ["new", "both", "open", "now"]);
+    assert_eq!(names(&split.staged), ["both", "staged", "spaces", "now"]);
+    assert_eq!((split.total, names(&split.conflicted)), (7, vec!["fight"]));
+    let apart = split.without(&report, &["both", "spaces", "gone"].into());
+    assert_eq!(names(&apart.staged), ["staged", "now"]);
+    assert_eq!(
+        names(&apart.unstaged),
+        ["new", "both", "open", "now"],
+        "what was changed since is no solution"
+    );
 
     let letters = |at: usize| {
         let change = Change::of(&report.entries[at]).unwrap();
@@ -47,6 +54,7 @@ fn an_open_file_stays_open_while_it_has_changes() {
     assert_eq!(open(vec![untracked("a")], "a", Side::Staged), Some(file("a", unstaged)));
     assert_eq!(open(vec![modified("b", "MM")], "a", unstaged), None);
     assert_eq!(open(vec![], "a", unstaged), None);
+    assert_eq!(open(vec![conflicted("a")], "a", unstaged), None);
 }
 
 /// An empty list means "everything" to the core, so there is none.
