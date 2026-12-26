@@ -4020,6 +4020,7 @@ dependencies = [
  "gud-http",
  "gud-integrations",
  "gud-ipc",
+ "gud-merge",
  "gud-repos",
  "gud-store",
  "gud-terminal",
