@@ -311,6 +311,46 @@ async fn marks_only_what_somebody_has_solved() {
     assert_eq!(git(&repo, &["show", &format!(":{BOTH}")]), "solved\n");
 }
 
+/// Git writes its markers in the encoding of the file.
+#[tokio::test]
+async fn markers_are_seen_in_every_encoding() {
+    for (encoding, bytes) in [
+        ("UTF-16LE-BOM", (|unit| unit.to_le_bytes()) as fn(u16) -> [u8; 2]),
+        ("UTF-16BE", |unit| unit.to_be_bytes()),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let repo = tmp.path().join("repo");
+        new_repo(&repo);
+        let bom = if encoding.ends_with("BOM") { "\u{feff}" } else { "" };
+        let wide = |text: &str| format!("{bom}{text}").encode_utf16().flat_map(bytes).collect::<Vec<u8>>();
+        write(&repo, ".gitattributes", format!("*.rc text working-tree-encoding={encoding} eol=crlf\n"));
+        // In the first line, behind the mark of the encoding, and in a later one.
+        let side = |who: &str| [("first.rc", format!("{who}\r\n")), ("later.rc", format!("a\r\n{who}\r\n"))];
+        let commit_side = |who: &str| {
+            for (path, text) in side(who) {
+                write(&repo, path, wide(&text));
+            }
+            commit(&repo, who);
+        };
+        commit_side("base");
+        git(&repo, &["checkout", "-q", "-b", "other"]);
+        commit_side("theirs");
+        git(&repo, &["checkout", "-q", "main"]);
+        commit_side("ours");
+        assert!(!run(&repo, &["merge", "other"]).0);
+        let files = in_conflict(&repo).await;
+        assert!(files.iter().all(|file| file.has_markers), "{encoding}: {files:?}");
+        let seen: Vec<_> = files.into_iter().map(|file| (file.path, file.stages)).collect();
+        let marked = mark_solved(&exec(), &repo, &seen).await.unwrap();
+        let left = ["first.rc", "later.rc"].map(|path| (path.to_owned(), Reason::HasMarkers));
+        assert_eq!((marked.done, marked.left), (vec![], left.to_vec()), "{encoding}");
+
+        write(&repo, "later.rc", wide("a\r\nboth\r\n"));
+        assert_eq!(mark_solved(&exec(), &repo, &seen).await.unwrap().done, ["later.rc"]);
+        assert_eq!(git(&repo, &["show", ":later.rc"]), "a\nboth\n");
+    }
+}
+
 /// Windows cannot say whether a file is a program.
 #[tokio::test]
 async fn a_program_stays_one() {

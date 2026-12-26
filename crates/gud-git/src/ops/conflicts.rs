@@ -53,7 +53,7 @@ pub struct ConflictFile {
     /// starting with ≥7 `<` or ≥7 `>`. Gates the external-tool "Stage"
     /// (accept) button — staging a file with markers stages the conflict.
     /// Bare `=======` lines are ambiguous (markdown) and ignored. Also for
-    /// content that is not UTF-8.
+    /// content that is not UTF-8, in UTF-16 for example.
     pub has_markers: bool,
     /// Why the file cannot be read now, for example because another program has it
     /// open. Then nothing is known about its content.
@@ -68,7 +68,13 @@ pub fn has_conflict_markers(content: &str) -> bool {
 
 fn has_markers(content: &[u8]) -> bool {
     let mut lines = content.split(|byte| *byte == b'\n');
-    lines.any(|line| line.starts_with(b"<<<<<<<") || line.starts_with(b">>>>>>>"))
+    lines.any(|line| {
+        // Git writes them in the encoding of the file. In UTF-16 there is a zero
+        // beside each of them, and the two others may be before the first line.
+        let mut start = line.iter().filter(|byte| !matches!(byte, 0 | 0xfe | 0xff));
+        let Some(first @ (b'<' | b'>')) = start.next() else { return false };
+        start.take(6).filter(|byte| *byte == first).count() == 6
+    })
 }
 
 /// How the user resolved a conflicted file.
