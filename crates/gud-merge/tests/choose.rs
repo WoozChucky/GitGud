@@ -339,3 +339,146 @@ fn a_text_that_is_not_there_is_refused() {
     assert_eq!(merge.typed(1..1, "x"), Err(Refused::Outside));
     assert_eq!((merge.undo(), merge.result()), (None, "é\n"));
 }
+
+/// Suggested lines for these conflicts.
+fn suggest(merge: &mut Merge, texts: &[(usize, &str)]) -> Edit {
+    let lines = |text: &str| text.lines().map(str::to_owned).collect::<Vec<_>>();
+    merge.suggest(&texts.iter().map(|(at, text)| (*at, lines(text))).collect())
+}
+
+const SUGGESTED: State = State::Suggested { is_confirmed: false };
+
+fn states(merge: &Merge) -> Vec<State> {
+    merge.conflicts().iter().map(|conflict| conflict.state.clone()).collect()
+}
+
+#[test]
+fn suggestions_are_undone_together() {
+    let mut merge = two();
+    typed(&mut merge, 0..0, "typed ");
+    let before = merge.result().to_owned();
+    suggest(&mut merge, &[(1, "new 2"), (0, "new 1\n  more"), (7, "unknown")]);
+    assert_eq!(merge.result(), "typed top\nnew 1\n  more\nbetween\nnew 2\nend\n");
+    assert_eq!(states(&merge), [SUGGESTED, SUGGESTED]);
+    assert_eq!(merge.left(), Left::Nothing);
+    let after = merge.file();
+    assert_eq!(after, merge.result());
+    merge.undo();
+    assert_eq!((merge.result(), merge.open()), (&*before, 2));
+    merge.redo();
+    assert_eq!((merge.file(), states(&merge)), (after, vec![SUGGESTED, SUGGESTED]));
+    merge.undo();
+    merge.undo();
+    assert_eq!(merge.file(), TWO);
+}
+
+#[test]
+fn a_suggestion_never_changes_what_is_decided() {
+    for decide in [
+        |merge: &mut Merge| drop(merge.tick(0, Ours, 1..2, true)),
+        |merge: &mut Merge| drop(merge.take_neither(0)),
+        |merge: &mut Merge| drop(merge.typed(4..4, "mine").unwrap()),
+        |merge: &mut Merge| drop(suggest(merge, &[(0, "the first one")])),
+    ] {
+        let mut merge = two();
+        decide(&mut merge);
+        let (text, state) = (first(&merge).to_owned(), states(&merge)[0].clone());
+        assert_eq!(suggest(&mut merge, &[(0, "other")]), Edit::default());
+        suggest(&mut merge, &[(0, "other"), (1, "new")]);
+        assert_eq!((first(&merge), &states(&merge)[0]), (&*text, &state));
+        assert_eq!(&merge.result()[merge.region(1)], "new\n");
+    }
+}
+
+#[test]
+fn a_suggestion_stays_one_until_it_is_changed_or_confirmed() {
+    let mut merge = two();
+    suggest(&mut merge, &[(0, "new"), (1, "")]);
+    assert_eq!(merge.result(), "top\nnew\nbetween\nend\n");
+    // Beside it, and in it.
+    typed(&mut merge, 0..0, "x");
+    assert_eq!(states(&merge), [SUGGESTED, SUGGESTED]);
+    let at = at(&merge, "new");
+    typed(&mut merge, at..at, "a ");
+    assert_eq!(states(&merge), [State::Typed, SUGGESTED]);
+    merge.undo();
+    merge.confirm(0);
+    assert_eq!(states(&merge), [State::Suggested { is_confirmed: true }, SUGGESTED]);
+    let text = merge.result().to_owned();
+    merge.confirm(0);
+    merge.undo();
+    assert_eq!((states(&merge), merge.result()), (vec![SUGGESTED, SUGGESTED], &*text));
+    merge.tick(0, Theirs, 0..2, true);
+    assert_eq!(first(&merge), "b1\nb2\n");
+    // There is nothing to confirm.
+    let done = merge.clone();
+    merge.confirm(0);
+    merge.confirm(7);
+    assert_eq!(states(&merge), states(&done));
+}
+
+/// Also those that are decided, as long as nobody has confirmed them.
+#[test]
+fn the_way_goes_over_suggestions_too() {
+    let mut merge = two();
+    suggest(&mut merge, &[(0, "new")]);
+    assert_eq!(merge.after(Some(1), Step::Next), Some(0));
+    assert_eq!(merge.after(Some(0), Step::Next), Some(1));
+    merge.confirm(0);
+    assert_eq!(merge.after(Some(1), Step::Next), Some(1));
+}
+
+#[test]
+fn suggested_lines_end_as_the_file_does() {
+    // One line of ours ends in its own way.
+    let marked = "a\r\n<<<<<<< a\r\n1\r\nx\n=======\r\n2\r\n>>>>>>> b\r\nz\r\n";
+    let mut merge = Merge::read(marked, MARKER).unwrap();
+    suggest(&mut merge, &[(0, "x\nnew\n1")]);
+    assert_eq!(merge.file(), "a\r\nx\nnew\r\n1\r\nz\r\n");
+    merge.undo();
+    assert_eq!(merge.file(), marked);
+}
+
+#[test]
+fn a_suggested_last_line_ends_as_that_of_the_sides() {
+    let marked = "a\n<<<<<<< a\n1\nours\n=======\ntheirs\n>>>>>>> b\n";
+    let of = |ours: Option<&str>, theirs: Option<&str>, text: &str| {
+        let mut merge = Merge::read(marked, MARKER).unwrap().with_last(ours, theirs);
+        suggest(&mut merge, &[(0, text)]);
+        merge.file()
+    };
+    let (ours, theirs) = (Some("ours"), Some("theirs"));
+    assert_eq!(of(ours, theirs, "new\nlast"), "a\nnew\nlast");
+    assert_eq!(of(ours, theirs, "ours\n1"), "a\nours\n1");
+    assert_eq!(of(None, None, "new"), "a\nnew\n");
+    // As in the side it is from; one that is of neither gets an end.
+    assert_eq!(of(ours, None, "ours"), "a\nours");
+    assert_eq!(of(ours, None, "theirs"), "a\ntheirs\n");
+    assert_eq!(of(ours, None, "new"), "a\nnew\n");
+    assert_eq!(of(ours, theirs, ""), "a\n");
+    // Further up in the file, every line has one.
+    let mut merge = Merge::read("<<<<<<< a\n1\n=======\n2\n>>>>>>> b\nend", MARKER).unwrap();
+    suggest(&mut merge, &[(0, "new")]);
+    assert_eq!(merge.file(), "new\nend");
+}
+
+/// Both have added the file, so nothing is around it.
+#[test]
+fn a_whole_file_can_be_suggested() {
+    let marked = "\u{feff}<<<<<<< a\n\u{feff}1\n=======\n\u{feff}2\n>>>>>>> b\n";
+    let mut merge = Merge::read(marked, MARKER).unwrap();
+    assert_eq!(merge.around(0, 5), (vec![], vec![]));
+    suggest(&mut merge, &[(0, "\tnew\n\n")]);
+    assert_eq!(merge.file(), "\u{feff}\tnew\n\n");
+}
+
+#[test]
+fn what_is_around_a_conflict_ends_at_the_next_open_one() {
+    let mut merge = two();
+    assert_eq!(merge.around(0, 5), (vec!["top"], vec!["between"]));
+    assert_eq!(merge.around(1, 5), (vec!["between"], vec!["end"]));
+    assert_eq!(merge.around(7, 5), (vec![], vec![]));
+    merge.tick(0, Ours, 0..3, true);
+    assert_eq!(merge.around(1, 5), (vec!["top", "a1", "a2", "a3", "between"], vec!["end"]));
+    assert_eq!(merge.around(1, 2), (vec!["a3", "between"], vec!["end"]));
+}

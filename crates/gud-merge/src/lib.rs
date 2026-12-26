@@ -75,6 +75,18 @@ pub enum State {
     Neither,
     /// Somebody wrote in its place, so it is not known which lines are taken.
     Typed,
+    /// Its text was suggested, and nobody has changed it. It counts as decided, but
+    /// until it is confirmed somebody should look at it.
+    Suggested {
+        is_confirmed: bool,
+    },
+}
+
+impl State {
+    /// Whether somebody still has to do with it.
+    fn is_unsettled(&self) -> bool {
+        matches!(self, State::Open | State::Suggested { is_confirmed: false })
+    }
 }
 
 /// Something that changed in the result, for the field that shows it.
@@ -176,10 +188,10 @@ impl Merge {
     }
 
     /// The conflict to go to from another one, round and round. As long as some
-    /// are open, it is one of those.
+    /// are open, or have a text that nobody has confirmed, it is one of those.
     pub fn after(&self, from: Option<usize>, step: Step) -> Option<usize> {
         let count = self.conflicts.len();
-        let any = self.open() == 0;
+        let any = !self.conflicts.iter().any(|conflict| conflict.state.is_unsettled());
         let first = match (from, step) {
             (Some(from), Step::Next) => from + 1,
             (Some(from), Step::Previous) => from + count.saturating_sub(1),
@@ -190,7 +202,7 @@ impl Merge {
             Step::Next => (first + n) % count,
             Step::Previous => (first + count - n) % count,
         };
-        (0..count).map(nth).find(|&at| any || self.conflicts[at].state == State::Open)
+        (0..count).map(nth).find(|&at| any || self.conflicts[at].state.is_unsettled())
     }
 
     /// The text for the field.
@@ -201,6 +213,21 @@ impl Merge {
     /// Where a conflict is in the result, in bytes. Empty when nothing is taken.
     pub fn region(&self, conflict: usize) -> Range<usize> {
         self.places.get(conflict).map_or(0..0, |place| place.region.clone())
+    }
+
+    /// So many lines of the result right before a conflict, and right behind it, up
+    /// to the next one that is open.
+    pub fn around(&self, conflict: usize, lines: usize) -> (Vec<&str>, Vec<&str>) {
+        let Some(place) = self.places.get(conflict) else { return Default::default() };
+        let is_open = |at: &usize| self.conflicts[*at].state == State::Open;
+        let before = (0..conflict).rev().find(is_open).map_or(0, |at| self.places[at].region.end);
+        let after = (conflict + 1..self.places.len()).find(is_open);
+        let after = after.map_or(self.text.len(), |at| self.places[at].region.start);
+        let mut above: Vec<&str> =
+            self.text[before..place.region.start].split_terminator('\n').rev().take(lines).collect();
+        above.reverse();
+        let below = self.text[place.region.end..after].split_terminator('\n').take(lines).collect();
+        (above, below)
     }
 
     /// The whole file as one side has it, for showing beside the result. What

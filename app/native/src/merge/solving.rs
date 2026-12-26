@@ -36,7 +36,7 @@ fn icon(state: &State, tokens: &Tokens) -> (IconName, Hsla) {
     match state {
         State::Open => (IconName::Ring, tokens.fg),
         State::Typed => (IconName::Pencil, tokens.fg_dim),
-        State::Taken { .. } | State::Neither => (IconName::Check, tokens.fg_dim),
+        _ => (IconName::Check, tokens.fg_dim),
     }
 }
 
