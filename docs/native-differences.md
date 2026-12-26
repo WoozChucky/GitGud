@@ -90,7 +90,7 @@ differs is a mistake, or one of the [known limits](#known-limits).
 - **The menu key and Shift+F10** open the menu of the selected commit.
 - **When a file above the history closes**, or the commit beside it, the history gets the keyboard if that was in there. On the web page nothing has it then.
 - **The search in the history** belongs to its repository, and closing it gives the keyboard back to the list.
-- **Pictures of authors** are asked for only when their commits stay in view for a moment, and at most six at once.
+- **Pictures of authors** are asked for only when their commits stay in view for a moment, and at most six at once. They get smaller when there are many lanes in a narrow column, but do not disappear.
 
 ## Changes and composer
 

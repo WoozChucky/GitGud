@@ -31,7 +31,7 @@ use gpui_base::TestSupportExt as _;
 use gud_git::ops::graph::GraphRow;
 use gud_git::RemoteBranchInfo;
 use gud_graph::geometry::{
-    fit_columns, fit_lanes, max_pan, rows_reached, visible_rows, wanted_width, Scale, ROW_HEIGHT,
+    fit_columns, fit_lanes, max_pan, rows_reached, visible_rows, wanted_width, ROW_HEIGHT,
 };
 use gud_graph::model::RefKind;
 use gud_graph::paint::{band, View};
@@ -488,7 +488,7 @@ impl GraphView {
         self.pan = self.pan.clamp(0., max_pan);
 
         let commits = visible_rows(top, extent.height, has_changes, model.len());
-        let pictures = self.pictures(commits.clone(), scale, cx);
+        let pictures = self.pictures(commits.clone(), cx);
         let has_picture = |author| pictures.iter().any(|(other, _)| *other == author);
         let view = View {
             width: columns.band,
@@ -611,9 +611,8 @@ impl GraphView {
     }
 
     /// The pictures of the authors of these commits, as far as they are there.
-    fn pictures(&mut self, rows: Range<u32>, scale: Scale, cx: &mut Context<Self>) -> Pictures {
-        let avatars = pictures::get(cx).filter(|_| self.has_pictures && scale.avatar > 0.);
-        let Some(avatars) = avatars else {
+    fn pictures(&mut self, rows: Range<u32>, cx: &mut Context<Self>) -> Pictures {
+        let Some(avatars) = pictures::get(cx).filter(|_| self.has_pictures) else {
             self.rest = None;
             return Vec::new();
         };
