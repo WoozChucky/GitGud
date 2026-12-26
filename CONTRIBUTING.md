@@ -41,8 +41,10 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-CI runs the same. `cargo test --workspace` needs the bundle and the helper programs
-that `tools/build.ps1` makes. Please also try the change in the real app, and add a
+Run all of these yourself: CI only checks types, style and licenses, and runs about
+100 of the tests, because all of them take half an hour there. Keep it at that.
+`cargo test --workspace` needs the bundle and the helper programs that
+`tools/build.ps1` makes. Please also try the change in the real app, and add a
 test for what you fixed or added.
 
 - Texts live in `app/ui/i18n`, one file per language. Each needs every key; if
@@ -119,10 +121,11 @@ for one like that, see the steps in `.github/workflows/release.yml`.
 
 ## Releasing (maintainers)
 
-1. Set the version in `Cargo.toml` under `[workspace.package]` and run
+1. Run all the tests above on your computer; neither CI nor the release does.
+2. Set the version in `Cargo.toml` under `[workspace.package]` and run
    `cargo check` to update `Cargo.lock`.
-2. Commit, then push the tag: `git tag v1.2.3` and `git push origin v1.2.3`.
-3. The release workflow builds, signs and tests the installer and makes a
+3. Commit, then push the tag: `git tag v1.2.3` and `git push origin v1.2.3`.
+4. The release workflow builds, signs and tests the installer and makes a
    **draft** release, with the commits since the last one as its notes
    (`node tools/release.mjs notes` shows them beforehand). Try its installer,
    edit the notes if needed, then publish the draft. Installed copies
