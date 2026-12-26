@@ -6,8 +6,9 @@ use async_trait::async_trait;
 
 use crate::error::IntegrationsError;
 use crate::models::{
-    AccountRepo, Comment, Issue, IssueQuery, IssueState, MergeMethod, NewPullRequest, PrStack, PrState,
-    PullRequest, RepoInfo, RepoRef, Review, ReviewState, StatusTransition, TrackerIssue, UserRef,
+    AccountRepo, Comment, Discussion, Issue, IssueQuery, IssueState, MergeMethod, MergeOutcome,
+    NewPullRequest, PrStack, PrState, PullRequest, RepoInfo, RepoRef, Review, ReviewState, StatusTransition,
+    TrackerIssue, UserRef,
 };
 
 /// Enough to choose from; reading more would take too long.
@@ -48,12 +49,25 @@ pub trait HostingAdapter: Send + Sync {
 
     /// Merge a PR with the given strategy. `NotMergeable` when the
     /// provider refuses (conflicts, failing checks, not merged-yet rules).
+    /// `seen` is the newest commit the user knows of. When there are others by
+    /// now nothing is merged, and the answer is `NewCommits`.
     async fn merge_pr(
         &self,
         repo: &RepoRef,
         number: u64,
         method: MergeMethod,
-    ) -> Result<(), IntegrationsError>;
+        seen: Option<&str>,
+    ) -> Result<MergeOutcome, IntegrationsError>;
+
+    /// Why a merge was refused, for hosts that give the same answer to new
+    /// commits and to conflicts.
+    async fn why_not_merged(&self, repo: &RepoRef, number: u64, seen: Option<&str>) -> IntegrationsError {
+        if seen.is_some() && self.get_pr(repo, number).await.is_ok_and(|pr| pr.is_ahead_of(seen)) {
+            IntegrationsError::NewCommits
+        } else {
+            IntegrationsError::NotMergeable
+        }
+    }
 
     /// Issues in `state` (PRs never appear — providers that mix them into
     /// the issues endpoint are filtered by adapters).
@@ -73,7 +87,7 @@ pub trait HostingAdapter: Send + Sync {
     ) -> Result<Comment, IntegrationsError>;
 
     /// Discussion history of a PR or issue, oldest first.
-    async fn list_comments(&self, repo: &RepoRef, number: u64) -> Result<Vec<Comment>, IntegrationsError>;
+    async fn list_comments(&self, repo: &RepoRef, number: u64) -> Result<Discussion, IntegrationsError>;
 
     /// Comments on an issue, oldest first. Only providers that number
     /// issues and PRs separately need their own.
@@ -81,7 +95,7 @@ pub trait HostingAdapter: Send + Sync {
         &self,
         repo: &RepoRef,
         number: u64,
-    ) -> Result<Vec<Comment>, IntegrationsError> {
+    ) -> Result<Discussion, IntegrationsError> {
         self.list_comments(repo, number).await
     }
 
@@ -103,13 +117,15 @@ pub trait HostingAdapter: Send + Sync {
 
     /// Submit a review on a PR. Only the three user-facing events exist
     /// (`Approve`, `ChangesRequested`, `Commented`); dismissals and
-    /// pending/draft reviews are out of scope. Default: `Unsupported`.
+    /// pending/draft reviews are out of scope. It is about the commit in
+    /// `seen`, also when there are newer ones. Default: `Unsupported`.
     async fn submit_review(
         &self,
         _repo: &RepoRef,
         _number: u64,
         _state: ReviewState,
         _body: &str,
+        _seen: Option<&str>,
     ) -> Result<Review, IntegrationsError> {
         Err(IntegrationsError::Unsupported("PR reviews".into()))
     }
@@ -161,5 +177,5 @@ pub trait IssueTrackerAdapter: Send + Sync {
     async fn add_comment(&self, key: &str, body: &str) -> Result<Comment, IntegrationsError>;
 
     /// Comment history of an issue, oldest first.
-    async fn list_comments(&self, key: &str) -> Result<Vec<Comment>, IntegrationsError>;
+    async fn list_comments(&self, key: &str) -> Result<Discussion, IntegrationsError>;
 }

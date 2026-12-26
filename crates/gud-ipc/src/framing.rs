@@ -36,6 +36,16 @@ impl FrameReader {
         }
     }
 
+    /// Returns when the other side has closed the connection. What it sends
+    /// until then is kept for [`read_frame`](Self::read_frame). Can be dropped
+    /// at any time.
+    pub async fn closed(&mut self) {
+        let mut chunk = [0u8; 4096];
+        while let Ok(n @ 1..) = self.stream.read(&mut chunk).await {
+            self.buf.extend_from_slice(&chunk[..n]);
+        }
+    }
+
     /// Write `bytes` as one NUL-terminated frame.
     pub async fn write_frame(&mut self, bytes: &[u8]) -> std::io::Result<()> {
         self.stream.write_all(bytes).await?;

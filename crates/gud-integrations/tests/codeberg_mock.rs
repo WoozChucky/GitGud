@@ -182,12 +182,12 @@ async fn merge_names_the_method_and_accepts_an_empty_answer() {
         mock_server(vec![ok(""), ("405 Method Not Allowed", "{}", vec![]), ("409 Conflict", "{}", vec![])])
             .await;
     let a = adapter(&base);
-    a.merge_pr(&repo(), 9, MergeMethod::Squash).await.unwrap();
+    a.merge_pr(&repo(), 9, MergeMethod::Squash, None).await.unwrap();
     let request = rx.recv().await.unwrap();
     assert_eq!((request.method.as_str(), request.path.as_str()), ("POST", "/repos/owner/repo/pulls/9/merge"));
     assert_eq!(request.body, r#"{"Do":"squash"}"#);
     for _ in 0..2 {
-        let error = a.merge_pr(&repo(), 9, MergeMethod::Merge).await.unwrap_err();
+        let error = a.merge_pr(&repo(), 9, MergeMethod::Merge, None).await.unwrap_err();
         assert!(matches!(error, IntegrationsError::NotMergeable), "{error:?}");
     }
 }
@@ -197,6 +197,7 @@ async fn reviews_map_both_ways_and_requests_are_not_reviews() {
     let (base, mut rx) = mock_server(vec![
         ok(r#"[{"id":1,"body":"","state":"REQUEST_REVIEW","submitted_at":"2026-01-01T00:00:00Z","user":{"login":"bob"}},
                {"id":2,"body":"no","state":"REQUEST_CHANGES","submitted_at":"2026-01-01T00:00:00Z","user":{"login":"bob"}}]"#),
+        ok("[]"),
         ok(r#"{"id":3,"body":"","state":"APPROVED","submitted_at":"2026-01-01T00:00:00Z","user":{"login":"ann"}}"#),
     ])
     .await;
@@ -204,8 +205,9 @@ async fn reviews_map_both_ways_and_requests_are_not_reviews() {
     let reviews = a.list_reviews(&repo(), 9).await.unwrap();
     assert_eq!(reviews.iter().map(|r| r.state).collect::<Vec<_>>(), [ReviewState::ChangesRequested]);
     rx.recv().await.unwrap();
+    rx.recv().await.unwrap();
     assert_eq!(
-        a.submit_review(&repo(), 9, ReviewState::Approved, "").await.unwrap().state,
+        a.submit_review(&repo(), 9, ReviewState::Approved, "", None).await.unwrap().state,
         ReviewState::Approved
     );
     assert!(rx.recv().await.unwrap().body.contains(r#""event":"APPROVED""#));
@@ -215,6 +217,7 @@ async fn reviews_map_both_ways_and_requests_are_not_reviews() {
 async fn comments_and_errors() {
     let (base, mut rx) = mock_server(vec![
         ok(r#"[{"id":5,"body":"hi","created_at":"2026-01-01T00:00:00Z","user":{"login":"bob"}}]"#),
+        ok("[]"),
         ok(r#"{"id":6,"body":"yo","created_at":"2026-01-01T00:00:00Z","user":{"login":"ann"}}"#),
         ("401 Unauthorized", "{}", vec![]),
         ("403 Forbidden", "{}", vec![]),
@@ -223,9 +226,9 @@ async fn comments_and_errors() {
     ])
     .await;
     let a = adapter(&base);
-    assert_eq!(a.list_comments(&repo(), 7).await.unwrap()[0].body, "hi");
-    assert_eq!(rx.recv().await.unwrap().path, "/repos/owner/repo/issues/7/comments");
-    assert_eq!(a.add_comment(&repo(), 7, "yo").await.unwrap().id, 6);
+    assert_eq!(a.list_comments(&repo(), 7).await.unwrap().comments[0].body, "hi");
+    assert_eq!(rx.recv().await.unwrap().path, "/repos/owner/repo/issues/7/comments?limit=50&page=1");
+    assert_eq!(a.add_comment(&repo(), 7, "yo").await.unwrap().id, "6");
     let mut errors = Vec::new();
     for _ in 0..4 {
         errors.push(a.get_pr(&repo(), 1).await.unwrap_err());
@@ -292,4 +295,97 @@ async fn repo_info_and_branches() {
     assert_eq!(a.list_branches(&repo()).await.unwrap(), ["main", "fix/a"]);
     assert_eq!(rx.recv().await.unwrap().path, "/repos/owner/repo");
     assert_eq!(rx.recv().await.unwrap().path, "/repos/owner/repo/branches?limit=50&page=1");
+}
+
+/// It says 409 to a conflict too.
+#[tokio::test]
+async fn only_the_commits_that_were_seen_are_merged_and_reviewed() {
+    let now = r#"{"number":9,"title":"T","state":"open","user":null,"head":{"ref":"x","sha":"abc"},"base":{"ref":"main"},"created_at":"","updated_at":"","html_url":"","labels":null}"#;
+    let conflict = || ("409 Conflict", "{}", vec![]);
+    let (base, mut rx) = mock_server(vec![
+        conflict(),
+        ok(now),
+        conflict(),
+        ok(now),
+        ok(r#"{"id":3,"body":"","state":"APPROVED","submitted_at":"","user":{"login":"ann"}}"#),
+    ])
+    .await;
+    let a = adapter(&base);
+    let error = a.merge_pr(&repo(), 9, MergeMethod::Merge, Some("before")).await.unwrap_err();
+    assert!(matches!(error, IntegrationsError::NewCommits), "{error:?}");
+    assert!(rx.recv().await.unwrap().body.contains(r#""head_commit_id":"before""#));
+    rx.recv().await.unwrap();
+    let error = a.merge_pr(&repo(), 9, MergeMethod::Merge, Some("abc")).await.unwrap_err();
+    assert!(matches!(error, IntegrationsError::NotMergeable), "{error:?}");
+    rx.recv().await.unwrap();
+    rx.recv().await.unwrap();
+    a.submit_review(&repo(), 9, ReviewState::Approved, "", Some("abc")).await.unwrap();
+    assert!(rx.recv().await.unwrap().body.contains(r#""commit_id":"abc""#));
+}
+
+/// So many comments, and how many there are.
+fn some_comments(ids: std::ops::RangeInclusive<u32>, total: &'static str) -> Canned {
+    let one = |id| format!(r#"{{"id":{id},"body":"","created_at":"","user":{{"login":"ann"}}}}"#);
+    let page = format!("[{}]", ids.map(one).collect::<Vec<_>>().join(","));
+    ("200 OK", page.leak(), vec![("X-Total-Count", total)])
+}
+
+#[tokio::test]
+async fn all_pages_of_a_discussion_are_read_and_of_a_very_long_one_the_end() {
+    let mut pages = vec![some_comments(1..=50, "70"), some_comments(51..=70, "70"), ok("[]")];
+    // It gives them all at once, whatever page is asked for.
+    pages.extend([some_comments(1..=130, "130"), some_comments(1..=130, "130")]);
+    pages.push(some_comments(1..=50, "710"));
+    pages.extend((4..14).map(|page| some_comments(page * 50 + 1..=page * 50 + 50, "710")));
+    pages.extend([some_comments(701..=710, "710"), ok("[]")]);
+    pages.extend([some_comments(1..=50, "70"), ("504 Gateway Timeout", "", vec![])]);
+    let (base, mut rx) = mock_server(pages).await;
+    let a = adapter(&base);
+    for (requests, count, first, last, has_more) in
+        [(3, 70, "1", "70", false), (2, 130, "1", "130", false), (13, 500, "211", "710", true)]
+    {
+        let all = a.list_comments(&repo(), 7).await.unwrap();
+        assert_eq!((all.comments.len(), all.has_more), (count, has_more));
+        let ends = [&all.comments[0], all.comments.last().unwrap()].map(|comment| comment.id.as_str());
+        assert_eq!(ends, [first, last]);
+        for _ in 0..requests {
+            let path = rx.recv().await.unwrap().path;
+            assert!(path.starts_with("/repos/owner/repo/issues/7/comments?limit=50&page="), "{path}");
+        }
+    }
+    assert!(a.list_comments(&repo(), 7).await.is_err(), "a part is not the whole");
+}
+
+/// The end is where the pages end, whatever the total says and however few a
+/// server puts on a page.
+#[tokio::test]
+async fn the_end_of_a_discussion_is_found_without_a_good_total() {
+    let two = |total| vec![some_comments(1..=50, total), some_comments(51..=70, total), ok("[]")];
+    let mut none = two("0");
+    none.iter_mut().for_each(|page| page.2.clear());
+    let small = |total| (0..3).map(move |at| some_comments(at * 30 + 1..=(at * 30 + 30).min(70), total));
+    for (name, pages, count) in [
+        ("none", none, 70),
+        ("not a number", two("many"), 70),
+        ("too small", two("50"), 70),
+        ("nothing", two("0"), 70),
+        ("too large", [vec![some_comments(1..=50, "9000"), ok("[]")], two("9000").split_off(1)].concat(), 70),
+        ("30 a page", small("70").chain([ok("[]")]).collect(), 70),
+        ("30 a page and too small", small("30").chain([ok("[]")]).collect(), 70),
+        // Jumps to the fifth of what are said to be 15, and there are only 6.
+        (
+            "a bit too large",
+            [0, 4, 5, 6, 3, 2, 1]
+                .into_iter()
+                .map(|at| if at == 6 { ok("[]") } else { some_comments(at * 50 + 1..=at * 50 + 50, "750") })
+                .collect(),
+            300,
+        ),
+    ] {
+        let (base, _rx) = mock_server(pages).await;
+        let all = adapter(&base).list_comments(&repo(), 7).await.expect(name);
+        assert_eq!((all.comments.len(), all.has_more), (count, false), "{name}");
+        let ids: Vec<usize> = all.comments.iter().map(|comment| comment.id.parse().unwrap()).collect();
+        assert_eq!(ids, Vec::from_iter(1..=count), "{name}");
+    }
 }

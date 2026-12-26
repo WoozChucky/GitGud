@@ -1,0 +1,5 @@
+disallowed-methods = [
+  { path = "reqwest::Client::builder", reason = "`gud_http` makes them: they send no secret to another server, and with `test-hosts` they reach only this computer" },
+  { path = "reqwest::Client::new", reason = "`gud_http` makes them: they send no secret to another server, and with `test-hosts` they reach only this computer" },
+  { path = "reqwest::get", reason = "`gud_http` makes them: they send no secret to another server, and with `test-hosts` they reach only this computer" },
+]

@@ -11,6 +11,7 @@
 //! in.
 
 pub mod adapter;
+mod adf;
 pub mod azure;
 pub mod bitbucket;
 pub mod codeberg;
@@ -21,8 +22,15 @@ mod html;
 pub mod jira;
 pub mod models;
 pub mod oauth;
+mod paging;
+pub mod pictures;
+mod reading;
 pub mod remote;
+pub mod time;
 pub mod trello;
+
+use gud_http as http;
+pub use gud_http::{is_same_address, ADDRESS_WITH_LOGIN};
 
 pub use adapter::{HostingAdapter, IssueTrackerAdapter};
 pub use azure::AzureDevOpsAdapter;
@@ -33,8 +41,9 @@ pub use github::GitHubAdapter;
 pub use gitlab::GitLabAdapter;
 pub use jira::JiraAdapter;
 pub use models::{
-    AccountRepo, Comment, Issue, IssueQuery, IssueState, Label, MergeMethod, NewPullRequest, PrStack,
-    PrState, PullRequest, RepoInfo, RepoRef, Review, ReviewState, StatusTransition, TrackerIssue, UserRef,
+    AccountRepo, Comment, Discussion, Issue, IssueQuery, IssueState, Label, MergeMethod, MergeOutcome,
+    NewPullRequest, PrStack, PrState, PullRequest, RepoInfo, RepoRef, Review, ReviewState, StatusTransition,
+    TrackerIssue, UserRef, MAX_COMMENTS,
 };
 pub use remote::{
     api_base, detect_provider, normalize_server_root, parse_azure_repo, parse_bitbucket_repo,

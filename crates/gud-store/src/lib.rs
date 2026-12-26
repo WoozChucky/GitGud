@@ -6,18 +6,33 @@
 
 pub mod ai;
 pub mod credentials;
+mod logins;
 pub mod profiles;
+mod shared;
 
 pub use credentials::Vault;
-pub use profiles::{Profile, ProfileDraft, Profiles, DEFAULT_PROFILE};
+pub use logins::Login;
+pub use profiles::{is_valid_id, Profile, ProfileDraft, Profiles, DEFAULT_PROFILE};
+pub use shared::Turn;
 
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 const DEFAULT_DISCOVER_DEPTH: usize = 4;
 const MAX_RECENTS: usize = 20;
+/// How long to wait for a file that something else has open, such as a virus
+/// scanner.
+pub const PATIENCE: Duration = Duration::from_millis(500);
 
+/// `gud` is a download of its own, which updates do not replace. Up to 0.1.4 it
+/// drops every field it does not know when it saves, so a new one here can get
+/// lost. `ui-state.json` is safe from that.
+///
+/// Every struct in it has `serde(default)`: one field that is missing would make
+/// the whole file count as damaged.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -83,7 +98,8 @@ pub struct SessionTab {
     pub parent: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Remembered {
     pub kind: String,
     pub target: String,
@@ -92,7 +108,7 @@ pub struct Remembered {
 /// Trello connection settings. `api_key` comes from
 /// `https://trello.com/app-key`; the token comes from the authorize
 /// page and is stored via `credentials::integration_set_token("trello", …)`.
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TrelloSettings {
     pub api_key: Option<String>,
@@ -104,7 +120,7 @@ pub struct TrelloSettings {
 /// Basic-auth username for Cloud and stays `None` for Server PAT auth.
 /// Values are normalized at write time by the callers (scheme required,
 /// trailing `/` stripped).
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct JiraSettings {
     pub site_url: Option<String>,
@@ -113,7 +129,7 @@ pub struct JiraSettings {
 
 /// OAuth client IDs per provider. `None` = not configured;
 /// the UI/CLI then point at the provider's app-registration page.
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OAuthSettings {
     pub github_client_id: Option<String>,
@@ -123,7 +139,7 @@ pub struct OAuthSettings {
 /// Self-hosted server root URLs per provider. `None` = not
 /// configured (cloud only). Origins on these hosts resolve to the
 /// provider with a derived API base (`{root}/api/v3` / `/api/v4`).
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct HostingSettings {
     pub github_base_url: Option<String>,
@@ -197,7 +213,8 @@ impl Default for NotifySettings {
 
 /// A saved named editor: display name + program token (bare name
 /// resolved via the editor's cmd+start wrapper, or a full path).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct EditorProfile {
     pub name: String,
     pub program: String,
@@ -274,44 +291,106 @@ impl Default for Settings {
     }
 }
 
+impl UiSettings {
+    /// These with what an interface changed from `before` to `after`. Others
+    /// change them too: another GitGud, or somebody in the file.
+    pub fn with_changes(&self, before: &Self, after: &Self) -> Result<Self, StoreError> {
+        shared::merged(self, before, after)
+    }
+}
+
 impl Settings {
-    /// Config directory: `GUD_CONFIG_DIR` when set to a non-empty value
-    /// (hermetic test/smoke runs and portable installs),
-    /// else the platform config dir + `GitGud`.
+    /// Config directory: `GUD_CONFIG_DIR` when set to a non-empty value, else
+    /// the platform config dir + `GitGud`. The variable is only for tests and
+    /// for copies to try things with: such a copy runs beside the user's GitGud
+    /// and has names of its own for its credentials.
     pub fn dir() -> PathBuf {
-        match std::env::var("GUD_CONFIG_DIR") {
-            Ok(dir) if !dir.trim().is_empty() => PathBuf::from(dir),
-            _ => dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("GitGud"),
+        match Self::own_dir() {
+            Some(dir) => PathBuf::from(dir),
+            None => dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("GitGud"),
         }
+    }
+
+    /// The folder in `GUD_CONFIG_DIR`, if one is set.
+    pub fn own_dir() -> Option<String> {
+        std::env::var("GUD_CONFIG_DIR").ok().filter(|dir| !dir.trim().is_empty())
     }
 
     /// The active profile's settings file.
     pub fn path() -> PathBuf {
-        profiles::settings_file(&Self::dir(), &Profiles::load().active)
+        let active = Profiles::load().map(|profiles| profiles.active);
+        profiles::settings_file(&Self::dir(), active.as_deref().unwrap_or(DEFAULT_PROFILE))
     }
 
     /// Load the active profile's settings; defaults when the file is missing
-    /// or unreadable.
-    pub fn load() -> Self {
-        Self::load_profile(&Profiles::load().active)
+    /// or damaged. Never defaults for a file that is only out of reach just
+    /// now: saving them would replace what is in it.
+    pub fn load() -> Result<Self, StoreError> {
+        Self::load_profile(&Profiles::load()?.active)
     }
 
-    pub fn load_profile(id: &str) -> Self {
-        Self::load_from(&Self::dir(), id)
+    pub fn load_profile(id: &str) -> Result<Self, StoreError> {
+        Ok(Self::read_from(&Self::dir(), id, PATIENCE)?.0)
     }
 
-    pub fn load_from(dir: &Path, id: &str) -> Self {
-        let mut settings: Self = read_toml(&profiles::settings_file(dir, id)).unwrap_or_default();
-        settings.profile = id.to_string();
-        settings
+    /// Like [`load_profile`](Self::load_profile), and says when the defaults
+    /// are there because the file is damaged.
+    pub fn read_from(
+        dir: &Path,
+        id: &str,
+        patience: Duration,
+    ) -> Result<(Self, Option<DamagedFile>), StoreError> {
+        let (settings, damaged) = read_toml::<Self>(&profiles::settings_file(dir, id), patience)?;
+        Ok((Self { profile: id.to_string(), ..settings.unwrap_or_default() }, damaged))
     }
 
+    /// What the file says now. None when there is none, or a damaged one, which
+    /// the next change replaces: what is known here counts then.
+    pub(crate) fn on_disk(&self) -> Result<Option<Self>, StoreError> {
+        let content = read_file(&self.file(), PATIENCE)?.unwrap_or_default();
+        if content.trim_ascii().is_empty() {
+            return Ok(None);
+        }
+        Ok(parse::<Self>(&content).ok().map(|settings| Self { profile: self.profile.clone(), ..settings }))
+    }
+
+    /// The file these settings are saved in.
+    pub fn file(&self) -> PathBuf {
+        profiles::settings_file(&Self::dir(), &self.profile)
+    }
+
+    /// Writes the file of a new profile. One that exists is replaced, whatever
+    /// others wrote to it: use [`change`](Self::change) for that.
     pub fn save(&self) -> Result<(), StoreError> {
         self.save_to(&Self::dir())
     }
 
     pub fn save_to(&self, dir: &Path) -> Result<(), StoreError> {
         write_toml(&profiles::settings_file(dir, &self.profile), self)
+    }
+
+    /// Changes the settings and saves them. What other programs changed since
+    /// they were loaded stays, and is known here afterwards; so do fields only
+    /// a newer version knows, and comments. After an error nothing has changed.
+    /// The file may have been damaged since: then what was known here is saved,
+    /// and the user has to be told where the copy is.
+    pub fn change(&mut self, change: impl FnOnce(&mut Self)) -> Result<Option<DamagedFile>, StoreError> {
+        self.change_in(&Self::dir(), change)
+    }
+
+    pub fn change_in(
+        &mut self,
+        dir: &Path,
+        change: impl FnOnce(&mut Self),
+    ) -> Result<Option<DamagedFile>, StoreError> {
+        let profile = self.profile.clone();
+        let file = profiles::settings_file(dir, &profile);
+        shared::change(dir, &file, self, |settings| {
+            settings.profile = profile;
+            change(settings);
+            Ok(())
+        })
+        .map(|((), damaged)| damaged)
     }
 
     /// The secrets that go with these settings.
@@ -333,6 +412,11 @@ impl Settings {
         }
     }
 
+    /// Notes that a credential is not in the OS store any more.
+    pub fn note_forgotten(&mut self, kind: &str, target: &str) {
+        self.remembered.retain(|entry| (&*entry.kind, &*entry.target) != (kind, target));
+    }
+
     /// Removes the settings file and every secret of a deleted profile.
     pub fn erase(self) -> Result<(), StoreError> {
         let vault = self.vault();
@@ -345,8 +429,8 @@ impl Settings {
         for entry in &self.remembered {
             let _ = vault.delete(&entry.kind, &entry.target);
         }
-        match std::fs::remove_file(profiles::settings_file(&Self::dir(), &self.profile)) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        match std::fs::remove_file(self.file()) {
+            Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
             _ => Ok(()),
         }
     }
@@ -382,35 +466,131 @@ pub fn is_repo_root(path: &Path) -> bool {
     path.join(".git").exists()
 }
 
-/// `None` when the file is missing or damaged. A damaged file is copied
-/// aside first: the next save would otherwise replace it for good.
-fn read_toml<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
-    let text = std::fs::read_to_string(path).ok()?;
-    match toml::from_str(&text) {
-        Ok(value) => Some(value),
-        Err(e) => {
-            let mut aside = path.as_os_str().to_owned();
-            aside.push(".broken");
-            eprintln!("GitGud: {} is damaged, starting from defaults: {e}", path.display());
-            let _ = std::fs::copy(path, aside);
-            None
+/// A file with something in it that is no settings. GitGud goes on as if it
+/// were missing, and the next save replaces it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DamagedFile {
+    pub file: PathBuf,
+    /// Where its content was copied to.
+    pub copy: PathBuf,
+}
+
+/// Nothing when the file is missing or damaged. A damaged file is copied
+/// aside first: the next save would otherwise replace it for good. An error
+/// when that is not possible, or the file cannot be opened within `patience`.
+fn read_toml<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    patience: Duration,
+) -> Result<(Option<T>, Option<DamagedFile>), StoreError> {
+    let Some(content) = read_file(path, patience)? else { return Ok((None, None)) };
+    match parse(&content) {
+        Ok(value) => Ok((Some(value), None)),
+        Err(reason) => Ok((None, Some(put_aside(path, &content, &reason)?))),
+    }
+}
+
+/// Nothing when there is no such file.
+fn read_file(path: &Path, patience: Duration) -> Result<Option<Vec<u8>>, StoreError> {
+    match while_in_use_for(patience, || std::fs::read(path)) {
+        Ok(content) => Ok(Some(content)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(reason) => Err(StoreError::Unreadable { file: path.to_path_buf(), reason }),
+    }
+}
+
+/// An error says why this is no settings file.
+fn parse<T: serde::de::DeserializeOwned>(content: &[u8]) -> Result<T, String> {
+    let text = std::str::from_utf8(content).map_err(|e| e.to_string())?;
+    toml::from_str(text).map_err(|e| e.to_string())
+}
+
+/// Copies what is in a damaged file, which is about to be replaced.
+fn put_aside(path: &Path, content: &[u8], reason: &str) -> Result<DamagedFile, StoreError> {
+    let copy = copy_aside(path, content)
+        .map_err(|reason| StoreError::Uncopied { file: path.to_path_buf(), reason })?;
+    eprintln!("GitGud: {} is damaged and gets replaced: {reason}", path.display());
+    eprintln!("GitGud: what was in it is in {}", copy.display());
+    Ok(DamagedFile { file: path.to_path_buf(), copy })
+}
+
+/// Puts the content of a damaged file next to it and returns where. An older
+/// copy of something else stays.
+fn copy_aside(path: &Path, content: &[u8]) -> std::io::Result<PathBuf> {
+    let mut number = 1;
+    loop {
+        let mut copy = path.as_os_str().to_owned();
+        copy.push(if number == 1 { ".broken".to_string() } else { format!(".broken-{number}") });
+        let copy = PathBuf::from(copy);
+        match std::fs::File::create_new(&copy) {
+            Ok(mut file) => {
+                let written = file.write_all(content).and_then(|()| file.sync_all());
+                drop(file);
+                return match written {
+                    Ok(()) => Ok(copy),
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&copy); // it would pass for a copy
+                        Err(e)
+                    }
+                };
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                if std::fs::read(&copy)? == content {
+                    return Ok(copy);
+                }
+                number += 1;
+            }
+            Err(e) => return Err(e),
         }
     }
 }
 
-/// Writes through a temporary file, so a crash never leaves half a file.
 fn write_toml<T: Serialize>(path: &Path, value: &T) -> Result<(), StoreError> {
-    let text = toml::to_string_pretty(value)?;
+    Ok(replace_file(path, toml::to_string_pretty(value)?.as_bytes())?)
+}
+
+/// Writes through a temporary file, so that neither a crash nor a power cut
+/// leaves half a file, and another GitGud that reads meanwhile never meets one.
+pub fn replace_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let mut temporary = path.as_os_str().to_owned();
     temporary.push(format!(".{}.tmp", std::process::id()));
-    std::fs::write(&temporary, text)?;
-    std::fs::rename(&temporary, path).inspect_err(|_| {
+    let write = || {
+        let mut file = std::fs::File::create(&temporary)?;
+        file.write_all(contents)?;
+        file.sync_all()
+    };
+    write().and_then(|()| while_in_use(|| std::fs::rename(&temporary, path))).inspect_err(|_| {
         let _ = std::fs::remove_file(&temporary);
-    })?;
-    Ok(())
+    })
+}
+
+/// Virus scanners, backups and the like open files for a moment, and Windows
+/// refuses others meanwhile. Does `work` again until that moment is over.
+pub fn while_in_use<T>(work: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    while_in_use_for(PATIENCE, work)
+}
+
+fn while_in_use_for<T>(
+    patience: Duration,
+    mut work: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    let start = Instant::now();
+    loop {
+        match work() {
+            Err(e) if is_in_use(&e) && start.elapsed() < patience => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            done => return done,
+        }
+    }
+}
+
+fn is_in_use(error: &std::io::Error) -> bool {
+    // Access denied, sharing violation, lock violation. The first can also be
+    // meant for good, which nobody can tell apart.
+    cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33))
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -419,10 +599,22 @@ pub enum StoreError {
     Profile(String),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("{} could not be read: {reason}", file.display())]
+    Unreadable { file: PathBuf, reason: std::io::Error },
+    #[error("{} is damaged, and no copy of it could be made: {reason}", file.display())]
+    Uncopied { file: PathBuf, reason: std::io::Error },
     #[error("settings parse error: {0}")]
     Parse(#[from] toml::de::Error),
     #[error("settings serialize error: {0}")]
     Ser(#[from] toml::ser::Error),
+    #[error("another program is changing the settings of GitGud right now")]
+    Busy,
+    /// Another program did, since these settings were read.
+    #[error("nothing was done: the server or the address of this account was changed meanwhile")]
+    Moved,
+    /// Settings and their secret were not both changed, and what is true now.
+    #[error("{0}")]
+    Login(String),
 }
 
 #[cfg(test)]
@@ -436,6 +628,109 @@ mod tests {
         let back: Settings = toml::from_str(&text).unwrap();
         assert_eq!(back.discover_depth, DEFAULT_DISCOVER_DEPTH);
         assert!(back.repo_roots.is_empty());
+    }
+
+    /// Written out without `..Default::default()`, so that a new field has to come
+    /// here too.
+    fn all_filled() -> Settings {
+        let some = |text: &str| Some(text.to_string());
+        Settings {
+            profile: DEFAULT_PROFILE.into(),
+            session: Some(Session {
+                tabs: vec![SessionTab { path: "/a".into(), alias: some("A"), parent: some("/b") }],
+                active: some("/a"),
+            }),
+            clone_dir: Some("/src".into()),
+            remembered: vec![Remembered { kind: "pw".into(), target: "https://example.invalid".into() }],
+            repo_roots: vec!["/src".into()],
+            recent_repos: vec!["/a".into()],
+            favorite_repos: vec!["/b".into()],
+            discover_depth: 7,
+            ai: ai::AiSettings {
+                providers: vec![ai::ProviderConfig {
+                    name: "local".into(),
+                    base_url: "http://localhost:1/v1".into(),
+                    models: vec!["small".into()],
+                    default_model: some("small"),
+                }],
+                active: some("local"),
+                user_instructions: "Be short".into(),
+                commit_message_model: some("small"),
+                explain_model: some("small"),
+            },
+            ui: UiSettings {
+                terminal_shell: some("pwsh"),
+                external_editor: some("vim"),
+                confirm: ConfirmSettings {
+                    delete_remote_force: false,
+                    detached_head_commit: false,
+                    amend: false,
+                    default_branch_commit: true,
+                },
+                display: DisplaySettings { author_date: "absolute".into(), graph_avatars: false },
+                locale: some("es"),
+                tools: ToolSettings { merge_tool: some("kdiff3"), diff_tool: some("kdiff3") },
+                editor_profiles: vec![EditorProfile { name: "Vim".into(), program: "vim".into() }],
+                sync: SyncSettings { minutes: 5 },
+                notify: NotifySettings { commits: false, pulls: false, issues: false },
+            },
+            oauth: OAuthSettings { github_client_id: some("a"), gitlab_client_id: some("b") },
+            hosting: HostingSettings {
+                github_base_url: some("https://a.invalid"),
+                gitlab_base_url: some("https://b.invalid"),
+                azure_organization: some("example"),
+            },
+            jira: JiraSettings { site_url: some("https://c.invalid"), email: some("ada@example.com") },
+            trello: TrelloSettings { api_key: some("key") },
+        }
+    }
+
+    /// The way to every field, the sections and those within lists too.
+    fn ways(value: &toml::Value, way: &[String], all: &mut Vec<Vec<String>>) {
+        let within: Vec<(String, &toml::Value)> = match value {
+            toml::Value::Table(table) => table.iter().map(|(key, value)| (key.clone(), value)).collect(),
+            toml::Value::Array(list) => {
+                list.iter().enumerate().map(|(at, one)| (at.to_string(), one)).collect()
+            }
+            _ => return,
+        };
+        for (key, inner) in within {
+            let way = [way, &[key]].concat();
+            if value.is_table() {
+                all.push(way.clone());
+            }
+            ways(inner, &way, all);
+        }
+    }
+
+    fn without(value: &toml::Value, way: &[String]) -> toml::Value {
+        let mut left = value.clone();
+        let (last, before) = way.split_last().unwrap();
+        let mut at = &mut left;
+        for key in before {
+            at = match at {
+                toml::Value::Array(list) => &mut list[key.parse::<usize>().unwrap()],
+                table => &mut table[key.as_str()],
+            };
+        }
+        at.as_table_mut().unwrap().remove(last);
+        left
+    }
+
+    #[test]
+    fn a_field_that_is_missing_costs_nothing_else() {
+        let all = toml::Value::try_from(all_filled()).unwrap();
+        let mut fields = Vec::new();
+        ways(&all, &[], &mut fields);
+        assert!(fields.len() > 50, "{fields:?}");
+        for way in fields {
+            let left = without(&all, &way);
+            let read: Settings = toml::from_str(&toml::to_string(&left).unwrap())
+                .unwrap_or_else(|error| panic!("without {}: {error}", way.join(".")));
+            let read = toml::Value::try_from(read).unwrap();
+            assert_ne!(read, all, "{} has its default", way.join("."));
+            assert_eq!(without(&read, &way), left, "without {}", way.join("."));
+        }
     }
 
     #[test]
@@ -661,24 +956,56 @@ mod tests {
         assert_eq!(back2.trello.api_key, None);
     }
 
+    #[test]
+    fn a_file_is_replaced_as_a_whole_or_not_at_all() {
+        let folder = tempfile::tempdir().unwrap();
+        let names = || -> Vec<_> {
+            std::fs::read_dir(folder.path().join("new"))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect()
+        };
+        let file = folder.path().join("new/state.json");
+        replace_file(&file, b"a long first text").unwrap();
+        replace_file(&file, b"second").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"second");
+        assert_eq!(names(), ["state.json"]);
+
+        // A folder in its place cannot be replaced. What was to be written may
+        // be private.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(file.join("x")).unwrap();
+        assert!(replace_file(&file, b"third").is_err());
+        assert_eq!(names(), ["state.json"], "something is left behind");
+    }
+
     /// 7f: `GUD_CONFIG_DIR` redirects the config dir; unset or
-    /// blank falls back to the platform config dir. Single sequential test —
-    /// no other test in this crate touches env or the filesystem, so the
-    /// set/remove cannot race (cargo runs each crate's tests in one process).
+    /// blank falls back to the platform config dir, and the credential names
+    /// follow. Single sequential test — the only others that depend on the
+    /// variable are those of the credential store, which take the same lock.
     #[test]
     fn config_dir_env_override() {
+        let _store = credentials::tests::STORE_LOCK.lock().unwrap();
+        let before = std::env::var_os("GUD_CONFIG_DIR");
+        let name = || Vault::new(DEFAULT_PROFILE).name("int", "github");
         std::env::remove_var("GUD_CONFIG_DIR");
         let fallback = dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("GitGud");
         assert_eq!(Settings::dir(), fallback, "unset falls back");
+        assert_eq!(name(), "int:github");
 
         std::env::set_var("GUD_CONFIG_DIR", r"Z:\tmp\gg7f-store");
         assert_eq!(Settings::dir(), PathBuf::from(r"Z:\tmp\gg7f-store"));
         assert_eq!(Settings::path(), PathBuf::from(r"Z:\tmp\gg7f-store\settings.toml"));
+        assert!(name().starts_with("test-") && name().ends_with("/int:github"), "{}", name());
 
         std::env::set_var("GUD_CONFIG_DIR", "   ");
         assert_eq!(Settings::dir(), fallback, "blank falls back");
+        assert_eq!(name(), "int:github");
 
         std::env::remove_var("GUD_CONFIG_DIR");
         assert_eq!(Settings::dir(), fallback);
+        if let Some(before) = before {
+            std::env::set_var("GUD_CONFIG_DIR", before);
+        }
     }
 }

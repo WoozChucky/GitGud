@@ -32,7 +32,9 @@
 
 #toast.error .toast-icon { color: var(--red); }
 
-.toast-msg { flex: 1; min-width: 0; }
+.toast-msg { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+
+.toast-action { flex: none; }
 
 .toast-close {
   flex: none;

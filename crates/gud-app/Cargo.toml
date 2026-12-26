@@ -1,0 +1,71 @@
+[package]
+name = "gud-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "What GitGud does, whichever interface shows it (no Tauri, no GPUI)"
+
+[dependencies]
+base64.workspace = true
+md-5.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+gud-ai = { path = "../gud-ai" }
+gud-git = { path = "../gud-git" }
+gud-graph = { path = "../gud-graph" }
+gud-http = { path = "../gud-http" }
+gud-integrations = { path = "../gud-integrations" }
+gud-ipc = { path = "../gud-ipc" }
+gud-repos = { path = "../gud-repos" }
+gud-store = { path = "../gud-store" }
+gud-terminal = { path = "../gud-terminal" }
+gud-update = { path = "../gud-update" }
+gud-watch = { path = "../gud-watch" }
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+windows-sys = { version = "0.101", features = [
+  "Win32_Foundation",
+  "Win32_Globalization",
+  "Win32_Graphics_Gdi",
+  "Win32_Security",
+  "Win32_Security_Authentication_Identity",
+  "Win32_Storage_FileSystem",
+  "Win32_System_DataExchange",
+  "Win32_System_LibraryLoader",
+  "Win32_System_SystemInformation",
+  "Win32_System_SystemServices",
+  "Win32_System_Threading",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[features]
+# For tests: the program `instance-probe`, see src/bin.
+probe = []
+# For trying updates, see gud-update. Never part of a release; CI checks that.
+test-feed = ["gud-update/test-feed"]
+# For tests: servers of their own, and no others. Never in a release, see ci.yml.
+test-hosts = ["gud-ai/test-hosts", "gud-integrations/test-hosts"]
+
+[[bin]]
+name = "instance-probe"
+required-features = ["probe"]
+
+[dev-dependencies]
+# Its own tests start the probe, and servers.
+gud-app = { path = ".", features = ["probe", "test-hosts", "test-feed"] }
+gud-store = { path = "../gud-store", features = ["memory-credentials"] }
+tempfile = "3"
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.101", features = ["Win32_Security_Authorization"] }
+
+[lints]
+workspace = true

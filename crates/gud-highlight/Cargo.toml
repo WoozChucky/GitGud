@@ -1,0 +1,18 @@
+[package]
+name = "gud-highlight"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "GitGud syntax colours: Monaco's language definitions without Monaco"
+
+[dependencies]
+fancy-regex = { version = "0.22.0", default-features = false, features = ["std", "perf"] }
+# `unicode-bool` has the two properties one grammar names; classes like \w are written out.
+regex = { version = "1.13.2", default-features = false, features = ["std", "perf", "unicode-bool"] }
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

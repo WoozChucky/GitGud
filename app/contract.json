@@ -1,0 +1,2757 @@
+{
+  "commands": {
+    "about": {
+      "args": {},
+      "kind": "async",
+      "returns": "Result<About, String>"
+    },
+    "add_favorite": {
+      "args": {
+        "path": "String",
+        "profile": "Option<ProfileId>"
+      },
+      "kind": "sync",
+      "returns": "Result<(), String>"
+    },
+    "add_remote": {
+      "args": {
+        "name": "String",
+        "path": "String",
+        "url": "String"
+      },
+      "kind": "async",
+      "returns": "Result<(), String>"
+    },
+    "ai_delete_provider": {
+      "args": {
+        "name": "String",
+        "profile": "ProfileId"
+      },
+      "kind": "sync",
+      "returns": "Result<AiConfigView, String>"
+    },
+    "ai_explain_changes": {
+      "args": {
+        "path": "String",
+        "profile": "ProfileId",
+        "target": "String"
+      },
+      "kind": "async",
+      "returns": "Result<String, String>"
+    },
+    "ai_generate_commit_message": {
+      "args": {
+        "draft": "String",
+        "path": "String",
+        "profile": "ProfileId",
+        "scope": "String"
+      },
+      "kind": "async",
+      "returns": "Result<String, String>"
+    },
+    "ai_generate_pull_request": {
+      "args": {
+        "base": "String",
+        "branch": "String",
+        "draft": "String",
+        "head": "String",
+        "into": "String",
+        "path": "String",
+        "profile": "ProfileId"
+      },
+      "kind": "async",
+      "returns": "Result<String, String>"
+    },
+    "ai_get_config": {
+      "args": {
+        "profile": "ProfileId"
+      },
+      "kind": "sync",
+      "returns": "Result<AiConfigView, String>"
+    },
+    "ai_recompose_commit_message": {
+      "args": {
+        "oid": "String",
+        "path": "String",
+        "profile": "ProfileId"
+      },
+      "kind": "async",
+      "returns": "Result<String, String>"
+    },
+    "ai_save_provider": {
+      "args": {
+        "apiKey": "Option<String>",
+        "baseUrl": "String",
+        "defaultModel": "Option<String>",
+        "models": "Vec<String>",
+        "name": "String",
+        "profile": "ProfileId"
+      },
+      "kind": "sync",
+      "returns": "Result<AiConfigView, String>"
+    },
+    "ai_set_active": {
+      "args": {
+        "name": "Option<String>",
+        "profile": "ProfileId"
+      },
+      "kind": "sync",
+      "returns": "Result<AiConfigView, String>"
+    },
+    "ai_set_instructions": {
+      "args": {
+        "instructions": "String",
+        "profile": "ProfileId"
+      },
+      "kind": "sync",
+      "returns": "Result<AiConfigView, String>"
+    },
+    "ai_set_task_model": {
+      "args": {
+        "model": "Option<String>",
+        "profile": "ProfileId",
+        "task": "String"
+      },
+      "kind": "sync",
+      "returns": "Result<AiConfigView, String>"
+    },
+    "answer_offer": {
+      "args": {
+        "answer": "OfferAnswer"
+      },
+      "kind": "sync",
+      "returns": "Result<(), String>"
+    },
+    "apply_patch": {
+      "args": {
+        "patchPath": "String",
+        "path": "String",
+        "profile": "Option<ProfileId>"
+      },
+      "kind": "async",
+      "returns": "Result<RemoteOpOutput, String>"
+    },
+    "azure_connect": {
+      "args": {
+        "organization": "String",
+        "profile": "ProfileId",
+        "token": "String"
+      },
+      "kind": "async",
+      "returns": "Result<String, String>"
+    },
+    "azure_disconnect": {
+      "args": {
+        "profile": "ProfileId"
+      },
+      "kind": "sync",
+      "returns": "Result<(), String>"
+    },
+    "azure_organization": {
+      "args": {
+        "profile": "ProfileId"
+      },
+      "kind": "sync",
+      "returns": "Result<Option<String>, String>"
+    },
+    "azure_set_organization": {
+      "args": {
+        "organization": "String",
+        "profile": "ProfileId"
+      },
+      "kind": "async",
+      "returns": "Result<(), String>"
+    },
+    "azure_token_status": {
+      "args": {
+        "profile": "ProfileId"
+      },
+      "kind": "sync",
+      "returns": "bool"
+    },
+    "bitbucket_connect": {
+      "args": {
+        "profile": "ProfileId",
+        "token": "String"
+      },
+      "kind": "async",
+      "returns": "Result<String, String>"
+    },
+    "bitbucket_disconnect": {
+      "args": {
+        "profile": "ProfileId"
+      },
+      "kind": "sync",
+      "returns": "Result<(), String>"
+    },
+    "bitbucket_token_status": {
+      "args": {
+        "profile": "ProfileId"
+      },
+      "kind": "sync",
+      "returns": "bool"
+    },
+    "cancel_clone": {
+      "args": {
+        "id": "String"
+      },
+      "kind": "sync",
+      "returns": "Result<(), String>"
+    },
+    "check_for_updates": {
+      "args": {},
+      "kind": "async",
+      "returns": "Result<UpdateInfo, String>"
+    },
+    "checkout_branch": {
+      "args": {
+        "path": "String",
+        "profile": "Option<ProfileId>",
+        "target": "String"
+      },
+      "kind": "async",
+      "returns": "Result<(), String>"
+    },
+    "clone_dir": {
+      "args": {},
+      "kind": "sync",
+      "returns": "Result<String, String>"
+    },
+    "clone_repo": {
+      "args": {
+        "id": "String",
+        "name": "String",
+        "parent": "String",
+        "profile": "Option<ProfileId>",
+        "url": "String"
+      },
+      "kind": "async",
+      "returns": "Result<String, String>"
+    },
+    "close_repo": {
+      "args": {
+        "path": "String"
+      },
+      "kind": "sync",
+      "returns": "Result<(), String>"
+    },
+    "codeberg_connect": {
+      "args": {
+        "profile": "ProfileId",
+        "token": "String"
+      },
+      "kind": "async",
+      "returns": "Result<String, String>"
+    },
+    "codeberg_disconnect": {
+      "args": {
+        "profile": "ProfileId"
+      },
+      "kind": "sync",
+      "returns": "Result<(), String>"
+    },
+    "codeberg_token_status": {
+      "args": {
+        "profile": "ProfileId"
+      },
+      "kind": "sync",
+      "returns": "bool"
+    },
+    "commit": {
+      "args": {
+        "amend": "Option<bool>",
+        "expectedHead": "Option<String>",
+        "message": "String",
+        "messageOnly": "Option<bool>",
+        "path": "String",
+        "profile": "Option<ProfileId>",
+        "signOff": "Option<bool>"
+      },
+      "kind": "async",
+      "returns": "Result<(), String>"
+    },
+    "commit_details": {
+      "args": {
+        "oid": "String",
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<CommitDetails, String>"
+    },
+    "commit_file_sides": {
+      "args": {
+        "file": "String",
+        "oid": "String",
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<CommitFileSides, String>"
+    },
+    "commit_message": {
+      "args": {
+        "oid": "String",
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<String, String>"
+    },
+    "commits_only_on": {
+      "args": {
+        "local": "Option<String>",
+        "path": "String",
+        "remote": "Option<String>"
+      },
+      "kind": "async",
+      "returns": "Result<usize, String>"
+    },
+    "create_branch": {
+      "args": {
+        "name": "String",
+        "path": "String",
+        "startPoint": "Option<String>"
+      },
+      "kind": "async",
+      "returns": "Result<(), String>"
+    },
+    "create_profile": {
+      "args": {
+        "draft": "ProfileDraft"
+      },
+      "kind": "sync",
+      "returns": "Result<Profiles, String>"
+    },
+    "create_pull": {
+      "args": {
+        "base": "String",
+        "body": "String",
+        "draft": "bool",
+        "head": "String",
+        "host": "Host",
+        "repo": "RepoRef",
+        "title": "String"
+      },
+      "kind": "async",
+      "returns": "Result<PullRequest, String>"
+    },
+    "delete_branch": {
+      "args": {
+        "force": "Option<bool>",
+        "name": "String",
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<(), String>"
+    },
+    "delete_profile": {
+      "args": {
+        "id": "String"
+      },
+      "kind": "sync",
+      "returns": "Result<Profiles, String>"
+    },
+    "delete_remote_branch": {
+      "args": {
+        "name": "String",
+        "path": "String",
+        "profile": "Option<ProfileId>",
+        "remote": "String"
+      },
+      "kind": "async",
+      "returns": "Result<RemoteOpOutput, String>"
+    },
+    "discard_files": {
+      "args": {
+        "path": "String",
+        "profile": "Option<ProfileId>",
+        "tracked": "Vec<String>",
+        "untracked": "Vec<String>"
+      },
+      "kind": "async",
+      "returns": "Result<(), String>"
+    },
+    "download_update": {
+      "args": {},
+      "kind": "async",
+      "returns": "Result<String, String>"
+    },
+    "editor_apply": {
+      "args": {
+        "content": "String",
+        "sessionId": "String"
+      },
+      "kind": "async",
+      "returns": "Result<(), String>"
+    },
+    "editor_cancel": {
+      "args": {
+        "sessionId": "String"
+      },
+      "kind": "async",
+      "returns": "Result<(), String>"
+    },
+    "editor_pending": {
+      "args": {},
+      "kind": "async",
+      "returns": "Result<Vec<MessageInfo>, String>"
+    },
+    "fetch_in_background": {
+      "args": {
+        "path": "String",
+        "profile": "Option<ProfileId>"
+      },
+      "kind": "async",
+      "returns": "Result<BackgroundFetch, String>"
+    },
+    "fetch_remote": {
+      "args": {
+        "path": "String",
+        "profile": "Option<ProfileId>",
+        "remote": "Option<String>"
+      },
+      "kind": "async",
+      "returns": "Result<RemoteOpOutput, String>"
+    },
+    "focus_prs": {
+      "args": {
+        "limit": "Option<u32>",
+        "paths": "Vec<String>",
+        "profile": "ProfileId",
+        "stateFilter": "String"
+      },
+      "kind": "async",
+      "returns": "Result<FocusFeed, String>"
+    },
+    "forget_credential": {
+      "args": {
+        "kind": "String",
+        "profile": "ProfileId",
+        "target": "String"
+      },
+      "kind": "sync",
+      "returns": "Result<(), String>"
+    },
+    "get_settings": {
+      "args": {},
+      "kind": "sync",
+      "returns": "Result<Settings, String>"
+    },
+    "github_connect": {
+      "args": {
+        "profile": "ProfileId",
+        "server": "Option<String>",
+        "token": "String"
+      },
+      "kind": "async",
+      "returns": "Result<String, String>"
+    },
+    "github_disconnect": {
+      "args": {
+        "profile": "ProfileId"
+      },
+      "kind": "sync",
+      "returns": "Result<(), String>"
+    },
+    "github_token_status": {
+      "args": {
+        "profile": "ProfileId"
+      },
+      "kind": "sync",
+      "returns": "bool"
+    },
+    "gitlab_connect": {
+      "args": {
+        "profile": "ProfileId",
+        "server": "Option<String>",
+        "token": "String"
+      },
+      "kind": "async",
+      "returns": "Result<String, String>"
+    },
+    "gitlab_disconnect": {
+      "args": {
+        "profile": "ProfileId"
+      },
+      "kind": "sync",
+      "returns": "Result<(), String>"
+    },
+    "gitlab_token_status": {
+      "args": {
+        "profile": "ProfileId"
+      },
+      "kind": "sync",
+      "returns": "bool"
+    },
+    "gravatar_url": {
+      "args": {
+        "email": "String"
+      },
+      "kind": "sync",
+      "returns": "String"
+    },
+    "hosting_servers": {
+      "args": {
+        "profile": "ProfileId"
+      },
+      "kind": "sync",
+      "returns": "Result<HostingServers, String>"
+    },
+    "hosting_set_server": {
+      "args": {
+        "profile": "ProfileId",
+        "provider": "String",
+        "url": "String"
+      },
+      "kind": "sync",
+      "returns": "Result<(), String>"
+    },
+    "install_update": {
+      "args": {},
+      "kind": "sync",
+      "returns": "Result<(), String>"
+    },
+    "integrations_status": {
+      "args": {
+        "path": "String",
+        "profile": "ProfileId"
+      },
+      "kind": "async",
+      "returns": "Result<IntegrationsStatus, String>"
+    },
+    "interface_state": {
+      "args": {},
+      "kind": "async",
+      "returns": "Result<InterfaceState, String>"
+    },
+    "jira_add_comment": {
+      "args": {
+        "account": "TrackerAccount",
+        "body": "String",
+        "key": "String"
+      },
+      "kind": "async",
+      "returns": "Result<Comment, String>"
+    },
+    "jira_connect": {
+      "args": {
+        "email": "String",
+        "profile": "ProfileId",
+        "siteUrl": "String",
+        "token": "String"
+      },
+      "kind": "async",
+      "returns": "Result<String, String>"
+    },
+    "jira_disconnect": {
+      "args": {
+        "profile": "ProfileId"
+      },
+      "kind": "sync",
+      "returns": "Result<(), String>"
+    },
+    "jira_issue": {
+      "args": {
+        "account": "TrackerAccount",
+        "key": "String"
+      },
+      "kind": "async",
+      "returns": "Result<TrackerIssue, String>"
+    },
+    "jira_list": {
+      "args": {
+        "account": "TrackerAccount",
+        "limit": "Option<u64>",
+        "mine": "bool",
+        "project": "Option<String>",
+        "stateFilter": "Option<String>",
+        "text": "Option<String>"
+      },
+      "kind": "async",
+      "returns": "Result<Vec<TrackerIssue>, String>"
+    },
+    "jira_list_comments": {
+      "args": {
+        "account": "TrackerAccount",
+        "key": "String"
+      },
+      "kind": "async",
+      "returns": "Result<Discussion, String>"
+    },
+    "jira_status": {
+      "args": {
+        "profile": "ProfileId"
+      },
+      "kind": "sync",
+      "returns": "Result<JiraStatus, String>"
+    },
+    "jira_token_status": {
+      "args": {
+        "profile": "ProfileId"
+      },
+      "kind": "sync",
+      "returns": "bool"
+    },
+    "jira_transition": {
+      "args": {
+        "account": "TrackerAccount",
+        "key": "String",
+        "transitionId": "String"
+      },
+      "kind": "async",
+      "returns": "Result<(), String>"
+    },
+    "jira_transitions": {
+      "args": {
+        "account": "TrackerAccount",
+        "key": "String"
+      },
+      "kind": "async",
+      "returns": "Result<Vec<StatusTransition>, String>"
+    },
+    "list_account_repos": {
+      "args": {
+        "profile": "ProfileId",
+        "provider": "String"
+      },
+      "kind": "async",
+      "returns": "Result<Vec<AccountRepo>, String>"
+    },
+    "list_favorites": {
+      "args": {},
+      "kind": "sync",
+      "returns": "Result<Vec<String>, String>"
+    },
+    "list_profiles": {
+      "args": {},
+      "kind": "sync",
+      "returns": "Result<Profiles, String>"
+    },
+    "list_recent": {
+      "args": {},
+      "kind": "sync",
+      "returns": "Result<Vec<String>, String>"
+    },
+    "list_repos": {
+      "args": {},
+      "kind": "async",
+      "returns": "Result<Vec<RepoInfo>, String>"
+    },
+    "list_shells": {
+      "args": {},
+      "kind": "sync",
+      "returns": "Result<ShellList, String>"
+    },
+    "note_problem": {
+      "args": {
+        "text": "String"
+      },
+      "kind": "sync",
+      "returns": "()"
+    },
+    "oauth_cancel": {
+      "args": {},
+      "kind": "sync",
+      "returns": "Result<(), String>"
+    },
+    "oauth_client_ids": {
+      "args": {
+        "profile": "ProfileId"
+      },
+      "kind": "sync",
+      "returns": "Result<OAuthClientIds, String>"
+    },
+    "oauth_login": {
+      "args": {
+        "profile": "ProfileId",
+        "provider": "String"
+      },
+      "kind": "async",
+      "returns": "Result<Option<String>, String>"
+    },
+    "oauth_set_client_id": {
+      "args": {
+        "id": "String",
+        "profile": "ProfileId",
+        "provider": "String"
+      },
+      "kind": "sync",
+      "returns": "Result<(), String>"
+    },
+    "open_externally": {
+      "args": {
+        "editorProfile": "Option<String>",
+        "path": "String",
+        "what": "ExternalTarget"
+      },
+      "kind": "async",
+      "returns": "Result<(), String>"
+    },
+    "open_file_in_editor": {
+      "args": {
+        "file": "String",
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<String, String>"
+    },
+    "open_in_browser": {
+      "args": {
+        "url": "String"
+      },
+      "kind": "async",
+      "returns": "Result<(), String>"
+    },
+    "open_in_diff_tool": {
+      "args": {
+        "file": "String",
+        "path": "String",
+        "staged": "bool"
+      },
+      "kind": "async",
+      "returns": "Result<String, String>"
+    },
+    "open_in_merge_tool": {
+      "args": {
+        "file": "String",
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<String, String>"
+    },
+    "open_problem_log": {
+      "args": {},
+      "kind": "sync",
+      "returns": "Result<(), String>"
+    },
+    "open_repo": {
+      "args": {
+        "path": "String",
+        "profile": "Option<ProfileId>",
+        "remember": "Option<bool>"
+      },
+      "kind": "async",
+      "returns": "Result<RepoSummary, String>"
+    },
+    "pick_file": {
+      "args": {},
+      "kind": "async",
+      "returns": "Result<Option<String>, String>"
+    },
+    "pick_folder": {
+      "args": {},
+      "kind": "async",
+      "returns": "Result<Option<String>, String>"
+    },
+    "prompt_answer": {
+      "args": {
+        "remember": "Option<bool>",
+        "sessionId": "String",
+        "value": "String"
+      },
+      "kind": "async",
+      "returns": "Result<(), String>"
+    },
+    "prompt_cancel": {
+      "args": {
+        "sessionId": "String"
+      },
+      "kind": "async",
+      "returns": "Result<(), String>"
+    },
+    "prompt_pending": {
+      "args": {},
+      "kind": "async",
+      "returns": "Result<Vec<PromptInfo>, String>"
+    },
+    "pull_commits": {
+      "args": {
+        "base": "String",
+        "head": "String",
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<PullCommits, String>"
+    },
+    "pull_repo": {
+      "args": {
+        "path": "String",
+        "profile": "Option<ProfileId>"
+      },
+      "kind": "async",
+      "returns": "Result<RemoteOpOutput, String>"
+    },
+    "pull_targets": {
+      "args": {
+        "path": "String",
+        "profile": "ProfileId",
+        "remote": "String"
+      },
+      "kind": "async",
+      "returns": "Result<Option<PullTargets>, String>"
+    },
+    "push_repo": {
+      "args": {
+        "branch": "Option<String>",
+        "path": "String",
+        "profile": "Option<ProfileId>",
+        "remote": "Option<String>",
+        "setUpstream": "Option<bool>"
+      },
+      "kind": "async",
+      "returns": "Result<RemoteOpOutput, String>"
+    },
+    "rebase_todo_apply": {
+      "args": {
+        "actions": "Vec<String>",
+        "order": "Vec<usize>",
+        "sessionId": "String"
+      },
+      "kind": "async",
+      "returns": "Result<(), String>"
+    },
+    "rebase_todo_cancel": {
+      "args": {
+        "sessionId": "String"
+      },
+      "kind": "async",
+      "returns": "Result<(), String>"
+    },
+    "rebase_todo_pending": {
+      "args": {},
+      "kind": "async",
+      "returns": "Result<Vec<TodoInfo>, String>"
+    },
+    "recent_problems": {
+      "args": {},
+      "kind": "sync",
+      "returns": "String"
+    },
+    "remove_favorite": {
+      "args": {
+        "path": "String",
+        "profile": "Option<ProfileId>"
+      },
+      "kind": "sync",
+      "returns": "Result<(), String>"
+    },
+    "remove_recent": {
+      "args": {
+        "path": "String",
+        "profile": "Option<ProfileId>"
+      },
+      "kind": "sync",
+      "returns": "Result<(), String>"
+    },
+    "remove_remote": {
+      "args": {
+        "name": "String",
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<(), String>"
+    },
+    "rename_branch": {
+      "args": {
+        "new": "String",
+        "old": "String",
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<(), String>"
+    },
+    "reorder_favorites": {
+      "args": {
+        "order": "Vec<String>",
+        "profile": "Option<ProfileId>"
+      },
+      "kind": "sync",
+      "returns": "Result<(), String>"
+    },
+    "repo_blame": {
+      "args": {
+        "file": "String",
+        "oid": "String",
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<Vec<BlameLine>, String>"
+    },
+    "repo_cherry_pick": {
+      "args": {
+        "oids": "Vec<String>",
+        "path": "String",
+        "profile": "Option<ProfileId>"
+      },
+      "kind": "async",
+      "returns": "Result<RemoteOpOutput, String>"
+    },
+    "repo_conflicts": {
+      "args": {
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<Vec<ConflictFile>, String>"
+    },
+    "repo_diff": {
+      "args": {
+        "file": "Option<String>",
+        "path": "String",
+        "target": "String"
+      },
+      "kind": "async",
+      "returns": "Result<String, String>"
+    },
+    "repo_diff_hunks": {
+      "args": {
+        "file": "String",
+        "path": "String",
+        "target": "String"
+      },
+      "kind": "async",
+      "returns": "Result<HunkDiffView, String>"
+    },
+    "repo_files": {
+      "args": {
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<RepoFiles, String>"
+    },
+    "repo_graph": {
+      "args": {
+        "exclude": "Option<Vec<String>>",
+        "limit": "Option<u32>",
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<GraphFeed, String>"
+    },
+    "repo_issue_comment": {
+      "args": {
+        "body": "String",
+        "host": "Host",
+        "number": "u64"
+      },
+      "kind": "async",
+      "returns": "Result<Comment, String>"
+    },
+    "repo_issue_comments": {
+      "args": {
+        "host": "Host",
+        "number": "u64"
+      },
+      "kind": "async",
+      "returns": "Result<Discussion, String>"
+    },
+    "repo_issues": {
+      "args": {
+        "host": "Host",
+        "limit": "Option<u32>",
+        "stateFilter": "String"
+      },
+      "kind": "async",
+      "returns": "Result<Vec<Issue>, String>"
+    },
+    "repo_kept": {
+      "args": {
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<Vec<Kept>, String>"
+    },
+    "repo_kept_bring_back": {
+      "args": {
+        "id": "String",
+        "into": "String",
+        "path": "String",
+        "profile": "Option<ProfileId>"
+      },
+      "kind": "async",
+      "returns": "Result<BroughtBack, String>"
+    },
+    "repo_kept_delete": {
+      "args": {
+        "id": "String",
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<(), String>"
+    },
+    "repo_lists": {
+      "args": {
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<RepoLists, String>"
+    },
+    "repo_merge": {
+      "args": {
+        "ffOnly": "Option<bool>",
+        "oid": "String",
+        "path": "String",
+        "profile": "Option<ProfileId>"
+      },
+      "kind": "async",
+      "returns": "Result<RemoteOpOutput, String>"
+    },
+    "repo_overview": {
+      "args": {
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<Overview, String>"
+    },
+    "repo_pr": {
+      "args": {
+        "host": "Host",
+        "number": "u64"
+      },
+      "kind": "async",
+      "returns": "Result<PullRequest, String>"
+    },
+    "repo_pr_comment": {
+      "args": {
+        "body": "String",
+        "host": "Host",
+        "number": "u64"
+      },
+      "kind": "async",
+      "returns": "Result<Comment, String>"
+    },
+    "repo_pr_comments": {
+      "args": {
+        "host": "Host",
+        "number": "u64"
+      },
+      "kind": "async",
+      "returns": "Result<Discussion, String>"
+    },
+    "repo_pr_merge": {
+      "args": {
+        "head": "Option<String>",
+        "host": "Host",
+        "method": "String",
+        "number": "u64"
+      },
+      "kind": "async",
+      "returns": "Result<MergeOutcome, String>"
+    },
+    "repo_pr_review": {
+      "args": {
+        "body": "String",
+        "head": "Option<String>",
+        "host": "Host",
+        "number": "u64",
+        "reviewState": "String"
+      },
+      "kind": "async",
+      "returns": "Result<Review, String>"
+    },
+    "repo_pr_reviews": {
+      "args": {
+        "host": "Host",
+        "number": "u64"
+      },
+      "kind": "async",
+      "returns": "Result<Vec<Review>, String>"
+    },
+    "repo_pr_stack": {
+      "args": {
+        "host": "Host",
+        "number": "u64"
+      },
+      "kind": "async",
+      "returns": "Result<PrStack, String>"
+    },
+    "repo_pulls": {
+      "args": {
+        "host": "Host",
+        "limit": "Option<u32>",
+        "stateFilter": "String"
+      },
+      "kind": "async",
+      "returns": "Result<Vec<PullRequest>, String>"
+    },
+    "repo_push_head_to": {
+      "args": {
+        "branch": "String",
+        "path": "String",
+        "profile": "Option<ProfileId>",
+        "remote": "String"
+      },
+      "kind": "async",
+      "returns": "Result<RemoteOpOutput, String>"
+    },
+    "repo_push_tags": {
+      "args": {
+        "path": "String",
+        "profile": "Option<ProfileId>",
+        "remote": "Option<String>"
+      },
+      "kind": "async",
+      "returns": "Result<RemoteOpOutput, String>"
+    },
+    "repo_rebase_onto": {
+      "args": {
+        "base": "String",
+        "path": "String",
+        "profile": "Option<ProfileId>"
+      },
+      "kind": "async",
+      "returns": "Result<RemoteOpOutput, String>"
+    },
+    "repo_rebase_start": {
+      "args": {
+        "base": "String",
+        "path": "String",
+        "profile": "Option<ProfileId>"
+      },
+      "kind": "async",
+      "returns": "Result<RemoteOpOutput, String>"
+    },
+    "repo_reflog": {
+      "args": {
+        "path": "String",
+        "target": "Option<String>"
+      },
+      "kind": "async",
+      "returns": "Result<Vec<ReflogEntry>, String>"
+    },
+    "repo_reset": {
+      "args": {
+        "mode": "String",
+        "oid": "String",
+        "path": "String",
+        "profile": "Option<ProfileId>"
+      },
+      "kind": "async",
+      "returns": "Result<(), String>"
+    },
+    "repo_resolve_conflict": {
+      "args": {
+        "content": "Option<String>",
+        "file": "String",
+        "path": "String",
+        "profile": "Option<ProfileId>",
+        "stages": "Option<Stages>",
+        "strategy": "String"
+      },
+      "kind": "async",
+      "returns": "Result<(), String>"
+    },
+    "repo_revert": {
+      "args": {
+        "mainline": "Option<u32>",
+        "oid": "String",
+        "path": "String",
+        "profile": "Option<ProfileId>"
+      },
+      "kind": "async",
+      "returns": "Result<RemoteOpOutput, String>"
+    },
+    "repo_stash_apply": {
+      "args": {
+        "index": "String",
+        "path": "String",
+        "profile": "Option<ProfileId>"
+      },
+      "kind": "async",
+      "returns": "Result<RemoteOpOutput, String>"
+    },
+    "repo_stash_drop": {
+      "args": {
+        "index": "String",
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<RemoteOpOutput, String>"
+    },
+    "repo_stash_list": {
+      "args": {
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<Vec<StashEntry>, String>"
+    },
+    "repo_stash_pop": {
+      "args": {
+        "index": "String",
+        "path": "String",
+        "profile": "Option<ProfileId>"
+      },
+      "kind": "async",
+      "returns": "Result<RemoteOpOutput, String>"
+    },
+    "repo_stash_push": {
+      "args": {
+        "message": "Option<String>",
+        "path": "String",
+        "profile": "Option<ProfileId>",
+        "untracked": "bool"
+      },
+      "kind": "async",
+      "returns": "Result<RemoteOpOutput, String>"
+    },
+    "repo_status": {
+      "args": {
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<StatusReport, String>"
+    },
+    "repo_stopped": {
+      "args": {
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<Option<Stopped>, String>"
+    },
+    "repo_stopped_abort": {
+      "args": {
+        "agreed": "Option<String>",
+        "kind": "StoppedKind",
+        "path": "String",
+        "profile": "Option<ProfileId>"
+      },
+      "kind": "async",
+      "returns": "Result<EndedOutput, String>"
+    },
+    "repo_stopped_continue": {
+      "args": {
+        "kind": "StoppedKind",
+        "path": "String",
+        "profile": "Option<ProfileId>"
+      },
+      "kind": "async",
+      "returns": "Result<RemoteOpOutput, String>"
+    },
+    "repo_stopped_loses": {
+      "args": {
+        "how": "How",
+        "kind": "StoppedKind",
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<Losses, String>"
+    },
+    "repo_stopped_skip": {
+      "args": {
+        "agreed": "Option<String>",
+        "kind": "StoppedKind",
+        "path": "String",
+        "profile": "Option<ProfileId>"
+      },
+      "kind": "async",
+      "returns": "Result<EndedOutput, String>"
+    },
+    "repo_submodule_update": {
+      "args": {
+        "force": "bool",
+        "init": "bool",
+        "path": "String",
+        "profile": "Option<ProfileId>",
+        "remote": "bool",
+        "submodule": "Option<String>"
+      },
+      "kind": "async",
+      "returns": "Result<RemoteOpOutput, String>"
+    },
+    "repo_submodules": {
+      "args": {
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<Vec<SubmoduleInfo>, String>"
+    },
+    "repo_tag_create": {
+      "args": {
+        "force": "bool",
+        "message": "Option<String>",
+        "name": "String",
+        "path": "String",
+        "profile": "Option<ProfileId>",
+        "target": "Option<String>"
+      },
+      "kind": "async",
+      "returns": "Result<RemoteOpOutput, String>"
+    },
+    "repo_tag_delete": {
+      "args": {
+        "name": "String",
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<RemoteOpOutput, String>"
+    },
+    "repo_to_merge": {
+      "args": {
+        "file": "String",
+        "path": "String",
+        "startAgain": "bool"
+      },
+      "kind": "async",
+      "returns": "Result<MergeText, String>"
+    },
+    "repo_worktree_add": {
+      "args": {
+        "base": "Option<String>",
+        "branch": "Option<String>",
+        "detach": "bool",
+        "dir": "String",
+        "path": "String",
+        "profile": "Option<ProfileId>"
+      },
+      "kind": "async",
+      "returns": "Result<RemoteOpOutput, String>"
+    },
+    "repo_worktree_prune": {
+      "args": {
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<RemoteOpOutput, String>"
+    },
+    "repo_worktree_remove": {
+      "args": {
+        "dir": "String",
+        "force": "bool",
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<RemoteOpOutput, String>"
+    },
+    "resolve_editor": {
+      "args": {},
+      "kind": "sync",
+      "returns": "Result<Option<String>, String>"
+    },
+    "set_remote_url": {
+      "args": {
+        "name": "String",
+        "path": "String",
+        "url": "String"
+      },
+      "kind": "async",
+      "returns": "Result<(), String>"
+    },
+    "set_session": {
+      "args": {
+        "profile": "String",
+        "session": "Session"
+      },
+      "kind": "sync",
+      "returns": "Result<(), String>"
+    },
+    "set_ui_settings": {
+      "args": {
+        "before": "UiSettings",
+        "profile": "ProfileId",
+        "ui": "UiSettings"
+      },
+      "kind": "sync",
+      "returns": "Result<UiSettings, String>"
+    },
+    "set_upstream": {
+      "args": {
+        "name": "String",
+        "path": "String",
+        "upstream": "String"
+      },
+      "kind": "async",
+      "returns": "Result<(), String>"
+    },
+    "stage_files": {
+      "args": {
+        "path": "String",
+        "paths": "Vec<String>"
+      },
+      "kind": "async",
+      "returns": "Result<(), String>"
+    },
+    "stage_hunk": {
+      "args": {
+        "expectedHeader": "Option<String>",
+        "expectedLines": "Option<Vec<String>>",
+        "file": "String",
+        "hunkIndex": "usize",
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<(), String>"
+    },
+    "switch_interface": {
+      "args": {
+        "to": "Interface"
+      },
+      "kind": "async",
+      "returns": "Result<(), String>"
+    },
+    "switch_profile": {
+      "args": {
+        "id": "String"
+      },
+      "kind": "sync",
+      "returns": "Result<Profiles, String>"
+    },
+    "take_damaged_settings": {
+      "args": {},
+      "kind": "sync",
+      "returns": "Vec<DamagedFile>"
+    },
+    "take_pending_open": {
+      "args": {},
+      "kind": "sync",
+      "returns": "Vec<String>"
+    },
+    "terminal_close": {
+      "args": {
+        "id": "String"
+      },
+      "kind": "sync",
+      "returns": "Result<(), String>"
+    },
+    "terminal_open": {
+      "args": {
+        "cols": "u16",
+        "path": "Option<String>",
+        "repo": "Option<String>",
+        "rows": "u16"
+      },
+      "kind": "sync",
+      "returns": "Result<String, String>"
+    },
+    "terminal_resize": {
+      "args": {
+        "cols": "u16",
+        "id": "String",
+        "rows": "u16"
+      },
+      "kind": "sync",
+      "returns": "Result<(), String>"
+    },
+    "terminal_write": {
+      "args": {
+        "data": "String",
+        "id": "String"
+      },
+      "kind": "sync",
+      "returns": "Result<(), String>"
+    },
+    "terminals_at_work": {
+      "args": {},
+      "kind": "async",
+      "returns": "Result<bool, String>"
+    },
+    "trello_add_comment": {
+      "args": {
+        "account": "TrackerAccount",
+        "body": "String",
+        "key": "String"
+      },
+      "kind": "async",
+      "returns": "Result<Comment, String>"
+    },
+    "trello_boards": {
+      "args": {
+        "account": "TrackerAccount"
+      },
+      "kind": "async",
+      "returns": "Result<Vec<TrelloBoard>, String>"
+    },
+    "trello_connect": {
+      "args": {
+        "apiKey": "String",
+        "profile": "ProfileId",
+        "token": "String"
+      },
+      "kind": "async",
+      "returns": "Result<String, String>"
+    },
+    "trello_disconnect": {
+      "args": {
+        "profile": "ProfileId"
+      },
+      "kind": "sync",
+      "returns": "Result<(), String>"
+    },
+    "trello_issue": {
+      "args": {
+        "account": "TrackerAccount",
+        "key": "String"
+      },
+      "kind": "async",
+      "returns": "Result<TrackerIssue, String>"
+    },
+    "trello_list": {
+      "args": {
+        "account": "TrackerAccount",
+        "board": "Option<String>",
+        "limit": "Option<u64>",
+        "stateFilter": "Option<String>",
+        "text": "Option<String>"
+      },
+      "kind": "async",
+      "returns": "Result<Vec<TrackerIssue>, String>"
+    },
+    "trello_list_comments": {
+      "args": {
+        "account": "TrackerAccount",
+        "key": "String"
+      },
+      "kind": "async",
+      "returns": "Result<Discussion, String>"
+    },
+    "trello_lists": {
+      "args": {
+        "account": "TrackerAccount",
+        "key": "String"
+      },
+      "kind": "async",
+      "returns": "Result<Vec<StatusTransition>, String>"
+    },
+    "trello_move": {
+      "args": {
+        "account": "TrackerAccount",
+        "key": "String",
+        "listId": "String"
+      },
+      "kind": "async",
+      "returns": "Result<(), String>"
+    },
+    "trello_status": {
+      "args": {
+        "profile": "ProfileId"
+      },
+      "kind": "sync",
+      "returns": "Result<TrelloStatus, String>"
+    },
+    "trello_token_status": {
+      "args": {
+        "profile": "ProfileId"
+      },
+      "kind": "sync",
+      "returns": "bool"
+    },
+    "ui_state_all": {
+      "args": {},
+      "kind": "sync",
+      "returns": "Result<UiState, String>"
+    },
+    "ui_state_import": {
+      "args": {
+        "values": "BTreeMap<String, Value>"
+      },
+      "kind": "sync",
+      "returns": "Result<UiState, String>"
+    },
+    "ui_state_set": {
+      "args": {
+        "key": "String",
+        "value": "Value"
+      },
+      "kind": "sync",
+      "returns": "Result<(), String>"
+    },
+    "unstage_files": {
+      "args": {
+        "path": "String",
+        "paths": "Vec<String>"
+      },
+      "kind": "async",
+      "returns": "Result<(), String>"
+    },
+    "unstage_hunk": {
+      "args": {
+        "expectedHeader": "Option<String>",
+        "expectedLines": "Option<Vec<String>>",
+        "file": "String",
+        "hunkIndex": "usize",
+        "path": "String"
+      },
+      "kind": "async",
+      "returns": "Result<(), String>"
+    },
+    "update_profile": {
+      "args": {
+        "draft": "ProfileDraft",
+        "id": "String"
+      },
+      "kind": "sync",
+      "returns": "Result<Profiles, String>"
+    },
+    "working_file_sides": {
+      "args": {
+        "file": "String",
+        "path": "String",
+        "staged": "bool"
+      },
+      "kind": "async",
+      "returns": "Result<CommitFileSides, String>"
+    }
+  },
+  "events": {
+    "cli://open-repo": {
+      "path": "String"
+    },
+    "gud://accounts-changed": {},
+    "gud://clone-progress": {
+      "id": "String",
+      "line": "String",
+      "percent": "Option<u8>"
+    },
+    "gud://editor-message": {
+      "command_id": "Option<String>",
+      "content": "String",
+      "file_path": "String",
+      "session_id": "String"
+    },
+    "gud://fs-changed": {
+      "ago": "u64",
+      "only_files": "bool",
+      "path": "String"
+    },
+    "gud://prompt": {
+      "command_id": "Option<String>",
+      "kind": "PromptKind",
+      "session_id": "String",
+      "url_or_key": "Option<String>"
+    },
+    "gud://prompt-gone": {
+      "session_id": "String"
+    },
+    "gud://rebase-todo": {
+      "command_id": "Option<String>",
+      "file_path": "String",
+      "lines": "Vec<TodoLine>",
+      "session_id": "String"
+    },
+    "gud://settings-damaged": {},
+    "gud://sign-in": {
+      "code": "Option<String>",
+      "provider": "String",
+      "url": "String"
+    },
+    "gud://terminal-exit": {
+      "id": "String"
+    },
+    "gud://terminal-output": {
+      "data": "String",
+      "id": "String"
+    },
+    "update-progress": {
+      "received": "u64",
+      "total": "Option<u64>"
+    }
+  },
+  "types": {
+    "About": {
+      "fields": {
+        "system": "String",
+        "version": "String"
+      }
+    },
+    "AccountRepo": {
+      "fields": {
+        "clone_url": "String",
+        "description": "Option<String>",
+        "full_name": "String",
+        "private": "bool"
+      }
+    },
+    "AiConfigView": {
+      "fields": {
+        "active": "Option<String>",
+        "commit_message_model": "Option<String>",
+        "explain_model": "Option<String>",
+        "prompt_version": "u32",
+        "providers": "Vec<AiProviderView>",
+        "user_instructions": "String"
+      }
+    },
+    "AiProviderView": {
+      "fields": {
+        "base_url": "String",
+        "default_model": "Option<String>",
+        "has_key": "bool",
+        "models": "Vec<String>",
+        "name": "String",
+        "shares_key_with": "Option<String>"
+      }
+    },
+    "AiSettings": {
+      "fields": {
+        "active": "Option<String>",
+        "commit_message_model": "Option<String>",
+        "explain_model": "Option<String>",
+        "providers": "Vec<ProviderConfig>",
+        "user_instructions": "String"
+      },
+      "serde": [
+        "default"
+      ]
+    },
+    "BackgroundFetch": {
+      "fields": {
+        "has_news": "bool",
+        "ran": "bool"
+      }
+    },
+    "BlameLine": {
+      "fields": {
+        "author": "String",
+        "author_mail": "String",
+        "author_time": "i64",
+        "boundary": "bool",
+        "content": "String",
+        "line": "usize",
+        "oid": "String",
+        "src_line": "usize",
+        "summary": "String"
+      }
+    },
+    "BranchInfo": {
+      "fields": {
+        "ahead": "i32",
+        "behind": "i32",
+        "is_current": "bool",
+        "name": "String",
+        "oid": "String",
+        "subject": "String",
+        "upstream": "Option<String>"
+      }
+    },
+    "BroughtBack": {
+      "fields": {
+        "branch": "Option<String>",
+        "folder": "String",
+        "renamed": "Vec<Renamed>"
+      }
+    },
+    "Comment": {
+      "fields": {
+        "author": "UserRef",
+        "body": "String",
+        "created_at": "String",
+        "id": "String"
+      }
+    },
+    "CommitDetails": {
+      "fields": {
+        "files": "Vec<CommitFileStatus>",
+        "message": "String"
+      }
+    },
+    "CommitFileSides": {
+      "fields": {
+        "new": "String",
+        "old": "String"
+      }
+    },
+    "CommitFileStatus": {
+      "fields": {
+        "path": "String",
+        "status": "String"
+      }
+    },
+    "CommitText": {
+      "fields": {
+        "body": "String",
+        "subject": "String"
+      }
+    },
+    "ConfirmSettings": {
+      "fields": {
+        "amend": "bool",
+        "default_branch_commit": "bool",
+        "delete_remote_force": "bool",
+        "detached_head_commit": "bool"
+      },
+      "serde": [
+        "default"
+      ]
+    },
+    "ConflictFile": {
+      "fields": {
+        "binary": "bool",
+        "error": "Option<String>",
+        "has_base": "bool",
+        "has_markers": "bool",
+        "has_ours": "bool",
+        "has_theirs": "bool",
+        "path": "String",
+        "stages": "Stages",
+        "worktree": "Option<String>",
+        "xy": "String"
+      }
+    },
+    "DamagedFile": {
+      "fields": {
+        "copy": "PathBuf",
+        "file": "PathBuf"
+      }
+    },
+    "Discussion": {
+      "fields": {
+        "comments": "Vec<Comment>",
+        "has_more": "bool"
+      }
+    },
+    "DisplaySettings": {
+      "fields": {
+        "author_date": "String",
+        "graph_avatars": "bool"
+      },
+      "serde": [
+        "default"
+      ]
+    },
+    "EditorProfile": {
+      "fields": {
+        "name": "String",
+        "program": "String"
+      },
+      "serde": [
+        "default"
+      ]
+    },
+    "EndedOutput": {
+      "fields": {
+        "code": "Option<i32>",
+        "kept": "Option<String>",
+        "stderr": "String",
+        "stdout": "String"
+      }
+    },
+    "ExternalTarget": {
+      "serde": [
+        "rename_all = \"lowercase\""
+      ],
+      "variants": {
+        "Editor": {},
+        "Explorer": {},
+        "Terminal": {}
+      }
+    },
+    "FocusFeed": {
+      "fields": {
+        "items": "Vec<FocusPr>",
+        "notes": "Vec<FocusNote>"
+      }
+    },
+    "FocusNote": {
+      "fields": {
+        "repo_path": "String",
+        "text": "String"
+      }
+    },
+    "FocusPr": {
+      "fields": {
+        "host": "Host",
+        "pr": "PullRequest",
+        "repo_name": "String",
+        "repo_path": "String"
+      }
+    },
+    "GraphEdge": {
+      "fields": {
+        "from_lane": "u32",
+        "from_oid": "String",
+        "lane": "u32",
+        "to_lane": "u32",
+        "to_oid": "String"
+      }
+    },
+    "GraphFeed": {
+      "fields": {
+        "edges": "Vec<GraphEdge>",
+        "head_branch": "Option<String>",
+        "head_oid": "Option<String>",
+        "rows": "Vec<GraphRow>"
+      }
+    },
+    "GraphRow": {
+      "fields": {
+        "author_email": "String",
+        "author_name": "String",
+        "author_time": "i64",
+        "is_head": "bool",
+        "lane": "u32",
+        "oid": "String",
+        "parents": "Vec<String>",
+        "refs": "Vec<RefInfo>",
+        "subject": "String"
+      }
+    },
+    "Host": {
+      "fields": {
+        "login": "String",
+        "profile": "ProfileId",
+        "provider": "String",
+        "repo": "RepoRef",
+        "server": "Option<String>"
+      }
+    },
+    "HostingServers": {
+      "fields": {
+        "github": "Option<String>",
+        "gitlab": "Option<String>"
+      }
+    },
+    "HostingSettings": {
+      "fields": {
+        "azure_organization": "Option<String>",
+        "github_base_url": "Option<String>",
+        "gitlab_base_url": "Option<String>"
+      },
+      "serde": [
+        "default"
+      ]
+    },
+    "How": {
+      "serde": [
+        "rename_all = \"snake_case\""
+      ],
+      "variants": {
+        "Abort": {},
+        "Skip": {}
+      }
+    },
+    "HunkDiffView": {
+      "fields": {
+        "binary": "bool",
+        "hunks": "Vec<HunkView>"
+      }
+    },
+    "HunkView": {
+      "fields": {
+        "header": "String",
+        "lines": "Vec<String>"
+      }
+    },
+    "IntegrationsStatus": {
+      "fields": {
+        "has_token": "bool",
+        "host": "Option<Host>",
+        "provider": "Option<String>",
+        "repo": "Option<RepoRef>",
+        "server": "Option<String>"
+      }
+    },
+    "Interface": {
+      "serde": [
+        "rename_all = \"lowercase\""
+      ],
+      "variants": {
+        "Native": {},
+        "Web": {}
+      }
+    },
+    "InterfaceState": {
+      "fields": {
+        "chosen": "Interface",
+        "failure": "Option<String>",
+        "installed": "bool",
+        "offer": "bool",
+        "paused": "bool",
+        "running": "Interface"
+      }
+    },
+    "Issue": {
+      "fields": {
+        "assignees": "Vec<UserRef>",
+        "author": "UserRef",
+        "body": "String",
+        "created_at": "String",
+        "kind": "Option<String>",
+        "labels": "Vec<Label>",
+        "number": "u64",
+        "state": "IssueState",
+        "status": "Option<String>",
+        "title": "String",
+        "updated_at": "String",
+        "url": "String"
+      }
+    },
+    "IssueState": {
+      "serde": [
+        "rename_all = \"lowercase\""
+      ],
+      "variants": {
+        "Closed": {},
+        "Open": {}
+      }
+    },
+    "JiraSettings": {
+      "fields": {
+        "email": "Option<String>",
+        "site_url": "Option<String>"
+      },
+      "serde": [
+        "default"
+      ]
+    },
+    "JiraStatus": {
+      "fields": {
+        "account": "Option<TrackerAccount>",
+        "connected": "bool",
+        "email": "Option<String>",
+        "site_url": "Option<String>"
+      }
+    },
+    "Kept": {
+      "fields": {
+        "at": "u64",
+        "branch": "Option<String>",
+        "commits": "Vec<Named>",
+        "files": "Vec<String>",
+        "folder": "String",
+        "id": "String",
+        "kind": "String"
+      }
+    },
+    "Label": {
+      "fields": {
+        "color": "String",
+        "name": "String"
+      }
+    },
+    "Losses": {
+      "fields": {
+        "commits": "Vec<Named>",
+        "files": "Vec<LostFile>",
+        "not_kept": "Vec<NotKept>",
+        "seen": "String"
+      }
+    },
+    "LostFile": {
+      "fields": {
+        "path": "String",
+        "work": "Work"
+      }
+    },
+    "MergeOutcome": {
+      "serde": [
+        "rename_all = \"lowercase\""
+      ],
+      "variants": {
+        "Merged": {},
+        "Queued": {}
+      }
+    },
+    "MergeText": {
+      "variants": {
+        "NotAsText": {
+          "tuple": [
+            "NotAsText"
+          ]
+        },
+        "Text": {
+          "tuple": [
+            "ToMerge"
+          ]
+        }
+      }
+    },
+    "MessageInfo": {
+      "fields": {
+        "command_id": "Option<String>",
+        "content": "String",
+        "file_path": "String",
+        "session_id": "String"
+      }
+    },
+    "Named": {
+      "fields": {
+        "branch": "Option<String>",
+        "oid": "Option<String>",
+        "subject": "Option<String>"
+      }
+    },
+    "NotAsText": {
+      "variants": {
+        "Binary": {},
+        "Encoding": {},
+        "Filter": {
+          "tuple": [
+            "String"
+          ]
+        },
+        "Link": {},
+        "NoConflict": {},
+        "NotBoth": {},
+        "Submodule": {},
+        "TooLarge": {}
+      }
+    },
+    "NotKept": {
+      "fields": {
+        "path": "String",
+        "why": "Why"
+      }
+    },
+    "NotifySettings": {
+      "fields": {
+        "commits": "bool",
+        "issues": "bool",
+        "pulls": "bool"
+      },
+      "serde": [
+        "default"
+      ]
+    },
+    "OAuthClientIds": {
+      "fields": {
+        "github": "Option<String>",
+        "gitlab": "Option<String>"
+      }
+    },
+    "OAuthSettings": {
+      "fields": {
+        "github_client_id": "Option<String>",
+        "gitlab_client_id": "Option<String>"
+      },
+      "serde": [
+        "default"
+      ]
+    },
+    "OfferAnswer": {
+      "serde": [
+        "rename_all = \"lowercase\""
+      ],
+      "variants": {
+        "Declined": {},
+        "Tried": {}
+      }
+    },
+    "Overview": {
+      "fields": {
+        "branches": "Vec<BranchInfo>",
+        "complete": "bool",
+        "conflicts": "Vec<ConflictFile>",
+        "status": "StatusReport",
+        "stopped": "Option<Stopped>"
+      }
+    },
+    "PrStack": {
+      "fields": {
+        "anchor": "PullRequest",
+        "children": "Vec<PullRequest>",
+        "parent": "Option<PullRequest>"
+      }
+    },
+    "PrState": {
+      "serde": [
+        "rename_all = \"lowercase\""
+      ],
+      "variants": {
+        "Closed": {},
+        "Merged": {},
+        "Open": {}
+      }
+    },
+    "Profile": {
+      "fields": {
+        "color": {
+          "serde": [
+            "default"
+          ],
+          "type": "String"
+        },
+        "git_email": {
+          "serde": [
+            "default"
+          ],
+          "type": "String"
+        },
+        "git_name": {
+          "serde": [
+            "default"
+          ],
+          "type": "String"
+        },
+        "id": "String",
+        "name": "String"
+      }
+    },
+    "ProfileDraft": {
+      "fields": {
+        "color": "String",
+        "git_email": "String",
+        "git_name": "String",
+        "name": "String"
+      },
+      "serde": [
+        "default"
+      ]
+    },
+    "ProfileId": {
+      "tuple": [
+        "String"
+      ]
+    },
+    "Profiles": {
+      "fields": {
+        "active": "String",
+        "gone": {
+          "serde": [
+            "skip_serializing_if = \"is_empty\""
+          ],
+          "type": "Vec<String>"
+        },
+        "profiles": "Vec<Profile>"
+      },
+      "serde": [
+        "default"
+      ]
+    },
+    "PromptInfo": {
+      "fields": {
+        "command_id": "Option<String>",
+        "kind": "PromptKind",
+        "session_id": "String",
+        "url_or_key": "Option<String>"
+      }
+    },
+    "PromptKind": {
+      "variants": {
+        "Passphrase": {
+          "serde": [
+            "rename = \"p\""
+          ]
+        },
+        "Password": {
+          "serde": [
+            "rename = \"pw\""
+          ]
+        },
+        "Username": {
+          "serde": [
+            "rename = \"u\""
+          ]
+        }
+      }
+    },
+    "ProviderConfig": {
+      "fields": {
+        "base_url": "String",
+        "default_model": "Option<String>",
+        "models": "Vec<String>",
+        "name": "String"
+      },
+      "serde": [
+        "default"
+      ]
+    },
+    "PullCommits": {
+      "fields": {
+        "commits": "Vec<CommitText>",
+        "total": "usize"
+      }
+    },
+    "PullRequest": {
+      "fields": {
+        "author": "UserRef",
+        "body": "String",
+        "created_at": "String",
+        "draft": "bool",
+        "head_commit": {
+          "serde": [
+            "default"
+          ],
+          "type": "Option<String>"
+        },
+        "labels": "Vec<Label>",
+        "number": "u64",
+        "source_branch": "String",
+        "state": "PrState",
+        "target_branch": "String",
+        "title": "String",
+        "updated_at": "String",
+        "url": "String"
+      }
+    },
+    "PullTarget": {
+      "fields": {
+        "branches": "Vec<String>",
+        "default_branch": "Option<String>",
+        "remote": "Option<String>",
+        "repo": "RepoRef"
+      }
+    },
+    "PullTargets": {
+      "fields": {
+        "host": "Host",
+        "provider": "String",
+        "targets": "Vec<PullTarget>"
+      }
+    },
+    "ReadFrom": {
+      "variants": {
+        "Folder": {},
+        "Versions": {
+          "fields": {
+            "file": "Option<String>",
+            "file_was_changed": "bool"
+          }
+        }
+      }
+    },
+    "RefInfo": {
+      "fields": {
+        "kind": "String",
+        "name": "String"
+      }
+    },
+    "ReflogEntry": {
+      "fields": {
+        "date": "String",
+        "oid": "String",
+        "selector": "String",
+        "subject": "String"
+      }
+    },
+    "Remembered": {
+      "fields": {
+        "kind": "String",
+        "target": "String"
+      },
+      "serde": [
+        "default"
+      ]
+    },
+    "RemoteBranchInfo": {
+      "fields": {
+        "name": "String",
+        "oid": "String",
+        "remote": "String",
+        "subject": "String"
+      }
+    },
+    "RemoteInfo": {
+      "fields": {
+        "name": "String",
+        "url": "String"
+      }
+    },
+    "RemoteOpOutput": {
+      "fields": {
+        "code": "Option<i32>",
+        "stderr": "String",
+        "stdout": "String"
+      }
+    },
+    "Renamed": {
+      "fields": {
+        "path": "String",
+        "to": "String"
+      }
+    },
+    "RepoFiles": {
+      "fields": {
+        "conflicts": "Vec<ConflictFile>",
+        "status": "StatusReport"
+      }
+    },
+    "RepoInfo": {
+      "fields": {
+        "name": "String",
+        "path": "PathBuf"
+      }
+    },
+    "RepoLists": {
+      "fields": {
+        "complete": "bool",
+        "remote_branches": "Vec<RemoteBranchInfo>",
+        "remotes": "Vec<RemoteInfo>",
+        "stashes": "Vec<StashEntry>",
+        "tags": "Vec<TagInfo>",
+        "worktrees": "Vec<WorktreeInfo>"
+      }
+    },
+    "RepoRef": {
+      "fields": {
+        "name": "String",
+        "owner": "String"
+      }
+    },
+    "RepoSummary": {
+      "fields": {
+        "path": "String",
+        "report": "StatusReport"
+      }
+    },
+    "Review": {
+      "fields": {
+        "author": "UserRef",
+        "body": "String",
+        "id": "u64",
+        "state": "ReviewState",
+        "submitted_at": "String"
+      }
+    },
+    "ReviewState": {
+      "serde": [
+        "rename_all = \"lowercase\""
+      ],
+      "variants": {
+        "Approved": {},
+        "ChangesRequested": {},
+        "Commented": {},
+        "Dismissed": {},
+        "Pending": {}
+      }
+    },
+    "Session": {
+      "fields": {
+        "active": "Option<String>",
+        "tabs": "Vec<SessionTab>"
+      },
+      "serde": [
+        "default"
+      ]
+    },
+    "SessionTab": {
+      "fields": {
+        "alias": "Option<String>",
+        "parent": "Option<String>",
+        "path": "String"
+      },
+      "serde": [
+        "default"
+      ]
+    },
+    "Settings": {
+      "fields": {
+        "ai": "AiSettings",
+        "clone_dir": "Option<PathBuf>",
+        "discover_depth": "usize",
+        "favorite_repos": "Vec<PathBuf>",
+        "hosting": "HostingSettings",
+        "jira": "JiraSettings",
+        "oauth": "OAuthSettings",
+        "profile": {
+          "serde": [
+            "skip"
+          ]
+        },
+        "recent_repos": "Vec<PathBuf>",
+        "remembered": "Vec<Remembered>",
+        "repo_roots": "Vec<PathBuf>",
+        "session": "Option<Session>",
+        "trello": "TrelloSettings",
+        "ui": "UiSettings"
+      },
+      "serde": [
+        "default"
+      ]
+    },
+    "ShellCandidate": {
+      "fields": {
+        "label": "String",
+        "on_path": "bool",
+        "program": "String"
+      }
+    },
+    "ShellList": {
+      "fields": {
+        "candidates": "Vec<ShellCandidate>",
+        "default": "Option<String>"
+      }
+    },
+    "Stages": {
+      "fields": {
+        "base": "Option<String>",
+        "ours": "Option<String>",
+        "theirs": "Option<String>"
+      }
+    },
+    "StashEntry": {
+      "fields": {
+        "index": "String",
+        "oid": "String",
+        "subject": "String"
+      }
+    },
+    "StatusEntry": {
+      "variants": {
+        "Conflicted": {
+          "fields": {
+            "path": "String",
+            "xy": "String"
+          }
+        },
+        "Ignored": {
+          "fields": {
+            "path": "String"
+          }
+        },
+        "Modified": {
+          "fields": {
+            "path": "String",
+            "xy": "String"
+          }
+        },
+        "Renamed": {
+          "fields": {
+            "orig_path": "String",
+            "path": "String",
+            "score": "String",
+            "xy": "String"
+          }
+        },
+        "Untracked": {
+          "fields": {
+            "path": "String"
+          }
+        }
+      }
+    },
+    "StatusReport": {
+      "fields": {
+        "ahead": "i32",
+        "behind": "i32",
+        "branch": "Option<String>",
+        "entries": "Vec<StatusEntry>",
+        "head_oid": "Option<String>",
+        "upstream": "Option<String>"
+      }
+    },
+    "StatusTransition": {
+      "fields": {
+        "id": "String",
+        "name": "String",
+        "to_category": "String",
+        "to_status": "String"
+      }
+    },
+    "Stopped": {
+      "fields": {
+        "kind": "StoppedKind",
+        "message": "String",
+        "oid": "Option<String>",
+        "ours": "Named",
+        "theirs": "Named"
+      }
+    },
+    "StoppedKind": {
+      "serde": [
+        "rename_all = \"snake_case\""
+      ],
+      "variants": {
+        "CherryPick": {},
+        "Merge": {},
+        "Rebase": {},
+        "Revert": {}
+      }
+    },
+    "SubmoduleInfo": {
+      "fields": {
+        "describe": "Option<String>",
+        "oid": "String",
+        "path": "String",
+        "state": "SubmoduleState"
+      }
+    },
+    "SubmoduleState": {
+      "serde": [
+        "rename_all = \"kebab-case\""
+      ],
+      "variants": {
+        "Conflicted": {},
+        "InSync": {},
+        "Modified": {},
+        "Uninitialized": {}
+      }
+    },
+    "SyncSettings": {
+      "fields": {
+        "minutes": "u32"
+      },
+      "serde": [
+        "default"
+      ]
+    },
+    "TagInfo": {
+      "fields": {
+        "annotated": "bool",
+        "date": "String",
+        "name": "String",
+        "oid": "String",
+        "subject": "String"
+      }
+    },
+    "ToMerge": {
+      "fields": {
+        "from": "ReadFrom",
+        "kind": "Option<StoppedKind>",
+        "marked": "String",
+        "marker": "usize",
+        "ours": "Named",
+        "ours_last": "Option<String>",
+        "stages": "Stages",
+        "theirs": "Named",
+        "theirs_last": "Option<String>"
+      }
+    },
+    "TodoAction": {
+      "serde": [
+        "rename_all = \"lowercase\""
+      ],
+      "variants": {
+        "Drop": {},
+        "Edit": {},
+        "Fixup": {},
+        "Other": {},
+        "Pick": {},
+        "Reword": {},
+        "Squash": {}
+      }
+    },
+    "TodoInfo": {
+      "fields": {
+        "command_id": "Option<String>",
+        "file_path": "String",
+        "lines": "Vec<TodoLine>",
+        "session_id": "String"
+      }
+    },
+    "TodoLine": {
+      "fields": {
+        "action": "TodoAction",
+        "commit": "Option<String>",
+        "editable": "bool",
+        "raw": "String",
+        "subject": "String"
+      }
+    },
+    "ToolSettings": {
+      "fields": {
+        "diff_tool": "Option<String>",
+        "merge_tool": "Option<String>"
+      },
+      "serde": [
+        "default"
+      ]
+    },
+    "TrackerAccount": {
+      "fields": {
+        "login": "String",
+        "profile": "ProfileId",
+        "site": "Option<String>",
+        "tracker": "String"
+      }
+    },
+    "TrackerIssue": {
+      "fields": {
+        "assignee": "Option<UserRef>",
+        "author": "UserRef",
+        "created_at": "String",
+        "description": "Option<String>",
+        "issue_type": "String",
+        "key": "String",
+        "labels": "Vec<Label>",
+        "project_key": "String",
+        "project_name": "String",
+        "state": "IssueState",
+        "status": "String",
+        "status_category": "String",
+        "title": "String",
+        "transitions": "Vec<StatusTransition>",
+        "updated_at": "String",
+        "url": "String"
+      }
+    },
+    "TrelloBoard": {
+      "fields": {
+        "id": "String",
+        "name": "String",
+        "url": "String"
+      }
+    },
+    "TrelloSettings": {
+      "fields": {
+        "api_key": "Option<String>"
+      },
+      "serde": [
+        "default"
+      ]
+    },
+    "TrelloStatus": {
+      "fields": {
+        "account": "Option<TrackerAccount>",
+        "api_key": "Option<String>",
+        "connected": "bool"
+      }
+    },
+    "UiSettings": {
+      "fields": {
+        "confirm": "ConfirmSettings",
+        "display": "DisplaySettings",
+        "editor_profiles": "Vec<EditorProfile>",
+        "external_editor": "Option<String>",
+        "locale": "Option<String>",
+        "notify": "NotifySettings",
+        "sync": "SyncSettings",
+        "terminal_shell": "Option<String>",
+        "tools": "ToolSettings"
+      },
+      "serde": [
+        "default"
+      ]
+    },
+    "UiState": {
+      "fields": {
+        "imported": "bool",
+        "values": "BTreeMap<String, Value>",
+        "version": "u32"
+      },
+      "serde": [
+        "default"
+      ]
+    },
+    "UpdateInfo": {
+      "fields": {
+        "current": "String",
+        "installable": "bool",
+        "latest": "Option<String>",
+        "url": "Option<String>"
+      }
+    },
+    "UserRef": {
+      "fields": {
+        "avatar_url": "Option<String>",
+        "login": "String"
+      }
+    },
+    "Why": {
+      "serde": [
+        "rename_all = \"snake_case\""
+      ],
+      "variants": {
+        "Name": {},
+        "Repository": {},
+        "TooLarge": {}
+      }
+    },
+    "Work": {
+      "serde": [
+        "rename_all = \"snake_case\""
+      ],
+      "variants": {
+        "Changed": {},
+        "Deleted": {},
+        "InTheWay": {},
+        "Solution": {},
+        "Staged": {}
+      }
+    },
+    "WorktreeInfo": {
+      "fields": {
+        "branch": "Option<String>",
+        "head_oid": "String",
+        "is_main": "bool",
+        "path": "String",
+        "prunable": "Option<String>"
+      }
+    }
+  }
+}

@@ -1,0 +1,87 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>body { margin: 0 } #inline, #split { position: absolute; width: 1000px; height: 700px } #split { top: 700px }</style>
+<div id="inline"></div>
+<div id="split"></div>
+<script src="/vs/loader.js"></script>
+<script type="module">
+const monaco = await new Promise((resolve, reject) => {
+  require.config({ paths: { vs: '/vs' } });
+  require(['vs/editor/editor.main'], () => resolve(window.monaco), reject);
+});
+
+// The options of CommitDiff.tsx that decide what is computed.
+const options = {
+  readOnly: true, minimap: { enabled: false }, fontSize: 12, fontFamily: 'Consolas, "Cascadia Mono", monospace', scrollBeyondLastLine: false, padding: { top: 6 },
+  diffWordWrap: 'on', originalEditable: false, ignoreTrimWhitespace: false, renderOverviewRuler: false,
+  hideUnchangedRegions: { enabled: true, contextLineCount: 3, minimumLineCount: 3 },
+};
+const inline = monaco.editor.createDiffEditor(document.getElementById('inline'), { ...options, renderSideBySide: false });
+// Without wrapping and hidden lines, the gaps between the lines are the alignment alone.
+const split = monaco.editor.createDiffEditor(document.getElementById('split'),
+  { ...options, renderSideBySide: true, diffWordWrap: 'off', hideUnchangedRegions: { enabled: false } });
+const LINE = 16;
+
+const numbers = range => [range.startLineNumber, range.startColumn, range.endLineNumber, range.endColumn];
+const shown = (editor, models) => new Promise(resolve => {
+  const wait = editor.onDidUpdateDiff(() => { wait.dispose(); resolve(); });
+  editor.setModel(models);
+});
+const frame = () => new Promise(resolve => setTimeout(resolve, 0));
+
+/** Lines of empty space Monaco puts after a line, as `[line, count]`. Two of them in the same place look like one. */
+async function gaps(editor) {
+  const counts = new Map();
+  for (const { afterLineNumber, height } of editor.getWhitespaces()) counts.set(afterLineNumber, (counts.get(afterLineNumber) ?? 0) + height / LINE);
+  return [...counts].filter(([, count]) => count > 0).sort((a, b) => a[0] - b[0]);
+}
+
+window.compare = async ({ old, new: now }) => {
+  const [original, modified] = [old, now].map(text => monaco.editor.createModel(text, 'plaintext'));
+  try {
+    await shown(inline, { original, modified });
+    const { changes2, identical, quitEarly } = inline.getDiffComputationResult();
+    if (quitEarly) throw new Error('Monaco ran out of time');
+    const model = inline._diffModel.get();
+    const result = {
+      changes: changes2.map(({ original: a, modified: b, innerChanges }) =>
+        [a.startLineNumber, a.endLineNumberExclusive, b.startLineNumber, b.endLineNumberExclusive, innerChanges.map(inner => [...numbers(inner.originalRange), ...numbers(inner.modifiedRange)])]),
+      // What the editors hide, not what the model proposes: a file without changes hides nothing.
+      hidden: [inline.getOriginalEditor(), inline.getModifiedEditor()].map(editor => editor._getViewModel().getHiddenAreas().map(range => [range.startLineNumber, range.endLineNumber])),
+      regions: model.unchangedRegions.get().map(region => [region.originalLineNumber, region.modifiedLineNumber, region.lineCount]),
+      lines: [original.getLineCount(), modified.getLineCount()], identical,
+    };
+    await shown(split, { original, modified });
+    await frame();
+    result.gaps = [await gaps(split.getOriginalEditor()), await gaps(split.getModifiedEditor())];
+    return result;
+  } finally {
+    inline.setModel(null);
+    split.setModel(null);
+    original.dispose();
+    modified.dispose();
+  }
+};
+// The same, but as somebody searching in the diff does it, through the find box.
+const box = inline.getModifiedEditor();
+window.search = async ({ text, query, regex, case: matchCase = false, word = false, within }) => {
+  const model = monaco.editor.createModel(text, 'plaintext');
+  inline.setModel(null);
+  box.setModel(model);
+  const find = box.getContribution('editor.contrib.findController');
+  try {
+    await find.start({ forceRevealReplace: false, seedSearchStringFromSelection: 'none', shouldFocus: 0, shouldAnimate: false, updateSearchScope: false, loop: true });
+    find.getState().change({ searchString: query, isRegex: regex, matchCase, wholeWord: word, searchScope: within ? [new monaco.Range(...within)] : null }, false);
+    const matches = find._model._decorations._decorations.map(id => numbers(model.getDecorationRange(id)));
+    let bad = false;
+    if (regex && query) try { new RegExp(query, 'gu'); } catch { bad = true; }
+    if (bad && matches.length) throw new Error('A bad pattern has matches');
+    return bad ? 'bad' : matches;
+  } finally {
+    find.closeFindWidget();
+    box.setModel(null);
+    model.dispose();
+  }
+};
+window.ready = true;
+</script>

@@ -203,13 +203,13 @@ async fn merge_pr_sends_method_and_maps_405() {
     .await;
     let a = adapter(&base);
 
-    a.merge_pr(&repo(), 42, MergeMethod::Squash).await.unwrap();
+    a.merge_pr(&repo(), 42, MergeMethod::Squash, None).await.unwrap();
     let r = rx.recv().await.unwrap();
     assert_eq!(r.method, "PUT");
     assert_eq!(r.path, "/repos/owner/repo/pulls/42/merge");
     assert!(r.body.contains("\"merge_method\":\"squash\""), "{}", r.body);
 
-    let err = a.merge_pr(&repo(), 42, MergeMethod::Merge).await.unwrap_err();
+    let err = a.merge_pr(&repo(), 42, MergeMethod::Merge, None).await.unwrap_err();
     assert!(matches!(err, IntegrationsError::NotMergeable), "{err:?}");
     assert!(!err.to_string().contains("SECRETTOKEN"));
 }
@@ -299,7 +299,7 @@ async fn add_comment_posts_body_and_parses() {
     .await;
     let a = adapter(&base);
     let c = a.add_comment(&repo(), 7, "lgtm").await.unwrap();
-    assert_eq!(c.id, 1001);
+    assert_eq!(c.id, "1001");
     assert_eq!(c.body, "lgtm");
     assert_eq!(c.author.login, "carol");
     let r = rx.recv().await.unwrap();
@@ -318,13 +318,13 @@ async fn list_comments_parses_history() {
     )])
     .await;
     let a = adapter(&base);
-    let cs = a.list_comments(&repo(), 7).await.unwrap();
+    let cs = a.list_comments(&repo(), 7).await.unwrap().comments;
     assert_eq!(cs.len(), 2);
-    assert_eq!(cs[0].id, 1);
+    assert_eq!(cs[0].id, "1");
     assert_eq!(cs[1].author.login, "alice");
     let r = rx.recv().await.unwrap();
     assert_eq!(r.method, "GET");
-    assert_eq!(r.path, "/repos/owner/repo/issues/7/comments");
+    assert_eq!(r.path, "/repos/owner/repo/issues/7/comments?per_page=100&page=1");
 }
 
 #[tokio::test]
@@ -464,7 +464,7 @@ async fn list_reviews_maps_states_and_request_shape() {
     let reviews = a.list_reviews(&repo(), 42).await.unwrap();
     let r = rx.recv().await.unwrap();
     assert_eq!(r.method, "GET");
-    assert_eq!(r.path, "/repos/owner/repo/pulls/42/reviews?per_page=100");
+    assert_eq!(r.path, "/repos/owner/repo/pulls/42/reviews?per_page=100&page=1");
     assert_eq!(header(&r, "authorization"), format!("Bearer {TOKEN}"));
     assert_eq!(reviews.len(), 4);
     assert_eq!(reviews[0].id, 101);
@@ -493,13 +493,13 @@ async fn submit_review_sends_event_and_body() {
     .await;
     let a = adapter(&base);
 
-    a.submit_review(&repo(), 42, ReviewState::Approved, "").await.unwrap();
+    a.submit_review(&repo(), 42, ReviewState::Approved, "", None).await.unwrap();
     let r = rx.recv().await.unwrap();
     assert_eq!(r.method, "POST");
     assert_eq!(r.path, "/repos/owner/repo/pulls/42/reviews");
     assert!(r.body.contains("\"event\":\"APPROVE\""), "{}", r.body);
 
-    a.submit_review(&repo(), 42, ReviewState::ChangesRequested, "needs tests").await.unwrap();
+    a.submit_review(&repo(), 42, ReviewState::ChangesRequested, "needs tests", None).await.unwrap();
     let r2 = rx.recv().await.unwrap();
     assert!(r2.body.contains("\"event\":\"REQUEST_CHANGES\""), "{}", r2.body);
     assert!(r2.body.contains("\"body\":\"needs tests\""), "{}", r2.body);
@@ -516,7 +516,7 @@ async fn submit_review_maps_provider_refusal_without_leaking_token() {
     )])
     .await;
     let a = adapter(&base);
-    let err = a.submit_review(&repo(), 42, ReviewState::Approved, "").await.unwrap_err();
+    let err = a.submit_review(&repo(), 42, ReviewState::Approved, "", None).await.unwrap_err();
     assert!(matches!(err, IntegrationsError::Http { status: 422, .. }), "{err:?}");
     assert!(err.to_string().contains("own pull request"), "{err}");
     assert!(!err.to_string().contains("SECRETTOKEN"), "token leaked: {err}");
@@ -702,4 +702,139 @@ async fn repo_info_and_branches() {
     assert_eq!(a.list_branches(&repo()).await.unwrap(), ["main", "fix/a"]);
     assert_eq!(rx.recv().await.unwrap().path, "/repos/owner/repo");
     assert_eq!(rx.recv().await.unwrap().path, "/repos/owner/repo/branches?per_page=100&page=1");
+}
+
+#[tokio::test]
+async fn only_the_commits_that_were_seen_are_merged_and_reviewed() {
+    let (base, mut rx) = mock_server(vec![
+        ok(r#"{"number":42,"title":"T","state":"open","user":null,"head":{"ref":"x","sha":"abc"},"base":{"ref":"main"},"created_at":"","updated_at":"","html_url":""}"#),
+        ("409 Conflict", r#"{"message":"Head branch was modified"}"#, vec![]),
+        ok(r#"{"id":1,"user":null,"state":"APPROVED"}"#),
+        ("409 Conflict", "{}", vec![]),
+    ])
+    .await;
+    let a = adapter(&base);
+    let seen = a.get_pr(&repo(), 42).await.unwrap().head_commit;
+    assert_eq!(seen.as_deref(), Some("abc"));
+    rx.recv().await.unwrap();
+    let error = a.merge_pr(&repo(), 42, MergeMethod::Merge, seen.as_deref()).await.unwrap_err();
+    assert!(matches!(error, IntegrationsError::NewCommits), "{error:?}");
+    assert!(rx.recv().await.unwrap().body.contains(r#""sha":"abc""#));
+    a.submit_review(&repo(), 42, ReviewState::Approved, "", seen.as_deref()).await.unwrap();
+    assert!(rx.recv().await.unwrap().body.contains(r#""commit_id":"abc""#));
+    // Nobody said which ones.
+    let error = a.merge_pr(&repo(), 42, MergeMethod::Merge, None).await.unwrap_err();
+    assert!(!matches!(error, IntegrationsError::NewCommits), "{error:?}");
+    assert!(!rx.recv().await.unwrap().body.contains("sha"));
+}
+
+/// So many comments, and the header that tells the last page.
+fn comments(ids: std::ops::RangeInclusive<u32>, last: &str) -> Canned {
+    let one = |id| format!(r#"{{"id":{id},"body":"","created_at":"","user":null}}"#);
+    let page = format!("[{}]", ids.map(one).collect::<Vec<_>>().join(","));
+    // Elsewhere on purpose: only the number counts.
+    let link = format!(
+        r#"<https://evil.invalid/?per_page=100&page=2>; rel="next", <https://evil.invalid/?per_page=100&page={last}>; rel="last""#
+    );
+    ("200 OK", page.leak(), vec![("Link", link.leak())])
+}
+
+/// The last page: only the way back.
+fn last_comments(ids: std::ops::RangeInclusive<u32>) -> Canned {
+    let (status, page, _) = comments(ids, "1");
+    (status, page, vec![("Link", r#"<https://evil.invalid/?per_page=100&page=1>; rel="first""#)])
+}
+
+#[tokio::test]
+async fn all_pages_of_a_discussion_are_read() {
+    let (base, mut rx) = mock_server(vec![comments(1..=100, "2"), last_comments(101..=130)]).await;
+    let all = adapter(&base).list_comments(&repo(), 7).await.unwrap();
+    assert_eq!((all.comments.len(), all.has_more), (130, false));
+    assert_eq!(all.comments.last().unwrap().id, "130");
+    rx.recv().await.unwrap();
+    assert_eq!(rx.recv().await.unwrap().path, "/repos/owner/repo/issues/7/comments?per_page=100&page=2");
+}
+
+#[tokio::test]
+async fn of_a_very_long_discussion_the_end_is_read() {
+    let mut pages = vec![comments(1..=100, "9")];
+    pages.extend((3..8).map(|page| comments(page * 100 + 1..=page * 100 + 100, "9")));
+    pages.push(last_comments(801..=820));
+    let (base, mut rx) = mock_server(pages).await;
+    let end = adapter(&base).list_comments(&repo(), 7).await.unwrap();
+    assert_eq!((end.comments.len(), end.has_more), (500, true));
+    let ids = [&end.comments[0], &end.comments[499]].map(|comment| comment.id.as_str());
+    assert_eq!(ids, ["321", "820"]);
+    let mut asked = Vec::new();
+    for _ in 0..7 {
+        asked.push(rx.recv().await.unwrap().path.rsplit_once('=').unwrap().1.to_owned());
+    }
+    assert_eq!(asked, ["1", "4", "5", "6", "7", "8", "9"]);
+}
+
+/// The end is where the pages end, whatever was said about it.
+#[tokio::test]
+async fn the_end_of_a_discussion_is_found_without_a_good_last_page() {
+    let only_next = |ids| -> Canned {
+        let (status, page, _) = comments(ids, "1");
+        (status, page, vec![("Link", r#"<https://api.github.com/x?page=2>; rel="next""#)])
+    };
+    let no_header = |ids| -> Canned {
+        let (status, page, _) = comments(ids, "1");
+        (status, page, vec![])
+    };
+    for (name, pages, first, last) in [
+        (
+            "no last page",
+            vec![only_next(1..=100), only_next(101..=200), last_comments(201..=230)],
+            "1",
+            "230",
+        ),
+        ("not a number", vec![comments(1..=100, "many"), last_comments(101..=130)], "1", "130"),
+        ("too small", vec![comments(1..=100, "1"), last_comments(101..=130)], "1", "130"),
+        (
+            "too large",
+            vec![comments(1..=100, "50"), ok("[]"), comments(101..=200, "50"), last_comments(201..=230)],
+            "1",
+            "230",
+        ),
+        ("no header", vec![no_header(1..=100), no_header(101..=130)], "1", "130"),
+        ("some twice", vec![only_next(1..=100), last_comments(100..=130)], "1", "130"),
+    ] {
+        let (base, _rx) = mock_server(pages).await;
+        let all = adapter(&base).list_comments(&repo(), 7).await.expect(name);
+        let count = last.parse::<usize>().unwrap();
+        assert_eq!((all.comments.len(), all.has_more), (count, false), "{name}");
+        let ends = [&all.comments[0], all.comments.last().unwrap()].map(|comment| comment.id.as_str());
+        assert_eq!(ends, [first, last], "{name}");
+    }
+}
+
+/// The old ones must not pass for the newest.
+#[tokio::test]
+async fn a_discussion_without_an_end_is_an_error() {
+    let pages = (0..60).map(|page| comments(page * 100 + 1..=page * 100 + 100, "many")).collect();
+    let (base, mut rx) = mock_server(pages).await;
+    let requests = tokio::spawn(async move {
+        let mut count = 0;
+        while rx.recv().await.is_some() {
+            count += 1;
+            if count == 50 {
+                break;
+            }
+        }
+        count
+    });
+    let error = adapter(&base).list_comments(&repo(), 7).await.unwrap_err();
+    assert!(matches!(error, IntegrationsError::BadResponse(_)), "{error:?}");
+    assert_eq!(requests.await.unwrap(), 50);
+}
+
+/// Nobody could tell a part from the whole.
+#[tokio::test]
+async fn a_page_that_fails_is_an_error() {
+    let failed = ("500 Internal Server Error", "{}", vec![]);
+    let (base, _rx) = mock_server(vec![comments(1..=100, "2"), failed]).await;
+    let error = adapter(&base).list_comments(&repo(), 7).await.unwrap_err();
+    assert!(matches!(error, IntegrationsError::Http { status: 500, .. }), "{error:?}");
 }

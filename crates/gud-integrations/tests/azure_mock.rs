@@ -39,7 +39,7 @@ type Canned = (&'static str, &'static str, Vec<(&'static str, &'static str)>);
 async fn mock_server(responses: Vec<Canned>) -> (String, mpsc::Receiver<Recorded>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let (tx, rx) = mpsc::channel(16);
+    let (tx, rx) = mpsc::channel(128);
     let responses = Arc::new(responses);
     tokio::spawn(async move {
         let mut idx = 0usize;
@@ -323,7 +323,7 @@ async fn merge_pr_gets_then_patches_with_strategy() {
         mock_server(vec![ok(ACTIVE_PR), ok(r#"{"pullRequestId":42,"status":"completed"}"#)]).await;
     let a = adapter(&base);
 
-    a.merge_pr(&repo(), 42, MergeMethod::Merge).await.unwrap();
+    a.merge_pr(&repo(), 42, MergeMethod::Merge, None).await.unwrap();
     let r1 = rx.recv().await.unwrap();
     assert_eq!(r1.method, "GET");
     assert!(
@@ -356,7 +356,7 @@ async fn merge_pr_strategy_wire_values() {
     for (method, wire) in [(MergeMethod::Squash, "squash"), (MergeMethod::Rebase, "rebase")] {
         let (base, mut rx) = mock_server(vec![ok(ACTIVE_PR), ok(r#"{"status":"completed"}"#)]).await;
         let a = adapter(&base);
-        a.merge_pr(&repo(), 42, method).await.unwrap();
+        a.merge_pr(&repo(), 42, method, None).await.unwrap();
         let _get = rx.recv().await.unwrap();
         let patch = rx.recv().await.unwrap();
         assert!(patch.body.contains(&format!("\"mergeStrategy\":\"{wire}\"")), "{}", patch.body);
@@ -372,7 +372,7 @@ async fn merge_pr_precheck_non_active_is_not_mergeable() {
     )])
     .await;
     let a = adapter(&base);
-    let err = a.merge_pr(&repo(), 42, MergeMethod::Merge).await.unwrap_err();
+    let err = a.merge_pr(&repo(), 42, MergeMethod::Merge, None).await.unwrap_err();
     assert!(matches!(err, IntegrationsError::NotMergeable), "{err:?}");
     let r = rx.recv().await.unwrap();
     assert_eq!(r.method, "GET");
@@ -384,7 +384,7 @@ async fn merge_pr_409_is_not_mergeable_and_400_is_http() {
     // Bitbucket 409 parity).
     let (base, _rx) = mock_server(vec![ok(ACTIVE_PR), ("409 Conflict", "{}", vec![])]).await;
     let a = adapter(&base);
-    let err = a.merge_pr(&repo(), 42, MergeMethod::Merge).await.unwrap_err();
+    let err = a.merge_pr(&repo(), 42, MergeMethod::Merge, None).await.unwrap_err();
     assert!(matches!(err, IntegrationsError::NotMergeable), "{err:?}");
     assert!(!err.to_string().contains("SECRETTOKEN"));
 
@@ -395,7 +395,7 @@ async fn merge_pr_409_is_not_mergeable_and_400_is_http() {
     ])
     .await;
     let a = adapter(&base);
-    let err = a.merge_pr(&repo(), 42, MergeMethod::Rebase).await.unwrap_err();
+    let err = a.merge_pr(&repo(), 42, MergeMethod::Rebase, None).await.unwrap_err();
     match err {
         IntegrationsError::Http { status, body } => {
             assert_eq!(status, 400);
@@ -414,7 +414,7 @@ async fn add_comment_posts_thread_and_parses() {
     .await;
     let a = adapter(&base);
     let c = a.add_comment(&repo(), 7, "lgtm").await.unwrap();
-    assert_eq!(c.id, 1001);
+    assert_eq!(c.id, "99/1001");
     assert_eq!(c.body, "lgtm");
     assert_eq!(c.author.login, "Carol");
     let r = rx.recv().await.unwrap();
@@ -437,7 +437,7 @@ async fn list_comments_flattens_threads_oldest_first() {
     let (base, mut rx) = mock_server(vec![ok(
         r#"{"value":[
           {"id":1,"comments":[
-            {"id":2,"content":"second","publishedDate":"2026-12-20T09:00:00Z","author":{"displayName":"Alice"},"commentType":1}
+            {"id":1,"content":"second","publishedDate":"2026-12-20T09:00:00Z","author":{"displayName":"Alice"},"commentType":1}
           ]},
           {"id":3,"comments":[
             {"id":1,"content":"first","publishedDate":"2026-12-19T09:00:00Z","author":{"displayName":"Bob"},"commentType":1}
@@ -446,11 +446,13 @@ async fn list_comments_flattens_threads_oldest_first() {
     )])
     .await;
     let a = adapter(&base);
-    let cs = a.list_comments(&repo(), 7).await.unwrap();
+    let cs = a.list_comments(&repo(), 7).await.unwrap().comments;
     assert_eq!(cs.len(), 2);
     assert_eq!(cs[0].body, "first");
     assert_eq!(cs[0].author.login, "Bob");
     assert_eq!(cs[1].body, "second");
+    // Each thread begins with 1.
+    assert_eq!([&cs[0].id, &cs[1].id], ["3/1", "1/1"]);
     let r = rx.recv().await.unwrap();
     assert_eq!(r.method, "GET");
     assert!(
@@ -519,24 +521,79 @@ async fn closed_work_items_quote_their_states_and_may_be_none() {
 #[tokio::test]
 async fn work_item_comments_have_their_own_endpoint() {
     let (base, mut rx) = mock_server(vec![
-        ok(r#"{"comments":[{"id":1,"text":"<div>Hi <i>all</i></div>","createdBy":{"displayName":"Ann"},"createdDate":"2026-01-01T00:00:00Z"},
-              {"id":2,"text":"gone","isDeleted":true},{"commentId":3,"text":"**md** <T>","format":"markdown"}]}"#),
+        ok(r#"{"comments":[{"commentId":3,"text":"**md** <T>","format":"markdown"},{"id":2,"text":"gone","isDeleted":true},
+              {"id":1,"text":"<div>Hi <i>all</i></div>","createdBy":{"displayName":"Ann"},"createdDate":"2026-01-01T00:00:00Z"}]}"#),
         ok(r#"{"commentId":4,"text":"a &lt; b<br>c"}"#),
     ])
     .await;
     let a = adapter(&base);
-    let comments = a.list_issue_comments(&repo(), 5).await.unwrap();
+    let comments = a.list_issue_comments(&repo(), 5).await.unwrap().comments;
     assert_eq!(
-        comments.iter().map(|c| (c.id, c.body.as_str())).collect::<Vec<_>>(),
-        [(1, "Hi *all*"), (3, "**md** <T>")]
+        comments.iter().map(|c| (c.id.as_str(), c.body.as_str())).collect::<Vec<_>>(),
+        [("1", "Hi *all*"), ("3", "**md** <T>")]
     );
     let path = rx.recv().await.unwrap().path;
     assert_eq!(
         path,
-        "/myorg/myproject/_apis/wit/workItems/5/comments?order=asc&$top=200&api-version=7.1-preview.4"
+        "/myorg/myproject/_apis/wit/workItems/5/comments?order=desc&$top=200&api-version=7.1-preview.4"
     );
     assert_eq!(a.add_issue_comment(&repo(), 5, "a < b\nc").await.unwrap().body, "a < b\nc");
     assert!(rx.recv().await.unwrap().body.contains("a &lt; b<br>c"));
+}
+
+/// These comments, newest first, and the mark by which the next ones are found.
+fn work_item_page(numbers: std::ops::RangeInclusive<usize>, next: impl Into<serde_json::Value>) -> Canned {
+    let next = next.into();
+    let comments: Vec<_> = numbers.rev().map(|id| serde_json::json!({ "id": id, "text": "hi" })).collect();
+    let body = serde_json::json!({
+        "comments": comments, "continuationToken": next, "nextPage": "https://elsewhere.invalid/steal",
+    });
+    ok(body.to_string().leak())
+}
+
+async fn work_item_comments(pages: Vec<Canned>) -> (Vec<usize>, bool) {
+    let (base, _rx) = mock_server(pages).await;
+    let found = adapter(&base).list_issue_comments(&repo(), 5).await.unwrap();
+    (found.comments.iter().map(|comment| comment.id.parse().unwrap()).collect(), found.has_more)
+}
+
+#[tokio::test]
+async fn all_pages_of_work_item_comments_are_read() {
+    // Its documentation says that the mark is a text. A number would do too.
+    let pages = vec![
+        work_item_page(301..=400, "a b&c"),
+        work_item_page(201..=300, 77),
+        work_item_page(1..=200, serde_json::Value::Null),
+    ];
+    let (base, mut rx) = mock_server(pages).await;
+    let found = adapter(&base).list_issue_comments(&repo(), 5).await.unwrap();
+    let ids: Vec<_> = found.comments.iter().map(|comment| comment.id.parse::<usize>().unwrap()).collect();
+    assert_eq!((ids, found.has_more), (Vec::from_iter(1..=400), false));
+    // Asked at the same place, whatever address comes with it, and with the last
+    // mark alone.
+    let first =
+        "/myorg/myproject/_apis/wit/workItems/5/comments?order=desc&$top=200&api-version=7.1-preview.4";
+    for mark in ["", "&continuationToken=a%20b%26c", "&continuationToken=77"] {
+        assert_eq!(rx.recv().await.unwrap().path, format!("{first}{mark}"));
+    }
+}
+
+#[tokio::test]
+async fn of_very_many_work_item_comments_the_newest_are_read() {
+    let page = |first: usize| work_item_page(first..=first + 199, format!("before {first}"));
+    let found = work_item_comments(vec![page(801), page(601), page(401)]).await;
+    assert_eq!(found, (Vec::from_iter(501..=1000), true));
+    let (base, _rx) = mock_server(vec![page(801)]).await;
+    assert!(adapter(&base).list_issue_comments(&repo(), 5).await.is_err(), "no shorter list");
+}
+
+#[tokio::test]
+async fn a_work_item_whose_comments_have_no_end_is_left() {
+    let single = |at: usize| work_item_page(1000 - at..=1000 - at, at + 1);
+    let found = work_item_comments((0..90).map(single).collect()).await;
+    assert_eq!(found, (Vec::from_iter(951..=1000), true));
+    let same = |_| work_item_page(1..=200, "again");
+    assert_eq!(work_item_comments((0..90).map(same).collect()).await, (Vec::from_iter(1..=200), true));
 }
 
 #[tokio::test]
@@ -619,7 +676,7 @@ async fn sign_in_page_means_the_token_was_rejected() {
     let a = adapter(&base);
     let rejected = |e: IntegrationsError| matches!(e, IntegrationsError::Auth { status: 401 });
     assert!(rejected(a.list_prs(&repo(), PrState::Open, 50).await.unwrap_err()));
-    assert!(rejected(a.merge_pr(&repo(), 42, MergeMethod::Merge).await.unwrap_err()));
+    assert!(rejected(a.merge_pr(&repo(), 42, MergeMethod::Merge, None).await.unwrap_err()));
 }
 
 #[tokio::test]
@@ -729,4 +786,32 @@ async fn account_repos_are_those_of_the_organization_by_project() {
     assert_eq!(repos[1].clone_url, "https://myorg@dev.azure.com/myorg/Shop/_git/web");
     // Without the organization there is nothing to ask for.
     assert!(matches!(adapter(&base).list_account_repos(1).await, Err(IntegrationsError::Config(_))));
+}
+
+#[tokio::test]
+async fn only_the_commits_that_were_seen_are_merged() {
+    let moved = r#"{"pullRequestId":42,"title":"T","status":"active","lastMergeSourceCommit":{"commitId":"0ddba11"}}"#;
+    let conflict = || ("409 Conflict", "{}", vec![]);
+    let (base, mut rx) = mock_server(vec![
+        ok(moved),
+        // They come between the look and the merge.
+        ok(ACTIVE_PR),
+        conflict(),
+        ok(moved),
+        // It is something else.
+        ok(ACTIVE_PR),
+        conflict(),
+        ok(ACTIVE_PR),
+    ])
+    .await;
+    let a = adapter(&base);
+    let mut methods = Vec::new();
+    for (is_ahead, requests) in [(true, 1), (true, 3), (false, 3)] {
+        let error = a.merge_pr(&repo(), 42, MergeMethod::Merge, Some("deadbeef")).await.unwrap_err();
+        assert_eq!(matches!(error, IntegrationsError::NewCommits), is_ahead, "{error:?}");
+        for _ in 0..requests {
+            methods.push(rx.recv().await.unwrap().method);
+        }
+    }
+    assert_eq!(methods, ["GET", "GET", "PATCH", "GET", "GET", "PATCH", "GET"]);
 }

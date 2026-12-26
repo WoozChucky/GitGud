@@ -1,10 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { DetailCard } from '../../shared/DetailCard';
 import { EmptyState } from '../../shared/EmptyState';
 import { HoverRow } from '../../shared/HoverCard';
-import { STATE_KEYS, type Issue } from '../../shared/hosting';
+import { STATE_KEYS, type Host, type Issue } from '../../shared/hosting';
 import { Icon } from '../../shared/Icon';
-import { matchesQuery, RepoItemsNotice, useRepoItems } from '../../shared/repoItems';
+import { matchesQuery, repoKey, RepoItemsNotice, useRepoItems } from '../../shared/repoItems';
 import type { Shell } from '../../shared/shell';
 import { Toggle } from '../../shared/Toggle';
 import { IssueDialog } from './IssueDialog';
@@ -47,9 +47,31 @@ function RepoIssues({ shell, repoPath, active, state, search, revision, poll, on
   state: Issue['state']; search: string; onSearch: (search: string) => void; onReload: () => void;
 }) {
   const { t } = shell;
-  const { view, provider, loaded } = useRepoItems<Issue>({ shell, command: 'repo_issues', repoPath, state, limit: LIMIT, active, revision, poll, onCount });
-  const [selected, setSelected] = useState<Issue | null>(null);
+  const { view, host, loaded } = useRepoItems<Issue>({ shell, command: 'repo_issues', repoPath, state, limit: LIMIT, active, revision, poll, onCount });
+  const [opened, setOpened] = useState<{ host: Host; issue: Issue } | null>(null);
+  // `origin` can be another repository by now: the same number is another issue
+  // there. Only a click opens one.
+  const isElsewhere = opened !== null && host !== null && repoKey(opened.host) !== repoKey(host);
+  const selected = isElsewhere ? null : opened?.issue ?? null;
+  useEffect(() => { if (isElsewhere) setOpened(null); }, [isElsewhere]);
   const items = view.kind === 'items' ? view.items : [];
+  useEffect(() => {
+    if (!selected || !host || view.kind !== 'items') return;
+    const show = (issue: Issue) => {
+      if (issue.state !== selected.state) shell.toast(t(issue.state === 'closed' ? 'tabs.issues.nowClosed' : 'tabs.issues.nowOpen', { number: issue.number }));
+      setOpened(current => current && { ...current, issue });
+    };
+    const is = (issue: Issue) => issue.number === selected.number;
+    const listed = items.find(is);
+    if (listed) return show(listed);
+    if (selected.state !== state) return;
+    // Somebody may have closed it. When it is not among those either, nobody
+    // knows what became of it.
+    let live = true;
+    shell.invoke<Issue[]>('repo_issues', { host, stateFilter: state === 'open' ? 'closed' : 'open', limit: LIMIT })
+      .then(others => { const other = others.find(is); if (live && other) show(other); }, () => {});
+    return () => { live = false; };
+  }, [loaded, selected?.number]);
   const found = items.filter(issue => matchesQuery(search, '#' + issue.number, issue.title, issue.author.login,
     issue.kind ?? '', issue.status ?? '', ...issue.assignees.map(user => user.login), ...issue.labels.map(label => label.name)));
 
@@ -59,13 +81,13 @@ function RepoIssues({ shell, repoPath, active, state, search, revision, poll, on
     <RepoItemsNotice id="issues" icon="ring" view={view} empty={t('tabs.issues.noIssues', { state: t(STATE_KEYS[state]) })} shell={shell} onRetry={onReload}/>
     <div id="issues-list">
       {view.kind === 'loading' && <p className="hint">{t('common.loading')}</p>}
-      {found.map(issue => <IssueRow key={issue.number} issue={issue} shell={shell} onClick={() => setSelected(issue)}/>)}
+      {found.map(issue => <IssueRow key={issue.number} issue={issue} shell={shell} onClick={() => { if (host) setOpened({ host, issue }); }}/>)}
       {items.length > 0 && !found.length && <EmptyState icon="search" title={t('tabs.pulls.noMatch')} hint={t('tabs.pulls.noMatchHint')} compact/>}
       {items.length >= LIMIT && <p className="hint issues-limit">{t('tabs.issues.limited', { n: LIMIT })}</p>}
     </div>
-    {selected && provider && <IssueDialog key={selected.number} issue={items.find(issue => issue.number === selected.number) ?? selected}
-      {...{ shell, repoPath, provider, revision: loaded }} onClose={() => setSelected(null)}
-      onCreateBranch={() => { setSelected(null); onCreateBranch(issueBranch(selected)); }}/>}
+    {selected && host && <IssueDialog key={selected.number} issue={items.find(issue => issue.number === selected.number) ?? selected}
+      {...{ shell, host, revision: loaded }} onClose={() => setOpened(null)}
+      onCreateBranch={() => { setOpened(null); onCreateBranch(issueBranch(selected)); }}/>}
   </>;
 }
 

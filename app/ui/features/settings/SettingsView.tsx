@@ -5,6 +5,7 @@ import { ProfileSettings } from '../profiles/ProfileSettings';
 import { AiSettings } from './AiSettings';
 import { Integrations } from './Integrations';
 import { EditSettings, GeneralSettings, ToolSettings } from './Preferences';
+import { Remembered } from './Remembered';
 import './settings.css';
 
 const TABS: Array<{ id: SettingsTab; icon: IconName; label: string }> = [
@@ -33,7 +34,7 @@ export function SettingsView({ tab }: { tab: SettingsTab }) {
     <main id="settings-body" key={profile}>
       <h1>{t(TABS.find(other => other.id === tab)!.label)}</h1>
       <p className="set-applies"><Icon name="person"/>{t('profiles.appliesTo', { name })}</p>
-      {ui && { profile: <ProfileSettings/>, general: <GeneralSettings/>, edit: <EditSettings/>, tools: <ToolSettings/>, ai: <AiSettings/>, integrations: <Integrations/> }[tab]}
+      {ui && { profile: <ProfileSettings/>, general: <GeneralSettings/>, edit: <EditSettings/>, tools: <ToolSettings/>, ai: <AiSettings/>, integrations: <><Integrations/><Remembered/></> }[tab]}
     </main>
   </div>;
 }

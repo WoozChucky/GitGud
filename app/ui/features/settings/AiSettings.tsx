@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
-import { useApp } from '../../app/context';
+import { useApp, useAppState } from '../../app/context';
 import { Icon } from '../../shared/Icon';
 import { confirmDialog, openForm } from '../overlays/overlays';
 import { Row, Section, TextSetting } from './parts';
 
-type Provider = { name: string; base_url: string; models: string[]; default_model: string | null; has_key: boolean };
+type Provider = { name: string; base_url: string; models: string[]; default_model: string | null; has_key: boolean;
+  /** Another provider that Windows keeps the same key for. */
+  shares_key_with: string | null };
 type Config = { providers: Provider[]; active: string | null; commit_message_model: string | null; explain_model: string | null; user_instructions: string };
 type Preset = { label: string; name: string; url: string; models: string };
 
@@ -17,12 +19,15 @@ const PRESETS: Preset[] = [
 
 export function AiSettings() {
   const { app, t } = useApp();
+  // Kept by the dialogs opened from here, also when another one is chosen.
+  const profile = useAppState(state => state.profile);
   const [config, setConfig] = useState<Config | null>(null);
-  const run = (command: string, args?: Record<string, unknown>) => app.backend.invoke<Config>(command, args).then(config => {
+  const run = (command: string, args?: Record<string, unknown>) => app.backend.invoke<Config>(command, { profile, ...args }).then(config => {
     setConfig(config);
     app.store.set({ ai: config.active });
   });
-  useEffect(() => { run('ai_get_config').catch(app.fail); }, []);
+  const revision = useAppState(state => state.revision);
+  useEffect(() => { run('ai_get_config').catch(app.fail); }, [revision]);
   if (!config) return <p className="hint">{t('common.loading')}</p>;
 
   const edit = (provider: Provider | null, preset?: Preset) => openForm({
@@ -37,6 +42,7 @@ export function AiSettings() {
     ],
     submit: async values => {
       const name = provider?.name ?? String(values.name).trim();
+      if (!provider && config.providers.some(other => other.name === name)) return t('settings.aiForm.nameTaken', { name });
       const first = !config.providers.length;
       await run('ai_save_provider', {
         name, baseUrl: String(values.url).trim(), models: String(values.models).split(',').map(model => model.trim()).filter(Boolean),
@@ -48,7 +54,7 @@ export function AiSettings() {
     },
   }, t);
   const remove = async (provider: Provider) => {
-    if (await confirmDialog({ title: t('settings.aiForm.removeTitle', { name: provider.name }), message: t('settings.aiForm.removeHint'), confirmLabel: t('common.remove'), danger: true }, t)) {
+    if (await confirmDialog({ title: t('settings.aiForm.removeTitle', { name: provider.name }), message: provider.shares_key_with ? t('settings.aiForm.removeShared', { name: provider.shares_key_with }) : t('settings.aiForm.removeHint'), confirmLabel: t('common.remove'), danger: true }, t)) {
       run('ai_delete_provider', { name: provider.name }).catch(app.fail);
     }
   };
@@ -66,7 +72,8 @@ export function AiSettings() {
   return <>
     <Section title={t('settings.ai.providers')} hint={t('settings.ai.byokHint')}>
       {config.providers.map(provider => <div className="set-card" key={provider.name}>
-        <div className="set-card-main"><strong>{provider.name}</strong><span className="hint">{provider.base_url}</span></div>
+        <div className="set-card-main"><strong>{provider.name}</strong><span className="hint">{provider.base_url}</span>
+          {provider.shares_key_with && <span className="set-warning">{t('settings.ai.sharesKey', { name: provider.shares_key_with })}</span>}</div>
         {provider.has_key && <span className="badge">{t('settings.ai.keyStored')}</span>}
         <button onClick={() => void edit(provider)}>{t('common.edit')}</button>
         <button className="icon-btn" title={t('common.remove')} aria-label={t('common.remove')} onClick={() => void remove(provider)}><Icon name="trash"/></button>

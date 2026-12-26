@@ -1,0 +1,53 @@
+{
+  "drops": [
+    { "open": "a b c d", "drag": "a", "lines": [null, null, 2, 3, 4], "orders": [null, null, "b a c d", "b c a d", "b c d a"] },
+    { "open": "a b c d", "drag": "c", "lines": [0, 1, null, null, 4], "orders": ["c a b d", "a c b d", null, null, "a b d c"] },
+    { "open": "a b c d", "drag": "d", "lines": [0, 1, 2, null, null], "orders": ["d a b c", "a d b c", "a b d c", null, null] },
+    { "open": "a", "drag": "a", "lines": [null, null], "orders": [null, null] },
+    { "open": "a b", "drag": "gone", "lines": [null, null, null], "orders": [null, null, null] },
+
+    { "open": "a b b/x b/x/y b/z c d", "drag": "a",
+      "lines": [null, null, 5, 5, 5, 5, 6, 7],
+      "orders": [null, null, "b b/x b/x/y b/z a c d", "b b/x b/x/y b/z a c d", "b b/x b/x/y b/z a c d", "b b/x b/x/y b/z a c d", "b b/x b/x/y b/z c a d", "b b/x b/x/y b/z c d a"] },
+    { "open": "a b b/x b/x/y b/z c d", "drag": "b",
+      "lines": [0, null, null, null, null, null, 6, 7],
+      "orders": ["b b/x b/x/y b/z a c d", null, null, null, null, null, "a c b b/x b/x/y b/z d", "a c d b b/x b/x/y b/z"] },
+    { "open": "a b b/x b/x/y b/z c d", "drag": "c",
+      "lines": [0, 1, null, null, null, null, null, 7],
+      "orders": ["c a b b/x b/x/y b/z d", "a c b b/x b/x/y b/z d", null, null, null, null, null, "a b b/x b/x/y b/z d c"] },
+    { "open": "a b b/x b/x/y b/z c d", "drag": "b/x",
+      "lines": [null, null, null, null, null, 5, 5, 5],
+      "orders": [null, null, null, null, null, "a b b/z b/x b/x/y c d", "a b b/z b/x b/x/y c d", "a b b/z b/x b/x/y c d"] },
+    { "open": "a b b/x b/x/y b/z c d", "drag": "b/z",
+      "lines": [2, 2, 2, null, null, null, null, null],
+      "orders": ["a b b/z b/x b/x/y c d", "a b b/z b/x b/x/y c d", "a b b/z b/x b/x/y c d", null, null, null, null, null] },
+    { "open": "a b b/x b/x/y b/z c d", "drag": "b/x/y",
+      "lines": [null, null, null, null, null, null, null, null],
+      "orders": [null, null, null, null, null, null, null, null] },
+    { "open": "b/x a", "drag": "b/x", "lines": [null, null, 2], "orders": [null, null, "a b/x"] }
+  ],
+  "steps": [
+    { "open": "a b c", "move": "a", "left": null, "right": "b a c" },
+    { "open": "a b c", "move": "b", "left": "b a c", "right": "a c b" },
+    { "open": "a b c", "move": "c", "left": "a c b", "right": null },
+    { "open": "a", "move": "a", "left": null, "right": null },
+    { "open": "a", "move": "gone", "left": null, "right": null },
+    { "open": "a b b/x b/x/y b/z c d", "move": "a", "left": null, "right": "b b/x b/x/y b/z a c d" },
+    { "open": "a b b/x b/x/y b/z c d", "move": "b", "left": "b b/x b/x/y b/z a c d", "right": "a c b b/x b/x/y b/z d" },
+    { "open": "a b b/x b/x/y b/z c d", "move": "c", "left": "a c b b/x b/x/y b/z d", "right": "a b b/x b/x/y b/z d c" },
+    { "open": "a b b/x b/x/y b/z c d", "move": "b/x", "left": null, "right": "a b b/z b/x b/x/y c d" },
+    { "open": "a b b/x b/x/y b/z c d", "move": "b/z", "left": "a b b/z b/x b/x/y c d", "right": null },
+    { "open": "a b b/x b/x/y b/z c d", "move": "b/x/y", "left": null, "right": null }
+  ],
+  "gaps": [
+    { "why": "all tabs fit", "seen": [100, 400], "tabs": [[100, 200], [200, 260], [260, 400]],
+      "at": [[0, 0], [100, 0], [149, 0], [150, 1], [199, 1], [201, 1], [229, 1], [230, 2], [329, 2], [330, 3], [400, 3], [900, 3]] },
+    { "why": "tabs on both sides are out of sight", "seen": [100, 300], "tabs": [[-100, 0], [0, 180], [180, 280], [280, 480], [480, 580]],
+      "at": [[0, 2], [100, 2], [229, 2], [230, 3], [300, 3], [900, 3]] },
+    { "why": "no tabs", "seen": [100, 100], "tabs": [], "at": [[100, 0]] }
+  ],
+  "pulls": [
+    { "why": "a strip with room", "seen": [100, 500], "at": [[300, 0], [140, 0], [120, -0.5], [100, -1], [0, -1], [460, 0], [480, 0.5], [500, 1], [900, 1]] },
+    { "why": "in a narrow one the edges leave the middle alone", "seen": [0, 80], "at": [[40, 0], [20, 0], [10, -0.5], [70, 0.5]] }
+  ]
+}

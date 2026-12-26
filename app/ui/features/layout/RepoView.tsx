@@ -38,7 +38,7 @@ export function RepoView({ path }: { path: string }) {
 function Center({ path }: { path: string }) {
   const { app, avatars, t } = useApp();
   const repo = useRepo(path)!;
-  const showAvatars = useAppState(state => state.ui?.display.graph_avatars) !== false;
+  const showAvatars = useAppState(state => state.ui?.display.graph_avatars ?? false); // no request nobody may want
   const { workspace, commands } = app;
   const { selection, commitFile, changedFile, feed } = repo;
   const { all, unstaged, staged } = splitChanges(repo.status);
@@ -50,7 +50,7 @@ function Center({ path }: { path: string }) {
     : changedFile && entry
       ? <WorkingDiff invoke={app.backend.invoke} path={path} entry={entry} side={changedFile.side} revision={repo.status} busy={repo.busy.length > 0} t={t}
           onClose={() => workspace.update(path, { changedFile: null })}
-          onToggleFile={() => void (changedFile.side === 'staged' ? commands.unstage(path, [entry.path]) : commands.stage(path, [entry.path]))}
+          onToggleFile={() => void (changedFile.side === 'staged' ? commands.unstage(path, [entry]) : commands.stage(path, [entry]))}
           onHunk={(index, hunk) => commands.applyHunk(path, changedFile, index, hunk)}/>
       : null;
   if (!feed) return repo.error !== null ? <EmptyState icon="cross" title={t('empty.loadFailed')} hint={repo.error} action={{ label: t('repoHeader.refresh'), onClick: () => void workspace.refresh(path) }}/>

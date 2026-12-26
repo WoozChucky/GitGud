@@ -22,4 +22,5 @@ button.notice-body:hover .notice-text { color: var(--fg); text-decoration: under
 .notice-head { display: flex; gap: 8px; font-size: var(--fs-sm); color: var(--fg-dim); }
 .notice-from { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--fw-semibold); }
 .notice-head time { flex: none; }
+.notice-action { align-self: flex-start; margin-top: 4px; }
 .notice-text { max-height: 9em; overflow-y: auto; white-space: pre-line; overflow-wrap: anywhere; line-height: 1.45; }

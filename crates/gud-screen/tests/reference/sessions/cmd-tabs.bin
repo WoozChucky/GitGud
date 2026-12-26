@@ -1,0 +1,14 @@
+[?9001h[?1004h[m]0;C:\WINDOWS\system32\cmd.exe[?25h]0;C:\WINDOWS\system32\cmd.exe - chcp  65001 
+$ ]0;C:\WINDOWS\system32\cmd.exetype tabs.txt
+[?25la[7Cb[7Cc[4;9Hindented
+1234567[1Cx
+12345678[8Cy
+a[7Cb[7Cc[8;9Hindented
+1234567[1Cx
+12345678[8Cy
+a[7Cb[7Cc[12;9Hindented
+1234567[1Cx
+12345678[8Cy
+a[7Cb[7Cc[16;9Hindented
+1234567[1Cx
+12345678[8Cy[20;1H$ [?25h

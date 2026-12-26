@@ -1,0 +1,14 @@
+disallowed-methods = [
+  { path = "gud_app::Core::fetch_in_background", reason = "`AppModel::fetch_in_background` does nothing while another profile comes" },
+  { path = "gud_app::Core::clone_repo", reason = "`AppModel::clone_repo` does nothing while another profile comes" },
+  { path = "gud_app::Core::add_favorite", reason = "`AppModel::set_favorite` does nothing while another profile comes" },
+  { path = "gud_app::Core::remove_favorite", reason = "`AppModel::set_favorite` does nothing while another profile comes" },
+  { path = "gud_app::Core::remove_recent", reason = "`AppModel::remove_recent` does nothing while another profile comes" },
+  { path = "gud_app::Core::reorder_favorites", reason = "it needs a way in `app/while_here.rs`, which does nothing while another profile comes" },
+  { path = "gud_app::Core::fetch_remote", reason = "`app/actions.rs` runs it through `Flow::run`, which waits while another profile comes" },
+  { path = "gud_app::Core::pull_repo", reason = "`app/actions.rs` runs it through `Flow::run`, which waits while another profile comes" },
+  { path = "gud_app::Core::push_repo", reason = "`app/actions.rs` runs it through `Flow::run`, which waits while another profile comes" },
+  { path = "gud_app::Core::repo_push_head_to", reason = "`app/actions.rs` runs it through `Flow::run`, which waits while another profile comes" },
+  { path = "gud_app::Core::repo_push_tags", reason = "`app/actions.rs` runs it through `Flow::run`, which waits while another profile comes" },
+  { path = "gud_app::Core::delete_remote_branch", reason = "`app/actions.rs` runs it through `Flow::run`, which waits while another profile comes" },
+]

@@ -21,21 +21,25 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::adapter::IssueTrackerAdapter;
-use crate::error::{snippet, IntegrationsError};
-use crate::models::{Comment, IssueQuery, IssueState, Label, StatusTransition, TrackerIssue, UserRef};
+use crate::error::{snippet, unreadable, IntegrationsError};
+use crate::models::{
+    Comment, Discussion, IssueQuery, IssueState, Label, StatusTransition, TrackerIssue, UserRef, MAX_COMMENTS,
+};
 
 /// Single-page cap for board card lists (deviation 3: Trello returns
 /// whole boards; the adapter slices to `limit`).
 const MAX_PER_PAGE: usize = 1000;
 
-/// Comment page size for `list_comments` (single page; Trello's
-/// actions endpoint pages at 1000 by default — one page is plenty for
-/// a card discussion).
-const COMMENTS_PER_PAGE: u32 = 100;
+/// One more than are shown says whether there are more. Trello gives up to 1000
+/// at once, so that is a single page.
+const COMMENTS_PER_PAGE: usize = MAX_COMMENTS + 1;
 
 /// Azure/GitHub/Jira parity: sending a User-Agent keeps the traffic
 /// identifiable.
 const USER_AGENT: &str = "GitGud";
+
+/// Where the interface of Trello is.
+pub const API: &str = "https://api.trello.com/1";
 
 /// 30s: Trello responds fast; slow enough for flaky links.
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -92,7 +96,7 @@ impl TrelloAdapter {
     /// Adapter for Trello Cloud. Both the API key and the user token
     /// are required.
     pub fn new(api_key: impl Into<String>, token: impl Into<String>) -> Result<Self, IntegrationsError> {
-        Self::build("https://api.trello.com/1", api_key, token)
+        Self::build(API, api_key, token)
     }
 
     /// Hermetic mock seam — points the adapter at a test server. The
@@ -126,7 +130,7 @@ impl TrelloAdapter {
                 "Trello token is empty — authorize it via the trello.com/1/authorize page".into(),
             ));
         }
-        let client = reqwest::Client::builder().timeout(TIMEOUT).build()?;
+        let client = crate::http::client(TIMEOUT)?;
         Ok(Self { api_base: base, key: key.trim().to_string(), token: token.trim().to_string(), client })
     }
 
@@ -182,13 +186,12 @@ impl TrelloAdapter {
         let status = resp.status();
         let text = resp.text().await?;
         if !status.is_success() {
-            return Err(map_error(status.as_u16(), &text, what));
+            return Err(map_error(status.as_u16(), &text, what, &[&self.key, &self.token]));
         }
         if text.trim().is_empty() {
             return Ok(Value::Null);
         }
-        serde_json::from_str(&text)
-            .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}: {}", snippet(&text))))
+        serde_json::from_str(&text).map_err(|e| unreadable(what, e, &text, &[&self.key, &self.token]))
     }
 
     fn user_ref(
@@ -306,9 +309,7 @@ impl TrelloAdapter {
 
     fn action_to_comment(&self, raw: &Value) -> Comment {
         Comment {
-            // Trello action ids are 24-char hex — unparseable as u64,
-            // degrade to 0 (deviation 7, the Jira precedent).
-            id: raw.get("id").and_then(Value::as_str).and_then(|s| s.parse().ok()).unwrap_or(0),
+            id: raw.get("id").and_then(Value::as_str).unwrap_or_default().to_string(),
             author: {
                 let mc = raw.get("memberCreator");
                 self.user_ref(
@@ -546,7 +547,7 @@ impl IssueTrackerAdapter for TrelloAdapter {
     /// `GET /cards/{key}/actions?filter=commentCard` — one page,
     /// reversed to oldest-first (the trait contract; Trello's default
     /// order is newest-first — deviation 7 area).
-    async fn list_comments(&self, key: &str) -> Result<Vec<Comment>, IntegrationsError> {
+    async fn list_comments(&self, key: &str) -> Result<Discussion, IntegrationsError> {
         Self::validate_id(key)?;
         let key = key.trim();
         let q = vec![
@@ -565,18 +566,18 @@ impl IssueTrackerAdapter for TrelloAdapter {
         let actions = raw.as_array().cloned().unwrap_or_default();
         let mut comments: Vec<Comment> = actions.iter().map(|a| self.action_to_comment(a)).collect();
         comments.reverse();
-        Ok(comments)
+        Ok(Discussion::newest(comments, false))
     }
 }
 
 /// Status → `IntegrationsError` (normalization layer —
 /// same mapping as every other adapter; token never in the text).
-fn map_error(status: u16, body: &str, what: &str) -> IntegrationsError {
+fn map_error(status: u16, body: &str, what: &str, secrets: &[&str]) -> IntegrationsError {
     match status {
         401 | 403 => IntegrationsError::Auth { status },
         429 => IntegrationsError::RateLimited { reset: None },
         404 => IntegrationsError::NotFound { what: what.to_string() },
-        _ => IntegrationsError::Http { status, body: snippet(body) },
+        _ => IntegrationsError::Http { status, body: snippet(body, secrets) },
     }
 }
 
@@ -743,7 +744,7 @@ mod tests {
     }
 
     #[test]
-    fn action_to_comment_degrades_hex_id() {
+    fn action_to_comment_keeps_its_id() {
         let a = TrelloAdapter::with_base_url("http://127.0.0.1:1", "k", "t").unwrap();
         let v: Value = serde_json::from_str(
             r#"{
@@ -755,7 +756,7 @@ mod tests {
         )
         .unwrap();
         let c = a.action_to_comment(&v);
-        assert_eq!(c.id, 0); // hex ids don't parse as u64 (deviation 7)
+        assert_eq!(c.id, "5abbe4b7ddc1b351ef961414");
         assert_eq!(c.author.login, "mia");
         assert_eq!(c.author.avatar_url.as_deref(), Some("https://x/32"));
         assert_eq!(c.body, "looks good");

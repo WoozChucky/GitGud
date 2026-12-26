@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
+import { uiState } from '../../app/ui-state';
 import { Icon } from '../../shared/Icon';
 import type { Translate } from '../../shared/shell';
 import type { TerminalSessions } from './sessions';
@@ -9,7 +10,7 @@ const limit = (height: number) => Math.max(MIN, Math.min(window.innerHeight - 26
 
 export function TerminalDrawer({ sessions, path, name, t, onHide }: { sessions: TerminalSessions; path: string; name: string; t: Translate; onHide: () => void }) {
   const host = useRef<HTMLDivElement>(null);
-  const [height, setHeight] = useState(() => limit(Number(localStorage.getItem(HEIGHT_KEY)) || 260));
+  const [height, setHeight] = useState(() => limit(Number(uiState.get(HEIGHT_KEY)) || 260));
 
   useEffect(() => {
     sessions.attach(path, host.current!);
@@ -28,7 +29,7 @@ export function TerminalDrawer({ sessions, path, name, t, onHide }: { sessions: 
       handle.removeEventListener('pointermove', move);
       handle.removeEventListener('pointerup', end);
       handle.removeEventListener('pointercancel', end);
-      localStorage.setItem(HEIGHT_KEY, String(latest));
+      uiState.set(HEIGHT_KEY, latest);
     };
     handle.addEventListener('pointermove', move);
     handle.addEventListener('pointerup', end);

@@ -64,8 +64,40 @@ async fn head_reflog_records_actions_newest_first() {
         entries
     );
 
-    // Dates are populated (committer-date format from %ci).
+    // Dates are populated.
     assert!(entries[0].date.contains('-') && entries[0].date.contains(':'));
+}
+
+/// Going to an old commit happened now, and not when that was made.
+#[tokio::test]
+async fn an_entry_has_the_time_of_the_move() {
+    let tmp = TempDir::new().unwrap();
+    let repo = init_repo(&tmp).await;
+    let at = |time: &'static str| {
+        let repo = repo.clone();
+        move |args: &'static [&'static str]| {
+            let mut git = std::process::Command::new("git");
+            git.args(args).current_dir(&repo).env("GIT_AUTHOR_DATE", time).env("GIT_COMMITTER_DATE", time);
+            assert!(git.output().unwrap().status.success(), "{args:?}");
+        }
+    };
+    at("2001-02-03T04:05:06 +0100")(&["commit", "-q", "--allow-empty", "-m", "old"]);
+    at("2002-02-03T04:05:06 +0100")(&["commit", "-q", "--allow-empty", "-m", "newer"]);
+    at("2003-02-03T04:05:06 +0100")(&["checkout", "-q", "--detach", "HEAD~"]);
+    // It says how dates look elsewhere, and must not change this.
+    at("2003-02-03T04:05:06 +0100")(&["config", "log.date", "relative"]);
+
+    let entries = gud_git::reflog(&exec(), &repo, None).await.unwrap();
+    let told: Vec<_> = entries.iter().map(|entry| (entry.selector.as_str(), entry.date.as_str())).collect();
+    assert_eq!(
+        told[..3],
+        [
+            ("HEAD@{0}", "2003-02-03 04:05:06 +0100"),
+            ("HEAD@{1}", "2002-02-03 04:05:06 +0100"),
+            ("HEAD@{2}", "2001-02-03 04:05:06 +0100"),
+        ]
+    );
+    assert_eq!(entries[0].oid, entries[2].oid);
 }
 
 #[tokio::test]
@@ -109,16 +141,27 @@ async fn bad_target_errors() {
     let tmp = TempDir::new().unwrap();
     let repo = init_repo(&tmp).await;
     let err = gud_git::reflog(&exec(), &repo, Some("nosuchref")).await.unwrap_err();
-    assert!(err.to_string().contains("ambiguous"), "{err}");
+    assert!(err.to_string().contains("bad revision"), "{err}");
 }
 
 #[tokio::test]
-async fn empty_repo_errors_as_ambiguous() {
+async fn empty_repo_errors() {
     // The UI treats this as "no reflog yet".
     let tmp = TempDir::new().unwrap();
     let repo = tmp.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     git(&repo, &["init", "-q", "-b", "main"]).await;
     let err = gud_git::reflog(&exec(), &repo, None).await.unwrap_err();
-    assert!(err.to_string().contains("ambiguous"), "{err}");
+    assert!(err.to_string().contains("bad revision"), "{err}");
+}
+
+/// Git does not know what is meant otherwise.
+#[tokio::test]
+async fn a_file_may_have_the_name_of_the_branch() {
+    let tmp = TempDir::new().unwrap();
+    let repo = init_repo(&tmp).await;
+    git(&repo, &["branch", "same"]).await;
+    std::fs::write(repo.join("same"), "x").unwrap();
+    let entries = gud_git::reflog(&exec(), &repo, Some("same")).await.unwrap();
+    assert_eq!(entries[0].selector, "same@{0}");
 }

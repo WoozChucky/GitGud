@@ -16,20 +16,14 @@ use serde::Serialize;
 
 use crate::executor::{GitError, GitExecutor, GitRun};
 
-/// `for-each-ref` record fields: name, objecttype, oid, subject, date.
-/// Real control bytes (the `\x1f` escape below is the byte, not the
-/// literal text) — git's `--format` does NOT interpret `\x` escapes.
-const TAG_FORMAT: &str =
-    "--format=%(refname:short)\x1f%(objecttype)\x1f%(objectname)\x1f%(subject)\x1f%(creatordate:iso8601)";
-
 /// One tag from `git for-each-ref refs/tags`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TagInfo {
     /// Bare tag name (`refname:short`).
     pub name: String,
     /// True for annotated tags (own tag object); false = lightweight.
     pub annotated: bool,
-    /// Tag object oid (annotated) or the tagged commit's oid (lightweight).
+    /// Of the tagged commit, never of the tag object: that one is in no graph.
     pub oid: String,
     /// Tag message subject (annotated) or the commit's subject (lightweight).
     pub subject: String,
@@ -37,29 +31,9 @@ pub struct TagInfo {
     pub date: String,
 }
 
-/// Parse `for-each-ref` tag output (one record per line).
-fn parse_tags(text: &str) -> Vec<TagInfo> {
-    let mut out = Vec::new();
-    for line in text.lines() {
-        let f: Vec<&str> = line.split('\x1f').collect();
-        if f.len() != 5 {
-            continue; // malformed / unexpected — skip (forward-compat)
-        }
-        out.push(TagInfo {
-            name: f[0].to_string(),
-            annotated: f[1] == "tag",
-            oid: f[2].to_string(),
-            subject: f[3].to_string(),
-            date: f[4].to_string(),
-        });
-    }
-    out
-}
-
 /// All local tags, sorted by name (for-each-ref orders by full refname).
 pub async fn tags(exec: &GitExecutor, repo: &Path) -> Result<Vec<TagInfo>, GitError> {
-    let run = exec.run_ok(repo, &["for-each-ref", "refs/tags", TAG_FORMAT]).await?;
-    Ok(parse_tags(&run.stdout))
+    super::lists::read_refs(&exec.plain(), repo, &["refs/tags"]).await.map(|refs| refs.tags)
 }
 
 /// `git tag [-f] [-a -m <message>] <name> [<target>]`.
@@ -103,32 +77,4 @@ pub async fn push_tags(exec: &GitExecutor, repo: &Path, remote: &str) -> Result<
         args.push(remote);
     }
     exec.run_ok(repo, &args).await
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_for_each_ref_records() {
-        let text = "v1\x1fcommit\x1faaa111\x1fc1 subject\x1f2026-12-21 23:17:27 +0000\n\
-v2\x1ftag\x1fbbb222\x1fsecond release\x1f2026-12-21 23:17:28 +0000\n";
-        let ts = parse_tags(text);
-        assert_eq!(ts.len(), 2);
-        assert_eq!(ts[0].name, "v1");
-        assert!(!ts[0].annotated);
-        assert_eq!(ts[0].oid, "aaa111");
-        assert_eq!(ts[0].subject, "c1 subject");
-        assert_eq!(ts[1].name, "v2");
-        assert!(ts[1].annotated);
-        assert_eq!(ts[1].subject, "second release");
-    }
-
-    #[test]
-    fn empty_and_malformed_records_skipped() {
-        assert!(parse_tags("").is_empty());
-        // A line with the wrong field count is skipped, not panicked on.
-        let ts = parse_tags("only-three\x1ffields\x1fhere\n");
-        assert!(ts.is_empty());
-    }
 }

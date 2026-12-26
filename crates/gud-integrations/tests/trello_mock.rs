@@ -430,19 +430,32 @@ async fn list_comments_reverses_to_oldest_first() {
             "memberCreator":{"id":"m2","fullName":"Sam"}}]"#)])
     .await;
     let a = adapter(&base);
-    let cs = a.list_comments("card1").await.unwrap();
+    let cs = a.list_comments("card1").await.unwrap().comments;
     assert_eq!(cs.len(), 2);
     assert_eq!(cs[0].body, "first"); // reversed
     assert_eq!(cs[0].author.login, "Sam"); // fullName fallback
     assert_eq!(cs[1].body, "second");
     assert_eq!(cs[1].author.login, "mia");
-    assert_eq!(cs[0].id, 0); // hex action ids degrade (deviation 7)
+    assert_eq!([&cs[0].id, &cs[1].id], ["a1", "a2"]);
     let r = rx.recv().await.unwrap();
     assert_eq!(r.method, "GET");
     assert!(r.path.starts_with("/cards/card1/actions?"), "{}", r.path);
     assert!(r.path.contains("filter=commentCard"), "{}", r.path);
-    assert!(r.path.contains("limit=100"), "{}", r.path);
+    // One more than are shown, to know whether there are more. Trello gives up to 1000.
+    assert!(r.path.contains("limit=501"), "{}", r.path);
     assert_key_token(&r);
+}
+
+#[tokio::test]
+async fn of_very_many_comments_the_newest_stay() {
+    let all: Vec<_> = (1..=501)
+        .rev()
+        .map(|id| serde_json::json!({ "id": format!("a{id}"), "date": "", "data": { "text": "hi" } }))
+        .collect();
+    let (base, _rx) = mock_server(vec![ok(serde_json::json!(all).to_string().leak())]).await;
+    let found = adapter(&base).list_comments("card1").await.unwrap();
+    let (first, last) = (&found.comments[0].id, &found.comments[499].id);
+    assert_eq!((first.as_str(), last.as_str(), found.has_more), ("a2", "a501", true));
 }
 
 #[tokio::test]
@@ -514,6 +527,21 @@ async fn error_normalization() {
     for _ in 0..6 {
         let r = rx.recv().await.unwrap();
         assert!(!r.body.contains("SECRETTOKEN"));
+    }
+}
+
+/// reqwest names the address in its errors, and Trello's credentials are in it.
+#[tokio::test]
+async fn network_errors_name_the_host_but_not_key_and_token() {
+    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let host = closed.local_addr().unwrap().to_string();
+    let base = format!("http://{host}");
+    drop(closed);
+    let adapter = TrelloAdapter::with_base_url(base, "KEY-SECRET", "TOKEN-SECRET").unwrap();
+    let error = adapter.whoami().await.unwrap_err();
+    assert_eq!(error.to_string(), format!("network error: {host} could not be reached"));
+    for text in [error.to_string(), format!("{error:?}")] {
+        assert!(!text.contains("KEY-SECRET") && !text.contains("TOKEN-SECRET"), "{text}");
     }
 }
 

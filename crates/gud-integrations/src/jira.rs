@@ -10,6 +10,8 @@
 //! - **Cloud** (`*.atlassian.net`): REST API v3, HTTP Basic with the
 //!   account email + API token, search via `POST /rest/api/3/search/jql`
 //!   (the classic `GET|POST /search` was shut off from 2025-08-01).
+//!   Descriptions and comments are documents there, in both directions:
+//!   see `adf`.
 //! - **Server/DC** (anything else): REST API v2, `Authorization: Bearer
 //!   {PAT}` (Jira 8.14+), search via the classic `GET /rest/api/2/search`
 //!   (still current on Server — the Cloud shutdown does not apply).
@@ -24,12 +26,17 @@
 
 use std::time::Duration;
 
+use gud_http::{has_login, ADDRESS_WITH_LOGIN};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::adapter::IssueTrackerAdapter;
-use crate::error::{snippet, IntegrationsError};
-use crate::models::{Comment, IssueQuery, IssueState, Label, StatusTransition, TrackerIssue, UserRef};
+use crate::adf;
+use crate::error::{snippet, unreadable, IntegrationsError};
+use crate::models::{
+    Comment, Discussion, IssueQuery, IssueState, Label, StatusTransition, TrackerIssue, UserRef,
+};
+use crate::reading::Reading;
 
 /// Fields requested on every issue read. Lean on purpose: no
 /// `comment`/`votes` on lists (payload size), no custom fields
@@ -42,8 +49,8 @@ const ISSUE_FIELDS: &str =
 /// cursor loop).
 const MAX_PER_PAGE: u64 = 100;
 
-/// Comment page size for `list_comments` (single page).
-const COMMENTS_PER_PAGE: u64 = 100;
+/// Comment page size for `list_comments`.
+const COMMENTS_PER_PAGE: usize = 100;
 
 /// Azure/GitHub parity: sending a User-Agent keeps the traffic
 /// identifiable.
@@ -159,6 +166,9 @@ impl JiraAdapter {
         if site.is_empty() {
             return Err(IntegrationsError::Config("Jira site URL is empty".into()));
         }
+        if has_login(&site) {
+            return Err(IntegrationsError::Config(ADDRESS_WITH_LOGIN.into()));
+        }
         let rest = site
             .split_once("://")
             .ok_or_else(|| {
@@ -235,7 +245,7 @@ impl JiraAdapter {
             return Err(IntegrationsError::Config("Jira token is empty".into()));
         }
         let api_version = if cloud { 3 } else { 2 };
-        let client = reqwest::Client::builder().timeout(TIMEOUT).build()?;
+        let client = crate::http::client(TIMEOUT)?;
         let api_base = format!("{site_url}/rest/api/{api_version}");
         Ok(Self { site_url, cloud, email, token, api_base, client })
     }
@@ -307,21 +317,23 @@ impl JiraAdapter {
         let status = resp.status();
         let text = resp.text().await?;
         if !status.is_success() {
-            return Err(map_error(status.as_u16(), &text, what));
+            return Err(map_error(status.as_u16(), &text, what, &[&self.token]));
         }
         if text.trim().is_empty() {
             return Ok(Value::Null);
         }
-        serde_json::from_str(&text)
-            .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}: {}", snippet(&text))))
+        adf::read(&text).map_err(|e| unreadable(what, e, &text, &[&self.token]))
     }
 
-    /// JiraUser → unified UserRef. Cloud identity is `accountId`,
-    /// Server's is `name` (username); `displayName` is the last
-    /// resort, then "unknown". Avatars: the 32x32 variant.
+    /// Whom the user reads about: `displayName` on Cloud, where all other
+    /// names are gone and `accountId` says nothing, and `name` (username) on a
+    /// server. Avatars: the 32x32 variant.
     fn user_ref(&self, user: &JiraUser) -> UserRef {
-        let pick = |v: &Option<String>| v.as_deref().filter(|s| !s.is_empty()).map(str::to_string);
-        let login = pick(&user.account_id)
+        let pick = |v: &Option<String>| v.as_deref().filter(|s| !s.trim().is_empty()).map(str::to_string);
+        let account = pick(&user.account_id);
+        let cloud = account.is_some().then(|| pick(&user.display_name)).flatten();
+        let login = cloud
+            .or(account)
             .or_else(|| pick(&user.name))
             .or_else(|| pick(&user.display_name))
             .unwrap_or_else(|| "unknown".to_string());
@@ -377,22 +389,20 @@ impl JiraAdapter {
             updated_at: fields.updated.unwrap_or_default(),
             url,
             labels: fields.labels.into_iter().map(|name| Label { name, color: String::new() }).collect(),
-            description: fields.description,
+            description: fields.description.as_ref().and_then(adf::plain),
             transitions,
         })
     }
 
     fn normalize_comment(&self, raw: JiraComment) -> Comment {
         Comment {
-            // Jira comment ids are numeric strings; unparseable ones
-            // degrade to 0 rather than failing the page.
-            id: raw.id.as_deref().and_then(|s| s.parse().ok()).unwrap_or(0),
+            id: raw.id.unwrap_or_default(),
             author: raw
                 .author
                 .as_ref()
                 .map(|u| self.user_ref(u))
                 .unwrap_or(UserRef { login: "unknown".to_string(), avatar_url: None }),
-            body: raw.body.unwrap_or_default(),
+            body: raw.body.as_ref().and_then(adf::plain).unwrap_or_default(),
             created_at: raw.created.unwrap_or_default(),
         }
     }
@@ -408,16 +418,7 @@ impl IssueTrackerAdapter for JiraAdapter {
     /// (username). Both carry `displayName` + `avatarUrls`.
     async fn whoami(&self) -> Result<UserRef, IntegrationsError> {
         let v = self.call(reqwest::Method::GET, "/myself", &[], None, "current user").await?;
-        let pick =
-            |field: &str| v.get(field).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
-        let login = pick("accountId")
-            .or_else(|| pick("name"))
-            .or_else(|| pick("displayName"))
-            .unwrap_or_else(|| "unknown".to_string());
-        Ok(UserRef {
-            login,
-            avatar_url: v.pointer("/avatarUrls/32x32").and_then(Value::as_str).map(str::to_string),
-        })
+        Ok(self.user_ref(&serde_json::from_value(v).unwrap_or_default()))
     }
 
     /// One search page: Cloud POSTs the JQL in
@@ -432,6 +433,8 @@ impl IssueTrackerAdapter for JiraAdapter {
         let jql = build_jql(query);
         let max = (limit as u64).clamp(1, MAX_PER_PAGE);
         let raw = if self.cloud {
+            // An empty query is refused there. This one is every issue.
+            let jql = if jql.is_empty() { "project is not EMPTY".to_string() } else { jql };
             let body = json!({
                 "jql": jql,
                 "maxResults": max,
@@ -531,69 +534,96 @@ impl IssueTrackerAdapter for JiraAdapter {
         Ok(())
     }
 
-    /// `POST /issue/{key}/comment` with a plain-string body (v3
-    /// accepts strings and ADF documents; the string form is the
-    /// simple, widely-supported one — live-verify item). Empty bodies are rejected before the request.
+    /// `POST /issue/{key}/comment`. Empty bodies are rejected before the
+    /// request.
     async fn add_comment(&self, key: &str, body: &str) -> Result<Comment, IntegrationsError> {
         Self::validate_key(key)?;
         let key = key.trim();
         if body.trim().is_empty() {
             return Err(IntegrationsError::Config("comment body is empty".into()));
         }
+        let sent = if self.cloud { adf::document(body) } else { body.into() };
         let raw = self
             .call(
                 reqwest::Method::POST,
                 &format!("/issue/{}/comment", qv(key)),
                 &[],
-                Some(json!({ "body": body })),
+                Some(json!({ "body": sent })),
                 "comment",
             )
             .await?;
-        let comment: JiraComment = serde_json::from_value(raw)
-            .map_err(|e| IntegrationsError::BadResponse(format!("comment: {e}")))?;
-        Ok(self.normalize_comment(comment))
+        // It is there now. An answer that cannot be read is no reason to have it
+        // sent once more.
+        let mut comment = self.normalize_comment(serde_json::from_value(raw).unwrap_or_default());
+        if comment.body.is_empty() {
+            comment.body = body.trim().to_string();
+        }
+        Ok(comment)
     }
 
-    /// `GET /issue/{key}/comment?orderBy=created` — one page, created
-    /// order (the endpoint's default ordering is by id/relevance;
-    /// `orderBy=created` is the history read).
-    async fn list_comments(&self, key: &str) -> Result<Vec<Comment>, IntegrationsError> {
+    /// `GET /issue/{key}/comment`, page after page, the newest first.
+    async fn list_comments(&self, key: &str) -> Result<Discussion, IntegrationsError> {
         Self::validate_key(key)?;
         let key = key.trim();
-        let q = vec![
-            ("orderBy".to_string(), "created".to_string()),
-            ("maxResults".to_string(), COMMENTS_PER_PAGE.to_string()),
-        ];
-        let raw = self
-            .call(
-                reqwest::Method::GET,
-                &format!("/issue/{}/comment", qv(key)),
-                &q,
-                None,
-                &format!("comments of {key}"),
-            )
-            .await?;
-        let comments = raw.get("comments").and_then(Value::as_array).cloned().unwrap_or_default();
-        Ok(comments
-            .into_iter()
-            .filter_map(|v| serde_json::from_value::<JiraComment>(v).ok())
-            .map(|c| self.normalize_comment(c))
-            .collect())
+        let path = format!("/issue/{}/comment", qv(key));
+        let what = format!("comments of {key}");
+        let mut order = "-created";
+        let (mut reading, mut start) = (Reading::new(), 0);
+        loop {
+            let query = [
+                ("orderBy", order.to_string()),
+                ("startAt", start.to_string()),
+                ("maxResults", COMMENTS_PER_PAGE.to_string()),
+            ];
+            let query = query.map(|(name, value)| (name.to_string(), value));
+            let raw = match self.call(reqwest::Method::GET, &path, &query, None, &what).await {
+                // Documented for Jira Cloud only.
+                Err(IntegrationsError::Http { status: 400, .. }) if order != "created" => {
+                    order = "created";
+                    continue;
+                }
+                answer => answer?,
+            };
+            let page = raw.get("comments").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+            start += page.len();
+            // `total` can be wrong. It only saves the question for an empty page
+            // when this one is not full either.
+            let total = raw.get("total").and_then(Value::as_u64);
+            let is_end = page.len() < COMMENTS_PER_PAGE && total.is_some_and(|total| start as u64 >= total);
+            let is_last = page.is_empty() || is_end;
+            let comments = page.iter().map(|comment| {
+                let comment = JiraComment::deserialize(comment).ok().map(|raw| self.normalize_comment(raw));
+                (comment.as_ref().map(|comment| comment.id.clone()).unwrap_or_default(), comment)
+            });
+            if !reading.goes_on(comments) || is_last {
+                return Ok(reading.end(is_last));
+            }
+        }
     }
 }
 
 /// Status → `IntegrationsError` (normalization layer —
 /// same mapping as every other adapter; token never in the text).
-fn map_error(status: u16, body: &str, what: &str) -> IntegrationsError {
+fn map_error(status: u16, body: &str, what: &str, secrets: &[&str]) -> IntegrationsError {
     match status {
         401 | 403 => IntegrationsError::Auth { status },
         429 => IntegrationsError::RateLimited { reset: None },
         404 => IntegrationsError::NotFound { what: what.to_string() },
-        _ => IntegrationsError::Http { status, body: snippet(body) },
+        _ => IntegrationsError::Http { status, body: snippet(body, secrets) },
     }
 }
 
 // ---- Jira wire shapes (subset of REST API v2/v3) ----
+
+/// A field with another form than it should have counts as missing. The rest of
+/// its issue can still be shown.
+fn or_default<'de, D, T>(json: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    Ok(serde_json::from_value(Value::deserialize(json)?).unwrap_or_default())
+}
 
 /// An issue as the search/issue endpoints return it. Optional fields
 /// are the ones a field configuration can hide — Jira omits them
@@ -605,32 +635,32 @@ struct JiraIssue {
     #[serde(default)]
     fields: Option<JiraIssueFields>,
     /// Present when `expand=transitions` was requested.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     transitions: Vec<JiraTransition>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct JiraIssueFields {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     summary: Option<String>,
-    #[serde(default)]
-    description: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
+    description: Option<Value>,
+    #[serde(default, deserialize_with = "or_default")]
     status: Option<JiraStatus>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     issuetype: Option<JiraNamed>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     project: Option<JiraProject>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     assignee: Option<JiraUser>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     creator: Option<JiraUser>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     labels: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     created: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     updated: Option<String>,
 }
 
@@ -668,7 +698,7 @@ struct JiraProject {
 
 /// Cloud identity is `accountId` (+ empty `name`/`key`); Server's is
 /// `name` (username) + `key`. `displayName` is present on both.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct JiraUser {
     #[serde(default)]
@@ -677,7 +707,7 @@ struct JiraUser {
     name: Option<String>,
     #[serde(default)]
     display_name: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     avatar_urls: std::collections::HashMap<String, String>,
 }
 
@@ -700,17 +730,17 @@ struct JiraTransitionTo {
     status_category: Option<JiraStatusCategory>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct JiraComment {
     /// Numeric string on the wire ("10000").
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     author: Option<JiraUser>,
-    #[serde(default)]
-    body: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
+    body: Option<Value>,
+    #[serde(default, deserialize_with = "or_default")]
     created: Option<String>,
 }
 
@@ -804,13 +834,13 @@ mod tests {
     }
 
     #[test]
-    fn user_ref_prefers_account_id_then_name() {
+    fn people_have_the_name_that_is_read() {
         let a = JiraAdapter::with_base_url("http://127.0.0.1:1", "t").unwrap();
         let cloud_user: JiraUser = serde_json::from_str(
             r#"{"accountId":"5b10abc","name":"","key":"","displayName":"Mia","avatarUrls":{"32x32":"https://x/32"}}"#,
         )
         .unwrap();
-        assert_eq!(a.user_ref(&cloud_user).login, "5b10abc");
+        assert_eq!(a.user_ref(&cloud_user).login, "Mia");
         let server_user: JiraUser =
             serde_json::from_str(r#"{"name":"admin","displayName":"Admin","emailAddress":""}"#).unwrap();
         assert_eq!(a.user_ref(&server_user).login, "admin");
@@ -821,12 +851,12 @@ mod tests {
     }
 
     #[test]
-    fn comment_id_parses_or_degrades() {
+    fn a_comment_keeps_its_id_or_has_none() {
         let a = JiraAdapter::with_base_url("http://127.0.0.1:1", "t").unwrap();
         let c: JiraComment = serde_json::from_str(r#"{"id":"10000","body":"hi"}"#).unwrap();
-        assert_eq!(a.normalize_comment(c).id, 10000);
-        let c: JiraComment = serde_json::from_str(r#"{"id":"not-a-number"}"#).unwrap();
-        assert_eq!(a.normalize_comment(c).id, 0);
+        assert_eq!(a.normalize_comment(c).id, "10000");
+        let c: JiraComment = serde_json::from_str(r#"{"body":"hi"}"#).unwrap();
+        assert_eq!(a.normalize_comment(c).id, "");
     }
 
     #[test]
@@ -859,8 +889,8 @@ mod tests {
         assert_eq!(issue.status_category, "indeterminate");
         assert_eq!(issue.issue_type, "Bug");
         assert_eq!(issue.project_key, "GUD");
-        assert_eq!(issue.author.login, "5b10xyz");
-        assert_eq!(issue.assignee.as_ref().unwrap().login, "5b10abc");
+        assert_eq!(issue.author.login, "Sam");
+        assert_eq!(issue.assignee.as_ref().unwrap().login, "Mia");
         assert_eq!(issue.labels[0].name, "regression");
         assert_eq!(issue.url, "https://acme.atlassian.net/browse/GUD-7");
         assert_eq!(issue.description.as_deref(), Some("stack trace here"));
@@ -888,6 +918,19 @@ mod tests {
         // Fields but no summary.
         let raw: JiraIssue = serde_json::from_str(r#"{"key":"GUD-9","fields":{}}"#).unwrap();
         assert!(a.normalize_issue(raw).is_none());
+    }
+
+    /// Jira leaves out what is not there, and proxies in front of it write null.
+    #[test]
+    fn an_issue_with_null_for_a_list_is_read() {
+        let a = JiraAdapter::with_base_url("http://127.0.0.1:1", "t").unwrap();
+        let raw: JiraIssue = serde_json::from_str(
+            r#"{"key":"GUD-1","fields":{"summary":"x","assignee":{"displayName":"Mia","avatarUrls":null}},"transitions":null}"#,
+        )
+        .unwrap();
+        let issue = a.normalize_issue(raw).unwrap();
+        assert!(issue.transitions.is_empty());
+        assert_eq!(issue.assignee.unwrap().login, "Mia");
     }
 
     #[test]

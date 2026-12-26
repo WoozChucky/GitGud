@@ -24,6 +24,7 @@
 #jira-detail-head, #trello-detail-head, #jira-transitions-row, #trello-transitions-row, #jira-detail-actions, #trello-detail-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 #jira-detail-desc, #trello-detail-desc { margin: 0; white-space: pre-wrap; word-break: break-word; font-family: inherit; }
 #jira-transition-select, #trello-transition-select { background: var(--bg-input); color: var(--fg); border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 5px 8px; }
+.choice-gone { flex-basis: 100%; margin: 0; }
 
 #jira-comments, #trello-comments { display: flex; flex-direction: column; gap: 8px; }
 #jira-comment-row, #trello-comment-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }

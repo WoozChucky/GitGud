@@ -2,7 +2,7 @@
 //! find it. Git's children get the port via env; external helpers need a
 //! well-known location — a port file in the config dir.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -40,6 +40,36 @@ pub fn read() -> Option<u16> {
     }
 }
 
+/// Remove the file on exit, unless a GitGud started since has replaced it:
+/// Git's helpers find that one only through the file.
 pub fn clear() {
-    let _ = std::fs::remove_file(port_file_path());
+    clear_at(&port_file_path());
+}
+
+fn clear_at(path: &Path) {
+    let Ok(content) = std::fs::read(path) else { return };
+    let owner = serde_json::from_slice::<PortInfo>(&content).map(|info| info.pid);
+    if owner.is_ok_and(|pid| pid != std::process::id()) {
+        return;
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clearing_keeps_the_file_of_another_process() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("ipc.json");
+        let info = |pid| serde_json::to_string(&PortInfo { port: 1234, pid }).unwrap();
+        let own = std::process::id();
+        for (content, stays) in [(info(own + 1), true), (info(own), false), ("{\"port\":".into(), false)] {
+            std::fs::write(&path, &content).unwrap();
+            clear_at(&path);
+            assert_eq!(path.exists(), stays, "{content}");
+        }
+        clear_at(&path);
+    }
 }

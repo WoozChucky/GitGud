@@ -18,5 +18,6 @@ export default defineConfig({
     },
     sourcemap: true,
   },
-  test: { environment: 'jsdom' },
+  // The scripts in tools have tests of their own, for node --test.
+  test: { environment: 'jsdom', include: ['app/ui/**/*.test.{ts,tsx}'] },
 });

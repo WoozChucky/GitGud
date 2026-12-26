@@ -25,16 +25,18 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::adapter::{HostingAdapter, MAX_BRANCHES};
-use crate::error::{snippet, IntegrationsError};
+use crate::error::{snippet, unreadable, IntegrationsError};
 use crate::html::html_to_markdown;
 use crate::models::{
-    AccountRepo, Comment, Issue, IssueState, Label, MergeMethod, NewPullRequest, PrState, PullRequest,
-    RepoInfo, RepoRef, UserRef,
+    AccountRepo, Comment, Discussion, Issue, IssueState, Label, MergeMethod, MergeOutcome, NewPullRequest,
+    PrState, PullRequest, RepoInfo, RepoRef, UserRef,
 };
+use crate::reading::Reading;
 
 /// Azure DevOps Services REST API root. Every repo call hangs off
 /// `/{org}/{project}/_apis/git/...` and carries `api-version=7.1`.
-const DEFAULT_BASE: &str = "https://dev.azure.com";
+/// Where the interface of the server is.
+pub const API: &str = "https://dev.azure.com";
 
 /// Who Azure says is asking when it ignores a token: organizations with public
 /// projects answer anybody instead of refusing.
@@ -103,7 +105,7 @@ impl AzureDevOpsAdapter {
     /// Adapter for Azure DevOps Services (dev.azure.com) with the given
     /// PAT.
     pub fn new(token: impl Into<String>) -> Result<Self, IntegrationsError> {
-        Self::with_base_url(DEFAULT_BASE, token)
+        Self::with_base_url(API, token)
     }
 
     /// Adapter for an arbitrary API root. Cloud-only provider: this is
@@ -120,7 +122,7 @@ impl AzureDevOpsAdapter {
         if token.trim().is_empty() {
             return Err(IntegrationsError::Config("Azure DevOps PAT is empty".into()));
         }
-        let client = reqwest::Client::builder().timeout(TIMEOUT).build()?;
+        let client = crate::http::client(TIMEOUT)?;
         Ok(Self { base_url, organization: None, token, client })
     }
 
@@ -194,7 +196,25 @@ impl AzureDevOpsAdapter {
         if let Some(body) = body {
             req = req.json(&body);
         }
-        Ok(req.send().await?)
+        match req.send().await.map_err(IntegrationsError::from) {
+            // To its sign-in page: that is how it refuses a token.
+            Err(IntegrationsError::Elsewhere(_)) => Err(IntegrationsError::Auth { status: 401 }),
+            answer => answer,
+        }
+    }
+
+    /// The body of a successful answer. Azure redirects a rejected token to its
+    /// sign-in page, which loads with a success status: a page is not an answer.
+    async fn read_text(&self, resp: reqwest::Response, what: &str) -> Result<String, IntegrationsError> {
+        let status = resp.status();
+        let text = resp.text().await?;
+        if !status.is_success() {
+            return Err(map_error(status.as_u16(), &text, what, &[&self.token]));
+        }
+        if text.trim_start().starts_with('<') {
+            return Err(IntegrationsError::Auth { status: 401 });
+        }
+        Ok(text)
     }
 
     /// Build a repo-API URL and append the mandatory `api-version=7.1`,
@@ -222,9 +242,8 @@ impl AzureDevOpsAdapter {
     ) -> Result<Value, IntegrationsError> {
         let url = self.build_url(path, query);
         let resp = self.dispatch(method, url, body).await?;
-        let text = read_text(resp, what).await?;
-        serde_json::from_str(&text)
-            .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}: {}", snippet(&text))))
+        let text = self.read_text(resp, what).await?;
+        serde_json::from_str(&text).map_err(|e| unreadable(what, e, &text, &[&self.token]))
     }
 }
 
@@ -299,29 +318,15 @@ impl AzureDevOpsAdapter {
     }
 }
 
-/// The body of a successful answer. Azure redirects a rejected token to its
-/// sign-in page, which loads with a success status: a page is not an answer.
-async fn read_text(resp: reqwest::Response, what: &str) -> Result<String, IntegrationsError> {
-    let status = resp.status();
-    let text = resp.text().await?;
-    if !status.is_success() {
-        return Err(map_error(status.as_u16(), &text, what));
-    }
-    if text.trim_start().starts_with('<') {
-        return Err(IntegrationsError::Auth { status: 401 });
-    }
-    Ok(text)
-}
-
 /// Status → `IntegrationsError` (normalization layer). Azure
 /// signals permissions with 401/403 and rate limits with 429 (no reset
 /// header convention worth parsing — `reset: None`).
-fn map_error(status: u16, body: &str, what: &str) -> IntegrationsError {
+fn map_error(status: u16, body: &str, what: &str, secrets: &[&str]) -> IntegrationsError {
     match status {
         401 | 403 => IntegrationsError::Auth { status },
         429 => IntegrationsError::RateLimited { reset: None },
         404 => IntegrationsError::NotFound { what: what.to_string() },
-        _ => IntegrationsError::Http { status, body: snippet(body) },
+        _ => IntegrationsError::Http { status, body: snippet(body, secrets) },
     }
 }
 
@@ -410,6 +415,8 @@ struct AzPrList {
 #[serde(rename_all = "camelCase")]
 struct AzThread {
     #[serde(default)]
+    id: i64,
+    #[serde(default)]
     comments: Vec<AzComment>,
 }
 
@@ -472,6 +479,7 @@ fn pr_from_az(pr: AzPr, web_prefix: &str) -> PullRequest {
         url: format!("{web_prefix}/pullrequest/{}", pr.pull_request_id),
         labels,
         body: pr.description.unwrap_or_default(),
+        head_commit: pr.last_merge_source_commit.and_then(|commit| commit.commit_id),
     }
 }
 
@@ -556,9 +564,23 @@ impl AzWorkItem {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct AzWorkItemComments {
     #[serde(default)]
     comments: Vec<AzWorkItemComment>,
+    /// Finds the next page. Its address, which comes too, is not used.
+    #[serde(default)]
+    continuation_token: Value,
+}
+
+impl AzWorkItemComments {
+    fn next(&self) -> Option<String> {
+        match &self.continuation_token {
+            Value::String(token) => Some(token.clone()).filter(|token| !token.is_empty()),
+            Value::Number(token) => Some(token.to_string()),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -582,7 +604,7 @@ struct AzWorkItemComment {
 fn work_item_comment(c: AzWorkItemComment) -> Comment {
     let markdown = c.format.as_deref().is_some_and(|format| format.eq_ignore_ascii_case("markdown"));
     Comment {
-        id: c.id,
+        id: c.id.to_string(),
         author: user_ref_az(c.created_by),
         body: if markdown { c.text } else { html_to_markdown(&c.text) },
         created_at: c.created_date,
@@ -615,9 +637,15 @@ fn work_item_query(types: &[AzWorkItemType], state: IssueState) -> String {
     query + " ORDER BY [System.ChangedDate] DESC"
 }
 
-fn comment_from_az(c: AzComment) -> Comment {
+/// Every thread counts its comments from 1.
+fn comments_of(thread: AzThread) -> impl Iterator<Item = Comment> {
+    let id = thread.id;
+    thread.comments.into_iter().map(move |c| comment_from_az(id, c))
+}
+
+fn comment_from_az(thread: i64, c: AzComment) -> Comment {
     Comment {
-        id: c.id as u64,
+        id: if thread == 0 || c.id == 0 { String::new() } else { format!("{thread}/{}", c.id) },
         author: user_ref_az(c.author),
         body: c.content.unwrap_or_default(),
         created_at: c.published_date.unwrap_or_default(),
@@ -675,14 +703,15 @@ impl HostingAdapter for AzureDevOpsAdapter {
         };
         let url =
             format!("{}/{}/_apis/connectionData", self.base_url.trim_end_matches('/'), qv(organization));
-        let resp = self.dispatch(reqwest::Method::GET, url, None).await?;
         let what = format!("Azure DevOps organization \"{organization}\"");
-        let text = read_text(resp, &what).await.map_err(|error| match error {
+        let answer =
+            async { self.read_text(self.dispatch(reqwest::Method::GET, url, None).await?, &what).await };
+        let text = answer.await.map_err(|error| match error {
             IntegrationsError::Auth { .. } => refused(),
             other => other,
         })?;
-        let v: Value = serde_json::from_str(&text)
-            .map_err(|e| IntegrationsError::BadResponse(format!("user: {e}: {}", snippet(&text))))?;
+        let v: Value =
+            serde_json::from_str(&text).map_err(|e| unreadable("user", e, &text, &[&self.token]))?;
         if v.pointer("/authenticatedUser/id").and_then(Value::as_str) == Some(ANONYMOUS) {
             return Err(refused());
         }
@@ -797,7 +826,8 @@ impl HostingAdapter for AzureDevOpsAdapter {
         repo: &RepoRef,
         number: u64,
         method: MergeMethod,
-    ) -> Result<(), IntegrationsError> {
+        seen: Option<&str>,
+    ) -> Result<MergeOutcome, IntegrationsError> {
         let what = format!("merge of pull request #{} of {}", number, repo.full_name());
         // 1. GET the PR: read lastMergeSourceCommit + pre-check status.
         let v = self.call(reqwest::Method::GET, &Self::pr_path(repo, number)?, &[], None, &what).await?;
@@ -807,13 +837,13 @@ impl HostingAdapter for AzureDevOpsAdapter {
             // Already merged/abandoned/notSet: nothing to complete.
             return Err(IntegrationsError::NotMergeable);
         }
-        let commit_id = pr
-            .last_merge_source_commit
-            .and_then(|c| c.commit_id)
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| {
-                IntegrationsError::BadResponse(format!("{what}: PR has no lastMergeSourceCommit"))
-            })?;
+        let pr = pr_from_az(pr, "");
+        if pr.is_ahead_of(seen) {
+            return Err(IntegrationsError::NewCommits);
+        }
+        let commit_id = pr.head_commit.filter(|s| !s.trim().is_empty()).ok_or_else(|| {
+            IntegrationsError::BadResponse(format!("{what}: PR has no lastMergeSourceCommit"))
+        })?;
         // 2. PATCH to complete (fire-and-confirm; async mergeStatus is a
         // live-verification item).
         let body = json!({
@@ -830,10 +860,10 @@ impl HostingAdapter for AzureDevOpsAdapter {
         // parity). Conflict vs policy-rejection semantics are a
         // live-verification item.
         if resp.status().as_u16() == 409 {
-            return Err(IntegrationsError::NotMergeable);
+            return Err(self.why_not_merged(repo, number, seen).await);
         }
-        read_text(resp, &what).await?;
-        Ok(())
+        self.read_text(resp, &what).await?;
+        Ok(MergeOutcome::Merged)
     }
 
     async fn list_issues(
@@ -925,20 +955,26 @@ impl HostingAdapter for AzureDevOpsAdapter {
         &self,
         repo: &RepoRef,
         number: u64,
-    ) -> Result<Vec<Comment>, IntegrationsError> {
-        let query = [("order", "asc"), ("$top", "200"), ("api-version", COMMENTS_VERSION)]
-            .map(|(k, v)| (k.to_string(), v.to_string()));
-        let page: AzWorkItemComments = self
-            .wit(
-                reqwest::Method::GET,
-                repo,
-                &format!("workItems/{number}/comments"),
-                &query,
-                None,
-                &format!("comments on work item {number}"),
-            )
-            .await?;
-        Ok(page.comments.into_iter().filter(|c| !c.is_deleted).map(work_item_comment).collect())
+    ) -> Result<Discussion, IntegrationsError> {
+        let (path, what) =
+            (format!("workItems/{number}/comments"), format!("comments on work item {number}"));
+        let mut query = [("order", "desc"), ("$top", "200"), ("api-version", COMMENTS_VERSION)]
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .to_vec();
+        let mut reading = Reading::new();
+        loop {
+            let page: AzWorkItemComments =
+                self.wit(reqwest::Method::GET, repo, &path, &query, None, &what).await?;
+            let next = page.next();
+            let comments = page.comments.into_iter();
+            let comments =
+                comments.map(|c| (c.id.to_string(), (!c.is_deleted).then(|| work_item_comment(c))));
+            if !reading.goes_on(comments) || next.is_none() {
+                return Ok(reading.end(next.is_none()));
+            }
+            query.truncate(3);
+            query.extend(next.map(|token| ("continuationToken".to_string(), token)));
+        }
     }
 
     async fn add_issue_comment(
@@ -979,24 +1015,20 @@ impl HostingAdapter for AzureDevOpsAdapter {
         // The response is the created thread; take its (single) comment.
         let thread: AzThread =
             serde_json::from_value(v).map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))?;
-        thread
-            .comments
-            .into_iter()
+        comments_of(thread)
             .next()
-            .map(comment_from_az)
             .ok_or_else(|| IntegrationsError::BadResponse(format!("{what}: no comment in response")))
     }
 
-    async fn list_comments(&self, repo: &RepoRef, number: u64) -> Result<Vec<Comment>, IntegrationsError> {
+    async fn list_comments(&self, repo: &RepoRef, number: u64) -> Result<Discussion, IntegrationsError> {
         let what = format!("comments on #{} of {}", number, repo.full_name());
         let v = self.call(reqwest::Method::GET, &Self::threads_path(repo, number)?, &[], None, &what).await?;
         let page: AzThreadList =
             serde_json::from_value(v).map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))?;
         // Flatten every thread's comments, oldest first (publishedDate).
-        let mut comments: Vec<Comment> =
-            page.value.into_iter().flat_map(|t| t.comments).map(comment_from_az).collect();
+        let mut comments: Vec<Comment> = page.value.into_iter().flat_map(comments_of).collect();
         comments.sort_by(|a, b| a.created_at.cmp(&b.created_at));
-        Ok(comments)
+        Ok(Discussion::newest(comments, false))
     }
 }
 

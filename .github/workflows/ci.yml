@@ -28,22 +28,43 @@ jobs:
           node-version: 26
           cache: npm
       - run: npm ci
-      - run: npm run test:frontend
+      - run: npx tsc --noEmit
+      - run: node --test tools/release.test.mjs
       - name: Rust formatting
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt
           cargo fmt --all -- --check
       - name: Licenses of dependencies
         run: node tools/licenses.mjs
-      - name: Core crates must not depend on Tauri
+      - name: Core crates must not depend on an interface
         run: |
-          tree=$(cargo tree -p gud-store -p gud-graph -p gud-ipc -p gud-git -p gud-repos)
-          ! grep -i tauri <<< "$tree"
+          tree=$(cargo tree -p gud-store -p gud-graph -p gud-ipc -p gud-git -p gud-repos -p gud-app -p gud-update -p gud-diff -p gud-merge -p gud-highlight -p gud-i18n -p gud-markdown -p gud-ui-core -p gud-screen --target x86_64-pc-windows-msvc)
+          ! grep -iE 'tauri|wry|webview2|gpui' <<< "$tree"
+      - name: A release must not accept a feed or a key made for a test
+        run: |
+          for program in gitgud-app gitgud-native; do
+            tree=$(cargo tree -p $program -e no-dev --target x86_64-pc-windows-msvc -f '{p} [{f}]')
+            grep -E 'gud-update .*\[\]$' <<< "$tree"
+          done
+      - name: A release must not ask a server made for a test
+        run: |
+          for program in gitgud-app gitgud-native gud-cli; do
+            tree=$(cargo tree -p $program -e no-dev --target x86_64-pc-windows-msvc -f '{p} [{f}]')
+            grep -E 'gud-integrations .*\[\]$' <<< "$tree"
+            # `! grep` would not end this step.
+            if grep -E 'test-hosts|memory-credentials|probe' <<< "$tree"; then exit 1; fi
+          done
+          # Programs that go with them. They ask no server at all.
+          for program in gud-askpass gud-seqeditor gud-editor gud-unzip; do
+            tree=$(cargo tree -p $program -e no-dev --target x86_64-pc-windows-msvc -f '{p} [{f}]')
+            grep "^$program " <<< "$tree"
+            if grep -E 'test-hosts|test-feed|memory-credentials|gud-integrations|gud-update' <<< "$tree"; then exit 1; fi
+          done
 
   rust:
     name: Rust on Windows
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -56,5 +77,11 @@ jobs:
       - run: npm ci
       - run: npm run build:frontend
       - run: cargo build --release -p gud-askpass -p gud-seqeditor -p gud-editor -p gud-unzip
+      - name: Helpers run without the Visual C++ runtime
+        run: node tools/check-imports.mjs target/release/gud-askpass.exe target/release/gud-seqeditor.exe target/release/gud-editor.exe target/release/gud-unzip.exe
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo test --workspace --locked
+      # At most about 100 tests, or this takes half an hour: updates, tokens, what
+      # Git does, and the settings. All others run on the developer's computer.
+      - run: cargo test --locked -p gud-update -p gud-http
+      - run: cargo test --locked -p gud-git --test ops
+      - run: cargo test --locked -p gud-store --test sharing

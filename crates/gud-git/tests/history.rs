@@ -88,6 +88,74 @@ async fn reset_rejects_unknown_mode() {
     assert!(matches!(err, gud_git::GitError::InvalidArg(_)), "expected InvalidArg, got {err:?}");
 }
 
+const UNKNOWN: &str = "0123456789012345678901234567890123456789";
+
+#[tokio::test]
+async fn a_failed_reset_is_an_error() {
+    let (_tmp, repo, _) = three_commits().await;
+    let before = git(&repo, &["rev-parse", "HEAD"]).await;
+    let result = gud_git::reset_to(&exec(), &repo, UNKNOWN, "soft").await;
+    assert!(matches!(result, Err(gud_git::GitError::Failed { .. })), "{result:?}");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]).await, before);
+}
+
+#[tokio::test]
+async fn reading_an_unknown_commit_is_an_error() {
+    let (_tmp, repo, _) = three_commits().await;
+    let e = exec();
+    let files = gud_git::commit_file_list(&e, &repo, UNKNOWN).await;
+    assert!(matches!(files, Err(gud_git::GitError::Failed { .. })), "{files:?}");
+    let message = gud_git::commit_message(&e, &repo, UNKNOWN).await;
+    assert!(matches!(message, Err(gud_git::GitError::Failed { .. })), "{message:?}");
+    let statuses = gud_git::commit_file_statuses(&e, &repo, UNKNOWN).await;
+    assert!(matches!(statuses, Err(gud_git::GitError::Failed { .. })), "{statuses:?}");
+}
+
+// ---- editing a message ----
+
+/// The options of "Edit commit message" on the commit `head`.
+fn message_of(head: &str) -> gud_git::CommitOptions {
+    let expected_head = Some(head.trim().to_string());
+    gud_git::CommitOptions { amend: true, message_only: true, expected_head, ..Default::default() }
+}
+
+#[tokio::test]
+async fn editing_a_message_leaves_staged_files_staged() {
+    let (_tmp, repo, _) = three_commits().await;
+    std::fs::write(repo.join("b.txt"), "b").unwrap();
+    git(&repo, &["add", "b.txt"]).await;
+    let head = git(&repo, &["rev-parse", "HEAD"]).await;
+    gud_git::commit(&exec(), &repo, "new message", &message_of(&head)).await.unwrap();
+    assert_eq!(git(&repo, &["show", "--name-only", "--format=%s", "HEAD"]).await, "new message\n\na.txt\n");
+    assert_eq!(git(&repo, &["diff", "--cached", "--name-only"]).await, "b.txt\n");
+
+    // The composer's amend still takes what is staged.
+    let amend = gud_git::CommitOptions { amend: true, ..Default::default() };
+    gud_git::commit(&exec(), &repo, "with b", &amend).await.unwrap();
+    assert_eq!(git(&repo, &["show", "--name-only", "--format=%s", "HEAD"]).await, "with b\n\na.txt\nb.txt\n");
+}
+
+#[tokio::test]
+async fn the_message_of_an_empty_commit_can_be_edited() {
+    let (_tmp, repo, _) = three_commits().await;
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "run the checks"]).await;
+    std::fs::write(repo.join("b.txt"), "b").unwrap();
+    git(&repo, &["add", "b.txt"]).await;
+    let head = git(&repo, &["rev-parse", "HEAD"]).await;
+    gud_git::commit(&exec(), &repo, "new message", &message_of(&head)).await.unwrap();
+    assert_eq!(git(&repo, &["show", "--name-only", "--format=%s", "HEAD"]).await, "new message\n");
+    assert_eq!(git(&repo, &["diff", "--cached", "--name-only"]).await, "b.txt\n");
+}
+
+#[tokio::test]
+async fn editing_the_message_of_an_older_head_is_refused() {
+    let (_tmp, repo, _) = three_commits().await;
+    let (head, older) = (git(&repo, &["rev-parse", "HEAD"]).await, git(&repo, &["rev-parse", "HEAD^"]).await);
+    let result = gud_git::commit(&exec(), &repo, "new message", &message_of(&older)).await;
+    assert!(matches!(result, Err(gud_git::GitError::InvalidArg(_))), "{result:?}");
+    assert_eq!(git(&repo, &["rev-parse", "HEAD"]).await, head, "nothing was committed");
+}
+
 // ---- merge ----
 
 #[tokio::test]

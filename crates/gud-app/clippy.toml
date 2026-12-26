@@ -1,0 +1,5 @@
+disallowed-methods = [
+  { path = "gud_store::Settings::vault", reason = "`Core::account` gives out tokens and keys: it knows for which profile" },
+  { path = "gud_store::credentials::Vault::new", reason = "`Core::account` gives out tokens and keys: it knows for which profile" },
+  { path = "gud_integrations::remote::resolve_hosting", reason = "`Account::resolve` knows the servers of the profile that asks" },
+]

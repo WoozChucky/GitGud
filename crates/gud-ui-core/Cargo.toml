@@ -1,0 +1,19 @@
+[package]
+name = "gud-ui-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "What GitGud's native interface decides, without drawing: tabs, refreshing, menus, drafts, notices (pure, no I/O)"
+
+[dependencies]
+gud-git = { path = "../gud-git" }
+gud-i18n = { path = "../gud-i18n" }
+gud-store = { path = "../gud-store" }
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

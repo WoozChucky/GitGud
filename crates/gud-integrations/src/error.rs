@@ -3,6 +3,7 @@
 //! Rule: error text NEVER contains the auth token. Nothing needs
 //! redacting later, because it is never put here.
 
+use gud_http::{failure, without, Elsewhere};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -21,6 +22,9 @@ pub enum IntegrationsError {
     /// Merge refused because the PR is not mergeable (GitHub 405).
     #[error("pull request is not mergeable")]
     NotMergeable,
+    /// The pull request has other commits than the ones that were seen.
+    #[error("the pull request has new commits")]
+    NewCommits,
     /// Any other non-2xx; body snippet truncated to keep messages short
     /// (and token-free — providers echo requests, never tokens).
     #[error("provider error {status}: {body}")]
@@ -28,8 +32,12 @@ pub enum IntegrationsError {
     /// 2xx but the body was not the expected JSON shape.
     #[error("bad response: {0}")]
     BadResponse(String),
+    /// No answer, or only a part of one.
     #[error("network error: {0}")]
-    Network(#[from] reqwest::Error),
+    Network(String),
+    /// The server sent the request on to another one, which gets nothing.
+    #[error("{0}")]
+    Elsewhere(Elsewhere),
     /// Misconfiguration (empty token/base_url etc.) — user-fixable.
     #[error("{0}")]
     Config(String),
@@ -39,15 +47,38 @@ pub enum IntegrationsError {
     Unsupported(String),
 }
 
+impl From<reqwest::Error> for IntegrationsError {
+    fn from(error: reqwest::Error) -> Self {
+        match Elsewhere::of(&error) {
+            Some(elsewhere) => Self::Elsewhere(elsewhere.clone()),
+            None => Self::Network(failure(error)),
+        }
+    }
+}
+
 /// A provider's error body for display: its own message where one can be
-/// found, else the body itself, in either case at most 300 characters.
-pub(crate) fn snippet(body: &str) -> String {
+/// found, else the body itself, without the secrets and in either case at most
+/// 300 characters.
+pub(crate) fn snippet(body: &str, secrets: &[&str]) -> String {
     let message = serde_json::from_str(body).ok().and_then(|answer| message_in(&answer));
-    message.as_deref().unwrap_or(body).chars().take(300).collect()
+    // Cut first, and the start of a secret would stay.
+    without(message.as_deref().unwrap_or(body), secrets).chars().take(300).collect()
+}
+
+/// An answer that is not what it should be. `what` names what was asked for.
+pub(crate) fn unreadable(
+    what: &str,
+    error: impl std::fmt::Display,
+    body: &str,
+    secrets: &[&str],
+) -> IntegrationsError {
+    let error = without(&error.to_string(), secrets);
+    IntegrationsError::BadResponse(format!("{what}: {error}: {}", snippet(body, secrets)))
 }
 
 /// GitHub explains itself in `errors`, GitLab in a `message` that may be a list
-/// or an object of lists, Bitbucket in `error.message`, the others in `message`.
+/// or an object of lists, Bitbucket in `error.message`, Jira in `errorMessages`
+/// and in `errors` by field, the others in `message`.
 fn message_in(answer: &serde_json::Value) -> Option<String> {
     use serde_json::Value;
     fn texts(value: &Value) -> Vec<String> {
@@ -73,7 +104,13 @@ fn message_in(answer: &serde_json::Value) -> Option<String> {
             .map(String::from)
             .collect::<Vec<_>>()
     });
-    [detailed.unwrap_or_default(), texts(&answer["message"]), texts(&answer["error"])]
+    let sentences = [&answer["errorMessages"], &answer["errors"]].into_iter().flat_map(|part| match part {
+        Value::Object(fields) => fields.values().flat_map(texts).collect(),
+        Value::Array(_) => texts(part),
+        _ => Vec::new(),
+    });
+    let of_jira = if answer["errorMessages"].is_array() { sentences.collect() } else { Vec::new() };
+    [detailed.unwrap_or_default(), of_jira, texts(&answer["message"]), texts(&answer["error"])]
         .into_iter()
         .find(|found| !found.is_empty())
         .map(|found| found.join("; "))
@@ -103,10 +140,18 @@ mod tests {
                 r#"{"type":"error","error":{"message":"There are no changes to be pulled"}}"#,
                 "There are no changes to be pulled",
             ),
+            (
+                r#"{"errorMessages":["It appears that you don't have permission."],"errors":{}}"#,
+                "It appears that you don't have permission.",
+            ),
+            (
+                r#"{"errorMessages":[],"errors":{"resolution":"Resolution is required."}}"#,
+                "Resolution is required.",
+            ),
             (r#"{"count":1}"#, r#"{"count":1}"#),
             ("<html>", "<html>"),
         ] {
-            assert_eq!(snippet(body), shown);
+            assert_eq!(snippet(body, &[]), shown);
         }
     }
 }

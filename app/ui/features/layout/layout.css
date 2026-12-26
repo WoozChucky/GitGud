@@ -19,7 +19,11 @@
 .repo-tab:has(+ .submodule) { border-right-style: dashed; }
 .repo-tab:hover { background: var(--wash-white); color: var(--fg); }
 .repo-tab.active { background: var(--bg); border-bottom-color: var(--accent); color: var(--fg); }
-.repo-tab.drop-target { box-shadow: inset 2px 0 var(--accent); }
+#repo-tabs.dragging { cursor: grabbing; }
+.repo-tab.dragged { opacity: .45; }
+/* Where the dragged tab lands. */
+.tab-line { position: fixed; z-index: 1; top: 0; width: 2px; height: 39px; pointer-events: none; background: var(--accent); }
+.tab-ghost { position: fixed; z-index: 1000; top: 0; left: 0; max-width: 230px; padding: 5px 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; background: var(--bg); border: 1px solid var(--accent); border-radius: var(--radius-sm); box-shadow: var(--shadow-menu); }
 .repo-tab:focus-visible { outline-offset: -2px; }
 .repo-tab-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .repo-tab-changes { flex: none; min-width: 17px; padding: 0 5px; border-radius: var(--radius-pill); background: var(--bg-raised); color: var(--amber); font-size: var(--fs-xs); line-height: 16px; text-align: center; }
@@ -65,10 +69,14 @@
   #toolbar .tool { padding: 0 6px; gap: 3px; }
 }
 
-#right-pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
-#rp-changes { flex: 1; min-height: 0; display: flex; flex-direction: column; }
-#changes-list { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; }
-/* Each half scrolls by itself and keeps its heading and a file in view. */
+/* Conflicts can take so much of a small window that the rest has to scroll. */
+#right-pane { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; overflow-x: hidden; overflow-y: auto; }
+/* No box of its own, so that the commit box can stay in view above all of the pane. */
+#rp-changes { display: contents; }
+/* Each half scrolls by itself and keeps its heading and a file in view: twice
+   58 pixels, and 5 for the line between them. The headings may not get above
+   the commit box, so their order counts only in here. */
+#changes-list { isolation: isolate; flex: 1 0 121px; display: flex; flex-direction: column; overflow: hidden; }
 #changes-list > section { flex: 1 1 0; min-height: 58px; overflow-y: auto; }
 #changes-list > .splitter + section .rp-section-head { border-top: none; }
 .pane-head { flex: none; display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 12px; background: var(--bg-alt); border-bottom: 1px solid var(--border); }

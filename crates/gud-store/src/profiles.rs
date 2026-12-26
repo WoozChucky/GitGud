@@ -8,10 +8,11 @@
 //! `profiles/<id>.toml` with the same schema.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{read_toml, write_toml, Settings, StoreError};
+use crate::{read_toml, shared, write_toml, DamagedFile, Settings, StoreError, PATIENCE};
 
 pub const DEFAULT_PROFILE: &str = "default";
 const DEFAULT_COLOR: &str = "#45c4b0";
@@ -45,11 +46,15 @@ pub struct ProfileDraft {
 pub struct Profiles {
     pub active: String,
     pub profiles: Vec<Profile>,
+    /// The ids of deleted ones, which no other gets: a command may still wait
+    /// for the one that had it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub gone: Vec<String>,
 }
 
 impl Default for Profiles {
     fn default() -> Self {
-        Self { active: DEFAULT_PROFILE.to_string(), profiles: vec![default_profile()] }
+        Self { active: DEFAULT_PROFILE.to_string(), profiles: vec![default_profile()], gone: Vec::new() }
     }
 }
 
@@ -65,7 +70,7 @@ fn default_profile() -> Profile {
 
 /// Ids become file names and credential names, so nothing else is accepted,
 /// not even from a hand-edited `profiles.toml`.
-fn is_valid_id(id: &str) -> bool {
+pub fn is_valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
@@ -84,29 +89,64 @@ pub(crate) fn settings_file(dir: &Path, id: &str) -> PathBuf {
 }
 
 impl Profiles {
-    pub fn load() -> Self {
-        Self::load_from(&Settings::dir())
+    /// The default profile alone when the file is missing or damaged, but an
+    /// error when it is only out of reach just now.
+    pub fn load() -> Result<Self, StoreError> {
+        Ok(Self::read_from(&Settings::dir(), PATIENCE)?.0)
     }
 
+    /// Replaces the file, whatever others wrote to it: use
+    /// [`change`](Self::change) when there can be one.
     pub fn save(&self) -> Result<(), StoreError> {
         self.save_to(&Settings::dir())
     }
 
-    pub fn load_from(dir: &Path) -> Self {
-        let mut list: Self = read_toml(&dir.join("profiles.toml")).unwrap_or_default();
+    /// Like [`load`](Self::load), and says when the list is the default one
+    /// because the file is damaged.
+    pub fn read_from(dir: &Path, patience: Duration) -> Result<(Self, Option<DamagedFile>), StoreError> {
+        let (list, damaged) = read_toml::<Self>(&dir.join("profiles.toml"), patience)?;
+        let mut list = list.unwrap_or_default();
+        list.tidy();
+        Ok((list, damaged))
+    }
+
+    /// Whoever wrote the file, what is used of it makes sense.
+    fn tidy(&mut self) {
         let mut seen = std::collections::HashSet::new();
-        list.profiles.retain(|p| is_valid_id(&p.id) && seen.insert(p.id.clone()));
+        self.profiles.retain(|p| is_valid_id(&p.id) && seen.insert(p.id.clone()));
         if !seen.contains(DEFAULT_PROFILE) {
-            list.profiles.insert(0, default_profile());
+            self.profiles.insert(0, default_profile());
         }
-        if list.get(&list.active).is_none() {
-            list.active = DEFAULT_PROFILE.to_string();
+        if self.get(&self.active).is_none() {
+            self.active = DEFAULT_PROFILE.to_string();
         }
-        list
     }
 
     pub fn save_to(&self, dir: &Path) -> Result<(), StoreError> {
         write_toml(&dir.join("profiles.toml"), self)
+    }
+
+    /// Changes the list and saves it, unless `change` refuses. Profiles other
+    /// programs made since it was loaded stay, and are known here afterwards.
+    /// Like [`Settings::change`], it says when the file was damaged.
+    pub fn change<T>(
+        &mut self,
+        change: impl FnOnce(&mut Self) -> Result<T, StoreError>,
+    ) -> Result<(T, Option<DamagedFile>), StoreError> {
+        self.change_in(&Settings::dir(), change)
+    }
+
+    pub fn change_in<T>(
+        &mut self,
+        dir: &Path,
+        change: impl FnOnce(&mut Self) -> Result<T, StoreError>,
+    ) -> Result<(T, Option<DamagedFile>), StoreError> {
+        let active = self.active.clone();
+        shared::change(dir, &dir.join("profiles.toml"), self, |list| {
+            list.active = active; // nobody else decides which one this program shows
+            list.tidy();
+            change(list)
+        })
     }
 
     pub fn get(&self, id: &str) -> Option<&Profile> {
@@ -132,8 +172,9 @@ impl Profiles {
         Ok(ProfileDraft { name, color, git_name: clean(&draft.git_name), git_email: clean(&draft.git_email) })
     }
 
-    /// Adds a profile and returns its id. The id must also be free on disk:
-    /// a leftover settings file must never be adopted by a new profile.
+    /// Adds a profile and returns its id. No other had it before, and it must
+    /// also be free on disk: a leftover settings file must never be adopted by
+    /// a new profile.
     pub fn create(&mut self, dir: &Path, draft: ProfileDraft) -> Result<String, StoreError> {
         let draft = self.check(draft, None)?;
         let mut slug: String = draft
@@ -152,7 +193,7 @@ impl Profiles {
         };
         let id = std::iter::once(slug.to_string())
             .chain((2..).map(|n| format!("{slug}-{n}")))
-            .find(|id| self.get(id).is_none() && !settings_file(dir, id).exists())
+            .find(|id| self.get(id).is_none() && !self.gone.contains(id) && !settings_file(dir, id).exists())
             .expect("the sequence is endless");
         self.profiles.push(Profile {
             id: id.clone(),
@@ -185,6 +226,7 @@ impl Profiles {
         }
         self.get(id).ok_or_else(|| unknown(id))?;
         self.profiles.retain(|p| p.id != id);
+        self.gone.push(id.to_owned());
         Ok(())
     }
 
@@ -222,42 +264,50 @@ mod tests {
         ProfileDraft { name: name.into(), color: "#61afef".into(), ..Default::default() }
     }
 
+    fn profiles(dir: &Dir) -> Profiles {
+        Profiles::read_from(&dir.0, Duration::ZERO).unwrap().0
+    }
+
+    fn settings(dir: &Dir, id: &str) -> Settings {
+        Settings::read_from(&dir.0, id, Duration::ZERO).unwrap().0
+    }
+
     #[test]
     fn an_installation_without_profiles_has_the_default_one() {
         let dir = Dir::new("none");
         std::fs::write(dir.0.join("settings.toml"), "recent_repos = [\"/r\"]\n").unwrap();
-        let list = Profiles::load_from(&dir.0);
+        let list = profiles(&dir);
         assert_eq!(list.active, DEFAULT_PROFILE);
         assert_eq!(list.profiles.len(), 1);
-        let settings = Settings::load_from(&dir.0, &list.active);
+        let settings = settings(&dir, &list.active);
         assert_eq!(settings.recent_repos, vec![PathBuf::from("/r")]);
     }
 
     #[test]
     fn profiles_keep_separate_settings() {
         let dir = Dir::new("separate");
-        let mut list = Profiles::load_from(&dir.0);
+        let mut list = profiles(&dir);
         let work = list.create(&dir.0, draft("Work & Co.")).unwrap();
         assert_eq!(work, "work-co");
         list.activate(&work).unwrap();
         list.save_to(&dir.0).unwrap();
 
-        let mut home = Settings::load_from(&dir.0, DEFAULT_PROFILE);
-        let mut office = Settings::load_from(&dir.0, &work);
+        let mut home = settings(&dir, DEFAULT_PROFILE);
+        let mut office = settings(&dir, &work);
         home.add_recent(PathBuf::from("/home"));
         office.add_recent(PathBuf::from("/office"));
         office.save_to(&dir.0).unwrap();
         home.save_to(&dir.0).unwrap();
 
-        assert_eq!(Profiles::load_from(&dir.0).active, work);
-        assert_eq!(Settings::load_from(&dir.0, &work).recent_repos, vec![PathBuf::from("/office")]);
-        assert_eq!(Settings::load_from(&dir.0, DEFAULT_PROFILE).recent_repos, vec![PathBuf::from("/home")]);
+        assert_eq!(profiles(&dir).active, work);
+        assert_eq!(settings(&dir, &work).recent_repos, vec![PathBuf::from("/office")]);
+        assert_eq!(settings(&dir, DEFAULT_PROFILE).recent_repos, vec![PathBuf::from("/home")]);
     }
 
     #[test]
     fn ids_are_unique_and_never_adopt_a_leftover_file() {
         let dir = Dir::new("ids");
-        let mut list = Profiles::load_from(&dir.0);
+        let mut list = profiles(&dir);
         assert_eq!(list.create(&dir.0, draft("Work")).unwrap(), "work");
         assert_eq!(list.create(&dir.0, draft("Work!")).unwrap(), "work-2");
         assert_eq!(list.create(&dir.0, draft("日本")).unwrap(), "profile");
@@ -266,10 +316,24 @@ mod tests {
         assert_eq!(list.create(&dir.0, draft("Client")).unwrap(), "client-2");
     }
 
+    /// A command that still waits for the deleted one must not become one of the
+    /// next.
+    #[test]
+    fn the_id_of_a_deleted_profile_is_not_used_again() {
+        let dir = Dir::new("again");
+        let mut list = profiles(&dir);
+        for id in ["work", "work-2", "work-3"] {
+            let new = list.change_in(&dir.0, |list| list.create(&dir.0, draft("Work"))).unwrap().0;
+            assert_eq!(new, id);
+            list.change_in(&dir.0, |list| list.remove(&new)).unwrap();
+            list = profiles(&dir); // also after another start
+        }
+    }
+
     #[test]
     fn names_are_required_and_unique() {
         let dir = Dir::new("names");
-        let mut list = Profiles::load_from(&dir.0);
+        let mut list = profiles(&dir);
         assert!(list.create(&dir.0, draft("  ")).is_err());
         assert!(list.create(&dir.0, draft("DEFAULT")).is_err());
         let id = list.create(&dir.0, draft("Work")).unwrap();
@@ -281,7 +345,7 @@ mod tests {
     #[test]
     fn default_and_active_profiles_cannot_be_removed() {
         let dir = Dir::new("remove");
-        let mut list = Profiles::load_from(&dir.0);
+        let mut list = profiles(&dir);
         let id = list.create(&dir.0, draft("Work")).unwrap();
         list.activate(&id).unwrap();
         assert!(list.remove(&id).is_err());
@@ -298,22 +362,60 @@ mod tests {
             dir.0.join("profiles.toml"),
             "active = \"../../evil\"\n[[profiles]]\nid = \"../../evil\"\nname = \"Evil\"\n[[profiles]]\nid = \"ok\"\nname = \"Ok\"\n",
         ).unwrap();
-        let list = Profiles::load_from(&dir.0);
+        let list = profiles(&dir);
         assert_eq!(list.active, DEFAULT_PROFILE);
         assert_eq!(list.profiles.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["default", "ok"]);
     }
 
     #[test]
-    fn an_unreadable_file_is_kept_aside_before_it_is_replaced() {
+    fn a_damaged_file_is_kept_aside_before_it_is_replaced() {
         let dir = Dir::new("broken");
-        std::fs::write(dir.0.join("settings.toml"), "recent_repos = [oops").unwrap();
-        let settings = Settings::load_from(&dir.0, DEFAULT_PROFILE);
-        assert!(settings.recent_repos.is_empty());
-        settings.save_to(&dir.0).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(dir.0.join("settings.toml.broken")).unwrap(),
-            "recent_repos = [oops"
-        );
+        let file = dir.0.join("settings.toml");
+        let read = || Settings::read_from(&dir.0, DEFAULT_PROFILE, Duration::ZERO).unwrap();
+        assert_eq!(read().1, None, "a missing file is not damaged");
+        // Cut off, and not even text. No copy replaces another one, but the
+        // same content needs only one.
+        for (text, copy) in [
+            (&b"recent_repos = [oops"[..], "settings.toml.broken"),
+            (b"discover_depth = 7\n# \xE9\n", "settings.toml.broken-2"),
+            (b"\0\0\0\0", "settings.toml.broken-3"),
+            (b"recent_repos = [oops", "settings.toml.broken"),
+        ] {
+            let copy = dir.0.join(copy);
+            std::fs::write(&file, text).unwrap();
+            for _ in 0..2 {
+                let (settings, damaged) = read();
+                assert_eq!(damaged, Some(DamagedFile { file: file.clone(), copy: copy.clone() }));
+                assert!(settings.recent_repos.is_empty());
+                assert_eq!(settings.profile, DEFAULT_PROFILE);
+            }
+            read().0.save_to(&dir.0).unwrap();
+            assert_eq!(std::fs::read(&copy).unwrap(), text);
+            assert_eq!(read().1, None);
+        }
+
+        std::fs::write(dir.0.join("profiles.toml"), "active = ").unwrap();
+        let (list, damaged) = Profiles::read_from(&dir.0, Duration::ZERO).unwrap();
+        assert_eq!(list.active, DEFAULT_PROFILE);
+        assert_eq!(damaged.unwrap().copy, dir.0.join("profiles.toml.broken"));
+    }
+
+    /// Defaults would replace what is in there with the next save.
+    #[test]
+    fn nobody_gets_defaults_for_a_file_that_would_be_lost() {
+        let dir = Dir::new("uncopied");
+        let file = dir.0.join("settings.toml");
+        let error = || Settings::read_from(&dir.0, DEFAULT_PROFILE, Duration::ZERO).unwrap_err();
+        std::fs::write(&file, "oops").unwrap();
+        std::fs::create_dir(dir.0.join("settings.toml.broken")).unwrap();
+        assert!(matches!(error(), StoreError::Uncopied { .. }), "{}", error());
+
+        // Something else in its place cannot even be read.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(matches!(error(), StoreError::Unreadable { .. }), "{}", error());
+        std::fs::create_dir(dir.0.join("profiles.toml")).unwrap();
+        assert!(Profiles::read_from(&dir.0, Duration::ZERO).is_err());
     }
 
     #[test]

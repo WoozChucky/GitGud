@@ -1,4 +1,5 @@
 import type { GraphEdge, GraphFeed } from '../../app/types';
+import { uiState } from '../../app/ui-state';
 
 export const ROW_H = 28;
 export const AVATAR_RING = 2;
@@ -87,12 +88,9 @@ export function fitColumns(available: number, wanted: number, preferred: Columns
 
 const COLUMNS_KEY = 'gg.graph.columns';
 export function loadColumns(): Columns | null {
-  try {
-    const saved = JSON.parse(localStorage.getItem(COLUMNS_KEY) ?? 'null');
-    return saved && saved.ref >= REF_MIN && saved.band >= BAND_MIN ? { ref: saved.ref, band: saved.band } : null;
-  } catch { return null; }
+  const saved = uiState.get(COLUMNS_KEY) as Partial<Columns> | null;
+  return saved && saved.ref! >= REF_MIN && saved.band! >= BAND_MIN ? { ref: Number(saved.ref), band: Number(saved.band) } : null;
 }
 export function saveColumns(columns: Columns | null): void {
-  if (columns) localStorage.setItem(COLUMNS_KEY, JSON.stringify(columns));
-  else localStorage.removeItem(COLUMNS_KEY);
+  uiState.set(COLUMNS_KEY, columns);
 }

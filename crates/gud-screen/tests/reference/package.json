@@ -1,0 +1,9 @@
+{
+  "name": "gud-screen-reference",
+  "private": true,
+  "description": "Asks xterm.js what recorded output looks like. Only for make.mjs; no test needs it.",
+  "license": "MIT",
+  "dependencies": {
+    "@xterm/headless": "6.0.0"
+  }
+}

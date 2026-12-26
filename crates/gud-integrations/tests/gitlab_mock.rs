@@ -36,7 +36,7 @@ type Canned = (&'static str, &'static str, Vec<(&'static str, &'static str)>);
 async fn mock_server(responses: Vec<Canned>) -> (String, mpsc::Receiver<Recorded>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let (tx, rx) = mpsc::channel(16);
+    let (tx, rx) = mpsc::channel(128);
     let responses = Arc::new(responses);
     tokio::spawn(async move {
         let mut idx = 0usize;
@@ -236,7 +236,7 @@ async fn merge_pr_sends_body_and_maps_405_and_rebase() {
     let a = adapter(&base);
 
     // Squash: explicit per-MR choice.
-    a.merge_pr(&repo(), 42, MergeMethod::Squash).await.unwrap();
+    a.merge_pr(&repo(), 42, MergeMethod::Squash, None).await.unwrap();
     let r = rx.recv().await.unwrap();
     assert_eq!(r.method, "PUT");
     assert_eq!(r.path, "/projects/owner%2Frepo/merge_requests/42/merge");
@@ -244,7 +244,7 @@ async fn merge_pr_sends_body_and_maps_405_and_rebase() {
 
     // Plain merge: empty body (project merge method applies server-side);
     // 405 → NotMergeable (GitHub parity).
-    let err = a.merge_pr(&repo(), 42, MergeMethod::Merge).await.unwrap_err();
+    let err = a.merge_pr(&repo(), 42, MergeMethod::Merge, None).await.unwrap_err();
     assert!(matches!(err, IntegrationsError::NotMergeable), "{err:?}");
     assert!(!err.to_string().contains("SECRETTOKEN"));
     // Drain the recorded 405 request so the rebase check below sees an
@@ -253,14 +253,14 @@ async fn merge_pr_sends_body_and_maps_405_and_rebase() {
 
     // Rebase: rejected without sending a request (GitLab API cannot
     // request rebase-merge per MR).
-    let err = a.merge_pr(&repo(), 42, MergeMethod::Rebase).await.unwrap_err();
+    let err = a.merge_pr(&repo(), 42, MergeMethod::Rebase, None).await.unwrap_err();
     assert!(matches!(err, IntegrationsError::Config(_)), "{err:?}");
     assert!(err.to_string().to_lowercase().contains("rebase"), "{err}");
     let timed_out = tokio::time::timeout(Duration::from_millis(200), rx.recv()).await;
     assert!(timed_out.is_err(), "rebase must not send a request");
 
     // The queue is still aligned: a real request follows the rebase call.
-    a.merge_pr(&repo(), 42, MergeMethod::Merge).await.unwrap();
+    a.merge_pr(&repo(), 42, MergeMethod::Merge, None).await.unwrap();
     let r = rx.recv().await.unwrap();
     assert_eq!(r.path, "/projects/owner%2Frepo/merge_requests/42/merge");
 }
@@ -299,7 +299,7 @@ async fn add_comment_uses_mr_notes_endpoint() {
         .await;
     let a = adapter(&base);
     let c = a.add_comment(&repo(), 7, "lgtm").await.unwrap();
-    assert_eq!(c.id, 1001);
+    assert_eq!(c.id, "1001");
     assert_eq!(c.body, "lgtm");
     assert_eq!(c.author.login, "carol");
     let r = rx.recv().await.unwrap();
@@ -320,7 +320,7 @@ async fn add_comment_falls_back_to_issue_notes_on_404() {
     .await;
     let a = adapter(&base);
     let c = a.add_comment(&repo(), 7, "posted on issue").await.unwrap();
-    assert_eq!(c.id, 1002);
+    assert_eq!(c.id, "1002");
     let r1 = rx.recv().await.unwrap();
     assert_eq!(r1.path, "/projects/owner%2Frepo/merge_requests/7/notes");
     let r2 = rx.recv().await.unwrap();
@@ -331,38 +331,121 @@ async fn add_comment_falls_back_to_issue_notes_on_404() {
 #[tokio::test]
 async fn issue_comments_never_touch_a_merge_request_of_the_same_number() {
     let (base, mut rx) = mock_server(vec![
-        ok(r#"[{"id":1,"body":"changed the description","system":true,"created_at":"2026-01-01T00:00:00Z","author":{"username":"ann"}},
-               {"id":2,"body":"hi","system":false,"created_at":"2026-01-01T00:00:00Z","author":{"username":"bob"}}]"#),
+        then("", ok(r#"[{"id":1,"body":"changed the description","system":true,"created_at":"2026-01-01T00:00:00Z","author":{"username":"ann"}},
+               {"id":2,"body":"hi","system":false,"created_at":"2026-01-01T00:00:00Z","author":{"username":"bob"}}]"#)),
         ok(r#"{"id":3,"body":"yo","created_at":"2026-01-01T00:00:00Z","author":{"username":"ann"}}"#),
     ])
     .await;
     let a = adapter(&base);
-    let comments = a.list_issue_comments(&repo(), 7).await.unwrap();
-    assert_eq!(comments.iter().map(|c| c.id).collect::<Vec<_>>(), [2]);
+    let comments = a.list_issue_comments(&repo(), 7).await.unwrap().comments;
+    assert_eq!(comments.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["2"]);
     assert!(rx.recv().await.unwrap().path.starts_with("/projects/owner%2Frepo/issues/7/notes?"));
-    assert_eq!(a.add_issue_comment(&repo(), 7, "yo").await.unwrap().id, 3);
+    assert_eq!(a.add_issue_comment(&repo(), 7, "yo").await.unwrap().id, "3");
     assert_eq!(rx.recv().await.unwrap().path, "/projects/owner%2Frepo/issues/7/notes");
+}
+
+/// So many notes, newest first. One of `each` was written by a person.
+fn notes(numbers: std::ops::RangeInclusive<usize>, each: usize) -> Canned {
+    let note = |id: usize| {
+        let is_system = !id.is_multiple_of(each);
+        serde_json::json!({ "id": id, "body": "hi", "system": is_system, "created_at": "", "author": null })
+    };
+    let notes: Vec<_> = numbers.rev().map(note).collect();
+    ok(serde_json::json!(notes).to_string().leak())
+}
+
+/// The page that comes after this one, as GitLab says it.
+fn then(next: &'static str, page: Canned) -> Canned {
+    (page.0, page.1, vec![("X-Next-Page", next)])
+}
+
+async fn read(pages: Vec<Canned>) -> gud_integrations::Discussion {
+    let (base, _rx) = mock_server(pages).await;
+    adapter(&base).list_issue_comments(&repo(), 7).await.unwrap()
+}
+
+fn numbers(found: &gud_integrations::Discussion) -> Vec<usize> {
+    found.comments.iter().map(|comment| comment.id.parse().unwrap()).collect()
+}
+
+#[tokio::test]
+async fn what_gitlab_writes_itself_leaves_no_comment_out() {
+    let pages =
+        vec![then("2", notes(151..=250, 50)), then("3", notes(51..=150, 50)), then("", notes(1..=50, 50))];
+    let (base, mut rx) = mock_server(pages).await;
+    let found = adapter(&base).list_issue_comments(&repo(), 7).await.unwrap();
+    assert_eq!((numbers(&found), found.has_more), (vec![50, 100, 150, 200, 250], false));
+    for page in 1..=3 {
+        let path = rx.recv().await.unwrap().path;
+        assert!(path.contains("sort=desc") && path.ends_with(&format!("&page={page}")), "{path}");
+    }
+    // 2500 of its own are newer than all comments.
+    let own = (0..25).map(|at| notes(2411 - at * 100..=2510 - at * 100, 10_000));
+    let found = read(own.chain([then("", notes(1..=10, 1))]).collect()).await;
+    assert_eq!((numbers(&found), found.has_more), (Vec::from_iter(1..=10), false));
+}
+
+/// It may give fewer than it was asked for.
+#[tokio::test]
+async fn a_short_page_is_not_the_last_one() {
+    let all = Vec::from_iter(1..=120);
+    let found =
+        read(vec![then("2", notes(71..=120, 1)), then("3", notes(21..=70, 1)), then("", notes(1..=20, 1))]);
+    assert_eq!(numbers(&found.await), all);
+    // Something in between can take the header away.
+    let found = read(vec![notes(71..=120, 1), notes(21..=70, 1), notes(1..=20, 1), ok("[]")]).await;
+    assert_eq!((numbers(&found), found.has_more), (all, false));
+}
+
+#[tokio::test]
+async fn of_very_many_comments_the_newest_are_read() {
+    // One came while they were read, so the last of a page comes again.
+    let mut pages = vec![notes(901..=1000, 1)];
+    pages.extend((1..=5).map(|page| notes(901 - page * 100 + 1..=1001 - page * 100, 1)));
+    let found = read(pages).await;
+    assert_eq!((numbers(&found), found.has_more), (Vec::from_iter(501..=1000), true));
+}
+
+/// Then nobody knows whether there are older ones, also when none was found.
+#[tokio::test]
+async fn an_issue_whose_notes_have_no_end_is_left() {
+    for (each, found) in [(1, 50), (100_000, 0)] {
+        let pages = (0..90).map(|at| notes(1000 - at..=1000 - at, each)).collect();
+        let discussion = read(pages).await;
+        assert_eq!((discussion.comments.len(), discussion.has_more), (found, true));
+    }
+}
+
+#[tokio::test]
+async fn a_page_of_comments_that_fails_is_no_shorter_list() {
+    let (base, _rx) = mock_server(vec![notes(101..=200, 1)]).await;
+    assert!(adapter(&base).list_issue_comments(&repo(), 7).await.is_err());
+}
+
+/// As GitLab ends every list.
+fn last_page(body: &'static str) -> Canned {
+    ("200 OK", body, vec![("X-Next-Page", "")])
 }
 
 #[tokio::test]
 async fn list_comments_parses_history_oldest_first() {
-    let (base, mut rx) = mock_server(vec![ok(
+    let (base, mut rx) = mock_server(vec![last_page(
         r#"[
-          {"id":1,"body":"first","created_at":"2026-12-19T09:00:00Z","author":{"username":"bob","avatar_url":null}},
-          {"id":2,"body":"second","created_at":"2026-12-20T09:00:00Z","author":{"username":"alice","avatar_url":null}}
+          {"id":2,"body":"second","created_at":"2026-12-20T09:00:00Z","author":{"username":"alice","avatar_url":null}},
+          {"id":1,"body":"first","created_at":"2026-12-19T09:00:00Z","author":{"username":"bob","avatar_url":null}}
         ]"#,
     )])
     .await;
     let a = adapter(&base);
-    let cs = a.list_comments(&repo(), 7).await.unwrap();
+    let cs = a.list_comments(&repo(), 7).await.unwrap().comments;
     assert_eq!(cs.len(), 2);
-    assert_eq!(cs[0].id, 1);
+    assert_eq!(cs[0].id, "1");
     assert_eq!(cs[1].author.login, "alice");
     let r = rx.recv().await.unwrap();
     assert_eq!(r.method, "GET");
     assert!(r.path.starts_with("/projects/owner%2Frepo/merge_requests/7/notes?"), "{}", r.path);
     assert!(r.path.contains("order_by=created_at"), "{}", r.path);
-    assert!(r.path.contains("sort=asc"), "{}", r.path);
+    assert!(r.path.contains("sort=desc"), "{}", r.path);
     assert!(r.path.contains("per_page=100"), "{}", r.path);
 }
 
@@ -474,7 +557,7 @@ async fn gitlab_has_no_review_support() {
     let a = adapter("http://127.0.0.1:1"); // never contacted: defaults short-circuit
     let err = a.list_reviews(&repo(), 42).await.unwrap_err();
     assert!(matches!(err, IntegrationsError::Unsupported(_)), "{err:?}");
-    let err = a.submit_review(&repo(), 42, ReviewState::Approved, "").await.unwrap_err();
+    let err = a.submit_review(&repo(), 42, ReviewState::Approved, "", None).await.unwrap_err();
     assert!(matches!(err, IntegrationsError::Unsupported(_)), "{err:?}");
 }
 
@@ -567,4 +650,62 @@ async fn repo_info_and_branches() {
         rx.recv().await.unwrap().path,
         "/projects/owner%2Frepo/repository/branches?per_page=100&page=1"
     );
+}
+
+#[tokio::test]
+async fn only_the_commits_that_were_seen_are_merged() {
+    let (base, mut rx) = mock_server(vec![
+        ok(r#"{"iid":42,"title":"T","state":"opened","sha":"abc","author":{"username":"ann"},"source_branch":"x","target_branch":"main","created_at":"","updated_at":"","web_url":""}"#),
+        ("409 Conflict", r#"{"message":"SHA does not match HEAD of source branch"}"#, vec![]),
+    ])
+    .await;
+    let a = adapter(&base);
+    let seen = a.get_pr(&repo(), 42).await.unwrap().head_commit;
+    assert_eq!(seen.as_deref(), Some("abc"));
+    rx.recv().await.unwrap();
+    let error = a.merge_pr(&repo(), 42, MergeMethod::Squash, seen.as_deref()).await.unwrap_err();
+    assert!(matches!(error, IntegrationsError::NewCommits), "{error:?}");
+    assert!(rx.recv().await.unwrap().body.contains(r#""sha":"abc""#));
+}
+
+/// The newest first. One that was written between two pages moves the others.
+#[tokio::test]
+async fn all_pages_of_a_discussion_are_read_and_of_a_very_long_one_the_end() {
+    let notes = |ids: std::ops::RangeInclusive<u32>| {
+        let one = |id| format!(r#"{{"id":{id},"body":"","created_at":"","author":{{"username":"ann"}}}}"#);
+        ok(&*format!("[{}]", ids.rev().map(one).collect::<Vec<_>>().join(",")).leak())
+    };
+    let mut pages = vec![notes(31..=130), notes(1..=31), ok("[]")];
+    pages.extend((1..=6).rev().map(|page| notes(page * 100 + 1..=page * 100 + 100)));
+    pages.extend([notes(31..=130), ("500 Internal Server Error", "{}", vec![])]);
+    let (base, _rx) = mock_server(pages).await;
+    let a = adapter(&base);
+    for (count, first, last, has_more) in [(130, "1", "130", false), (500, "201", "700", true)] {
+        let all = a.list_comments(&repo(), 7).await.unwrap();
+        assert_eq!((all.comments.len(), all.has_more), (count, has_more));
+        let ends = [&all.comments[0], all.comments.last().unwrap()].map(|comment| comment.id.as_str());
+        assert_eq!(ends, [first, last]);
+    }
+    assert!(a.list_comments(&repo(), 7).await.is_err(), "a part is not the whole");
+}
+
+/// A server can put fewer on a page than it was asked for.
+#[tokio::test]
+async fn a_short_page_is_not_the_end_of_a_discussion() {
+    let notes = |ids: std::ops::RangeInclusive<u32>, next: &'static str| -> Canned {
+        let one = |id| format!(r#"{{"id":{id},"body":"","created_at":"","author":{{"username":"ann"}}}}"#);
+        let page = format!("[{}]", ids.rev().map(one).collect::<Vec<_>>().join(","));
+        ("200 OK", page.leak(), if next == "-" { vec![] } else { vec![("X-Next-Page", next)] })
+    };
+    for (name, pages) in [
+        ("it says so", vec![notes(41..=60, "2"), notes(21..=40, "3"), notes(1..=20, "")]),
+        ("it says nothing", vec![notes(41..=60, "-"), notes(21..=40, "-"), notes(1..=20, "-"), ok("[]")]),
+        // Always the same page.
+        ("it goes round", vec![notes(1..=60, "2"), notes(1..=60, "2")]),
+    ] {
+        let (base, _rx) = mock_server(pages).await;
+        let all = adapter(&base).list_comments(&repo(), 7).await.expect(name);
+        let ids: Vec<usize> = all.comments.iter().map(|comment| comment.id.parse().unwrap()).collect();
+        assert_eq!(ids, Vec::from_iter(1..=60), "{name}");
+    }
 }

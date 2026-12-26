@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { EmptyState } from './EmptyState';
 import type { IconName } from './Icon';
-import type { PullState } from './hosting';
+import type { Host, PullState } from './hosting';
 import { PROVIDERS, type Provider } from './providers';
 import type { Shell } from './shell';
 
-export type HostStatus = { provider: Provider | null; repo: { owner: string; name: string } | null; has_token: boolean };
+export type HostStatus = { provider: Provider | null; repo: { owner: string; name: string } | null; has_token: boolean; host: Host | null };
 export type RepoItems<T> =
   | { kind: 'loading' }
   | { kind: 'noOrigin' }
@@ -25,7 +25,7 @@ export function useRepoItems<T>({ shell, command, repoPath, state, limit, active
   onCount: (count: number | null) => void;
 }) {
   const [view, setView] = useState<RepoItems<T>>({ kind: 'loading' });
-  const [provider, setProvider] = useState<Provider | null>(null);
+  const [host, setHost] = useState<Host | null>(null);
   const [loaded, setLoaded] = useState(0);
   const shown = useRef(revision);
 
@@ -42,21 +42,30 @@ export function useRepoItems<T>({ shell, command, repoPath, state, limit, active
     };
     async function load() {
       if (!quiet) setView({ kind: 'loading' });
-      const status = await shell.invoke<HostStatus>('integrations_status', { path: repoPath });
+      const status = await shell.invoke<HostStatus>('integrations_status', { profile: shell.profile, path: repoPath });
       if (!live) return;
-      setProvider(status.has_token ? status.provider : null);
+      const { host } = status;
+      // The items on screen stay with the account they were loaded with.
+      if (!quiet || !host) setHost(host);
       if (!status.provider) return settle({ kind: 'noOrigin' });
-      if (!status.has_token) return settle({ kind: 'disconnected', provider: status.provider, repo: status.repo });
-      settle({ kind: 'items', items: await shell.invoke<T[]>(command, { path: repoPath, stateFilter: state, limit }) });
-      if (live) setLoaded(current => current + 1);
+      if (!host) return settle({ kind: 'disconnected', provider: status.provider, repo: status.repo });
+      const items = await shell.invoke<T[]>(command, { host, stateFilter: state, limit });
+      if (!live) return;
+      setHost(host);
+      settle({ kind: 'items', items });
+      setLoaded(current => current + 1);
     }
     load().catch(error => { if (!quiet) settle({ kind: 'error', message: String(error) }); });
     return () => { live = false; };
   }, [active, revision, poll]);
 
-  /** `loaded` counts finished loads; `provider` is null until connected. */
-  return { view, provider, loaded };
+  /** `loaded` counts finished loads; `host` is null until connected. */
+  return { view, host, loaded };
 }
+
+/** Which repository it is, whoever looks at it. Hosts do not tell capital
+ * letters from small ones. */
+export const repoKey = ({ provider, server, repo }: Host) => [provider, server, repo.owner.toLowerCase(), repo.name.toLowerCase()].join('\0');
 
 export const matchesQuery = (search: string, ...values: string[]) => values.join(' ').toLowerCase().includes(search.trim().toLowerCase());
 

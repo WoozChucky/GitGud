@@ -24,7 +24,11 @@ serde_json.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+gud-store = { path = "../gud-store", features = ["memory-credentials"] }
 tempfile = "3.27"
+
+[build-dependencies]
+static_vcruntime.workspace = true
 
 [lints]
 workspace = true

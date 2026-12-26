@@ -24,7 +24,9 @@ function LastFetch({ path }: { path: string }) {
 export function StatusBar() {
   const { app, t } = useApp();
   const active = useStore(app.workspace.store, state => state.active);
-  const busy = useStore(app.workspace.store, state => state.active === null ? undefined : state.repos[state.active]?.busy[0]);
+  const repo = useStore(app.workspace.store, state => state.active === null ? undefined : state.repos[state.active]);
+  const [first, ...waiting] = repo?.queue ?? [];
+  const busy = first ?? repo?.busy[0]; // the oldest may only be reading what it changed
   const log = useStore(app.workspace.store, state => state.log);
   const { outputOpen, about, update, downloading, settingsTab } = useAppState(state => state);
   return <>
@@ -34,7 +36,7 @@ export function StatusBar() {
       <pre>{log.output || t('statusbar.noOutput')}</pre>
     </section>}
     <footer id="statusbar">
-      {busy ? <span className="status-busy"><span className="spinner"/>{busy}…</span> : active && settingsTab === null && <span className="status-path" title={active}>{active}</span>}
+      {busy ? <span className="status-busy"><span className="spinner"/>{busy}…{waiting.length > 0 && <span className="hint">{t('statusbar.waiting', { titles: [...new Set(waiting)].join(', ') })}</span>}</span> : active && settingsTab === null && <span className="status-path" title={active}>{active}</span>}
       <span className="spacer"/>
       {active && settingsTab === null && <LastFetch path={active}/>}
       {log && <button className={'status-button' + (log.failed ? ' failed' : '')} aria-expanded={outputOpen} title={log.title} onClick={() => app.store.set({ outputOpen: !outputOpen })}>

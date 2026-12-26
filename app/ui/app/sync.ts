@@ -63,14 +63,13 @@ export class Sync {
     const failures = this.tries.get(path)?.failures ?? 0;
     const before = this.host.workspace.repo(path)?.status;
     try {
-      // False: the user's own command is talking to the remotes right now.
-      if (await this.host.backend.invoke<boolean>('fetch_in_background', { path })) {
-        this.fetched(path);
-        if (before?.upstream) await this.compare(path, before);
-      }
+      const { ran, has_news } = await this.host.backend.invoke<{ ran: boolean; has_news: boolean }>('fetch_in_background', { path });
+      if (!ran) return; // the user's own command is talking to the remotes right now
+      this.fetched(path);
+      if (has_news && before?.upstream) await this.compare(path, before);
     } catch (error) {
       this.tries.set(path, { at: Date.now(), failures: failures + 1 });
-      this.host.report(path, { at: Date.now(), error: failureReason(String(error).replace(/^git exited with [^:]*: /, '')) });
+      this.host.report(path, { at: Date.now(), error: failureReason(String(error)) });
     } finally {
       this.running = false;
     }

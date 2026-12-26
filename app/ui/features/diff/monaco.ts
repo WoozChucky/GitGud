@@ -15,6 +15,13 @@ export type Monaco = {
     colorize: (text: string, language: string, options: object) => Promise<string>;
   };
   languages: { getLanguages: () => Array<{ id: string; extensions?: string[] }> };
+} & Services;
+/** What Monaco knows of a language beyond its colours, each part on or off. */
+type Service = { readonly modeConfiguration: Record<string, boolean>; setModeConfiguration: (parts: Record<string, boolean>) => void };
+export type Services = {
+  typescript: { typescriptDefaults: Service; javascriptDefaults: Service };
+  json: { jsonDefaults: Service };
+  css: { cssDefaults: Service; scssDefaults: Service; lessDefaults: Service };
 };
 type AmdRequire = ((modules: string[], done: () => void, failed: (reason: unknown) => void) => void) & { config: (options: object) => void };
 
@@ -31,6 +38,7 @@ export function loadMonaco(): Promise<Monaco> {
       require.config({ paths: { vs: BASE } });
       require(['vs/editor/editor.main'], () => {
         const { monaco } = window as unknown as { monaco: Monaco };
+        withoutChecks(monaco);
         const background = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim() || '#1c1e23';
         monaco.editor.defineTheme('gud-dark', {
           base: 'vs-dark', inherit: true, rules: [],
@@ -44,6 +52,20 @@ export function loadMonaco(): Promise<Monaco> {
   });
   loading.catch(() => { loading = null; }); // the next diff tries again
   return loading;
+}
+
+/** Nobody corrects a file here, and Monaco only has this one file: every import
+ * would count as an error. For a long file the check of TypeScript alone took
+ * several hundred megabytes. Has to run before the first file is shown. */
+export function withoutChecks({ typescript, json, css }: Services): void {
+  const { typescriptDefaults, javascriptDefaults } = typescript;
+  for (const service of [typescriptDefaults, javascriptDefaults, json.jsonDefaults, css.cssDefaults, css.scssDefaults, css.lessDefaults]) {
+    service.setModeConfiguration({ ...service.modeConfiguration, diagnostics: false });
+  }
+  // By default these show nothing, but asking for them checks the whole file.
+  for (const service of [typescriptDefaults, javascriptDefaults]) {
+    service.setModeConfiguration({ ...service.modeConfiguration, inlayHints: false });
+  }
 }
 
 export function languageFor(monaco: Monaco, file: string): string {

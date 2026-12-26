@@ -17,7 +17,7 @@ export function fakeShell(handlers: Record<string, Handler>) {
     try { return Promise.resolve(handler(args)); } catch (error) { return Promise.reject(error); }
   });
   return {
-    t, invoke: invoke as typeof invoke & Shell['invoke'], toast: vi.fn(), confirm: vi.fn(async () => true), openSettings: vi.fn(),
+    profile: 'default', t, invoke: invoke as typeof invoke & Shell['invoke'], toast: vi.fn(), confirm: vi.fn(async () => true), openSettings: vi.fn(),
     formatTime: (iso: string) => 'at ' + iso,
   };
 }

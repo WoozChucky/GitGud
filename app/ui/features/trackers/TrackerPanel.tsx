@@ -1,12 +1,15 @@
-import { useEffect, useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { uiState } from '../../app/ui-state';
 import { Icon } from '../../shared/Icon';
 import { CommentBox, CommentList } from '../../shared/Comments';
+import type { Discussion } from '../../shared/hosting';
 import { EmptyState } from '../../shared/EmptyState';
 import { CardHead, CardLabels, CardTime, CardUser, CardValue, HoverRow } from '../../shared/HoverCard';
 import { openUrl, type Shell } from '../../shared/shell';
 import { Toggle } from '../../shared/Toggle';
+import { aboutTicket } from '../../shared/unsent';
 import { useAsync } from '../../shared/useAsync';
-import { TRACKERS, type Board, type TrackerComment, type TrackerConfig, type TrackerIssue, type TrackerQuery } from './config';
+import { TRACKERS, type Board, type TrackerAccount, type TrackerConfig, type TrackerIssue, type TrackerQuery } from './config';
 import '../pull-requests/rows.css';
 import './trackers.css';
 
@@ -38,8 +41,10 @@ export function TrackerPanel({ tracker, shell, active, revision, onCount }: Trac
   const [project, setProject] = useState('');
   const [text, setText] = useState('');
   const [boards, setBoards] = useState<Board[]>([]);
-  const [board, setBoard] = useState(() => config.hasBoards ? localStorage.getItem(BOARD_KEY) ?? '' : '');
+  const [board, setBoard] = useState(() => config.hasBoards ? String(uiState.get(BOARD_KEY) ?? '') : '');
   const [view, setView] = useState<View>({ kind: 'loading' });
+  const [account, setAccount] = useState<TrackerAccount | null>(null);
+  const seen = useRef<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [detailRevision, setDetailRevision] = useState(0);
 
@@ -49,19 +54,25 @@ export function TrackerPanel({ tracker, shell, active, revision, onCount }: Trac
     const settle = (next: View, count: number | null) => { if (live) { setView(next); onCount(count); } };
     async function load() {
       setView({ kind: 'loading' });
-      const status = await shell.invoke<{ connected: boolean }>(tracker + '_status');
+      const status = await shell.invoke<{ account: TrackerAccount | null }>(tracker + '_status', { profile: shell.profile });
       if (!live) return;
-      if (!status.connected) return settle({ kind: 'disconnected' }, null);
+      const { account } = status;
+      setAccount(account);
+      // Another account can have another ticket with this key.
+      const now = account && [account.site, account.login].join('\0');
+      if (seen.current && now !== seen.current) setSelected(null);
+      seen.current = now;
+      if (!account) return settle({ kind: 'disconnected' }, null);
       let scope: string | null = null;
       if (config.hasBoards) {
-        const found = await shell.invoke<Board[]>('trello_boards');
+        const found = await shell.invoke<Board[]>('trello_boards', { account });
         if (!live) return;
         setBoards(found);
         // A saved board may have been deleted since.
         scope = (found.find(item => item.id === board) ?? found[0])?.id ?? null;
         if (scope === null) return settle({ kind: 'noBoards' }, 0);
       }
-      const issues = await config.list(shell, query, scope);
+      const issues = await config.list(shell, account, query, scope);
       settle({ kind: 'issues', issues }, issues.length);
       if (live) setDetailRevision(current => current + 1);
     }
@@ -73,13 +84,14 @@ export function TrackerPanel({ tracker, shell, active, revision, onCount }: Trac
   const filter = (patch: Partial<TrackerQuery>) => { setSelected(null); refresh(patch); };
   const onEnter = (event: KeyboardEvent) => { if (event.key === 'Enter') refresh(); };
   const currentBoard = boards.find(item => item.id === board) ?? boards[0];
-  const connected = view.kind === 'loading' || view.kind === 'issues';
+  // Also while the list cannot be read: a comment may be under way.
+  const connected = view.kind !== 'disconnected' && view.kind !== 'noBoards';
 
   return <div id={tracker + '-panel'}>
     <div id={tracker + '-head'}>
       {config.hasBoards
         ? <select id="trello-board" title={t('tabs.trello.boardTitle')} value={currentBoard?.id ?? ''} onChange={event => {
-          localStorage.setItem(BOARD_KEY, event.target.value);
+          uiState.set(BOARD_KEY, event.target.value);
           setSelected(null);
           setBoard(event.target.value);
         }}>{boards.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select>
@@ -120,41 +132,58 @@ export function TrackerPanel({ tracker, shell, active, revision, onCount }: Trac
         <span className={'jira-chip ' + (config.chipClasses[issue.status_category] ?? '')}>{issue.status}</span>
       </HoverRow>)}
     </div>
-    {selected !== null && connected && <TrackerDetail key={selected} issueKey={selected} revision={detailRevision} config={config} shell={shell}
+    {selected !== null && connected && account && <TrackerDetail key={selected} account={account} issueKey={selected} revision={detailRevision} config={config} shell={shell}
       boardName={currentBoard?.name ?? ''} onChanged={() => refresh()}/>}
   </div>;
 }
 
+type Transition = TrackerIssue['transitions'][number];
+/** Whether it leads to the same as before. The id alone does not say so. */
+const isSame = (one: Transition, other: Transition) => one.id === other.id && one.name === other.name && one.to_status === other.to_status;
+
 /** Keyed by issue, so drafts and late responses never leak into another one. */
-function TrackerDetail({ issueKey, revision, config, shell, boardName, onChanged }: {
-  issueKey: string; revision: number; config: TrackerConfig; shell: Shell; boardName: string; onChanged: () => void;
+function TrackerDetail({ account, issueKey, revision, config, shell, boardName, onChanged }: {
+  account: TrackerAccount; issueKey: string; revision: number; config: TrackerConfig; shell: Shell; boardName: string; onChanged: () => void;
 }) {
   const { t } = shell;
   const id = config.id;
   const [commentRevision, setCommentRevision] = useState(0);
-  const { data: issue, error } = useAsync(() => shell.invoke<TrackerIssue>(id + '_issue', { key: issueKey }), [revision]);
-  const comments = useAsync(() => shell.invoke<TrackerComment[]>(id + '_list_comments', { key: issueKey }), [revision, commentRevision]);
-  const [choice, setChoice] = useState('');
+  /** Those that were refused: it may be somewhere else already. */
+  const [moves, setMoves] = useState(0);
+  const { data, error } = useAsync(() => shell.invoke<TrackerIssue>(id + '_issue', { account, key: issueKey }), [revision, moves]);
+  // What was there stays when it cannot be read again.
+  const last = useRef<TrackerIssue | null>(null);
+  if (data) last.current = data;
+  const issue = last.current;
+  const comments = useAsync(() => shell.invoke<Discussion>(id + '_list_comments', { account, key: issueKey }), [revision, commentRevision]);
+  // Undefined until the issue is there, null when nothing is chosen.
+  const [choice, setChoice] = useState<Transition | null>();
+  useEffect(() => { if (data) setChoice(current => current === undefined ? data.transitions[0] ?? null : current); }, [data]);
   const [moving, setMoving] = useState(false);
-  if (error !== null) return <div id={id + '-detail'}><div id={id + '-detail-head'}><p className="hint">{error}</p></div></div>;
+  if (error !== null && !issue) return <div id={id + '-detail'}><div id={id + '-detail-head'}><p className="hint">{error}</p></div></div>;
   if (!issue) return <div id={id + '-detail'}><p className="hint">{t('common.loading')}</p></div>;
 
-  const transition = issue.transitions.find(item => item.id === choice) ?? issue.transitions[0];
+  // At first the first one is chosen, as always in a browser. From then on another
+  // one never takes the place of what the user saw: it would be sent.
+  const transition = choice === undefined ? issue.transitions[0] : issue.transitions.find(item => choice && isSame(item, choice));
   async function apply() {
+    if (!transition) return;
     setMoving(true);
     try {
-      await config.transition(shell, issue!.key, transition.id);
+      await config.transition(shell, account, issue!.key, transition.id);
       shell.toast(config.transitionedMessage(shell, issue!, transition));
+      setChoice(null); // nobody chose where it goes from there
       onChanged(); // it may have left the current filter
     } catch (failure) {
       shell.toast(String(failure), true);
+      setMoves(current => current + 1);
     } finally {
       setMoving(false);
     }
   }
   async function comment(body: string) {
     try {
-      await shell.invoke(id + '_add_comment', { key: issueKey, body });
+      await shell.invoke(id + '_add_comment', { account, key: issueKey, body });
     } catch (failure) {
       shell.toast(String(failure), true);
       return false;
@@ -165,6 +194,7 @@ function TrackerDetail({ issueKey, revision, config, shell, boardName, onChanged
   }
 
   return <div id={id + '-detail'}>
+    {error !== null && <p className="hint" role="alert">{error}</p>}
     <div id={id + '-detail-head'}>
       {config.showKey && <span className="pulls-badge">{issue.key}</span>}
       <strong>{issue.title}</strong>
@@ -173,16 +203,19 @@ function TrackerDetail({ issueKey, revision, config, shell, boardName, onChanged
     <div id={id + '-detail-meta'} className="hint">{config.meta(shell, issue, boardName).join(' · ')}</div>
     {issue.description?.trim() && <pre id={id + '-detail-desc'}>{issue.description}</pre>}
     <div id={id + '-transitions-row'}>
-      {transition ? <>
-        <select id={id + '-transition-select'} value={transition.id} onChange={event => setChoice(event.target.value)}>
+      {issue.transitions.length > 0 ? <>
+        <select id={id + '-transition-select'} title={t(`tabs.${id}.applyTitle`)} value={transition?.id ?? ''}
+          onChange={event => setChoice(issue.transitions.find(item => item.id === event.target.value) ?? null)}>
+          {!transition && <option value="" disabled hidden>{t('common.choose')}</option>}
           {issue.transitions.map(item => <option value={item.id} key={item.id}>{config.transitionLabel(item)}</option>)}
         </select>
-        <button id={`btn-${id}-transition`} title={t(`tabs.${id}.applyTitle`)} disabled={moving} onClick={() => void apply()}>{t(`tabs.${id}.apply`)}</button>
+        <button id={`btn-${id}-transition`} title={t(`tabs.${id}.applyTitle`)} disabled={moving || !transition} onClick={() => void apply()}>{t(`tabs.${id}.apply`)}</button>
+        {choice && !transition && <p className="hint choice-gone" role="status">{t('common.choiceGone')}</p>}
       </> : <span className="hint">{t(config.keys.noTransitions)}</span>}
     </div>
     <h4>{t(`tabs.${id}.comments`)}</h4>
     <CommentList id={id + '-comments'} comments={comments} emptyText={t(`tabs.${id}.noComments`)} shell={shell}/>
-    <CommentBox rowId={id + '-comment-row'} inputId={id + '-comment-input'} buttonId={`btn-${id}-comment`}
+    <CommentBox rowId={id + '-comment-row'} inputId={id + '-comment-input'} buttonId={`btn-${id}-comment`} about={aboutTicket(account, issueKey)}
       placeholder={t(`tabs.${id}.commentPlaceholder`)} label={t(`tabs.${id}.comment`)} onSubmit={comment}/>
     <div id={id + '-detail-actions'}><button id={`btn-${id}-open`} title={t('tabs.pulls.openTitle')} onClick={() => openUrl(shell, issue.url)}>{t(config.keys.open)}</button></div>
   </div>;

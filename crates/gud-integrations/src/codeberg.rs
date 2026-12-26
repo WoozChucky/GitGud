@@ -5,18 +5,21 @@
 
 use std::time::Duration;
 
+use reqwest::header::HeaderMap;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::adapter::{HostingAdapter, MAX_BRANCHES};
-use crate::error::{snippet, IntegrationsError};
+use crate::error::{snippet, unreadable, IntegrationsError};
 use crate::models::{
-    AccountRepo, Comment, Issue, IssueState, Label, MergeMethod, NewPullRequest, PrState, PullRequest,
-    RepoInfo, RepoRef, Review, ReviewState, UserRef,
+    AccountRepo, Comment, Discussion, Issue, IssueState, Label, MergeMethod, MergeOutcome, NewPullRequest,
+    PrState, PullRequest, RepoInfo, RepoRef, Review, ReviewState, UserRef,
 };
+use crate::paging::{newest, Page};
 
-const DEFAULT_BASE: &str = "https://codeberg.org/api/v1";
+/// Where the interface of the server is.
+pub const API: &str = "https://codeberg.org/api/v1";
 const USER_AGENT: &str = "GitGud";
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -35,7 +38,7 @@ pub struct CodebergAdapter {
 
 impl CodebergAdapter {
     pub fn new(token: impl Into<String>) -> Result<Self, IntegrationsError> {
-        Self::with_base_url(DEFAULT_BASE, token)
+        Self::with_base_url(API, token)
     }
 
     pub fn with_base_url(
@@ -49,7 +52,7 @@ impl CodebergAdapter {
         if token.trim().is_empty() {
             return Err(IntegrationsError::Config("Codeberg token is empty".into()));
         }
-        let client = reqwest::Client::builder().timeout(TIMEOUT).build()?;
+        let client = crate::http::client(TIMEOUT)?;
         Ok(Self { base_url: base_url.trim_end_matches('/').to_string(), token, client })
     }
 
@@ -61,6 +64,17 @@ impl CodebergAdapter {
         body: Option<Value>,
         what: &str,
     ) -> Result<String, IntegrationsError> {
+        Ok(self.answer(method, path, body, what).await?.1)
+    }
+
+    /// The same with the headers of the answer.
+    async fn answer(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Value>,
+        what: &str,
+    ) -> Result<(HeaderMap, String), IntegrationsError> {
         let mut request = self
             .client
             .request(method, format!("{}{path}", self.base_url))
@@ -70,17 +84,21 @@ impl CodebergAdapter {
             request = request.json(&body);
         }
         let response = request.send().await?;
-        let status = response.status();
+        let (status, headers) = (response.status(), response.headers().clone());
         let text = response.text().await?;
         if status.is_success() {
-            return Ok(text);
+            return Ok((headers, text));
         }
         Err(match status.as_u16() {
             status @ (401 | 403) => IntegrationsError::Auth { status },
             404 => IntegrationsError::NotFound { what: what.to_string() },
             429 => IntegrationsError::RateLimited { reset: None },
-            status => IntegrationsError::Http { status, body: snippet(&text) },
+            status => IntegrationsError::Http { status, body: snippet(&text, &[&self.token]) },
         })
+    }
+
+    fn read<T: DeserializeOwned>(&self, text: &str, what: &str) -> Result<T, IntegrationsError> {
+        serde_json::from_str(text).map_err(|e| unreadable(what, e, text, &[&self.token]))
     }
 
     async fn call<T: DeserializeOwned>(
@@ -90,9 +108,25 @@ impl CodebergAdapter {
         body: Option<Value>,
         what: &str,
     ) -> Result<T, IntegrationsError> {
-        let text = self.send(method, path, body, what).await?;
-        serde_json::from_str(&text)
-            .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}: {}", snippet(&text))))
+        self.read(&self.send(method, path, body, what).await?, what)
+    }
+
+    /// One page of a list, for [`newest`]. Which one is the last is not known:
+    /// a server may put fewer on each than it is asked for, and some lists come
+    /// as a whole, whatever page was asked for.
+    async fn page<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        number: u64,
+        what: &str,
+    ) -> Result<Page<T>, IntegrationsError> {
+        let address = format!("{path}?limit={PAGE}&page={number}");
+        let (headers, text) = self.answer(reqwest::Method::GET, &address, None, what).await?;
+        let items: Vec<T> = self.read(&text, what)?;
+        let total: Option<u64> =
+            headers.get("x-total-count").and_then(|total| total.to_str().ok()?.parse().ok());
+        let last = total.map(|total| total.div_ceil(items.len().max(1) as u64));
+        Ok(Page { items, is_last: false, last })
     }
 
     /// Reads pages of `path` (which ends in its query) until `limit` items
@@ -152,6 +186,8 @@ struct CbBranch {
     name: String,
     #[serde(default)]
     label: String,
+    #[serde(default)]
+    sha: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -255,6 +291,7 @@ fn pull_from_cb(pull: CbPull) -> PullRequest {
         url: pull.html_url,
         labels: labels_ref(pull.labels),
         body: pull.body,
+        head_commit: pull.head.sha,
     }
 }
 
@@ -277,7 +314,7 @@ fn issue_from_cb(issue: CbIssue) -> Issue {
 
 fn comment_from_cb(comment: CbComment) -> Comment {
     Comment {
-        id: comment.id,
+        id: comment.id.to_string(),
         author: user_ref(comment.user),
         body: comment.body,
         created_at: comment.created_at,
@@ -388,13 +425,22 @@ impl HostingAdapter for CodebergAdapter {
         repo: &RepoRef,
         number: u64,
         method: MergeMethod,
-    ) -> Result<(), IntegrationsError> {
+        seen: Option<&str>,
+    ) -> Result<MergeOutcome, IntegrationsError> {
         let path = format!("{}/pulls/{number}/merge", repo_path(repo));
         let what = format!("merge of pull request #{number} of {}", repo.full_name());
-        // Success has no body. 405 = not allowed or not ready, 409 = conflict.
-        match self.send(reqwest::Method::POST, &path, Some(json!({ "Do": method.wire() })), &what).await {
-            Ok(_) => Ok(()),
-            Err(IntegrationsError::Http { status: 405 | 409, .. }) => Err(IntegrationsError::NotMergeable),
+        let mut body = json!({ "Do": method.wire() });
+        if let Some(seen) = seen {
+            body["head_commit_id"] = seen.into();
+        }
+        // Success has no body. 405 = not allowed or not ready, 409 = conflict
+        // or new commits.
+        match self.send(reqwest::Method::POST, &path, Some(body), &what).await {
+            Ok(_) => Ok(MergeOutcome::Merged),
+            Err(IntegrationsError::Http { status: 405, .. }) => Err(IntegrationsError::NotMergeable),
+            Err(IntegrationsError::Http { status: 409, .. }) => {
+                Err(self.why_not_merged(repo, number, seen).await)
+            }
             Err(e) => Err(e),
         }
     }
@@ -424,17 +470,19 @@ impl HostingAdapter for CodebergAdapter {
         ))
     }
 
-    async fn list_comments(&self, repo: &RepoRef, number: u64) -> Result<Vec<Comment>, IntegrationsError> {
+    async fn list_comments(&self, repo: &RepoRef, number: u64) -> Result<Discussion, IntegrationsError> {
         let path = format!("{}/issues/{number}/comments", repo_path(repo));
         let what = format!("comments on #{number} of {}", repo.full_name());
-        let comments: Vec<CbComment> = self.call(reqwest::Method::GET, &path, None, &what).await?;
-        Ok(comments.into_iter().map(comment_from_cb).collect())
+        let (comments, has_older) =
+            newest(|page| self.page::<CbComment>(&path, page, &what), |comment| comment.id).await?;
+        Ok(Discussion::newest(comments.into_iter().map(comment_from_cb).collect(), has_older))
     }
 
     async fn list_reviews(&self, repo: &RepoRef, number: u64) -> Result<Vec<Review>, IntegrationsError> {
-        let path = format!("{}/pulls/{number}/reviews?limit={PAGE}", repo_path(repo));
+        let path = format!("{}/pulls/{number}/reviews", repo_path(repo));
         let what = format!("reviews on #{number} of {}", repo.full_name());
-        let reviews: Vec<CbReview> = self.call(reqwest::Method::GET, &path, None, &what).await?;
+        let (reviews, _) =
+            newest(|page| self.page::<CbReview>(&path, page, &what), |review| review.id).await?;
         Ok(reviews.into_iter().filter_map(review_from_cb).collect())
     }
 
@@ -444,6 +492,7 @@ impl HostingAdapter for CodebergAdapter {
         number: u64,
         state: ReviewState,
         body: &str,
+        seen: Option<&str>,
     ) -> Result<Review, IntegrationsError> {
         let event = match state {
             ReviewState::Approved => "APPROVED",
@@ -452,9 +501,11 @@ impl HostingAdapter for CodebergAdapter {
         };
         let path = format!("{}/pulls/{number}/reviews", repo_path(repo));
         let what = format!("review on #{number} of {}", repo.full_name());
-        let review = self
-            .call(reqwest::Method::POST, &path, Some(json!({ "event": event, "body": body })), &what)
-            .await?;
+        let mut sent = json!({ "event": event, "body": body });
+        if let Some(seen) = seen {
+            sent["commit_id"] = seen.into();
+        }
+        let review = self.call(reqwest::Method::POST, &path, Some(sent), &what).await?;
         review_from_cb(review).ok_or_else(|| IntegrationsError::BadResponse(format!("{what}: not a review")))
     }
 }

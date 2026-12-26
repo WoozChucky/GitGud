@@ -44,7 +44,7 @@
     },
     {
       "description": "Tauri draws the window and builds the installer. Its crates and its command line belong together",
-      "matchPackageNames": ["tauri", "tauri-build", "tauri-plugin-dialog", "tauri-plugin-single-instance", "@tauri-apps/cli"],
+      "matchPackageNames": ["tauri", "tauri-build", "tauri-plugin-dialog", "@tauri-apps/cli"],
       "matchUpdateTypes": ["major", "minor", "patch"],
       "groupName": "Tauri",
       "prBodyNotes": [
@@ -52,8 +52,8 @@
       ]
     },
     {
-      "description": "The updater: installed copies must still accept a release signed the way we sign it, so an update waits for approval on the dashboard",
-      "matchPackageNames": ["tauri-plugin-updater"],
+      "description": "What finds and verifies updates: installed copies must still accept a release signed the way we sign it, so an update waits for approval on the dashboard",
+      "matchPackageNames": ["minisign-verify"],
       "matchUpdateTypes": ["major", "minor", "patch"],
       "groupName": "updater",
       "dependencyDashboardApproval": true,
@@ -82,6 +82,12 @@
       "description": "Have to be the versions Tauri uses; its types are passed to them.",
       "matchManagers": ["cargo"],
       "matchPackageNames": ["webview2-com", "windows-core"],
+      "enabled": false
+    },
+    {
+      "description": "GPUI and its kit promise no stable interface yet and fit each other in one version only. They move together, by hand, with a look at the native interface.",
+      "matchManagers": ["cargo"],
+      "matchPackageNames": ["gpui", "gpui_platform_windows", "gpui-base", "gpui-kit", "windows"],
       "enabled": false
     }
   ],

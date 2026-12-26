@@ -136,7 +136,7 @@ async fn cherry_pick_abort_restores_pre_pick_state() {
     let run = gud_git::cherry_pick(&e, &repo, &[&f1]).await.unwrap();
     assert_ne!(run.code, Some(0));
 
-    let run = gud_git::cherry_pick_abort(&e, &repo).await.unwrap();
+    let run = gud_git::cherry_pick_abort(&e, &repo).await.unwrap().run;
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     let head_after = git(&repo, &["rev-parse", "HEAD"]).await.trim().to_string();
     assert_eq!(head_before, head_after, "abort restores HEAD");

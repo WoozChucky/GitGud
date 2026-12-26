@@ -1,0 +1,59 @@
+{"language":"csp","names":["string.quote.csp","source.csp"],"files":[
+{"name":"generated","lines":[
+["block-all-mixed-content'self'form-action report-toworker-src",[0,0,40,1,41,0]],
+["frame-src child-srcBar ",[0,0,9,1,10,0,19,1]],
+["   'STRICT-DYNAMIC'FOOPOLICY-URI FRAME-ANCESTORSMEDIA-SRC CHILD-SRC😀 FRAME-ANCESTORS",[0,1]],
+[" form-action plugin-typesx1child-srcBarfoo ",[0,1,1,0,12,1,13,0,25,1,27,0,36,1]],
+["  connect-srcreport-toBar frame-ancestors report-uri Bar'unsafe-hashed-attributes'frame-src",[0,1,2,0,22,1,26,0,41,1,42,0,52,1,56,0]],
+[" reflected-xssimg-src style-srcpolicy-uri'unsafe-inline'media-src ”",[0,1,1,0,21,1,22,0,65,1]],
+["  worker-src'strict-dynamic' script-src",[0,1,2,0,28,1,29,0]],
+["  block-all-mixed-contentstyle-src ",[0,1,2,0,34,1]],
+["report-uri",[0,0]],
+["frame-srcrequire-sri-forreferrer'unsafe-inline'",[0,0]],
+["manifest-srcfoo worker-srcblock-all-mixed-content",[0,0,12,1,16,0]],
+["foo'unsafe-eval' foo",[0,1,3,0,16,1]],
+["    (child-src  'form-action  form-action upgrade-insecure-requests",[0,1,5,0,14,1,17,0,28,1,30,0,41,1,42,0]],
+[" disown-openerBar  'unsafe-eval'block-all-mixed-contentfoo report-to report-uri Bar  ",[0,1,1,0,14,1,19,0,55,1,59,0,68,1,69,0,79,1]],
+["Bar child-src 'strict-dynamic''unsafe-hashed-attributes'script-srcreferrermanifest-src",[0,1,4,0,13,1,14,0]],
+["  upgrade-insecure-requests | 'unsafe-hashed-attributes' sandbox'unsafe-inline' @referrer foo ",[0,1,2,0,27,1,30,0,56,1,57,0,79,1,81,0,89,1]],
+["object-srcpolicy-urireflected-xssobject-srcrequire-sri-forBarreferrer",[0,0,58,1,61,0]],
+["report-uri ",[0,0,10,1]],
+["    disown-opener=plugin-types worker-srcBar",[0,1,4,0,17,1,18,0,30,1,31,0,41,1]],
+["   report-to require-sri-for frame-src",[0,1,3,0,12,1,13,0,28,1,29,0]],
+["media-src  é",[0,0,9,1]],
+["]object-srcplugin-types style-src",[0,1,1,0,23,1,24,0]],
+["   report-uri report-uriblock-all-mixed-content",[0,1,3,0,13,1,14,0]],
+[" reflected-xssreflected-xssreport-toconnect-srcmanifest-srcconnect-srcobject-src' 'self'",[0,1,1,0,80,1,82,0]],
+["WORKER-SRCSTYLE-SRC WORKER-SRC FOOREPORT-TOBAR= ",[0,1]],
+["= img-src img-src disown-opener plugin-types",[0,1,2,0,9,1,10,0,17,1,18,0,31,1,32,0]],
+["sandbox'strict-dynamic' Barfooform-action 'unsafe-eval' ",[0,0,23,1,30,0,41,1,42,0,55,1]],
+["reflected-xss'self'plugin-types'strict-dynamic'connect-src",[0,0]],
+["img-src=",[0,0,7,1]],
+["    plugin-types script-src'self' connect-src'unsafe-inline' referrerpolicy-urireport-to manifest-srcobject-src ",[0,1,4,0,16,1,17,0,33,1,34,0,60,1,61,0,88,1,89,0,111,1]],
+["    IMG-SRC\\ POLICY-URI ",[0,1]],
+["disown-openerform-actionBarblock-all-mixed-contentframe-src foo ",[0,0,24,1,27,0,59,1]],
+["    policy-uri \\ reflected-xss child-src'strict-dynamic' ",[0,1,4,0,14,1,17,0,30,1,31,0,56,1]],
+["   \"DISOWN-OPENER",[0,1]],
+["disown-opener frame-src manifest-srcframe-ancestorsBar ",[0,0,13,1,14,0,23,1,24,0,51,1]],
+["   foo 'unsafe-inline'media-srcBar reflected-xss",[0,1,7,0,31,1,35,0]],
+["    (",[0,1]],
+["script-srcreport-urimanifest-src ",[0,0,32,1]],
+["Bar style-src( ",[0,1,4,0,13,1]],
+["media-src sandbox fooplugin-typesdefault-src ",[0,0,9,1,10,0,17,1,21,0,44,1]]
+]},
+{"name":"header","lines":[
+["default-src 'none'; connect-src 'self' wss://example.com:8080; frame-ancestors 'none'",[0,0,11,1,20,0,31,1,32,0,38,1,63,0,78,1]],
+["font-src https://fonts.gstatic.com; object-src 'none'; base-uri 'self'",[0,0,8,1,36,0,46,1,55,0,63,1,64,0]],
+["script-src 'sha256-B2yPHKaXnvFWtRChIbabYmUBFZdVfKKXHbWtWidDVF8=' 'strict-dynamic' 'unsafe-eval'",[0,0,10,1,65,0,81,1,82,0]]
+]},
+{"name":"policy","lines":[
+["default-src 'self'; script-src 'self' https://cdn.example.com 'nonce-abc123'",[0,0,11,1,12,0,18,1,20,0,30,1,31,0,37,1]],
+["style-src 'self' 'unsafe-inline'; img-src * data: blob:",[0,0,9,1,10,0,16,1,17,0,32,1,34,0,41,1]],
+["report-uri /csp; upgrade-insecure-requests",[0,0,10,1,17,0]]
+]},
+{"name":"short","lines":[
+["sandbox allow-forms allow-scripts;",[0,0,7,1]],
+["form-action 'self'; worker-src blob:; media-src mediastream:",[0,0,11,1,12,0,18,1,20,0,30,1,38,0,47,1]],
+["block-all-mixed-content; plugin-types application/pdf; unknown-directive x",[0,0,23,1,25,0,37,1]]
+]}
+]}

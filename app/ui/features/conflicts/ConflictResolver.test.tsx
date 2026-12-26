@@ -6,7 +6,7 @@ import { ConflictResolver, type ConflictResolverProps } from './ConflictResolver
 
 let container: HTMLDivElement;
 let props: ConflictResolverProps;
-const file: ConflictFile = { xy: 'UU', path: 'src/a.ts', worktree: '<<<<<<< ours\nours\n=======\ntheirs\n>>>>>>> theirs', binary: false, has_markers: true, has_ours: true, has_theirs: true };
+const file: ConflictFile = { xy: 'UU', path: 'src/a.ts', stages: { base: '1', ours: '2', theirs: '3' }, worktree: '<<<<<<< ours\nours\n=======\ntheirs\n>>>>>>> theirs', binary: false, has_markers: true, has_ours: true, has_theirs: true };
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   container = document.createElement('div'); document.body.appendChild(container);
@@ -52,6 +52,16 @@ describe('conflict resolver', () => {
     expect(container.querySelector<HTMLTextAreaElement>('#conflict-edit-input')!.value).toBe(file.worktree);
     act(() => { textarea.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' })); });
     expect(container.querySelector('#conflict-edit-overlay')).toBeNull();
+  });
+  it('says why a file cannot be read, and keeps the others', () => {
+    const locked = { ...file, path: 'locked.ts', worktree: null, has_markers: false, error: 'locked.ts: in use' };
+    props.files = [locked, file]; render();
+    const rows = container.querySelectorAll('.conflict-row');
+    expect(rows[0].querySelector('.conflict-error')?.textContent).toBe('locked.ts: in use');
+    const can = (row: Element) => [...row.querySelectorAll('button')].map(button => !button.disabled);
+    expect(can(rows[0])).toEqual([true, false, true, true, false, true]);
+    expect(rows[1].querySelector('.conflict-error')).toBeNull();
+    expect(can(rows[1])).toEqual([true, false, true, true, true, true]);
   });
   it('wires tool, ours, theirs and delete actions', async () => {
     props.files = [file]; render();

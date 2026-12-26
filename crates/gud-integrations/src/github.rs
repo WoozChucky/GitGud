@@ -8,21 +8,26 @@
 
 use std::time::Duration;
 
+use reqwest::header::HeaderMap;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::adapter::{HostingAdapter, MAX_BRANCHES};
-use crate::error::{snippet, IntegrationsError};
+use crate::error::{snippet, unreadable, IntegrationsError};
 use crate::models::{
-    AccountRepo, Comment, Issue, IssueState, Label, MergeMethod, NewPullRequest, PrStack, PrState,
-    PullRequest, RepoInfo, RepoRef, Review, ReviewState, UserRef,
+    AccountRepo, Comment, Discussion, Issue, IssueState, Label, MergeMethod, MergeOutcome, NewPullRequest,
+    PrStack, PrState, PullRequest, RepoInfo, RepoRef, Review, ReviewState, UserRef,
 };
+use crate::paging::{has_next, last_page, newest, Page};
 
 /// GitHub's current REST API version header (stable since 2022-11-28).
 const API_VERSION: &str = "2022-11-28";
 
 /// GitHub rejects requests without a User-Agent.
 const USER_AGENT: &str = "GitGud";
+
+/// Where the interface of github.com is.
+pub const API: &str = "https://api.github.com";
 
 /// 30s: api.github.com is fast; slow enough for GHE over VPN.
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -55,7 +60,7 @@ pub struct GitHubAdapter {
 impl GitHubAdapter {
     /// Adapter for github.com with the given PAT.
     pub fn new(token: impl Into<String>) -> Result<Self, IntegrationsError> {
-        Self::with_base_url("https://api.github.com", token)
+        Self::with_base_url(API, token)
     }
 
     /// Adapter for an arbitrary REST root (GitHub Enterprise, or a local
@@ -72,7 +77,7 @@ impl GitHubAdapter {
         if token.trim().is_empty() {
             return Err(IntegrationsError::Config("GitHub token is empty".into()));
         }
-        let client = reqwest::Client::builder().timeout(TIMEOUT).build()?;
+        let client = crate::http::client(TIMEOUT)?;
         Ok(Self { base_url, token, client })
     }
 
@@ -110,6 +115,26 @@ impl GitHubAdapter {
         url
     }
 
+    /// One page of a list, for [`newest`].
+    async fn page<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        number: u64,
+        what: &str,
+    ) -> Result<Page<T>, IntegrationsError> {
+        let query = [("per_page", MAX_PER_PAGE), ("page", number)].map(|(k, v)| (k.into(), v.to_string()));
+        let (headers, items) = self.answer(reqwest::Method::GET, path, &query, None, what).await?;
+        let items: Vec<T> = serde_json::from_value(items)
+            .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))?;
+        let last = last_page(&headers);
+        let is_last = match has_next(&headers) {
+            Some(has_next) => !has_next && last.is_none_or(|last| last <= number),
+            // A list of one page comes without that header.
+            None => items.len() < MAX_PER_PAGE as usize,
+        };
+        Ok(Page { items, is_last, last })
+    }
+
     /// Request + error normalization + JSON parse. `what` names the
     /// resource for NotFound/BadResponse messages.
     async fn call(
@@ -120,16 +145,28 @@ impl GitHubAdapter {
         body: Option<Value>,
         what: &str,
     ) -> Result<Value, IntegrationsError> {
+        Ok(self.answer(method, path, query, body, what).await?.1)
+    }
+
+    /// The same with the headers of the answer.
+    async fn answer(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        query: &[(String, String)],
+        body: Option<Value>,
+        what: &str,
+    ) -> Result<(HeaderMap, Value), IntegrationsError> {
         let url = self.build_url(path, query);
         let resp = self.dispatch(method, url, body).await?;
         let status = resp.status();
         let headers = resp.headers().clone();
         let text = resp.text().await?;
         if !status.is_success() {
-            return Err(map_error(status.as_u16(), &headers, &text, what));
+            return Err(map_error(status.as_u16(), &headers, &text, what, &[&self.token]));
         }
-        serde_json::from_str(&text)
-            .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}: {}", snippet(&text))))
+        let answer = serde_json::from_str(&text).map_err(|e| unreadable(what, e, &text, &[&self.token]))?;
+        Ok((headers, answer))
     }
 
     /// The most recently updated entries of a repository's `issues` or
@@ -164,7 +201,7 @@ impl GitHubAdapter {
         let (status, headers) = (resp.status(), resp.headers().clone());
         let text = resp.text().await?;
         if !status.is_success() {
-            return Err(map_error(status.as_u16(), &headers, &text, what));
+            return Err(map_error(status.as_u16(), &headers, &text, what, &[&self.token]));
         }
         let bad = |e: String| IntegrationsError::BadResponse(format!("{what}: {e}"));
         let mut answer: Value = serde_json::from_str(&text).map_err(|e| bad(e.to_string()))?;
@@ -175,7 +212,7 @@ impl GitHubAdapter {
                 Some("NOT_FOUND") => IntegrationsError::NotFound { what: what.to_string() },
                 Some("FORBIDDEN" | "INSUFFICIENT_SCOPES") => IntegrationsError::Auth { status: 403 },
                 Some("RATE_LIMITED" | "RATE_LIMIT") => IntegrationsError::RateLimited { reset: None },
-                _ => bad(error["message"].as_str().unwrap_or("no answer").to_string()),
+                _ => bad(snippet(error["message"].as_str().unwrap_or("no answer"), &[&self.token])),
             });
         };
         nodes
@@ -200,7 +237,13 @@ impl GitHubAdapter {
 }
 
 /// Status → `IntegrationsError` (normalization layer).
-fn map_error(status: u16, headers: &reqwest::header::HeaderMap, body: &str, what: &str) -> IntegrationsError {
+fn map_error(
+    status: u16,
+    headers: &reqwest::header::HeaderMap,
+    body: &str,
+    what: &str,
+    secrets: &[&str],
+) -> IntegrationsError {
     let reset = || headers.get("x-ratelimit-reset").and_then(|v| v.to_str().ok()).map(str::to_string);
     match status {
         401 => IntegrationsError::Auth { status },
@@ -216,7 +259,7 @@ fn map_error(status: u16, headers: &reqwest::header::HeaderMap, body: &str, what
         }
         429 => IntegrationsError::RateLimited { reset: reset() },
         404 => IntegrationsError::NotFound { what: what.to_string() },
-        _ => IntegrationsError::Http { status, body: snippet(body) },
+        _ => IntegrationsError::Http { status, body: snippet(body, secrets) },
     }
 }
 
@@ -239,6 +282,8 @@ struct GhLabel {
 struct GhRef {
     #[serde(rename = "ref")]
     name: String,
+    #[serde(default)]
+    sha: Option<String>,
     /// Owner of the branch — forks carry their own. The stack's parent
     /// lookup needs it for the `owner:branch` head filter.
     #[serde(default)]
@@ -320,6 +365,8 @@ struct CommentBody<'a> {
 struct ReviewBody<'a> {
     event: &'static str,
     body: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    commit_id: Option<&'a str>,
 }
 
 fn user_ref(user: Option<GhUser>) -> UserRef {
@@ -351,6 +398,7 @@ fn pr_from_gh(pr: GhPr) -> PullRequest {
         url: pr.html_url,
         labels: labels_ref(pr.labels),
         body: pr.body.unwrap_or_default(),
+        head_commit: pr.head.sha,
     }
 }
 
@@ -372,7 +420,7 @@ fn issue_from_gh(issue: GhIssue) -> Issue {
 }
 
 fn comment_from_gh(c: GhComment) -> Comment {
-    Comment { id: c.id, author: user_ref(c.user), body: c.body, created_at: c.created_at }
+    Comment { id: c.id.to_string(), author: user_ref(c.user), body: c.body, created_at: c.created_at }
 }
 
 /// Unified state → the three POST-event GitHub accepts (dismissals and
@@ -549,13 +597,20 @@ impl HostingAdapter for GitHubAdapter {
         repo: &RepoRef,
         number: u64,
         method: MergeMethod,
-    ) -> Result<(), IntegrationsError> {
+        seen: Option<&str>,
+    ) -> Result<MergeOutcome, IntegrationsError> {
         let what = format!("merge of pull request #{} of {}", number, repo.full_name());
         let path = format!("{}/pulls/{}/merge", Self::repo_path(repo), number);
         let url = self.build_url(&path, &[]);
-        let resp =
-            self.dispatch(reqwest::Method::PUT, url, Some(json!({ "merge_method": method.wire() }))).await?;
+        let mut body = json!({ "merge_method": method.wire() });
+        if let Some(seen) = seen {
+            body["sha"] = seen.into();
+        }
+        let resp = self.dispatch(reqwest::Method::PUT, url, Some(body)).await?;
         let status = resp.status();
+        if seen.is_some() && status.as_u16() == 409 {
+            return Err(IntegrationsError::NewCommits);
+        }
         // GitHub answers 405 when the PR cannot be merged (conflicts,
         // checks, already merged) — a distinct variant for the UI.
         if status.as_u16() == 405 {
@@ -564,9 +619,9 @@ impl HostingAdapter for GitHubAdapter {
         let headers = resp.headers().clone();
         let text = resp.text().await?;
         if !status.is_success() {
-            return Err(map_error(status.as_u16(), &headers, &text, &what));
+            return Err(map_error(status.as_u16(), &headers, &text, &what, &[&self.token]));
         }
-        Ok(())
+        Ok(MergeOutcome::Merged)
     }
 
     async fn list_issues(
@@ -604,25 +659,20 @@ impl HostingAdapter for GitHubAdapter {
         Ok(comment_from_gh(c))
     }
 
-    async fn list_comments(&self, repo: &RepoRef, number: u64) -> Result<Vec<Comment>, IntegrationsError> {
+    async fn list_comments(&self, repo: &RepoRef, number: u64) -> Result<Discussion, IntegrationsError> {
         let what = format!("comments on #{} of {}", number, repo.full_name());
         let path = format!("{}/issues/{}/comments", Self::repo_path(repo), number);
-        let v = self.call(reqwest::Method::GET, &path, &[], None, &what).await?;
-        let cs: Vec<GhComment> =
-            serde_json::from_value(v).map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))?;
-        Ok(cs.into_iter().map(comment_from_gh).collect())
+        let (comments, has_older) =
+            newest(|page| self.page::<GhComment>(&path, page, &what), |comment| comment.id).await?;
+        Ok(Discussion::newest(comments.into_iter().map(comment_from_gh).collect(), has_older))
     }
 
     async fn list_reviews(&self, repo: &RepoRef, number: u64) -> Result<Vec<Review>, IntegrationsError> {
         let what = format!("reviews on #{} of {}", number, repo.full_name());
         let path = format!("{}/pulls/{}/reviews", Self::repo_path(repo), number);
-        // Single page like list_prs: review volume on one PR is small,
-        // and the crate has no pagination helper to extend.
-        let query = vec![("per_page".into(), MAX_PER_PAGE.to_string())];
-        let v = self.call(reqwest::Method::GET, &path, &query, None, &what).await?;
-        let rs: Vec<GhReview> =
-            serde_json::from_value(v).map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))?;
-        Ok(rs.into_iter().map(review_from_gh).collect())
+        let (reviews, _) =
+            newest(|page| self.page::<GhReview>(&path, page, &what), |review| review.id).await?;
+        Ok(reviews.into_iter().map(review_from_gh).collect())
     }
 
     async fn submit_review(
@@ -631,10 +681,11 @@ impl HostingAdapter for GitHubAdapter {
         number: u64,
         state: ReviewState,
         body: &str,
+        seen: Option<&str>,
     ) -> Result<Review, IntegrationsError> {
         let what = format!("review on #{} of {}", number, repo.full_name());
         let path = format!("{}/pulls/{}/reviews", Self::repo_path(repo), number);
-        let payload = ReviewBody { event: review_event_wire(state), body };
+        let payload = ReviewBody { event: review_event_wire(state), body, commit_id: seen };
         let v = self
             .call(
                 reqwest::Method::POST,

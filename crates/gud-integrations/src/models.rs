@@ -81,6 +81,15 @@ pub enum MergeMethod {
     Rebase,
 }
 
+/// What became of a merge that the host has taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MergeOutcome {
+    Merged,
+    /// It waits for its turn, and can still fail.
+    Queued,
+}
+
 impl MergeMethod {
     /// Provider wire value (GitHub `merge_method` enum).
     pub fn wire(&self) -> &'static str {
@@ -110,6 +119,22 @@ pub struct PullRequest {
     pub labels: Vec<Label>,
     /// Description, in Markdown. Azure DevOps shortens it in lists.
     pub body: String,
+    /// The newest commit of the source branch, where the host tells. Bitbucket
+    /// shortens it.
+    #[serde(default)]
+    pub head_commit: Option<String>,
+}
+
+impl PullRequest {
+    /// Whether this is known to have other commits than when `seen` was its
+    /// newest.
+    pub fn is_ahead_of(&self, seen: Option<&str>) -> bool {
+        let known = |commit: Option<&str>| commit.map(str::to_ascii_lowercase).filter(|one| !one.is_empty());
+        match (known(seen), known(self.head_commit.as_deref())) {
+            (Some(seen), Some(now)) => !now.starts_with(&seen) && !seen.starts_with(&now),
+            _ => false,
+        }
+    }
 }
 
 /// What a repository says about itself before a pull request is made.
@@ -158,10 +183,47 @@ pub struct Issue {
 /// Unified comment (issue/PR discussion entry).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Comment {
-    pub id: u64,
+    /// Only to tell it from the others of the same discussion; services write
+    /// them in ways of their own. Empty when the service did not say.
+    pub id: String,
     pub author: UserRef,
     pub body: String,
     pub created_at: String,
+}
+
+/// More comments than these are not read, or not shown.
+pub const MAX_COMMENTS: usize = 500;
+
+/// What was written about something.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Discussion {
+    /// Oldest first.
+    pub comments: Vec<Comment>,
+    /// There are older ones, which are left out.
+    pub has_more: bool,
+}
+
+impl Discussion {
+    /// The newest [`MAX_COMMENTS`] of these, which are oldest first. `has_older`
+    /// when some were not even read.
+    pub fn newest(mut comments: Vec<Comment>, has_older: bool) -> Self {
+        let surplus = comments.len().saturating_sub(MAX_COMMENTS);
+        comments.drain(..surplus);
+        Self { comments, has_more: has_older || surplus > 0 }
+    }
+}
+
+/// All there are.
+impl From<Vec<Comment>> for Discussion {
+    fn from(comments: Vec<Comment>) -> Self {
+        Self { comments, has_more: false }
+    }
+}
+
+impl FromIterator<Comment> for Discussion {
+    fn from_iter<T: IntoIterator<Item = Comment>>(comments: T) -> Self {
+        Vec::from_iter(comments).into()
+    }
 }
 
 /// Outcome of a pull-request review (GitHub review states; unknown wire
@@ -280,4 +342,53 @@ pub struct StatusTransition {
     pub to_status: String,
     /// Target status category key ("new"/"indeterminate"/"done").
     pub to_category: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_commits_are_known_when_both_are() {
+        let pull = |head: Option<&str>| -> PullRequest {
+            serde_json::from_value(serde_json::json!({
+                "number": 1, "title": "", "state": "open", "author": { "login": "ana", "avatar_url": null },
+                "source_branch": "a", "target_branch": "b", "draft": false, "created_at": "",
+                "updated_at": "", "url": "", "labels": [], "body": "", "head_commit": head,
+            }))
+            .unwrap()
+        };
+        for (now, seen, is_ahead) in [
+            (Some("abcdef12"), Some("abcdef12"), false),
+            (Some("abcdef12"), Some("ABCDEF1234567890"), false),
+            (Some("abcdef1234567890"), Some("abcdef12"), false),
+            (Some("bbcdef12"), Some("abcdef12"), true),
+            (Some("abcdef12"), None, false),
+            (None, Some("abcdef12"), false),
+            (Some(""), Some("abcdef12"), false),
+            (Some("abcdef12"), Some(""), false),
+        ] {
+            assert_eq!(pull(now).is_ahead_of(seen), is_ahead, "{now:?} {seen:?}");
+        }
+    }
+
+    #[test]
+    fn of_a_long_discussion_the_newest_comments_stay() {
+        let comments = |count: usize| {
+            let author = || UserRef { login: "ana".into(), avatar_url: None };
+            let one = |id: usize| Comment {
+                id: id.to_string(),
+                author: author(),
+                body: String::new(),
+                created_at: String::new(),
+            };
+            (1..=count).map(one).collect::<Vec<_>>()
+        };
+        let all = Discussion::newest(comments(MAX_COMMENTS), false);
+        assert_eq!((all.comments.len(), all.has_more), (MAX_COMMENTS, false));
+        let cut = Discussion::newest(comments(MAX_COMMENTS + 2), false);
+        assert_eq!((cut.comments.len(), cut.has_more), (MAX_COMMENTS, true));
+        assert_eq!((cut.comments[0].id.as_str(), cut.comments.last().unwrap().id.as_str()), ("3", "502"));
+        assert!(Discussion::newest(comments(1), true).has_more, "older ones were not read");
+    }
 }

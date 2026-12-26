@@ -1,4 +1,8 @@
+/* Stays in view when there is so much above it that the pane scrolls. */
 #commit-box {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
   border-top: 1px solid var(--border);
   padding: 10px 14px;
   background: var(--bg-alt);

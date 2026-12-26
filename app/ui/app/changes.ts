@@ -16,6 +16,13 @@ export function toEntry(raw: RawEntry): ChangeEntry | null {
 export const isUnstaged = (entry: ChangeEntry) => entry.kind === 'untracked' || !clean(entry.xy[1]);
 export const isStaged = (entry: ChangeEntry) => !clean(entry.xy[0]);
 
+/** What to tell git to move or discard on one side of these files. A renamed
+ * one has two names there, and with the new one alone the old one stays
+ * deleted; the file a copy was made from is left alone. Only resolving a
+ * conflict stages it. */
+export const namesOn = (entries: ChangeEntry[], side: ChangeSide): string[] => entries.filter(entry => entry.kind !== 'conflicted')
+  .flatMap(entry => entry.origPath && entry.xy[side === 'staged' ? 0 : 1] === 'R' ? [entry.path, entry.origPath] : [entry.path]);
+
 export type Changes = { all: ChangeEntry[]; unstaged: ChangeEntry[]; staged: ChangeEntry[] };
 
 export function splitChanges(status: Status | null): Changes {

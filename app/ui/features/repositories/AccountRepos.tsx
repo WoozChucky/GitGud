@@ -15,14 +15,15 @@ export function AccountRepos({ host, disabled, picked, onPick }: { host: HostId;
   const { app, t } = useApp();
   const { invoke } = app.backend;
   const revision = useAppState(state => state.revision);
+  const profile = useAppState(state => state.profile);
   const [reload, setReload] = useState(0);
   const [filter, setFilter] = useState('');
   const name = HOST_NAMES[host];
   const { data, error, loading } = useAsync(async () => {
-    if (!await invoke<boolean>(host + '_token_status')) return { state: 'disconnected' as const };
+    if (!await invoke<boolean>(host + '_token_status', { profile })) return { state: 'disconnected' as const };
     // Tokens stored by earlier versions came without their organization.
-    if (host === 'azure' && !await invoke<string | null>('azure_organization')) return { state: 'unnamed' as const };
-    return { state: 'ready' as const, repos: await invoke<AccountRepo[]>('list_account_repos', { provider: host }) };
+    if (host === 'azure' && !await invoke<string | null>('azure_organization', { profile })) return { state: 'unnamed' as const };
+    return { state: 'ready' as const, repos: await invoke<AccountRepo[]>('list_account_repos', { profile, provider: host }) };
   }, [revision, reload]);
 
   if (error !== null) return <><p className="gg-form-error" role="alert">{error}</p>
@@ -30,7 +31,7 @@ export function AccountRepos({ host, disabled, picked, onPick }: { host: HostId;
   if (!data) return <p className="repo-looking"><span className="spinner"/>{t('repoDialog.looking')}</p>;
   if (data.state === 'disconnected') return <EmptyState icon="plug" title={t('settings.integrations.notConnected')} hint={t('repoDialog.connectHint', { name })}
     action={{ label: t('settings.integrations.connectTo', { name }), onClick: () => app.store.set({ repoDialog: null, settingsTab: 'integrations' }) }}/>;
-  if (data.state === 'unnamed') return <Organization onKnown={() => setReload(reload + 1)}/>;
+  if (data.state === 'unnamed') return <Organization profile={profile} onKnown={() => setReload(reload + 1)}/>;
 
   const text = filter.trim().toLowerCase();
   const matches = data.repos.filter(repo => repo.full_name.toLowerCase().includes(text));
@@ -52,7 +53,7 @@ export function AccountRepos({ host, disabled, picked, onPick }: { host: HostId;
   </>;
 }
 
-function Organization({ onKnown }: { onKnown: () => void }) {
+function Organization({ profile, onKnown }: { profile: string; onKnown: () => void }) {
   const { app, t } = useApp();
   const [organization, setOrganization] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -61,7 +62,7 @@ function Organization({ onKnown }: { onKnown: () => void }) {
     if (busy || !organization.trim()) return;
     setBusy(true);
     setError(null);
-    await app.backend.invoke('azure_set_organization', { organization: organization.trim() }).then(onKnown, reason => { setError(String(reason)); setBusy(false); });
+    await app.backend.invoke('azure_set_organization', { profile, organization: organization.trim() }).then(onKnown, reason => { setError(String(reason)); setBusy(false); });
   }
   return <div className="clone-organization">
     <label className="gg-field"><span>{t('settings.integrations.azureOrganization')}</span>

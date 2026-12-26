@@ -10,6 +10,8 @@
 pub mod client;
 pub mod prompts;
 
+use gud_http as http;
+
 pub use client::{complete, completions_url, AiError, ChatMessage};
 pub use prompts::{
     clean_commit_message, clean_pull_request, commit_message_prompt, explain_changes_prompt,

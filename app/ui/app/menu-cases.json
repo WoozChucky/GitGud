@@ -1,0 +1,96 @@
+[
+  {
+    "name": "the usual repository",
+    "branch": "main",
+    "branches": [
+      { "name": "main", "oid": "1111111111111111111111111111111111111111", "upstream": "origin/main", "ahead": 1, "is_current": true },
+      { "name": "feat/search", "oid": "2222222222222222222222222222222222222222", "upstream": "origin/feat/search" },
+      { "name": "feat/ahead", "oid": "3333333333333333333333333333333333333333", "upstream": "fork/feat/ahead", "ahead": 2 },
+      { "name": "feat/tree", "oid": "4444444444444444444444444444444444444444", "upstream": "origin/main" },
+      { "name": "feat/gone", "oid": "5555555555555555555555555555555555555555", "upstream": "origin/feat/gone" },
+      { "name": "fix/local", "oid": "6666666666666666666666666666666666666666" },
+      { "name": "busy", "oid": "7777777777777777777777777777777777777777" }
+    ],
+    "remotes": [{ "name": "fork", "url": "https://gitlab.com/ann/r.git" }, { "name": "origin", "url": "git@github.com:o/r.git" }],
+    "remoteBranches": ["fork/busy", "fork/feat/ahead", "fork/feat/search", "origin/feat/search", "origin/fix/bug", "origin/main"],
+    "worktrees": [
+      { "path": "C:/src/r", "branch": "main", "is_main": true },
+      { "path": "C:/src/r-busy", "branch": "busy" },
+      { "path": "C:/src/r-old", "branch": null, "prunable": "gitdir file points to non-existent location" }
+    ],
+    "hidden": ["fix/local"],
+    "tags": ["v1.0.0"],
+    "stashes": [{ "index": "stash@{0}", "oid": "8888888888888888888888888888888888888888", "subject": "On main: half done" }],
+    "commits": [
+      { "oid": "1111111111111111111111111111111111111111", "subject": "Newest", "parents": ["9999999999999999999999999999999999999999"], "is_head": true },
+      { "oid": "9999999999999999999999999999999999999999", "subject": "Merge \"feat/x\"", "parents": ["2222222222222222222222222222222222222222", "3333333333333333333333333333333333333333"] },
+      { "oid": "2222222222222222222222222222222222222222", "subject": "", "parents": [] }
+    ],
+    "drops": [
+      ["branch main", "branch main"], ["branch main", "commit"], ["branch feat/search", "commit"], ["remote origin/main", "commit"],
+      ["branch main", "branch feat/search"], ["branch main", "remote origin/fix/bug"], ["branch main", "remote origin/main"],
+      ["branch feat/search", "branch main"], ["remote fork/feat/ahead", "branch main"],
+      ["branch feat/search", "branch feat/tree"], ["remote origin/fix/bug", "branch feat/tree"], ["branch feat/search", "remote origin/main"]
+    ]
+  },
+  {
+    "name": "a detached head",
+    "branch": null,
+    "branches": [{ "name": "main", "oid": "1111111111111111111111111111111111111111", "upstream": "origin/main" }],
+    "remotes": [{ "name": "origin", "url": "https://token@bitbucket.org/o/r" }],
+    "remoteBranches": ["origin/main"],
+    "worktrees": [{ "path": "C:/src/r", "branch": null, "is_main": true }],
+    "commits": [
+      { "oid": "2222222222222222222222222222222222222222", "subject": "Somewhere", "parents": ["1111111111111111111111111111111111111111"], "is_head": true },
+      { "oid": "1111111111111111111111111111111111111111", "subject": "First", "parents": [] }
+    ],
+    "drops": [["branch main", "commit"], ["branch main", "remote origin/main"], ["remote origin/main", "branch main"]]
+  },
+  {
+    "name": "nothing but here",
+    "branch": "main",
+    "branches": [
+      { "name": "main", "oid": "1111111111111111111111111111111111111111", "is_current": true },
+      { "name": "side", "oid": "2222222222222222222222222222222222222222" }
+    ],
+    "remotes": [],
+    "remoteBranches": [],
+    "worktrees": [],
+    "tags": ["v1"],
+    "commits": [{ "oid": "2222222222222222222222222222222222222222", "subject": "Side", "parents": [] }],
+    "drops": [["branch main", "branch side"], ["branch side", "branch main"]]
+  },
+  {
+    "name": "remotes without a web page, none called origin",
+    "branch": "main",
+    "branches": [
+      { "name": "main", "oid": "1111111111111111111111111111111111111111", "upstream": "disk/main", "is_current": true },
+      { "name": "x y", "oid": "2222222222222222222222222222222222222222", "upstream": "host/x y" }
+    ],
+    "remotes": [{ "name": "disk", "url": "D:\\git\\r.git" }, { "name": "host", "url": "https://git.corp.example/o/r" }],
+    "remoteBranches": ["disk/main", "host/main", "host/x y"],
+    "worktrees": [],
+    "tags": ["v2"],
+    "commits": [{ "oid": "2222222222222222222222222222222222222222", "subject": "Side", "parents": [] }],
+    "drops": [["branch x y", "branch main"], ["remote host/x y", "branch main"]]
+  },
+  {
+    "name": "still loading",
+    "branches": [{ "name": "main", "oid": "1111111111111111111111111111111111111111", "upstream": "origin/main", "is_current": true }],
+    "tags": ["v3"],
+    "commits": [{ "oid": "1111111111111111111111111111111111111111", "subject": "First", "parents": [], "is_head": true }],
+    "drops": [["branch main", "commit"]]
+  },
+  {
+    "name": "files",
+    "changes": [
+      { "Untracked": { "path": "new.ts" } },
+      { "Modified": { "path": "src/a.ts", "xy": "MM" } },
+      { "Modified": { "path": "src/staged.ts", "xy": "A." } },
+      { "Modified": { "path": "src/open.ts", "xy": ".D" } },
+      { "Renamed": { "path": "src/now.ts", "orig_path": "src/then.ts", "xy": "RM" } },
+      { "Renamed": { "path": "src/here.ts", "orig_path": "src/there.ts", "xy": ".R" } },
+      { "Conflicted": { "path": "both.ts", "xy": "UU" } }
+    ]
+  }
+]

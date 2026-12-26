@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { joinMessage, splitMessage } from '../../app/drafts';
-import type { PullRequest } from '../../shared/hosting';
+import { uiState } from '../../app/ui-state';
+import type { Host, PullRequest } from '../../shared/hosting';
 import { Icon } from '../../shared/Icon';
 import { Modal } from '../../shared/Modal';
 import { PROVIDERS, type Provider } from '../../shared/providers';
@@ -14,7 +15,7 @@ export type PullTarget = {
   remote: string | null;
 };
 /** The branch's own repository first, then the one that is a fork of. */
-export type PullTargets = { provider: Provider; targets: PullTarget[] };
+export type PullTargets = { host: Host; provider: Provider; targets: PullTarget[] };
 type PullCommits = { total: number; commits: Array<{ subject: string; body: string }> };
 type Text = { title: string; body: string };
 
@@ -28,11 +29,16 @@ export type CreatePullOptions = {
   ai: string | null;
   /** The host is not known or not connected. */
   onUnsupported: () => void;
-  onCreated: (pr: PullRequest, target: PullTarget) => void;
+  /** `host` is that of the repository it went into. */
+  onCreated: (pr: PullRequest, target: PullTarget, host: Host) => void;
 };
 
-/** What was typed into a dialog that was closed, by repository and branch. */
-const unfinished = new Map<string, Text>();
+/** What was typed and not used yet, by repository and branch. */
+const DRAFT_KEY = 'gg.pull-draft.';
+function unfinished(key: string): Text | null {
+  const saved = uiState.get(key) as Partial<Text> | null;
+  return saved && typeof saved.title === 'string' && typeof saved.body === 'string' ? { title: saved.title, body: saved.body } : null;
+}
 const EMPTY: Text = { title: '', body: '' };
 const filled = (text: Text) => !!(text.title.trim() || text.body.trim());
 const nameOf = ({ repo }: PullTarget) => `${repo.owner}/${repo.name}`;
@@ -40,18 +46,18 @@ const nameOf = ({ repo }: PullTarget) => `${repo.owner}/${repo.name}`;
 export function CreatePull({ options, onClose }: { options: CreatePullOptions; onClose: () => void }) {
   const { shell, path, remote, ai } = options;
   const { t } = shell;
-  const key = `${path}\0${options.branch}`;
+  const key = `${DRAFT_KEY}${path}.${options.branch}`;
   const [attempt, setAttempt] = useState(0);
-  const { data, error: loadError, loading } = useAsync(() => shell.invoke<PullTargets | null>('pull_targets', { path, remote }), [attempt]);
+  const { data, error: loadError, loading } = useAsync(() => shell.invoke<PullTargets | null>('pull_targets', { profile: shell.profile, path, remote }), [attempt]);
   // What is new is told from the last fetch, so there has to be a recent one.
   const [fetched, setFetched] = useState<'waiting' | 'done' | 'failed'>('waiting');
   useEffect(() => {
-    shell.invoke<boolean>('fetch_in_background', { path }).then(done => setFetched(done ? 'done' : 'failed'), () => setFetched('failed'));
+    shell.invoke<{ ran: boolean }>('fetch_in_background', { path }).then(({ ran }) => setFetched(ran ? 'done' : 'failed'), () => setFetched('failed'));
   }, []);
   const [head, setHead] = useState(options.branch);
   const [picked, setPicked] = useState<{ target?: number; base?: string }>({});
   // null until the user or the AI wrote something: the commits fill it in.
-  const [own, setOwn] = useState<Text | null>(() => unfinished.get(key) ?? null);
+  const [own, setOwn] = useState<Text | null>(() => unfinished(key));
   const [replaced, setReplaced] = useState<Text | null>(null);
   const [draft, setDraft] = useState(false);
   const [writing, setWriting] = useState<symbol | null>(null);
@@ -67,7 +73,9 @@ export function CreatePull({ options, onClose }: { options: CreatePullOptions; o
   const index = picked.target ?? (data ? data.targets.length - 1 : 0);
   const target = data?.targets[index];
   const bases = target?.branches.filter(name => target !== source || name !== head) ?? [];
-  const base = picked.base ?? (target?.default_branch && bases.includes(target.default_branch) ? target.default_branch : '');
+  const wanted = picked.base ?? target?.default_branch;
+  // What is not offered any more has to be chosen again.
+  const base = wanted && bases.includes(wanted) ? wanted : '';
   const range = { base: `refs/remotes/${target?.remote ?? remote}/${base}`, head: `refs/remotes/${remote}/${head}` };
   const rangeKey = range.base + '\0' + range.head;
   const answer = useAsync(async () => ({ rangeKey, ...await shell.invoke<PullCommits>('pull_commits', { path, ...range }) }), [rangeKey, fetched], !!base).data;
@@ -79,8 +87,7 @@ export function CreatePull({ options, onClose }: { options: CreatePullOptions; o
 
   function write(next: Text | null) {
     setOwn(next);
-    if (next && filled(next)) unfinished.set(key, next);
-    else unfinished.delete(key);
+    uiState.set(key, next && filled(next) ? next : null);
   }
   function stopWriting() {
     current.current = null;
@@ -93,7 +100,7 @@ export function CreatePull({ options, onClose }: { options: CreatePullOptions; o
     setError(null);
     try {
       const reply = await shell.invoke<string>('ai_generate_pull_request', {
-        path, ...range, branch: head, into: base, draft: own ? joinMessage({ summary: text.title, description: text.body }) : '',
+        profile: shell.profile, path, ...range, branch: head, into: base, draft: own ? joinMessage({ summary: text.title, description: text.body }) : '',
       });
       if (current.current !== request) return; // stopped or closed meanwhile
       const { summary, description } = splitMessage(reply);
@@ -117,10 +124,10 @@ export function CreatePull({ options, onClose }: { options: CreatePullOptions; o
     setError(null);
     try {
       const pr = await shell.invoke<PullRequest>('create_pull', {
-        path, remote, repo: target.repo, head, base, title: text.title.trim(), body: text.body.trim(), draft,
+        host: data!.host, repo: target.repo, head, base, title: text.title.trim(), body: text.body.trim(), draft,
       });
-      unfinished.delete(key);
-      options.onCreated(pr, target);
+      uiState.set(key, null);
+      options.onCreated(pr, target, { ...data!.host, repo: target.repo });
     } catch (reason) {
       setError(String(reason));
       setBusy(false);
@@ -157,7 +164,7 @@ export function CreatePull({ options, onClose }: { options: CreatePullOptions; o
                 {data.targets.map((option, at) => <option key={at} value={at}>{nameOf(option)}</option>)}
               </select>
             : <span className="create-pull-repo" title={nameOf(target)}>{nameOf(target)}</span>}
-          <select id="create-pull-base" aria-label={t('createPull.intoBranch')} className="gg-modal-input" value={bases.includes(base) ? base : ''} onChange={event => setPicked({ target: index, base: event.target.value })}>
+          <select id="create-pull-base" aria-label={t('createPull.intoBranch')} className="gg-modal-input" value={base} onChange={event => setPicked({ target: index, base: event.target.value })}>
             <option value="" disabled>{t('createPull.choose')}</option>
             {bases.map(name => <option key={name}>{name}</option>)}
           </select>

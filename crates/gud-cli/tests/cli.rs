@@ -2,9 +2,13 @@
 //! JSON mode, setup, version — against hermetic fixture repos in temp dirs.
 //! Requires `git` on PATH (same assumption as the rest of the suite).
 
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
+use gud_store::Settings;
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -209,6 +213,93 @@ fn pr_issue_commands_need_hosting_origin() {
     assert_eq!(out.status.code(), Some(1));
     let err = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(err.contains("no GitHub/GitLab/Bitbucket/Azure DevOps/Codeberg origin remote"), "{err}");
+}
+
+/// Nothing is known without them, and nothing may take their place.
+#[test]
+fn settings_that_cannot_be_read_end_the_command() {
+    let config = TempDir::new().unwrap();
+    std::fs::create_dir(config.path().join("settings.toml")).unwrap();
+    for args in [["github", "status"], ["jira", "disconnect"]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_gud"))
+            .args(args)
+            .env("GUD_CONFIG_DIR", config.path())
+            .output()
+            .expect("spawn gud");
+        let error = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.code(), Some(1), "{error}");
+        assert!(error.contains("settings.toml could not be read"), "{error}");
+    }
+}
+
+/// The token of the browser is for github.com, and would go to that server.
+#[test]
+fn nothing_goes_to_a_server_it_was_not_made_for() {
+    let config = TempDir::new().unwrap();
+    let file = config.path().join("settings.toml");
+    let settings = "[hosting]\ngithub_base_url = \"http://127.0.0.1:9\" # ours\n";
+    std::fs::write(&file, settings).unwrap();
+    for (args, reason) in [
+        (&["github", "login", "--client-id", "x"][..], "is not for the configured server"),
+        (&["github", "connect", "t", "--server-url", "http://me:secret@127.0.0.1:9"], "has a login in it"),
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_gud"))
+            .args(args)
+            .env("GUD_CONFIG_DIR", config.path())
+            .output()
+            .expect("spawn gud");
+        let error = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.code(), Some(1), "{error}");
+        assert!(error.contains(reason) && !error.contains("secret"), "{error}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), settings);
+    }
+}
+
+/// The desktop app can change the active profile while a server is asked.
+#[test]
+fn an_account_goes_to_the_profile_it_was_asked_for() {
+    let config = TempDir::new().unwrap();
+    let list = |active: &str| {
+        let profile = |id: &str| format!("[[profiles]]\nid = \"{id}\"\nname = \"{id}\"\n");
+        let text = format!("active = \"{active}\"\n\n{}\n{}", profile("default"), profile("work"));
+        std::fs::write(config.path().join("profiles.toml"), text).unwrap();
+    };
+    list("default");
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", server.local_addr().unwrap());
+    let command = Command::new(env!("CARGO_BIN_EXE_gud"))
+        .args(["jira", "connect", "made-up", "--url", &address])
+        .env("GUD_CONFIG_DIR", config.path())
+        .env("GUD_TEST_SECRETS", "memory")
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn gud");
+    let (mut asked, _) = server.accept().unwrap();
+    let mut request = [0; 4096];
+    assert!(asked.read(&mut request).unwrap() > 0);
+    list("work");
+    let user = r#"{"name":"ada","displayName":"Ada","accountId":"1","active":true}"#;
+    let head =
+        format!("content-type: application/json\r\ncontent-length: {}\r\nconnection: close", user.len());
+    write!(asked, "HTTP/1.1 200 OK\r\n{head}\r\n\r\n{user}").unwrap();
+    let out = command.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let site = |id: &str| {
+        let settings = Settings::read_from(config.path(), id, Duration::ZERO).unwrap().0;
+        settings.jira.site_url
+    };
+    assert_eq!((site("default"), site("work")), (Some(address), None));
+
+    // This one looks in Windows, where the token of a test has no place.
+    list("default");
+    let status = Command::new(env!("CARGO_BIN_EXE_gud"))
+        .args(["jira", "status", "--json"])
+        .env("GUD_CONFIG_DIR", config.path())
+        .output()
+        .expect("spawn gud");
+    let status: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(status["connected"], false, "the token is in the Credential Manager");
 }
 
 #[test]

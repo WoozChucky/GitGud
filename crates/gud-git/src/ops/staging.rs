@@ -1,6 +1,7 @@
 //! Staging + commit creation. All writes go through the git binary so hooks,
 //! filters and GPG behave exactly as on the CLI.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use serde::Serialize;
@@ -10,7 +11,7 @@ use crate::executor::{GitError, GitExecutor, GitRun};
 /// Runs `args` on exactly these paths. They go through stdin: a long list
 /// does not fit on a Windows command line, and as literal pathspecs a file
 /// called `[id].tsx` means that file, not a pattern.
-async fn run_on_paths(
+pub(super) async fn run_on_paths(
     exec: &GitExecutor,
     repo: &Path,
     args: &[&str],
@@ -26,56 +27,85 @@ async fn run_on_paths(
     Ok(run)
 }
 
-/// Stage paths (`git add`). Empty path list = stage everything
-/// (`git add -A`), matching the "stage all" action.
+/// The files in conflict. To git, staging one marks it as resolved, and
+/// unstaging one forgets the conflict; both leave the markers in the file.
+async fn conflicts(exec: &GitExecutor, repo: &Path) -> Result<HashSet<String>, GitError> {
+    // `<mode> SP <oid> SP <stage> TAB <path> NUL`
+    let run = exec.run_ok(repo, &["ls-files", "-u", "-z"]).await?;
+    Ok(run
+        .stdout
+        .split('\0')
+        .filter_map(|record| record.split_once('\t'))
+        .map(|(_, path)| path.to_string())
+        .collect())
+}
+
+/// Refuses `paths` when one of them is in conflict, or a folder with a file
+/// that is.
+fn refuse_conflicts(conflicts: &HashSet<String>, paths: &[String]) -> Result<(), GitError> {
+    match conflicts.iter().find(|file| paths.iter().any(|path| Path::new(file).starts_with(path))) {
+        Some(file) => Err(GitError::InvalidArg(format!("{file} is in conflict: resolve it first"))),
+        None => Ok(()),
+    }
+}
+
+/// Runs `args` on every path that the git command `list` prints, except those
+/// in conflict.
+async fn run_on_others(
+    exec: &GitExecutor,
+    repo: &Path,
+    args: &[&str],
+    list: &[&str],
+    conflicts: &HashSet<String>,
+) -> Result<GitRun, GitError> {
+    let listed = exec.run_ok(repo, list).await?;
+    let others: Vec<String> = listed
+        .stdout
+        .split('\0')
+        .filter(|path| !path.is_empty() && !conflicts.contains(*path))
+        .map(str::to_string)
+        .collect();
+    if others.is_empty() {
+        return Ok(listed); // to git, no paths would mean all of them
+    }
+    run_on_paths(exec, repo, args, &others).await
+}
+
+/// Stage paths (`git add`). An empty list stages everything that is not in
+/// conflict. A path in conflict is refused: only
+/// [`resolve_conflict`](crate::ops::conflicts::resolve_conflict) stages those.
 pub async fn stage(exec: &GitExecutor, repo: &Path, paths: &[String]) -> Result<GitRun, GitError> {
-    if paths.is_empty() {
+    let conflicts = conflicts(exec, repo).await?;
+    if !paths.is_empty() {
+        refuse_conflicts(&conflicts, paths)?;
+        return run_on_paths(exec, repo, &["add"], paths).await;
+    }
+    if conflicts.is_empty() {
         return exec.run_ok(repo, &["add", "-A"]).await;
     }
-    run_on_paths(exec, repo, &["add"], paths).await
+    // Changed and deleted files on their own: without `-u`, git refuses one in
+    // an ignored folder, and `-f` would let ignored files in.
+    run_on_others(exec, repo, &["add", "-u"], &["ls-files", "-m", "-z"], &conflicts).await?;
+    let untracked = ["ls-files", "-o", "--exclude-standard", "-z"];
+    run_on_others(exec, repo, &["add"], &untracked, &conflicts).await
 }
 
 /// Unstage paths back to their HEAD state. For files only in the index
 /// (newly added), they become untracked again. HEAD is left implicit so this
-/// also works before the first commit.
+/// also works before the first commit. An empty list unstages everything that
+/// is not in conflict; a path in conflict is refused.
 pub async fn unstage(exec: &GitExecutor, repo: &Path, paths: &[String]) -> Result<GitRun, GitError> {
-    if paths.is_empty() {
+    let conflicts = conflicts(exec, repo).await?;
+    if !paths.is_empty() {
+        refuse_conflicts(&conflicts, paths)?;
+        return run_on_paths(exec, repo, &["reset", "-q"], paths).await;
+    }
+    if conflicts.is_empty() {
         return exec.run_ok(repo, &["reset", "-q"]).await;
     }
-    run_on_paths(exec, repo, &["reset", "-q"], paths).await
-}
-
-/// Throws away unstaged work: tracked files go back to what is staged (or
-/// committed), untracked files are deleted. Staged changes stay.
-pub async fn discard(
-    exec: &GitExecutor,
-    repo: &Path,
-    tracked: &[String],
-    untracked: &[String],
-) -> Result<(), GitError> {
-    if !tracked.is_empty() {
-        run_on_paths(exec, repo, &["restore", "--worktree"], tracked).await?;
-    }
-    // `git clean` cannot read paths from stdin. An empty list would mean the
-    // whole repository, so there is no call without paths.
-    let mut rest = untracked;
-    while !rest.is_empty() {
-        let mut length = 0;
-        let fits = rest
-            .iter()
-            .take_while(|path| {
-                length += path.len() + 3;
-                length < 16_000
-            })
-            .count()
-            .max(1);
-        let (batch, later) = rest.split_at(fits);
-        let mut args = vec!["--literal-pathspecs", "clean", "-f", "-d", "-q", "--"];
-        args.extend(batch.iter().map(String::as_str));
-        exec.run_ok(repo, &args).await?;
-        rest = later;
-    }
-    Ok(())
+    // Both names of a renamed file.
+    let list = ["diff", "--cached", "--name-only", "--no-renames", "-z"];
+    run_on_others(exec, repo, &["reset", "-q"], &list, &conflicts).await
 }
 
 /// Apply one hunk's patch to the index (`git apply --cached`, patch fed
@@ -121,6 +151,11 @@ pub struct CommitOptions {
     pub sign_off: bool,
     /// `--allow-empty`: commit without changes (used by tests/fixtures).
     pub allow_empty: bool,
+    /// `--only`: with `amend`, change the message and leave staged files
+    /// staged.
+    pub message_only: bool,
+    /// Commit only while this is still the checked-out commit.
+    pub expected_head: Option<String>,
 }
 
 /// Commit the index with `message`. Hook failures surface as
@@ -132,15 +167,33 @@ pub async fn commit(
     message: &str,
     opts: &CommitOptions,
 ) -> Result<GitRun, GitError> {
-    let mut args: Vec<&str> = vec!["commit", "-m", message];
+    if let Some(expected) = &opts.expected_head {
+        let head = exec.run_ok(repo, &["rev-parse", "HEAD"]).await?;
+        if head.stdout.trim() != expected {
+            return Err(GitError::InvalidArg(
+                "another commit is checked out by now: nothing was changed".into(),
+            ));
+        }
+    }
+    // Through stdin: a long message does not fit on a Windows command line.
+    // Git treats it like one given with `-m`.
+    let mut args: Vec<&str> = vec!["commit", "-F", "-"];
     if opts.amend {
         args.push("--amend");
+    }
+    if opts.message_only {
+        args.push("--only");
     }
     if opts.sign_off {
         args.push("--signoff");
     }
-    if opts.allow_empty {
+    // The message of an empty commit can be changed like any other.
+    if opts.allow_empty || (opts.amend && opts.message_only) {
         args.push("--allow-empty");
     }
-    exec.run_ok(repo, &args).await
+    let run = exec.run_with_stdin(repo, &args, message.as_bytes()).await?;
+    if run.code != Some(0) {
+        return Err(GitError::Failed { code: run.code, stderr: run.stderr });
+    }
+    Ok(run)
 }

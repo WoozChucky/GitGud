@@ -1,0 +1,76 @@
+[?9001h[?1004h[m]0;C:\WINDOWS\system32\cmd.exe[?25h
+$ git stash -q
+]0;C:\WINDOWS\system32\cmd.exe - git  stash -q]0;C:\WINDOWS\system32\cmd.exe
+$ git rebase -i HEAD~3
+]0;C:\WINDOWS\system32\cmd.exe - git  rebase -i HEAD~3hint: Waiting for your editor to close the file... [?1049h[?25l[H[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[5;52H[?25h[22;0;0t[?1h=[?2004h[?1004h[?12h[?12l[22;2t[22;1t[2J[?4m[?25l[Hpick 00eca30 # Change line 11 of the poem[K
+pick eb70d85 # Change line 12 of the poem[K
+pick 19dca75 # Add another file[K
+[K
+# Rebase ac282e6..3b24f4b onto ac282e6 (3 commands)[K
+#[K
+# Commands:[K
+# p, pick <commit> = use commit[K
+# r, reword <commit> = use commit, but edit the commit message[K
+# e, edit <commit> = use commit, but stop for amending[K
+# s, squash <commit> = use commit, but meld into previous commit[K
+# f, fixup [-C | -c] <commit> = like "squash" but keep only the previous        
+#                    commit's log message, unless -C is used, in which case     
+#                    keep only this commit's message; -c is same as -C but      
+#                    opens the editor[K
+# x, exec <command> = run command (the rest of the line) using shell[K
+# b, break = stop here (continue rebase later with 'git rebase --continue')     
+# d, drop <commit> = remove commit[K
+# l, label <label> = label current HEAD with a name[K
+# t, reset <label> = reset HEAD to a label[K
+# m, merge [-C <commit> | -c <commit>] <label> [# <oneline>][K
+#         create a merge commit using the original merge commit's[K
+#         message (or the oneline, if no original merge commit was[K
+<it/rebase-merge/git-rebase-todo" [unix] 34L, 1597B           1,1           Top [H[?25h[?25l[1m[24;1H-- INSERT --[22m                                                  2,1           Top [2;1Hsquash eb70d85 # Change line 12 of the poem[1m[24;1H-- INSERT --[22m                                        ^[        2,7           Top [2;6H[?25h[?25l[24;1H:cq[K[77C[?2004l[23;2t[23;1t[?2004l[?1l>[K[80C[?1049l[23;0;0t[H[K
+$ git stash -q[K
+[K
+$ git rebase -i HEAD~3[K
+error: there was a problem with the editor 'vim -u NONE -N -n'[K
+[K
+$[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K
+[K[7;3H]0;C:\WINDOWS\system32\cmd.exe[?25hgit stash pop -q
+]0;C:\WINDOWS\system32\cmd.exe - git  stash pop -q]0;C:\WINDOWS\system32\cmd.exe
+$ 

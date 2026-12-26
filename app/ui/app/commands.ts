@@ -3,14 +3,15 @@ import type { ChangeEntry, ChangeSide } from '../features/changes/ChangesList';
 import type { DiffHunk } from '../features/changes/ChangesDiff';
 import type { MenuItem } from '../features/overlays/ContextMenu';
 import { confirmDialog, openCreatePull, openExplanation, openForm, promptDialog } from '../features/overlays/overlays';
-import type { PullRequest } from '../shared/hosting';
+import type { PullJump, PullRequest } from '../shared/hosting';
 import type { ConfirmOptions, Shell, Translate } from '../shared/shell';
 import type { Backend } from './backend';
-import { isStaged, isUnstaged } from './changes';
+import { isStaged, isUnstaged, namesOn, splitChanges } from './changes';
 import { copyText } from './clipboard';
 import { joinMessage, type Drafts } from './drafts';
 import { branchUrl, commitUrl, pullRequestUrl, splitRemoteRef } from './links';
-import type { Branch, ConflictFile, GraphRow, OpOutput, Remote, RemoteBranch, StashEntry, Submodule, Tag, UiSettings, Worktree } from './types';
+import type { Branch, ConflictFile, EndedOutput, GraphRow, Losses, OpOutput, Remote, RemoteBranch, StashEntry, Status, Stopped, Submodule, Tag, UiSettings, Worktree } from './types';
+import { askBeforeContinue, askBeforeEnd, losesNothing, type How } from './stopped';
 import { failureReason, type Notify, type OperationOptions, type Workspace } from './workspace';
 
 /** A branch name as it is typed: git allows no spaces. */
@@ -28,13 +29,16 @@ export type CommandContext = {
   notify: Notify;
   t: () => Translate;
   ui: () => UiSettings | null;
+  profile: () => string;
   /** Name of the AI provider in use. */
   ai: () => string | null;
   shell: () => Shell;
   /** Shows a new pull request among those of the repository. */
-  showPull: (path: string, pr: PullRequest) => void;
+  showPull: (jump: PullJump) => void;
   /** The remotes have just been asked for news. */
   fetched: (path: string) => void;
+  /** Something was ended, and what was in no commit is in this copy. */
+  kept: (path: string, copy: string, hasPlace: boolean) => void;
 };
 
 /** Everything the user can do to a repository. Each command captures its path
@@ -44,9 +48,19 @@ export class Commands {
 
   private t: Translate = (key, vars) => this.context.t()(key, vars);
   private get invoke() { return this.context.backend.invoke; }
+  private get profile() { return this.context.profile(); }
   private get workspace() { return this.context.workspace; }
   private get notify() { return this.context.notify; }
   confirm = (options: ConfirmOptions) => confirmDialog(options, this.context.t());
+
+  /** The file in conflict whose text is being typed, and in no file yet. */
+  private unsaved: string | null = null;
+  setUnsaved = (file: string | null): void => { this.unsaved = file; };
+  hasUnsaved = (): boolean => this.unsaved !== null;
+  /** Before GitGud ends: whether that text may be lost. */
+  mayLose = async (): Promise<boolean> => this.unsaved === null || this.confirm({
+    title: this.t('merge.endTitle'), message: this.t('merge.endHint', { files: this.unsaved }), confirmLabel: this.t('merge.endAll'), danger: true,
+  });
   private repo = (path: string) => this.workspace.repo(path);
   private fail = (error: unknown) => this.notify(String(error), true);
 
@@ -80,6 +94,7 @@ export class Commands {
   /** Fast-forwards; when both sides moved, asks how to combine them. */
   pull = async (path: string): Promise<void> => {
     let diverged = false;
+    const stays = this.workspace.sameProfile();
     await this.operate(path, this.t('repoHeader.pull'), 'pull_repo', {}, {
       done: this.t('toasts.pulled'),
       onError: text => {
@@ -88,7 +103,7 @@ export class Commands {
       },
     });
     const upstream = this.repo(path)?.status?.upstream;
-    if (diverged && upstream) await this.combine(path, upstream);
+    if (diverged && upstream && await stays()) await this.combine(path, upstream);
   };
 
   /** Both the current branch and `upstream` have commits of their own. */
@@ -152,8 +167,10 @@ export class Commands {
     ],
     confirmLabel: this.t('common.add'),
     submit: async ({ name, url }) => {
+      const stays = this.workspace.sameProfile();
       const error = await this.inForm(options => this.operate(path, this.t('modal.addRemote'), 'add_remote', { name, url: String(url).trim() }, options));
-      if (error === null) void this.fetch(path, String(name));
+      // With the logins it was added for, but the form does not wait for it.
+      if (error === null) void stays().then(same => { if (same) void this.fetch(path, String(name)); });
       return error;
     },
   }, this.context.t());
@@ -238,9 +255,36 @@ export class Commands {
       done: this.t('toasts.cherryPicked', { oid: short(oid) }), conflict: this.t('toasts.stoppedOnConflicts'),
     });
 
-  continueOperation = (path: string, kind: 'rebase' | 'cherry_pick') =>
-    this.operate(path, this.t('common.continue'), `repo_${kind}_continue`, {}, { conflict: this.t('toasts.stoppedOnConflicts') });
-  abortOperation = (path: string, kind: 'rebase' | 'cherry_pick') => this.operate(path, this.t('common.abort'), `repo_${kind}_abort`);
+  continueOperation = async (path: string, stopped: Stopped): Promise<boolean> => {
+    const question = askBeforeContinue(stopped, this.context.drafts.get(path).draft, this.context.t());
+    if (question && !await this.confirm(question)) return false;
+    return this.operate(path, this.t('common.continue'), 'repo_stopped_continue', { kind: stopped.kind }, { conflict: this.t('toasts.stoppedOnConflicts') });
+  };
+  /** Goes back to where it began, or leaves the commit out that it waits with.
+   * Asks before, and names the work that is in no commit. */
+  endOperation = async (path: string, kind: Stopped['kind'], how: How): Promise<boolean> => {
+    const stays = this.workspace.sameProfile();
+    let losses: Losses;
+    try { losses = await this.invoke<Losses>('repo_stopped_loses', { path, kind, how }); }
+    catch (error) { this.fail(error); return false; }
+    // To leave out a commit of which nothing is left takes nothing away.
+    if ((how === 'abort' || !losesNothing(losses)) && !await this.confirm(askBeforeEnd(kind, how, losses, this.context.t()))) return false;
+    if (!await stays()) {
+      this.notify(this.t('toasts.otherProfile'), true);
+      return false;
+    }
+    const args = { path, kind, agreed: losses.seen }, copies: string[] = [];
+    const end = async () => {
+      const ended = await (how === 'abort' ? this.invoke<EndedOutput>('repo_stopped_abort', args) : this.invoke<EndedOutput>('repo_stopped_skip', args));
+      if (ended.kept) copies.push(ended.kept);
+      return ended;
+    };
+    const title = this.t(how === 'abort' ? 'common.abort' : 'merge.stopped.skip');
+    const isOver = await this.workspace.operate(path, title, end, how === 'abort' ? {} : { conflict: this.t('toasts.stoppedOnConflicts') });
+    // What went wrong is told first, and the copy only behind the bell.
+    if (copies.length && await stays()) copies.forEach(copy => this.context.kept(path, copy, isOver));
+    return isOver;
+  };
 
   private revert = async (path: string, oid: string, parents: string[]): Promise<void> => {
     const isMerge = parents.length > 1;
@@ -401,11 +445,12 @@ export class Commands {
     // A branch started from `origin/main` often follows that one. Pushing there
     // would skip the review, so it gets a place of its own.
     const own = upstream?.branch === branch.name ? upstream.remote : null;
+    const stays = this.workspace.sameProfile();
     const there = own && this.repo(path)?.remoteBranches?.some(other => other.remote === own && other.name === branch.name);
     if (!own) { if (!await this.publish(path, branch.name)) return; }
     else if ((!there || branch.ahead > 0) && !await this.pushBranch(path, branch)) return;
     const remote = this.remoteFor(path, own);
-    if (remote) this.startPull(path, remote, branch.name);
+    if (remote && await stays()) this.startPull(path, remote, branch.name);
   };
 
   /** Asks for the details here, or on the host's website when not connected. */
@@ -413,10 +458,10 @@ export class Commands {
     openCreatePull({
       shell: this.context.shell(), path, remote: remote.name, branch, ai: this.context.ai(),
       onUnsupported: () => this.openWeb(pullRequestUrl(remote, null, branch)),
-      onCreated: (pr, target) => {
+      onCreated: (pr, target, host) => {
         this.notify(this.t('toasts.pullCreated', { n: pr.number }));
         // The panels list what is in the repository of `origin`.
-        if (target.remote === 'origin') this.context.showPull(path, pr);
+        if (target.remote === 'origin') this.context.showPull({ repoPath: path, host, pr });
         else this.openWeb(pr.url);
       },
     });
@@ -473,26 +518,27 @@ export class Commands {
     ];
   };
 
-  private amendMessage = (path: string, title: string, message: string) => openForm({
+  /** Edits the message of `oid`, the checked-out commit. Staged files stay staged. */
+  private amendMessage = (path: string, title: string, oid: string, message: string) => openForm({
     title,
     fields: [{ name: 'message', label: this.t('modal.message'), type: 'multiline', value: message, required: true }],
     confirmLabel: this.t('modal.amend'),
-    submit: values => this.inForm(options => this.operate(path, title, 'commit', { message: values.message, amend: true }, options)),
+    submit: values => this.inForm(options => this.operate(path, title, 'commit', { message: values.message, amend: true, messageOnly: true, expectedHead: oid }, { ...options, index: true })),
   }, this.context.t());
 
   private async editMessage(path: string, oid: string): Promise<void> {
     try {
-      await this.amendMessage(path, this.t('modal.editCommitMessage'), await this.invoke<string>('commit_message', { path, oid }));
+      await this.amendMessage(path, this.t('modal.editCommitMessage'), oid, await this.invoke<string>('commit_message', { path, oid }));
     } catch (error) { this.fail(error); }
   }
 
   private async recompose(path: string, oid: string): Promise<void> {
     const panel = this.askAi(this.t('modal.recomposeCommit'));
     try {
-      const suggestion = await this.invoke<string>('ai_recompose_commit_message', { path, oid });
+      const suggestion = await this.invoke<string>('ai_recompose_commit_message', { profile: this.profile, path, oid });
       if (!panel.open) return; // dismissed while the model was working
       panel.close();
-      await this.amendMessage(path, this.t('modal.recomposeCommit'), suggestion);
+      await this.amendMessage(path, this.t('modal.recomposeCommit'), oid, suggestion);
     } catch (error) {
       if (panel.open) panel.fail(String(error));
     }
@@ -502,7 +548,7 @@ export class Commands {
 
   explain = async (path: string, target: string, subject: string): Promise<void> => {
     const panel = this.askAi(this.t('settings.ai.explainTitle'), subject);
-    await this.invoke<string>('ai_explain_changes', { path, target }).then(panel.answer, error => panel.fail(String(error)));
+    await this.invoke<string>('ai_explain_changes', { profile: this.profile, path, target }).then(panel.answer, error => panel.fail(String(error)));
   };
 
   /** Menu after dropping a branch chip on another branch or commit. */
@@ -546,8 +592,9 @@ export class Commands {
   private receive(path: string, onto: string, kind: string, from: string): MenuItem[] {
     if (kind !== 'branch') return [];
     const then = (next: () => Promise<unknown>) => async () => {
+      const stays = this.workspace.sameProfile();
       await this.checkout(path, onto);
-      if (this.repo(path)?.status?.branch === onto) await next();
+      if (this.repo(path)?.status?.branch === onto && await stays()) await next();
     };
     return [
       { label: this.t('menu.checkoutAndFastForward', { target: onto, source: from }), sep: true, onPick: () => void then(() => this.merge(path, from, from, true))() },
@@ -691,32 +738,56 @@ export class Commands {
 
   // ---- working changes ----
 
-  stage = (path: string, paths: string[]) => this.operate(path, this.t('tabs.changes.stage'), 'stage_files', { paths }, { changes: 'files' });
-  unstage = (path: string, paths: string[]) => this.operate(path, this.t('tabs.changes.unstage'), 'unstage_files', { paths }, { changes: 'files' });
+  /** To git, no names at all would mean every file. */
+  private move = async (path: string, title: string, command: string, paths: string[]) =>
+    paths.length > 0 && this.operate(path, title, command, { paths }, { changes: 'files', index: true });
+  stage = (path: string, entries: ChangeEntry[]) => this.move(path, this.t('tabs.changes.stage'), 'stage_files', namesOn(entries, 'unstaged'));
+  unstage = (path: string, entries: ChangeEntry[]) => this.move(path, this.t('tabs.changes.unstage'), 'unstage_files', namesOn(entries, 'staged'));
   applyHunk = (path: string, file: { path: string; side: ChangeSide }, index: number, hunk: DiffHunk) =>
     this.operate(path, this.t(file.side === 'staged' ? 'tabs.changes.unstageHunk' : 'tabs.changes.stageHunk'), file.side === 'staged' ? 'unstage_hunk' : 'stage_hunk',
-      { file: file.path, hunkIndex: index, expectedHeader: hunk.header, expectedLines: hunk.lines }, { changes: 'files' });
+      { file: file.path, hunkIndex: index, expectedHeader: hunk.header, expectedLines: hunk.lines }, { changes: 'files', index: true });
+
+  /** Whether it must not touch files in the folder now, because the index still
+   * changes. It does not wait: what is written until its turn would be lost, or
+   * a step before it could fail. */
+  private refused = (path: string, key: 'toasts.discardBusy' | 'toasts.resolveBusy'): boolean => {
+    const changes = this.workspace.indexChanges(path);
+    if (!changes.length) return false;
+    // One that is over counts until its failure was told.
+    const running = changes.filter(change => !change.isOver);
+    this.notify(this.t(key, { titles: (running.length ? running : changes).map(({ title }) => title).join(', ') }), true);
+    return true;
+  };
 
   discard = async (path: string, entries: ChangeEntry[]): Promise<void> => {
-    if (!entries.length) return;
+    if (!entries.length || this.refused(path, 'toasts.discardBusy')) return;
     const message = entries.length === 1 ? this.t('modal.discardFileHint', { file: entries[0].path }) : this.t('modal.discardAllHint', { n: entries.length });
     if (!await this.confirm({ title: this.t('modal.discard'), message, confirmLabel: this.t('modal.discardConfirm'), danger: true })) return;
-    await this.operate(path, this.t('modal.discard'), 'discard_files', {
-      tracked: entries.filter(entry => entry.kind !== 'untracked').map(entry => entry.path),
-      untracked: entries.filter(entry => entry.kind === 'untracked').map(entry => entry.path),
-    }, { done: this.t('toasts.discarded'), changes: 'files' });
+    if (this.refused(path, 'toasts.discardBusy')) return;
+    await this.workspace.operate(path, this.t('modal.discard'), async () => {
+      const { all } = splitChanges(await this.invoke<Status>('repo_status', { path }));
+      const now = new Map(all.map(entry => [entry.path, entry]));
+      // One without changes by now has nothing to lose.
+      const changed = entries.find(({ path, xy, origPath }) => now.has(path) && (now.get(path)!.xy !== xy || now.get(path)!.origPath !== origPath));
+      if (changed) throw this.t('toasts.discardChanged', { file: changed.path });
+      return this.invoke('discard_files', {
+        path, tracked: namesOn(entries.filter(entry => entry.kind !== 'untracked'), 'unstaged'),
+        untracked: entries.filter(entry => entry.kind === 'untracked').map(entry => entry.path),
+      });
+    }, { done: this.t('toasts.discarded'), changes: 'files', index: true });
   };
 
   changeMenu = (path: string, entry: ChangeEntry, side: ChangeSide): MenuItem[] => {
     const { t } = this;
-    const noDiffTool = entry.kind === 'untracked' || entry.kind === 'conflicted';
+    const conflicted = entry.kind === 'conflicted'; // only resolving it stages it
+    const noDiffTool = entry.kind === 'untracked' || conflicted;
     return [
-      { label: t('menu.stage'), hidden: side !== 'unstaged' || !isUnstaged(entry), onPick: () => void this.stage(path, [entry.path]) },
-      { label: t('menu.unstage'), hidden: side !== 'staged' || !isStaged(entry), onPick: () => void this.unstage(path, [entry.path]) },
+      { label: t('menu.stage'), hidden: conflicted || side !== 'unstaged' || !isUnstaged(entry), onPick: () => void this.stage(path, [entry]) },
+      { label: t('menu.unstage'), hidden: conflicted || side !== 'staged' || !isStaged(entry), onPick: () => void this.unstage(path, [entry]) },
       { label: t('menu.openEditor'), sep: true, onPick: () => void this.openInEditor(path, entry) },
       { label: t('menu.openDiffTool'), disabled: noDiffTool, onPick: () => void this.openInDiffTool(path, entry, side) },
       { label: t('menu.copyPath'), onPick: () => this.copy(entry.path) },
-      { label: t('menu.discardFile'), sep: true, danger: true, hidden: side !== 'unstaged' || entry.kind === 'conflicted', onPick: () => void this.discard(path, [entry]) },
+      { label: t('menu.discardFile'), sep: true, danger: true, hidden: conflicted || side !== 'unstaged', onPick: () => void this.discard(path, [entry]) },
     ];
   };
 
@@ -733,33 +804,86 @@ export class Commands {
     } catch (error) { this.fail(error); }
   };
 
-  commit = async (path: string): Promise<boolean> => {
+  /** One at a time: a second press would mean the files that the first leaves.
+   * `all` is what the button said it stages when nothing is staged. */
+  commit = async (path: string, all: ChangeEntry[] = []): Promise<boolean> => {
     const { drafts } = this.context;
+    if (drafts.get(path).committing) return false;
+    drafts.setCommitting(path, true);
+    try { return await this.makeCommit(path, all); }
+    finally { drafts.setCommitting(path, false); }
+  };
+
+  /** Commits what is staged once the files on their way to or from there have
+   * arrived. */
+  private makeCommit = async (path: string, all: ChangeEntry[]): Promise<boolean> => {
+    const { drafts, workspace } = this.context;
     const { draft } = drafts.get(path);
+    const before = workspace.indexChanges(path), stays = workspace.sameProfile();
+    const status = this.repo(path)?.status, waited = this.repo(path)?.stopped ?? null;
     if (!draft.summary.trim()) {
       this.notify(this.t('toasts.commitEmpty'), true);
       return false;
     }
-    const gates = this.context.ui()?.confirm;
-    const status = this.repo(path)?.status;
-    if (draft.amend && gates?.amend && !await this.confirm({ title: this.t('modal.confirmAmend'), message: this.t('toasts.confirmAmend') })) return false;
-    if (status && !status.branch && gates?.detached_head_commit
+    // Asks while the settings are not known.
+    const gates = this.context.ui()?.confirm ?? { amend: true, detached_head_commit: true, default_branch_commit: false };
+    if (draft.amend && gates.amend && !await this.confirm({ title: this.t('modal.confirmAmend'), message: this.t('toasts.confirmAmend') })) return false;
+    if (status && !status.branch && gates.detached_head_commit
       && !await this.confirm({ title: this.t('modal.confirmDetached'), message: this.t('toasts.confirmDetached') })) return false;
-    if (status && (status.branch === 'main' || status.branch === 'master') && gates?.default_branch_commit
+    if (status && (status.branch === 'main' || status.branch === 'master') && gates.default_branch_commit
       && !await this.confirm({ title: this.t('modal.confirmDefaultBranch'), message: this.t('toasts.confirmDefaultBranch', { branch: status.branch }) })) return false;
-    const committed = await this.operate(path, this.t('tabs.changes.commit'), 'commit', {
-      message: joinMessage(draft), amend: draft.amend, signOff: draft.signOff,
-    }, { done: this.t('toasts.committed') });
-    if (committed) drafts.clear(path);
+    // A commit from a terminal may have come while somebody read the question.
+    const now = drafts.get(path).draft;
+    if (draft.amend && !(now.amend && now.head === draft.head)) {
+      this.notify(this.t('toasts.amendOutdated'), true);
+      return false;
+    }
+    const dropped = this.t('toasts.commitDropped', { name: workspace.label(path) });
+    const read = () => this.invoke<Status>('repo_status', { path });
+    const committed = await workspace.operate(path, this.t('tabs.changes.commit'), async () => {
+      const failed = before.find(change => change.failure !== null);
+      if (failed) throw this.t('toasts.notCommitted', { reason: failureReason(failed.failure!) });
+      let now = await read();
+      // It would become another commit than the user has seen.
+      const waits = await this.invoke<Stopped | null>('repo_stopped', { path });
+      if (waits?.kind !== waited?.kind || waits?.oid !== waited?.oid) throw this.t('merge.stopped.changed');
+      if (!draft.amend) {
+        const { staged, unstaged } = splitChanges(now);
+        const said = new Set(all.map(entry => entry.path));
+        const paths = staged.length ? [] : namesOn(unstaged.filter(entry => said.has(entry.path)), 'unstaged');
+        if (!staged.length && !paths.length && waits?.kind !== 'merge') throw this.t('toasts.stagedChanged');
+        if (paths.length) {
+          await this.invoke('stage_files', { path, paths });
+          now = await read();
+        }
+      }
+      // Git holds no lock until here, and staging can take long.
+      if (status && (now.branch !== status.branch || !now.branch && now.head_oid !== status.head_oid)) throw this.t('toasts.otherCheckedOut');
+      if (!await stays()) throw dropped;
+      return this.invoke('commit', {
+        path, message: joinMessage(draft), amend: draft.amend, signOff: draft.signOff,
+        // Git has the last word: one nobody has told GitGud about yet stays too.
+        ...(draft.amend && { expectedHead: draft.head ?? '' }),
+      });
+    }, { done: this.t('toasts.committed'), index: true, dropped });
+    if (committed) drafts.committed(path, draft);
     return committed;
   };
 
   /** Has the AI write the message. What is typed so far goes along as notes. */
   writeMessage = async (path: string, scope: CommitScope): Promise<void> => {
     const { drafts } = this.context;
-    const request = drafts.startWriting(path);
+    const { profile } = this, request = drafts.startWriting(path);
+    const before = this.workspace.indexChanges(path), stays = this.workspace.sameProfile();
     try {
-      const message = await this.invoke<string>('ai_generate_commit_message', { path, scope, draft: joinMessage(drafts.get(path).draft) });
+      if (before.length) {
+        // About the files that a commit would take by then.
+        await this.workspace.waitFor(before);
+        if (scope === 'all' && splitChanges(await this.invoke<Status>('repo_status', { path })).staged.length) scope = 'staged';
+        if (!await stays()) drafts.finishWriting(path, request, null); // the other profile may have another AI
+        if (drafts.get(path).writing !== request) return;
+      }
+      const message = await this.invoke<string>('ai_generate_commit_message', { profile, path, scope, draft: joinMessage(drafts.get(path).draft) });
       drafts.finishWriting(path, request, message);
     } catch (error) {
       if (drafts.finishWriting(path, request, null)) this.fail(error);
@@ -770,8 +894,10 @@ export class Commands {
     return oid ? this.invoke<string>('commit_message', { path, oid }).catch(() => null) : Promise.resolve(null);
   };
 
-  resolveConflict = (path: string, file: ConflictFile, strategy: string, content?: string) =>
-    this.operate(path, this.t('tabs.changes.conflicts'), 'repo_resolve_conflict', { file: file.path, strategy, content: content ?? null });
+  /** All but accepting the file as it is write or delete it. */
+  resolveConflict = async (path: string, file: ConflictFile, strategy: string, content?: string): Promise<boolean> =>
+    (strategy === 'accept' || !this.refused(path, 'toasts.resolveBusy'))
+      && this.operate(path, this.t('tabs.changes.conflicts'), 'repo_resolve_conflict', { file: file.path, strategy, content: content ?? null, stages: strategy === 'manual' ? file.stages : null }, { index: true });
   openInMergeTool = async (path: string, file: ConflictFile): Promise<void> => {
     try {
       this.notify(this.t('tabs.changes.toolLaunched', { tool: await this.invoke<string>('open_in_merge_tool', { path, file: file.path }) }));
@@ -803,8 +929,15 @@ export class Commands {
   bulk = async (kind: 'fetch' | 'pull'): Promise<void> => {
     // A submodule stays on the commit its repository asks for.
     const tabs = this.workspace.store.get().tabs.filter(tab => !tab.parent);
-    const failures: string[] = [];
+    const failures: string[] = [], stays = this.workspace.sameProfile();
+    let begun = false;
     for (const { path } of tabs) {
+      // The others would be asked with the logins of the next profile.
+      if (!await stays()) {
+        if (!begun) this.notify(this.t('toasts.otherProfile'), true);
+        return;
+      }
+      begun = true;
       await this.workspace.operate(path, this.t(kind === 'fetch' ? 'repoHeader.fetch' : 'repoHeader.pull'),
         () => this.invoke<OpOutput>(kind === 'fetch' ? 'fetch_remote' : 'pull_repo', kind === 'fetch' ? { path, remote: null } : { path }),
         { onError: text => failures.push(`${this.workspace.label(path)}: ${failureReason(text)}`) });

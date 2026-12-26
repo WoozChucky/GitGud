@@ -1,5 +1,6 @@
 import type { Backend } from '../../app/backend';
 import type { Translate } from '../../shared/shell';
+import { ShellInput } from './shellInput';
 
 type XTerm = {
   cols: number; rows: number; element?: HTMLElement;
@@ -10,7 +11,7 @@ type XTerm = {
 };
 type FitAddon = { fit: () => void };
 type XTermGlobals = { Terminal: new (options: object) => XTerm; FitAddon: { FitAddon: new () => FitAddon } };
-type Session = { term: XTerm; fit: FitAddon; host: HTMLElement; id: string | null; starting: boolean; early: Map<string, Uint8Array[]> };
+type Session = { term: XTerm; fit: FitAddon; host: HTMLElement; shell: ShellInput | null; starting: boolean; early: Map<string, Uint8Array[]> };
 
 /** One shell per repository. It keeps running while hidden or while another
  * repository is shown; closing it or the repository ends it. */
@@ -22,7 +23,7 @@ export class TerminalSessions {
       if (!payload) return;
       const bytes = Uint8Array.from(atob(payload.data), char => char.charCodeAt(0));
       for (const session of this.sessions.values()) {
-        if (session.id === payload.id) return session.term.write(bytes);
+        if (session.shell?.id === payload.id) return session.term.write(bytes);
       }
       // The shell can speak before `terminal_open` has returned its id.
       for (const session of this.sessions.values()) {
@@ -31,8 +32,9 @@ export class TerminalSessions {
     });
     void backend.listen<{ id: string }>('gud://terminal-exit', payload => {
       for (const session of this.sessions.values()) {
-        if (!payload || session.id !== payload.id) continue;
-        session.id = null;
+        if (!payload || !session.shell || session.shell.id !== payload.id) continue;
+        session.shell.stop();
+        session.shell = null;
         session.term.writeln(`\r\n\x1b[90m[${this.t()('terminal.exited')}]\x1b[0m`);
       }
     });
@@ -50,7 +52,7 @@ export class TerminalSessions {
     this.fit(path);
     session.term.refresh(0, session.term.rows - 1);
     session.term.focus();
-    if (!session.id) void this.spawn(session, path);
+    if (!session.shell) void this.spawn(session, path);
   }
 
   fit(path: string): void {
@@ -65,7 +67,9 @@ export class TerminalSessions {
     this.sessions.delete(path);
     session.host.remove();
     session.term.dispose();
-    if (session.id) this.backend.invoke('terminal_close', { id: session.id }).catch(() => { /* already gone */ });
+    if (!session.shell) return;
+    session.shell.stop();
+    this.backend.invoke('terminal_close', { id: session.shell.id }).catch(() => { /* already gone */ });
   }
 
   endAllExcept(paths: string[]): void {
@@ -84,10 +88,9 @@ export class TerminalSessions {
     term.loadAddon(fit);
     const host = document.createElement('div');
     host.className = 'terminal-session';
-    const session: Session = { term, fit, host, id: null, starting: false, early: new Map() };
-    const send = (command: string, args: object) => { if (session.id) this.backend.invoke(command, { id: session.id, ...args }).catch(() => {}); };
-    term.onData(data => send('terminal_write', { data }));
-    term.onResize(({ cols, rows }) => send('terminal_resize', { cols, rows }));
+    const session: Session = { term, fit, host, shell: null, starting: false, early: new Map() };
+    term.onData(data => session.shell?.write(data));
+    term.onResize(size => session.shell?.resize(size));
     return session;
   }
 
@@ -100,7 +103,7 @@ export class TerminalSessions {
         await this.backend.invoke('terminal_close', { id }).catch(() => {});
         return;
       }
-      session.id = id;
+      session.shell = new ShellInput(this.backend, id);
       for (const bytes of session.early.get(id) ?? []) session.term.write(bytes);
     } catch (error) {
       session.term.writeln(this.t()('terminal.startFailed', { error: String(error) }));

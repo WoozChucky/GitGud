@@ -8,6 +8,10 @@ use crate::executor::{GitError, GitExecutor};
 /// What the first commit is compared with.
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
+/// Undo what the user's configuration may change about a diff: these are
+/// parsed, and applied again to stage a hunk.
+const PLAIN: [&str; 5] = ["--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "-U3"];
+
 /// What to diff.
 pub enum DiffTarget<'a> {
     /// Worktree vs index (`git diff`).
@@ -31,20 +35,23 @@ pub async fn diff_text(
     path: Option<&str>,
 ) -> Result<String, GitError> {
     let range_spec; // outlives the match arm's borrow (E0716)
-    let mut args: Vec<&str> = match target {
+    let what: &[&str] = match target {
         DiffTarget::Amended => {
             let parent = exec.run(repo, &["rev-parse", "--verify", "--quiet", "HEAD^"]).await?;
-            vec!["diff", "--cached", "--no-color", if parent.code == Some(0) { "HEAD^" } else { EMPTY_TREE }]
+            &["diff", "--cached", if parent.code == Some(0) { "HEAD^" } else { EMPTY_TREE }]
         }
-        DiffTarget::Unstaged => vec!["diff", "--no-color"],
-        DiffTarget::Staged => vec!["diff", "--cached", "--no-color"],
-        DiffTarget::Commit(oid) => vec!["show", "--no-color", "--pretty=fuller", oid],
+        DiffTarget::Unstaged => &["diff"],
+        DiffTarget::Staged => &["diff", "--cached"],
+        DiffTarget::Commit(oid) => &["show", "--pretty=fuller", oid],
         DiffTarget::Range(base, head) => {
             range_spec = format!("{base}...{head}");
-            vec!["diff", "--no-color", &range_spec]
+            &["diff", &range_spec]
         }
     };
+    let mut args = what.to_vec();
+    args.extend(PLAIN);
     if let Some(p) = path {
+        args.insert(0, "--literal-pathspecs"); // `[id].tsx` is a name, not a pattern
         args.push("--");
         args.push(p);
     }
@@ -72,7 +79,10 @@ pub async fn untracked_diff_text(exec: &GitExecutor, repo: &Path, path: &str) ->
     }
     // `--no-index` returns 1 for a difference. Lossy output is display-only;
     // untracked files are staged whole, never by applying this preview patch.
-    let run = exec.run_lossy(repo, &["diff", "--no-index", "--no-color", "--", "/dev/null", path]).await?;
+    let mut args = vec!["diff", "--no-index"];
+    args.extend(PLAIN);
+    args.extend(["--", "/dev/null", path]);
+    let run = exec.run_lossy(repo, &args).await?;
     if run.code == Some(0) || run.code == Some(1) {
         Ok(run.stdout)
     } else {
@@ -163,7 +173,10 @@ pub fn patch_for_hunk(diff: &FileDiff, index: usize) -> Option<String> {
 /// merges and roots (probe-verified).
 pub async fn commit_file_list(exec: &GitExecutor, repo: &Path, oid: &str) -> Result<Vec<String>, GitError> {
     let run = exec
-        .run(repo, &["-c", "core.quotepath=false", "show", "--name-only", "--format=", "--first-parent", oid])
+        .run_ok(
+            repo,
+            &["-c", "core.quotepath=false", "show", "--name-only", "--format=", "--first-parent", oid],
+        )
         .await?;
     let mut files = Vec::new();
     for line in run.stdout.split('\n') {
@@ -261,7 +274,7 @@ fn worktree_text(repo: &Path, path: &str) -> Option<String> {
 /// graph feed ([`GraphRow`](crate::ops::graph::GraphRow)) carries only the
 /// subject. Trailing whitespace is trimmed (git appends a newline).
 pub async fn commit_message(exec: &GitExecutor, repo: &Path, oid: &str) -> Result<String, GitError> {
-    let run = exec.run(repo, &["show", "-s", "--format=%B", oid]).await?;
+    let run = exec.run_ok(repo, &["show", "-s", "--format=%B", oid]).await?;
     Ok(run.stdout.trim_end().to_string())
 }
 
@@ -286,23 +299,16 @@ pub async fn commit_file_statuses(
     repo: &Path,
     oid: &str,
 ) -> Result<Vec<CommitFileStatus>, GitError> {
-    let run = exec
-        .run(
-            repo,
-            &[
-                "-c",
-                "core.quotepath=false",
-                "show",
-                "--name-status",
-                "--format=",
-                "--first-parent",
-                "-M",
-                oid,
-            ],
-        )
-        .await?;
+    let run = exec.run_ok(repo, &[&STATUSES[..], &["--format=", oid]].concat()).await?;
+    Ok(parse_statuses(&run.stdout))
+}
+
+const STATUSES: [&str; 7] =
+    ["-c", "core.quotepath=false", "show", "--no-show-signature", "--name-status", "--first-parent", "-M"];
+
+fn parse_statuses(printed: &str) -> Vec<CommitFileStatus> {
     let mut out = Vec::new();
-    for line in run.stdout.split('\n') {
+    for line in printed.split('\n') {
         let line = line.strip_suffix('\r').unwrap_or(line);
         if line.is_empty() {
             continue;
@@ -320,7 +326,25 @@ pub async fn commit_file_statuses(
             status: status.chars().next().map(String::from).unwrap_or_default(),
         });
     }
-    Ok(out)
+    out
+}
+
+/// What is shown of a commit next to the graph.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct CommitDetails {
+    /// As [`commit_message`] has it.
+    pub message: String,
+    /// As [`commit_file_statuses`] has them. Bytes that are no UTF-8 are replaced.
+    pub files: Vec<CommitFileStatus>,
+}
+
+/// Message and files of a commit with one command.
+pub async fn commit_details(exec: &GitExecutor, repo: &Path, oid: &str) -> Result<CommitDetails, GitError> {
+    // Lossy: a name in another encoding must not hide the message.
+    let run = exec.run_ok_lossy(repo, &[&STATUSES[..], &["--format=%B%x00", oid]].concat()).await?;
+    // A message cannot contain the NUL that ends it.
+    let (message, files) = run.stdout.split_once('\0').unwrap_or((&run.stdout, ""));
+    Ok(CommitDetails { message: message.trim_end().to_string(), files: parse_statuses(files) })
 }
 
 /// C-quoted paths (quotes, control chars) are unescaped; anything else

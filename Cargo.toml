@@ -5,21 +5,32 @@ members = [
   "crates/gud-repos",
   "crates/gud-git",
   "crates/gud-graph",
+  "crates/gud-diff",
+  "crates/gud-merge",
+  "crates/gud-highlight",
   "crates/gud-ipc",
   "crates/gud-askpass",
   "crates/gud-seqeditor",
   "crates/gud-editor",
   "crates/gud-unzip",
   "crates/gud-ai",
+  "crates/gud-http",
   "crates/gud-cli",
   "crates/gud-watch",
   "crates/gud-terminal",
+  "crates/gud-screen",
   "crates/gud-integrations",
+  "crates/gud-update",
+  "crates/gud-app",
+  "crates/gud-i18n",
+  "crates/gud-markdown",
+  "crates/gud-ui-core",
   "app/src-tauri",
+  "app/native",
 ]
 
 [workspace.package]
-version = "0.1.4"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/WoozChucky/GitGud"
@@ -33,11 +44,13 @@ async-trait = "0.1.92"
 base64 = "0.23"
 clap = "4.6.10"
 clap_complete = "4.6.12"
+embed-resource = "3"
 md-5 = "0.11"
 rand = "0.10"
 sha2 = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+static_vcruntime = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "process", "macros", "sync", "net", "io-util", "time"] }
 thiserror = "2"
 uuid = { version = "1", features = ["v4"] }

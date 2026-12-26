@@ -1,13 +1,14 @@
 import { useState, type KeyboardEvent, type PointerEvent } from 'react';
+import { uiState } from '../../app/ui-state';
 
 /** A pane size that is remembered between sessions: a width in pixels, or for
  * panes above each other a share of the height in percent. */
 export function usePaneSize(key: string, initial: number, min: number, max: number) {
   const fit = (size: number) => Math.round(Math.max(min, Math.min(max, size)) * 10) / 10;
-  const [size, setSize] = useState(() => fit(Number(localStorage.getItem(key)) || initial));
+  const [size, setSize] = useState(() => fit(Number(uiState.get(key)) || initial));
   const change = (next: number) => {
     setSize(fit(next));
-    localStorage.setItem(key, String(fit(next)));
+    uiState.set(key, fit(next));
   };
   return { size, min, max, change, reset: () => change(initial) };
 }

@@ -1,0 +1,9 @@
+[?9001h[?1004h[m]0;C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe[?25hPS> [?25l[93mGet-Ch[?25h[m[?25l[93m[1;5HGet-ChildItem[?25h[m[?25l[93m[1;5HGet-ChildItem [?25h[m[?25l[1;5H[14X[?25h[?25l[93mSet-PSReadLineKeyHandler [90m-Key [37mTab [90m-Function [37mMenuComplete
+[?25h[mPS> [?25l[93mGet-I[?25h[m[?25l[93m[2;5HGet-I[30m[47mnitiatorId
+Get-InitiatorId        [mGet-IscsiConnection    Get-Item[K
+Get-InitiatorPort      Get-IscsiSession       Get-ItemProperty[K
+Get-InstalledLanguage  Get-IscsiTarget        Get-ItemPropertyValue[K
+Get-InstalledModule    Get-IscsiTargetPortal[K
+Get-InstalledScript    Get-IseSnippet[K[2;10H[?25h[?25l[93m[2;5HGet-I[30m[47mnitiatorPort[m
+Get-InitiatorId        [30m[47m
+Get-InitiatorPort      [2;10H[?25h[m[?25l[93m[2;5HGet-I[30m[47mscsiSession[m [4;1HGet-InitiatorPort      [30m[47mGet-IscsiSession       [2;10H[?25h

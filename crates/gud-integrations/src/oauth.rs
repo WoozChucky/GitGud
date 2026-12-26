@@ -34,6 +34,9 @@ pub fn redirect_uri() -> String {
     format!("http://localhost:{OAUTH_CALLBACK_PORT}{OAUTH_CALLBACK_PATH}")
 }
 
+pub const GITLAB_AUTHORIZE: &str = "https://gitlab.com/oauth/authorize";
+pub const GITLAB_TOKEN: &str = "https://gitlab.com/oauth/token";
+
 struct Endpoints {
     authorize: &'static str,
     token: &'static str,
@@ -49,11 +52,7 @@ fn endpoints(provider: Provider) -> Result<Endpoints, IntegrationsError> {
         }
         // `api` subsumes `read_user` (whoami works) and all MR/issue
         // access GitGud uses.
-        Provider::GitLab => Endpoints {
-            authorize: "https://gitlab.com/oauth/authorize",
-            token: "https://gitlab.com/oauth/token",
-            scope: "api",
-        },
+        Provider::GitLab => Endpoints { authorize: GITLAB_AUTHORIZE, token: GITLAB_TOKEN, scope: "api" },
         // Bitbucket OAuth (bitbucket.org/site/oauth2) exists but is
         // deferred —
         // API tokens are the v1 auth path. The error is the
@@ -136,13 +135,23 @@ fn urlencode(s: &str) -> String {
 
 /// Authorization URL to open in the system browser.
 pub fn authorize_url(provider: Provider, client_id: &str, pkce: &Pkce) -> Result<String, IntegrationsError> {
+    authorize_url_at(endpoints(provider)?.authorize, provider, client_id, pkce)
+}
+
+/// Testable core: explicit page.
+pub fn authorize_url_at(
+    page: &str,
+    provider: Provider,
+    client_id: &str,
+    pkce: &Pkce,
+) -> Result<String, IntegrationsError> {
     if client_id.trim().is_empty() {
         return Err(IntegrationsError::Config("OAuth client_id is empty".into()));
     }
     let ep = endpoints(provider)?;
     Ok(format!(
         "{}?response_type=code&client_id={}&redirect_uri={}&scope={}&state={}&code_challenge={}&code_challenge_method=S256",
-        ep.authorize,
+        page,
         urlencode(client_id),
         urlencode(&redirect_uri()),
         urlencode(ep.scope),
@@ -336,14 +345,15 @@ pub async fn exchange_token_at(
         ("grant_type", "authorization_code"),
     ];
     let (status, body) = post_form(token_url, &form).await?;
+    let secrets = [code, verifier];
     if !(200..300).contains(&status) {
-        return Err(token_error(status, &body));
+        return Err(token_error(status, &body, &secrets));
     }
     let v = json_body(status, &body)?;
     // Failures can arrive as HTTP 200 with {"error": …}.
     if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
         let desc = v.get("error_description").and_then(|e| e.as_str()).unwrap_or(err);
-        return Err(IntegrationsError::Config(format!("sign-in failed: {desc}")));
+        return Err(IntegrationsError::Config(format!("sign-in failed: {}", snippet(desc, &secrets))));
     }
     access_token(v)
 }
@@ -354,9 +364,7 @@ pub async fn exchange_token_at(
 async fn post_form(url: &str, form: &[(&str, &str)]) -> Result<(u16, String), IntegrationsError> {
     let body =
         form.iter().map(|(k, v)| format!("{}={}", urlencode(k), urlencode(v))).collect::<Vec<_>>().join("&");
-    let resp = reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
-        .build()?
+    let resp = crate::http::client(Duration::from_secs(30))?
         .post(url)
         .header("Content-Type", "application/x-www-form-urlencoded")
         .header("Accept", "application/json")
@@ -384,8 +392,8 @@ fn access_token(v: Value) -> Result<OAuthToken, IntegrationsError> {
 
 // ---- GitHub device flow ----
 
-const GITHUB_DEVICE_CODE: &str = "https://github.com/login/device/code";
-const GITHUB_TOKEN: &str = "https://github.com/login/oauth/access_token";
+pub const GITHUB_DEVICE_CODE: &str = "https://github.com/login/device/code";
+pub const GITHUB_TOKEN: &str = "https://github.com/login/oauth/access_token";
 /// Private repositories, pull requests and issues. Nothing GitGud does needs
 /// `read:org`.
 const GITHUB_SCOPE: &str = "repo";
@@ -425,10 +433,10 @@ pub async fn request_device_code_at(url: &str, client_id: &str) -> Result<Device
     }
     let parsed = serde_json::from_str::<Value>(&body).ok();
     if let Some(error) = parsed.as_ref().and_then(|v| v.get("error")).and_then(Value::as_str) {
-        return Err(device_error(error, parsed.as_ref()));
+        return Err(device_error(error, parsed.as_ref(), &[]));
     }
     if !(200..300).contains(&status) {
-        return Err(token_error(status, &body));
+        return Err(token_error(status, &body, &[]));
     }
     serde_json::from_value(json_body(status, &body)?)
         .map_err(|_| IntegrationsError::BadResponse("GitHub did not send a sign-in code".into()))
@@ -450,6 +458,7 @@ pub async fn wait_for_device_at(
         ("device_code", code.device_code.as_str()),
         ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
     ];
+    let secrets = [code.device_code.as_str()];
     let poll = async {
         let mut interval = code.interval;
         loop {
@@ -459,6 +468,8 @@ pub async fn wait_for_device_at(
             let (status, body) = match post_form(url, &form).await {
                 Ok((status, _)) if status >= 500 => continue,
                 Ok(answer) => answer,
+                // This would be the same each time.
+                Err(error @ IntegrationsError::Elsewhere(_)) => return Err(error),
                 Err(_) => continue,
             };
             let parsed = serde_json::from_str::<Value>(&body).ok();
@@ -468,18 +479,18 @@ pub async fn wait_for_device_at(
                     let asked = parsed.as_ref().and_then(|v| v.get("interval")).and_then(Value::as_u64);
                     interval = asked.unwrap_or(interval + 5);
                 }
-                Some(error) => return Err(device_error(error, parsed.as_ref())),
-                None if !(200..300).contains(&status) => return Err(token_error(status, &body)),
+                Some(error) => return Err(device_error(error, parsed.as_ref(), &secrets)),
+                None if !(200..300).contains(&status) => return Err(token_error(status, &body, &secrets)),
                 None => return access_token(json_body(status, &body)?),
             }
         }
     };
     tokio::time::timeout(Duration::from_secs(code.expires_in), poll)
         .await
-        .unwrap_or_else(|_| Err(device_error("expired_token", None)))
+        .unwrap_or_else(|_| Err(device_error("expired_token", None, &[])))
 }
 
-fn device_error(error: &str, body: Option<&Value>) -> IntegrationsError {
+fn device_error(error: &str, body: Option<&Value>, secrets: &[&str]) -> IntegrationsError {
     IntegrationsError::Config(match error {
         "device_flow_disabled" => {
             "Device flow is off for this OAuth app. On GitHub, open the app's settings, tick \"Enable Device Flow\", save, and try again.".into()
@@ -491,24 +502,30 @@ fn device_error(error: &str, body: Option<&Value>) -> IntegrationsError {
         }
         other => {
             let detail = body.and_then(|v| v.get("error_description")).and_then(Value::as_str).unwrap_or(other);
-            format!("sign-in failed: {detail}")
+            format!("sign-in failed: {}", snippet(detail, secrets))
         }
     })
 }
 
 /// Non-2xx from a token endpoint: prefer the JSON error shape (both
 /// providers use `{error, error_description}`), fall back to the
-/// truncated body. Token-free by construction (error.rs rule).
-fn token_error(status: u16, body: &str) -> IntegrationsError {
+/// truncated body.
+fn token_error(status: u16, body: &str, secrets: &[&str]) -> IntegrationsError {
     if let Ok(v) = serde_json::from_str::<Value>(body) {
         if let Some(desc) = v.get("error_description").and_then(|e| e.as_str()) {
-            return IntegrationsError::Config(format!("sign-in failed ({status}): {desc}"));
+            return IntegrationsError::Config(format!(
+                "sign-in failed ({status}): {}",
+                snippet(desc, secrets)
+            ));
         }
         if let Some(err) = v.get("error").and_then(|e| e.as_str()) {
-            return IntegrationsError::Config(format!("sign-in failed ({status}): {err}"));
+            return IntegrationsError::Config(format!(
+                "sign-in failed ({status}): {}",
+                snippet(err, secrets)
+            ));
         }
     }
-    IntegrationsError::Http { status, body: snippet(body) }
+    IntegrationsError::Http { status, body: snippet(body, secrets) }
 }
 
 #[cfg(test)]

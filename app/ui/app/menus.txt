@@ -1,0 +1,1045 @@
+# the usual repository
+
+## remote fork
+Fetch fork => fetch_remote remote="fork"
+---
+Change address… => form "Address of fork" ""; set_remote_url name="fork" url="U"
+Copy URL => copy "https://gitlab.com/ann/r.git"
+---
+Remove… (red) => ask in red "Remove remote" "fork and its branches disappear from this repository. Nothing changes on the server." "Remove"; remove_remote name="fork"
+
+## remote origin
+Fetch origin => fetch_remote remote="origin"
+---
+Change address… => form "Address of origin" ""; set_remote_url name="origin" url="U"
+Copy URL => copy "git@github.com:o/r.git"
+---
+Remove… (red) => ask in red "Remove remote" "origin and its branches disappear from this repository. Nothing changes on the server." "Remove"; remove_remote name="origin"
+
+## branch main
+Pull (fast-forward if possible) => pull_repo
+Push => push_repo branch="main:refs/heads/main" remote="origin" setUpstream=false
+Push main and start a pull request => push_repo branch="main:refs/heads/main" remote="origin" setUpstream=false
+Set upstream >
+    fork/busy => set_upstream name="main" upstream="fork/busy"
+    fork/feat/ahead => set_upstream name="main" upstream="fork/feat/ahead"
+    fork/feat/search => set_upstream name="main" upstream="fork/feat/search"
+    origin/feat/search => set_upstream name="main" upstream="origin/feat/search"
+    origin/fix/bug => set_upstream name="main" upstream="origin/fix/bug"
+    origin/main => set_upstream name="main" upstream="origin/main"
+---
+Create branch here… => form "Create branch" "Starting at main"; create_branch name="N" startPoint="1111111111111111111111111111111111111111"
+Create tag here… => form "Create tag" "Starting at main"; repo_tag_create force=false message=null name="N" target="1111111111111111111111111111111111111111"
+Create worktree here… => form "Add worktree" "Starting at main"; repo_worktree_add base="1111111111111111111111111111111111111111" branch=null detach=false dir="D"
+---
+Explain branch changes (preview) => panel "AI explanation" "main"; ai_explain_changes target="range:origin/main..main"
+Copy >
+    Copy branch name => copy "main"
+    Copy commit sha => copy "1111111111111111111111111111111111111111"
+    Copy link to branch => copy "https://github.com/o/r/tree/main"
+Hide in graph => hide ["main"] true
+---
+Rename… => form "Rename branch" ""; rename_branch new="N" old="main"
+Delete (red) >
+    Local branch only… (off) (red)
+    Branch on origin only… (red) => commits_only_on local=null remote="origin/main"; ask in red "Delete remote branch" "origin/main will be deleted on the server for everyone.\n\n2 commits are on no other branch or tag and will be lost." "Delete"; delete_remote_branch name="main" remote="origin"
+    Both… (off) (red)
+
+## branch feat/search
+Check out feat/search => checkout_branch target="feat/search"; say "Now on feat/search."
+Push => push_repo branch="feat/search:refs/heads/feat/search" remote="origin" setUpstream=false
+Push feat/search and start a pull request => pull request "origin" "feat/search"
+Set upstream >
+    fork/busy => set_upstream name="feat/search" upstream="fork/busy"
+    fork/feat/ahead => set_upstream name="feat/search" upstream="fork/feat/ahead"
+    fork/feat/search => set_upstream name="feat/search" upstream="fork/feat/search"
+    origin/feat/search => set_upstream name="feat/search" upstream="origin/feat/search"
+    origin/fix/bug => set_upstream name="feat/search" upstream="origin/fix/bug"
+    origin/main => set_upstream name="feat/search" upstream="origin/main"
+---
+Merge feat/search into main => repo_merge ffOnly=false oid="feat/search"; say "Merged feat/search."
+Rebase main onto feat/search => repo_rebase_onto base="feat/search"
+Interactive rebase main onto feat/search => repo_rebase_start base="feat/search"
+---
+Create branch here… => form "Create branch" "Starting at feat/search"; create_branch name="N" startPoint="2222222222222222222222222222222222222222"
+Create tag here… => form "Create tag" "Starting at feat/search"; repo_tag_create force=false message=null name="N" target="2222222222222222222222222222222222222222"
+Create worktree here… => form "Add worktree" "Starting at feat/search"; repo_worktree_add base="2222222222222222222222222222222222222222" branch=null detach=false dir="D"
+---
+Explain branch changes (preview) => panel "AI explanation" "feat/search"; ai_explain_changes target="range:origin/feat/search..feat/search"
+Copy >
+    Copy branch name => copy "feat/search"
+    Copy commit sha => copy "2222222222222222222222222222222222222222"
+    Copy link to branch => copy "https://github.com/o/r/tree/feat/search"
+Hide in graph => hide ["feat/search"] true
+---
+Rename… => form "Rename branch" ""; rename_branch new="N" old="feat/search"
+Delete (red) >
+    Local branch only… (red) => ask in red "Delete branch" "Delete branch feat/search?" "Delete"; delete_branch force=false name="feat/search"
+    Branch on origin only… (red) => commits_only_on local=null remote="origin/feat/search"; ask in red "Delete remote branch" "origin/feat/search will be deleted on the server for everyone.\n\n2 commits are on no other branch or tag and will be lost." "Delete"; delete_remote_branch name="feat/search" remote="origin"
+    Both… (red) => commits_only_on local="feat/search" remote="origin/feat/search"; ask in red "Delete both branches" "The local branch feat/search will be deleted, and origin/feat/search on the server for everyone.\n\n2 commits are on no other branch or tag and will be lost." "Delete"; delete_remote_branch name="feat/search" remote="origin"
+
+## branch feat/ahead
+Check out feat/ahead => checkout_branch target="feat/ahead"; say "Now on feat/ahead."
+Push => push_repo branch="feat/ahead:refs/heads/feat/ahead" remote="fork" setUpstream=false
+Push feat/ahead and start a pull request => push_repo branch="feat/ahead:refs/heads/feat/ahead" remote="fork" setUpstream=false
+Set upstream >
+    fork/busy => set_upstream name="feat/ahead" upstream="fork/busy"
+    fork/feat/ahead => set_upstream name="feat/ahead" upstream="fork/feat/ahead"
+    fork/feat/search => set_upstream name="feat/ahead" upstream="fork/feat/search"
+    origin/feat/search => set_upstream name="feat/ahead" upstream="origin/feat/search"
+    origin/fix/bug => set_upstream name="feat/ahead" upstream="origin/fix/bug"
+    origin/main => set_upstream name="feat/ahead" upstream="origin/main"
+---
+Merge feat/ahead into main => repo_merge ffOnly=false oid="feat/ahead"; say "Merged feat/ahead."
+Rebase main onto feat/ahead => repo_rebase_onto base="feat/ahead"
+Interactive rebase main onto feat/ahead => repo_rebase_start base="feat/ahead"
+---
+Create branch here… => form "Create branch" "Starting at feat/ahead"; create_branch name="N" startPoint="3333333333333333333333333333333333333333"
+Create tag here… => form "Create tag" "Starting at feat/ahead"; repo_tag_create force=false message=null name="N" target="3333333333333333333333333333333333333333"
+Create worktree here… => form "Add worktree" "Starting at feat/ahead"; repo_worktree_add base="3333333333333333333333333333333333333333" branch=null detach=false dir="D"
+---
+Explain branch changes (preview) => panel "AI explanation" "feat/ahead"; ai_explain_changes target="range:fork/feat/ahead..feat/ahead"
+Copy >
+    Copy branch name => copy "feat/ahead"
+    Copy commit sha => copy "3333333333333333333333333333333333333333"
+    Copy link to branch => copy "https://gitlab.com/ann/r/-/tree/feat/ahead"
+Hide in graph => hide ["feat/ahead"] true
+---
+Rename… => form "Rename branch" ""; rename_branch new="N" old="feat/ahead"
+Delete (red) >
+    Local branch only… (red) => ask in red "Delete branch" "Delete branch feat/ahead?" "Delete"; delete_branch force=false name="feat/ahead"
+    Branch on fork only… (red) => commits_only_on local=null remote="fork/feat/ahead"; ask in red "Delete remote branch" "fork/feat/ahead will be deleted on the server for everyone.\n\n2 commits are on no other branch or tag and will be lost." "Delete"; delete_remote_branch name="feat/ahead" remote="fork"
+    Both… (red) => commits_only_on local="feat/ahead" remote="fork/feat/ahead"; ask in red "Delete both branches" "The local branch feat/ahead will be deleted, and fork/feat/ahead on the server for everyone.\n\n2 commits are on no other branch or tag and will be lost." "Delete"; delete_remote_branch name="feat/ahead" remote="fork"
+
+## branch feat/tree
+Check out feat/tree => checkout_branch target="feat/tree"; say "Now on feat/tree."
+Push => push_repo branch="feat/tree:refs/heads/main" remote="origin" setUpstream=false
+Push feat/tree and start a pull request => push_repo branch="feat/tree" remote="origin" setUpstream=true
+Set upstream >
+    fork/busy => set_upstream name="feat/tree" upstream="fork/busy"
+    fork/feat/ahead => set_upstream name="feat/tree" upstream="fork/feat/ahead"
+    fork/feat/search => set_upstream name="feat/tree" upstream="fork/feat/search"
+    origin/feat/search => set_upstream name="feat/tree" upstream="origin/feat/search"
+    origin/fix/bug => set_upstream name="feat/tree" upstream="origin/fix/bug"
+    origin/main => set_upstream name="feat/tree" upstream="origin/main"
+---
+Merge feat/tree into main => repo_merge ffOnly=false oid="feat/tree"; say "Merged feat/tree."
+Rebase main onto feat/tree => repo_rebase_onto base="feat/tree"
+Interactive rebase main onto feat/tree => repo_rebase_start base="feat/tree"
+---
+Create branch here… => form "Create branch" "Starting at feat/tree"; create_branch name="N" startPoint="4444444444444444444444444444444444444444"
+Create tag here… => form "Create tag" "Starting at feat/tree"; repo_tag_create force=false message=null name="N" target="4444444444444444444444444444444444444444"
+Create worktree here… => form "Add worktree" "Starting at feat/tree"; repo_worktree_add base="4444444444444444444444444444444444444444" branch=null detach=false dir="D"
+---
+Explain branch changes (preview) => panel "AI explanation" "feat/tree"; ai_explain_changes target="range:origin/main..feat/tree"
+Copy >
+    Copy branch name => copy "feat/tree"
+    Copy commit sha => copy "4444444444444444444444444444444444444444"
+    Copy link to branch => copy "https://github.com/o/r/tree/main"
+Hide in graph => hide ["feat/tree"] true
+---
+Rename… => form "Rename branch" ""; rename_branch new="N" old="feat/tree"
+Delete… (red) => ask in red "Delete branch" "Delete branch feat/tree?" "Delete"; delete_branch force=false name="feat/tree"
+
+## branch feat/gone
+Check out feat/gone => checkout_branch target="feat/gone"; say "Now on feat/gone."
+Push => push_repo branch="feat/gone:refs/heads/feat/gone" remote="origin" setUpstream=false
+Push feat/gone and start a pull request => push_repo branch="feat/gone:refs/heads/feat/gone" remote="origin" setUpstream=false
+Set upstream >
+    fork/busy => set_upstream name="feat/gone" upstream="fork/busy"
+    fork/feat/ahead => set_upstream name="feat/gone" upstream="fork/feat/ahead"
+    fork/feat/search => set_upstream name="feat/gone" upstream="fork/feat/search"
+    origin/feat/search => set_upstream name="feat/gone" upstream="origin/feat/search"
+    origin/fix/bug => set_upstream name="feat/gone" upstream="origin/fix/bug"
+    origin/main => set_upstream name="feat/gone" upstream="origin/main"
+---
+Merge feat/gone into main => repo_merge ffOnly=false oid="feat/gone"; say "Merged feat/gone."
+Rebase main onto feat/gone => repo_rebase_onto base="feat/gone"
+Interactive rebase main onto feat/gone => repo_rebase_start base="feat/gone"
+---
+Create branch here… => form "Create branch" "Starting at feat/gone"; create_branch name="N" startPoint="5555555555555555555555555555555555555555"
+Create tag here… => form "Create tag" "Starting at feat/gone"; repo_tag_create force=false message=null name="N" target="5555555555555555555555555555555555555555"
+Create worktree here… => form "Add worktree" "Starting at feat/gone"; repo_worktree_add base="5555555555555555555555555555555555555555" branch=null detach=false dir="D"
+---
+Explain branch changes (preview) => panel "AI explanation" "feat/gone"; ai_explain_changes target="range:origin/feat/gone..feat/gone"
+Copy >
+    Copy branch name => copy "feat/gone"
+    Copy commit sha => copy "5555555555555555555555555555555555555555"
+    Copy link to branch => copy "https://github.com/o/r/tree/feat/gone"
+Hide in graph => hide ["feat/gone"] true
+---
+Rename… => form "Rename branch" ""; rename_branch new="N" old="feat/gone"
+Delete… (red) => ask in red "Delete branch" "Delete branch feat/gone?" "Delete"; delete_branch force=false name="feat/gone"
+
+## branch fix/local
+Check out fix/local => checkout_branch target="fix/local"; say "Now on fix/local."
+Publish branch => push_repo branch="fix/local" remote="origin" setUpstream=true
+Push fix/local and start a pull request => push_repo branch="fix/local" remote="origin" setUpstream=true
+Set upstream >
+    fork/busy => set_upstream name="fix/local" upstream="fork/busy"
+    fork/feat/ahead => set_upstream name="fix/local" upstream="fork/feat/ahead"
+    fork/feat/search => set_upstream name="fix/local" upstream="fork/feat/search"
+    origin/feat/search => set_upstream name="fix/local" upstream="origin/feat/search"
+    origin/fix/bug => set_upstream name="fix/local" upstream="origin/fix/bug"
+    origin/main => set_upstream name="fix/local" upstream="origin/main"
+---
+Merge fix/local into main => repo_merge ffOnly=false oid="fix/local"; say "Merged fix/local."
+Rebase main onto fix/local => repo_rebase_onto base="fix/local"
+Interactive rebase main onto fix/local => repo_rebase_start base="fix/local"
+---
+Create branch here… => form "Create branch" "Starting at fix/local"; create_branch name="N" startPoint="6666666666666666666666666666666666666666"
+Create tag here… => form "Create tag" "Starting at fix/local"; repo_tag_create force=false message=null name="N" target="6666666666666666666666666666666666666666"
+Create worktree here… => form "Add worktree" "Starting at fix/local"; repo_worktree_add base="6666666666666666666666666666666666666666" branch=null detach=false dir="D"
+---
+Explain branch changes (preview) => panel "AI explanation" "fix/local"; ai_explain_changes target="commit:6666666666666666666666666666666666666666"
+Copy >
+    Copy branch name => copy "fix/local"
+    Copy commit sha => copy "6666666666666666666666666666666666666666"
+    Copy link to branch (off)
+Show in graph => hide ["fix/local"] false
+---
+Rename… => form "Rename branch" ""; rename_branch new="N" old="fix/local"
+Delete… (red) => ask in red "Delete branch" "Delete branch fix/local?" "Delete"; delete_branch force=false name="fix/local"
+
+## branch busy
+Check out busy => checkout_branch target="busy"; say "Now on busy."
+Publish branch => push_repo branch="busy" remote="origin" setUpstream=true
+Push busy and start a pull request => push_repo branch="busy" remote="origin" setUpstream=true
+Set upstream >
+    fork/busy => set_upstream name="busy" upstream="fork/busy"
+    fork/feat/ahead => set_upstream name="busy" upstream="fork/feat/ahead"
+    fork/feat/search => set_upstream name="busy" upstream="fork/feat/search"
+    origin/feat/search => set_upstream name="busy" upstream="origin/feat/search"
+    origin/fix/bug => set_upstream name="busy" upstream="origin/fix/bug"
+    origin/main => set_upstream name="busy" upstream="origin/main"
+---
+Merge busy into main => repo_merge ffOnly=false oid="busy"; say "Merged busy."
+Rebase main onto busy => repo_rebase_onto base="busy"
+Interactive rebase main onto busy => repo_rebase_start base="busy"
+---
+Create branch here… => form "Create branch" "Starting at busy"; create_branch name="N" startPoint="7777777777777777777777777777777777777777"
+Create tag here… => form "Create tag" "Starting at busy"; repo_tag_create force=false message=null name="N" target="7777777777777777777777777777777777777777"
+Create worktree here… => form "Add worktree" "Starting at busy"; repo_worktree_add base="7777777777777777777777777777777777777777" branch=null detach=false dir="D"
+---
+Explain branch changes (preview) => panel "AI explanation" "busy"; ai_explain_changes target="commit:7777777777777777777777777777777777777777"
+Copy >
+    Copy branch name => copy "busy"
+    Copy commit sha => copy "7777777777777777777777777777777777777777"
+    Copy link to branch (off)
+Hide in graph => hide ["busy"] true
+---
+Rename… => form "Rename branch" ""; rename_branch new="N" old="busy"
+Delete (red) >
+    Local branch only… (off) (red)
+    Branch on fork only… (red) => commits_only_on local=null remote="fork/busy"; ask in red "Delete remote branch" "fork/busy will be deleted on the server for everyone.\n\n2 commits are on no other branch or tag and will be lost." "Delete"; delete_remote_branch name="busy" remote="fork"
+    Both… (off) (red)
+
+## remote branch fork/busy
+Check out busy => checkout_branch target="busy"; say "Now on busy."
+---
+Merge fork/busy into main => repo_merge ffOnly=false oid="fork/busy"; say "Merged fork/busy."
+Rebase main onto fork/busy => repo_rebase_onto base="fork/busy"
+Interactive rebase main onto fork/busy => repo_rebase_start base="fork/busy"
+---
+Create branch here… => form "Create branch" "Starting at fork/busy"; create_branch name="N" startPoint="fork/busy"
+Start a pull request => pull request "fork" "busy"
+---
+Copy branch name => copy "fork/busy"
+Copy link to branch => copy "https://gitlab.com/ann/r/-/tree/busy"
+---
+Delete (red) >
+    Local branch only… (off) (red)
+    Branch on fork only… (red) => commits_only_on local=null remote="fork/busy"; ask in red "Delete remote branch" "fork/busy will be deleted on the server for everyone.\n\n2 commits are on no other branch or tag and will be lost." "Delete"; delete_remote_branch name="busy" remote="fork"
+    Both… (off) (red)
+
+## remote branch fork/feat/ahead
+Check out feat/ahead => checkout_branch target="feat/ahead"; say "Now on feat/ahead."
+---
+Merge fork/feat/ahead into main => repo_merge ffOnly=false oid="fork/feat/ahead"; say "Merged fork/feat/ahead."
+Rebase main onto fork/feat/ahead => repo_rebase_onto base="fork/feat/ahead"
+Interactive rebase main onto fork/feat/ahead => repo_rebase_start base="fork/feat/ahead"
+---
+Create branch here… => form "Create branch" "Starting at fork/feat/ahead"; create_branch name="N" startPoint="fork/feat/ahead"
+Start a pull request => pull request "fork" "feat/ahead"
+---
+Copy branch name => copy "fork/feat/ahead"
+Copy link to branch => copy "https://gitlab.com/ann/r/-/tree/feat/ahead"
+---
+Delete (red) >
+    Local branch only… (red) => ask in red "Delete branch" "Delete branch feat/ahead?" "Delete"; delete_branch force=false name="feat/ahead"
+    Branch on fork only… (red) => commits_only_on local=null remote="fork/feat/ahead"; ask in red "Delete remote branch" "fork/feat/ahead will be deleted on the server for everyone.\n\n2 commits are on no other branch or tag and will be lost." "Delete"; delete_remote_branch name="feat/ahead" remote="fork"
+    Both… (red) => commits_only_on local="feat/ahead" remote="fork/feat/ahead"; ask in red "Delete both branches" "The local branch feat/ahead will be deleted, and fork/feat/ahead on the server for everyone.\n\n2 commits are on no other branch or tag and will be lost." "Delete"; delete_remote_branch name="feat/ahead" remote="fork"
+
+## remote branch fork/feat/search
+Check out feat/search => checkout_branch target="feat/search"; say "Now on feat/search."
+---
+Merge fork/feat/search into main => repo_merge ffOnly=false oid="fork/feat/search"; say "Merged fork/feat/search."
+Rebase main onto fork/feat/search => repo_rebase_onto base="fork/feat/search"
+Interactive rebase main onto fork/feat/search => repo_rebase_start base="fork/feat/search"
+---
+Create branch here… => form "Create branch" "Starting at fork/feat/search"; create_branch name="N" startPoint="fork/feat/search"
+Start a pull request => pull request "fork" "feat/search"
+---
+Copy branch name => copy "fork/feat/search"
+Copy link to branch => copy "https://gitlab.com/ann/r/-/tree/feat/search"
+---
+Delete (red) >
+    Local branch only… (red) => ask in red "Delete branch" "Delete branch feat/search?" "Delete"; delete_branch force=false name="feat/search"
+    Branch on fork only… (red) => commits_only_on local=null remote="fork/feat/search"; ask in red "Delete remote branch" "fork/feat/search will be deleted on the server for everyone.\n\n2 commits are on no other branch or tag and will be lost." "Delete"; delete_remote_branch name="feat/search" remote="fork"
+    Both… (red) => commits_only_on local="feat/search" remote="fork/feat/search"; ask in red "Delete both branches" "The local branch feat/search will be deleted, and fork/feat/search on the server for everyone.\n\n2 commits are on no other branch or tag and will be lost." "Delete"; delete_remote_branch name="feat/search" remote="fork"
+
+## remote branch origin/feat/search
+Check out feat/search => checkout_branch target="feat/search"; say "Now on feat/search."
+---
+Merge origin/feat/search into main => repo_merge ffOnly=false oid="origin/feat/search"; say "Merged origin/feat/search."
+Rebase main onto origin/feat/search => repo_rebase_onto base="origin/feat/search"
+Interactive rebase main onto origin/feat/search => repo_rebase_start base="origin/feat/search"
+---
+Create branch here… => form "Create branch" "Starting at origin/feat/search"; create_branch name="N" startPoint="origin/feat/search"
+Start a pull request => pull request "origin" "feat/search"
+---
+Copy branch name => copy "origin/feat/search"
+Copy link to branch => copy "https://github.com/o/r/tree/feat/search"
+---
+Delete (red) >
+    Local branch only… (red) => ask in red "Delete branch" "Delete branch feat/search?" "Delete"; delete_branch force=false name="feat/search"
+    Branch on origin only… (red) => commits_only_on local=null remote="origin/feat/search"; ask in red "Delete remote branch" "origin/feat/search will be deleted on the server for everyone.\n\n2 commits are on no other branch or tag and will be lost." "Delete"; delete_remote_branch name="feat/search" remote="origin"
+    Both… (red) => commits_only_on local="feat/search" remote="origin/feat/search"; ask in red "Delete both branches" "The local branch feat/search will be deleted, and origin/feat/search on the server for everyone.\n\n2 commits are on no other branch or tag and will be lost." "Delete"; delete_remote_branch name="feat/search" remote="origin"
+
+## remote branch origin/fix/bug
+Check out fix/bug => create_branch name="fix/bug" startPoint="origin/fix/bug"
+---
+Merge origin/fix/bug into main => repo_merge ffOnly=false oid="origin/fix/bug"; say "Merged origin/fix/bug."
+Rebase main onto origin/fix/bug => repo_rebase_onto base="origin/fix/bug"
+Interactive rebase main onto origin/fix/bug => repo_rebase_start base="origin/fix/bug"
+---
+Create branch here… => form "Create branch" "Starting at origin/fix/bug"; create_branch name="N" startPoint="origin/fix/bug"
+Start a pull request => pull request "origin" "fix/bug"
+---
+Copy branch name => copy "origin/fix/bug"
+Copy link to branch => copy "https://github.com/o/r/tree/fix/bug"
+---
+Delete from the remote… (red) => commits_only_on local=null remote="origin/fix/bug"; ask in red "Delete remote branch" "origin/fix/bug will be deleted on the server for everyone.\n\n2 commits are on no other branch or tag and will be lost." "Delete"; delete_remote_branch name="fix/bug" remote="origin"
+
+## remote branch origin/main
+Check out main => 
+---
+Merge origin/main into main => repo_merge ffOnly=false oid="origin/main"; say "Merged origin/main."
+Rebase main onto origin/main => repo_rebase_onto base="origin/main"
+Interactive rebase main onto origin/main => repo_rebase_start base="origin/main"
+---
+Create branch here… => form "Create branch" "Starting at origin/main"; create_branch name="N" startPoint="origin/main"
+Start a pull request => pull request "origin" "main"
+---
+Copy branch name => copy "origin/main"
+Copy link to branch => copy "https://github.com/o/r/tree/main"
+---
+Delete (red) >
+    Local branch only… (off) (red)
+    Branch on origin only… (red) => commits_only_on local=null remote="origin/main"; ask in red "Delete remote branch" "origin/main will be deleted on the server for everyone.\n\n2 commits are on no other branch or tag and will be lost." "Delete"; delete_remote_branch name="main" remote="origin"
+    Both… (off) (red)
+
+## commit 1111111
+Check out this commit => checkout_branch target="1111111111111111111111111111111111111111"; say "Now on 1111111111111111111111111111111111111111."
+Create branch here… => form "Create branch" "Starting at 1111111 Newest"; create_branch name="N" startPoint="1111111111111111111111111111111111111111"
+Create tag here… => form "Create tag" "Starting at 1111111 Newest"; repo_tag_create force=false message=null name="N" target="1111111111111111111111111111111111111111"
+Create worktree from this commit… => form "Add worktree" "Starting at 1111111 Newest"; repo_worktree_add base="1111111111111111111111111111111111111111" branch=null detach=false dir="D"
+---
+Cherry pick commit (off)
+Merge into current branch (off)
+Rebase main onto this commit => repo_rebase_start base="1111111111111111111111111111111111111111"
+Reset main to this commit >
+    Soft => repo_reset mode="soft" oid="1111111111111111111111111111111111111111"
+    Mixed => repo_reset mode="mixed" oid="1111111111111111111111111111111111111111"
+    Hard (red) => ask in red "Hard" "Discard every commit after this one on the branch and reset the working directory to it?" "Reset"; repo_reset mode="hard" oid="1111111111111111111111111111111111111111"
+Revert commit => repo_revert mainline=null oid="1111111111111111111111111111111111111111"
+Edit commit message… => commit_message oid="1111111111111111111111111111111111111111"
+Recompose commit with AI (preview) => panel "Recomposed commit message — review before amending" ""; ai_recompose_commit_message oid="1111111111111111111111111111111111111111"
+---
+Explain with AI => panel "AI explanation" "1111111 Newest"; ai_explain_changes target="commit:1111111111111111111111111111111111111111"
+Copy >
+    Copy commit ID => copy "1111111111111111111111111111111111111111"
+    Copy short ID => copy "1111111"
+    Copy summary => copy "Newest"
+    Copy full message => commit_message oid="1111111111111111111111111111111111111111"
+    Copy URL => copy "https://github.com/o/r/commit/1111111111111111111111111111111111111111"
+
+## commit 9999999
+Check out this commit => checkout_branch target="9999999999999999999999999999999999999999"; say "Now on 9999999999999999999999999999999999999999."
+Create branch here… => form "Create branch" "Starting at 9999999 Merge \"feat/x\""; create_branch name="N" startPoint="9999999999999999999999999999999999999999"
+Create tag here… => form "Create tag" "Starting at 9999999 Merge \"feat/x\""; repo_tag_create force=false message=null name="N" target="9999999999999999999999999999999999999999"
+Create worktree from this commit… => form "Add worktree" "Starting at 9999999 Merge \"feat/x\""; repo_worktree_add base="9999999999999999999999999999999999999999" branch=null detach=false dir="D"
+---
+Cherry pick commit => repo_cherry_pick oids=["9999999999999999999999999999999999999999"]
+Merge into current branch => repo_merge ffOnly=false oid="9999999999999999999999999999999999999999"; say "Merged 9999999."
+Rebase main onto this commit => repo_rebase_start base="9999999999999999999999999999999999999999"
+Reset main to this commit >
+    Soft => repo_reset mode="soft" oid="9999999999999999999999999999999999999999"
+    Mixed => repo_reset mode="mixed" oid="9999999999999999999999999999999999999999"
+    Hard (red) => ask in red "Hard" "Discard every commit after this one on the branch and reset the working directory to it?" "Reset"; repo_reset mode="hard" oid="9999999999999999999999999999999999999999"
+Revert commit => ask "Revert commit" "This commit is a merge; reverting it will use its first parent as the mainline (-m 1)." ""; repo_revert mainline=1 oid="9999999999999999999999999999999999999999"
+---
+Explain with AI => panel "AI explanation" "9999999 Merge \"feat/x\""; ai_explain_changes target="commit:9999999999999999999999999999999999999999"
+Copy >
+    Copy commit ID => copy "9999999999999999999999999999999999999999"
+    Copy short ID => copy "9999999"
+    Copy summary => copy "Merge \"feat/x\""
+    Copy full message => commit_message oid="9999999999999999999999999999999999999999"
+    Copy URL => copy "https://github.com/o/r/commit/9999999999999999999999999999999999999999"
+
+## commit 2222222
+Check out this commit => checkout_branch target="2222222222222222222222222222222222222222"; say "Now on 2222222222222222222222222222222222222222."
+Create branch here… => form "Create branch" "Starting at 2222222 "; create_branch name="N" startPoint="2222222222222222222222222222222222222222"
+Create tag here… => form "Create tag" "Starting at 2222222 "; repo_tag_create force=false message=null name="N" target="2222222222222222222222222222222222222222"
+Create worktree from this commit… => form "Add worktree" "Starting at 2222222 "; repo_worktree_add base="2222222222222222222222222222222222222222" branch=null detach=false dir="D"
+---
+Cherry pick commit => repo_cherry_pick oids=["2222222222222222222222222222222222222222"]
+Merge into current branch => repo_merge ffOnly=false oid="2222222222222222222222222222222222222222"; say "Merged 2222222."
+Rebase main onto this commit => repo_rebase_start base="2222222222222222222222222222222222222222"
+Reset main to this commit >
+    Soft => repo_reset mode="soft" oid="2222222222222222222222222222222222222222"
+    Mixed => repo_reset mode="mixed" oid="2222222222222222222222222222222222222222"
+    Hard (red) => ask in red "Hard" "Discard every commit after this one on the branch and reset the working directory to it?" "Reset"; repo_reset mode="hard" oid="2222222222222222222222222222222222222222"
+Revert commit => repo_revert mainline=null oid="2222222222222222222222222222222222222222"
+---
+Explain with AI => panel "AI explanation" "2222222 "; ai_explain_changes target="commit:2222222222222222222222222222222222222222"
+Copy >
+    Copy commit ID => copy "2222222222222222222222222222222222222222"
+    Copy short ID => copy "2222222"
+    Copy summary => copy ""
+    Copy full message => commit_message oid="2222222222222222222222222222222222222222"
+    Copy URL => copy "https://github.com/o/r/commit/2222222222222222222222222222222222222222"
+
+## tag v1.0.0
+Check out v1.0.0 => checkout_branch target="v1.0.0"; say "Now on v1.0.0."
+Create branch here… => form "Create branch" "Starting at v1.0.0"; create_branch name="N" startPoint="v1.0.0"
+Push tag => push_repo branch="refs/tags/v1.0.0" remote="origin" setUpstream=false
+---
+Copy tag name => copy "v1.0.0"
+---
+Delete… (red) => ask in red "git tag -d — local only; the remote copy survives" "Delete the local tag v1.0.0? A copy on the remote stays there." "Delete"; repo_tag_delete name="v1.0.0"
+
+## stash stash@{0}
+Pop (apply and delete) => repo_stash_pop index="stash@{0}"
+Apply and keep => repo_stash_apply index="stash@{0}"
+---
+Delete stash… (red) => ask in red "Delete stash" "Delete “On main: half done”? Its changes are lost." "Drop"; repo_stash_drop index="stash@{0}"
+
+## worktree C:/src/r
+Open as a repository => open "C:/src/r"
+Copy path => copy "C:/src/r"
+---
+Remove worktree… (off) (red)
+
+## worktree C:/src/r-busy
+Open as a repository => open "C:/src/r-busy"
+Copy path => copy "C:/src/r-busy"
+---
+Remove worktree… (red) => ask in red "Remove worktree…" "The folder C:/src/r-busy will be deleted. Its branch and commits stay." "Remove"; repo_worktree_remove dir="C:/src/r-busy" force=false
+
+## worktree C:/src/r-old
+Open as a repository => open "C:/src/r-old"
+Copy path => copy "C:/src/r-old"
+Prune stale => repo_worktree_prune
+---
+Remove worktree… (red) => ask in red "Remove worktree…" "The folder C:/src/r-old will be deleted. Its branch and commits stay." "Remove"; repo_worktree_remove dir="C:/src/r-old" force=false
+
+## branch main dropped on branch main
+(no menu)
+
+## branch main dropped on commit
+Rebase main onto bbbbbbb => repo_rebase_onto base="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+Interactive rebase main onto bbbbbbb => repo_rebase_start base="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+---
+Reset main to this commit >
+    Soft => repo_reset mode="soft" oid="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    Mixed => repo_reset mode="mixed" oid="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    Hard (red) => ask in red "Hard" "Discard every commit after this one on the branch and reset the working directory to it?" "Reset"; repo_reset mode="hard" oid="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+## branch feat/search dropped on commit
+(no menu)
+
+## remote origin/main dropped on commit
+(no menu)
+
+## branch main dropped on branch feat/search
+Rebase main onto feat/search => repo_rebase_onto base="feat/search"
+Interactive rebase main onto feat/search => repo_rebase_start base="feat/search"
+---
+Check out feat/search and fast-forward to main => checkout_branch target="feat/search"; say "Now on feat/search."; repo_merge ffOnly=true oid="main"; say "Merged main."
+Check out feat/search and merge main => checkout_branch target="feat/search"; say "Now on feat/search."; repo_merge ffOnly=false oid="main"; say "Merged main."
+---
+Reset main to this commit >
+    Soft => repo_reset mode="soft" oid="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    Mixed => repo_reset mode="mixed" oid="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    Hard (red) => ask in red "Hard" "Discard every commit after this one on the branch and reset the working directory to it?" "Reset"; repo_reset mode="hard" oid="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+---
+Push main to origin/feat/search => repo_push_head_to branch="feat/search" remote="origin"
+
+## branch main dropped on remote origin/fix/bug
+Rebase main onto origin/fix/bug => repo_rebase_onto base="origin/fix/bug"
+Interactive rebase main onto origin/fix/bug => repo_rebase_start base="origin/fix/bug"
+---
+Reset main to this commit >
+    Soft => repo_reset mode="soft" oid="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    Mixed => repo_reset mode="mixed" oid="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    Hard (red) => ask in red "Hard" "Discard every commit after this one on the branch and reset the working directory to it?" "Reset"; repo_reset mode="hard" oid="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+---
+Push main to origin/fix/bug => repo_push_head_to branch="fix/bug" remote="origin"
+
+## branch main dropped on remote origin/main
+Rebase main onto origin/main => repo_rebase_onto base="origin/main"
+Interactive rebase main onto origin/main => repo_rebase_start base="origin/main"
+---
+Reset main to this commit >
+    Soft => repo_reset mode="soft" oid="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    Mixed => repo_reset mode="mixed" oid="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    Hard (red) => ask in red "Hard" "Discard every commit after this one on the branch and reset the working directory to it?" "Reset"; repo_reset mode="hard" oid="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+---
+Push main to origin/main => repo_push_head_to branch="main" remote="origin"
+
+## branch feat/search dropped on branch main
+Fast-forward main to feat/search => repo_merge ffOnly=true oid="feat/search"; say "Merged feat/search."
+Merge feat/search into main => repo_merge ffOnly=false oid="feat/search"; say "Merged feat/search."
+Rebase main onto feat/search => repo_rebase_onto base="feat/search"
+---
+Push main to origin/feat/search => repo_push_head_to branch="feat/search" remote="origin"
+
+## remote fork/feat/ahead dropped on branch main
+Fast-forward main to fork/feat/ahead => repo_merge ffOnly=true oid="fork/feat/ahead"; say "Merged fork/feat/ahead."
+Merge fork/feat/ahead into main => repo_merge ffOnly=false oid="fork/feat/ahead"; say "Merged fork/feat/ahead."
+Rebase main onto fork/feat/ahead => repo_rebase_onto base="fork/feat/ahead"
+---
+Push main to fork/feat/ahead => repo_push_head_to branch="feat/ahead" remote="fork"
+
+## branch feat/search dropped on branch feat/tree
+Check out feat/tree and fast-forward to feat/search => checkout_branch target="feat/tree"; say "Now on feat/tree."; repo_merge ffOnly=true oid="feat/search"; say "Merged feat/search."
+Check out feat/tree and merge feat/search => checkout_branch target="feat/tree"; say "Now on feat/tree."; repo_merge ffOnly=false oid="feat/search"; say "Merged feat/search."
+
+## remote origin/fix/bug dropped on branch feat/tree
+Check out feat/tree and fast-forward to origin/fix/bug => checkout_branch target="feat/tree"; say "Now on feat/tree."; repo_merge ffOnly=true oid="origin/fix/bug"; say "Merged origin/fix/bug."
+Check out feat/tree and merge origin/fix/bug => checkout_branch target="feat/tree"; say "Now on feat/tree."; repo_merge ffOnly=false oid="origin/fix/bug"; say "Merged origin/fix/bug."
+
+## branch feat/search dropped on remote origin/main
+(empty)
+
+# a detached head
+
+## remote origin
+Fetch origin => fetch_remote remote="origin"
+---
+Change address… => form "Address of origin" ""; set_remote_url name="origin" url="U"
+Copy URL => copy "https://token@bitbucket.org/o/r"
+---
+Remove… (red) => ask in red "Remove remote" "origin and its branches disappear from this repository. Nothing changes on the server." "Remove"; remove_remote name="origin"
+
+## branch main
+Check out main => checkout_branch target="main"; say "Now on main."
+Push => push_repo branch="main:refs/heads/main" remote="origin" setUpstream=false
+Push main and start a pull request => pull request "origin" "main"
+Set upstream >
+    origin/main => set_upstream name="main" upstream="origin/main"
+---
+Create branch here… => form "Create branch" "Starting at main"; create_branch name="N" startPoint="1111111111111111111111111111111111111111"
+Create tag here… => form "Create tag" "Starting at main"; repo_tag_create force=false message=null name="N" target="1111111111111111111111111111111111111111"
+Create worktree here… => form "Add worktree" "Starting at main"; repo_worktree_add base="1111111111111111111111111111111111111111" branch=null detach=false dir="D"
+---
+Explain branch changes (preview) => panel "AI explanation" "main"; ai_explain_changes target="range:origin/main..main"
+Copy >
+    Copy branch name => copy "main"
+    Copy commit sha => copy "1111111111111111111111111111111111111111"
+    Copy link to branch => copy "https://bitbucket.org/o/r/branch/main"
+Hide in graph => hide ["main"] true
+---
+Rename… => form "Rename branch" ""; rename_branch new="N" old="main"
+Delete (red) >
+    Local branch only… (red) => ask in red "Delete branch" "Delete branch main?" "Delete"; delete_branch force=false name="main"
+    Branch on origin only… (red) => commits_only_on local=null remote="origin/main"; ask in red "Delete remote branch" "origin/main will be deleted on the server for everyone.\n\n2 commits are on no other branch or tag and will be lost." "Delete"; delete_remote_branch name="main" remote="origin"
+    Both… (red) => commits_only_on local="main" remote="origin/main"; ask in red "Delete both branches" "The local branch main will be deleted, and origin/main on the server for everyone.\n\n2 commits are on no other branch or tag and will be lost." "Delete"; delete_remote_branch name="main" remote="origin"
+
+## remote branch origin/main
+Check out main => checkout_branch target="main"; say "Now on main."
+---
+Create branch here… => form "Create branch" "Starting at origin/main"; create_branch name="N" startPoint="origin/main"
+Start a pull request => pull request "origin" "main"
+---
+Copy branch name => copy "origin/main"
+Copy link to branch => copy "https://bitbucket.org/o/r/branch/main"
+---
+Delete (red) >
+    Local branch only… (red) => ask in red "Delete branch" "Delete branch main?" "Delete"; delete_branch force=false name="main"
+    Branch on origin only… (red) => commits_only_on local=null remote="origin/main"; ask in red "Delete remote branch" "origin/main will be deleted on the server for everyone.\n\n2 commits are on no other branch or tag and will be lost." "Delete"; delete_remote_branch name="main" remote="origin"
+    Both… (red) => commits_only_on local="main" remote="origin/main"; ask in red "Delete both branches" "The local branch main will be deleted, and origin/main on the server for everyone.\n\n2 commits are on no other branch or tag and will be lost." "Delete"; delete_remote_branch name="main" remote="origin"
+
+## commit 2222222
+Check out this commit => checkout_branch target="2222222222222222222222222222222222222222"; say "Now on 2222222222222222222222222222222222222222."
+Create branch here… => form "Create branch" "Starting at 2222222 Somewhere"; create_branch name="N" startPoint="2222222222222222222222222222222222222222"
+Create tag here… => form "Create tag" "Starting at 2222222 Somewhere"; repo_tag_create force=false message=null name="N" target="2222222222222222222222222222222222222222"
+Create worktree from this commit… => form "Add worktree" "Starting at 2222222 Somewhere"; repo_worktree_add base="2222222222222222222222222222222222222222" branch=null detach=false dir="D"
+---
+Cherry pick commit (off)
+Merge into current branch (off)
+Rebase onto this commit (off)
+Reset to this commit >
+    Soft => repo_reset mode="soft" oid="2222222222222222222222222222222222222222"
+    Mixed => repo_reset mode="mixed" oid="2222222222222222222222222222222222222222"
+    Hard (red) => ask in red "Hard" "Discard every commit after this one on the branch and reset the working directory to it?" "Reset"; repo_reset mode="hard" oid="2222222222222222222222222222222222222222"
+Revert commit => repo_revert mainline=null oid="2222222222222222222222222222222222222222"
+Edit commit message… => commit_message oid="2222222222222222222222222222222222222222"
+Recompose commit with AI (preview) => panel "Recomposed commit message — review before amending" ""; ai_recompose_commit_message oid="2222222222222222222222222222222222222222"
+---
+Explain with AI => panel "AI explanation" "2222222 Somewhere"; ai_explain_changes target="commit:2222222222222222222222222222222222222222"
+Copy >
+    Copy commit ID => copy "2222222222222222222222222222222222222222"
+    Copy short ID => copy "2222222"
+    Copy summary => copy "Somewhere"
+    Copy full message => commit_message oid="2222222222222222222222222222222222222222"
+    Copy URL => copy "https://bitbucket.org/o/r/commits/2222222222222222222222222222222222222222"
+
+## commit 1111111
+Check out this commit => checkout_branch target="1111111111111111111111111111111111111111"; say "Now on 1111111111111111111111111111111111111111."
+Create branch here… => form "Create branch" "Starting at 1111111 First"; create_branch name="N" startPoint="1111111111111111111111111111111111111111"
+Create tag here… => form "Create tag" "Starting at 1111111 First"; repo_tag_create force=false message=null name="N" target="1111111111111111111111111111111111111111"
+Create worktree from this commit… => form "Add worktree" "Starting at 1111111 First"; repo_worktree_add base="1111111111111111111111111111111111111111" branch=null detach=false dir="D"
+---
+Cherry pick commit => repo_cherry_pick oids=["1111111111111111111111111111111111111111"]
+Merge into current branch => repo_merge ffOnly=false oid="1111111111111111111111111111111111111111"; say "Merged 1111111."
+Rebase onto this commit (off)
+Reset to this commit >
+    Soft => repo_reset mode="soft" oid="1111111111111111111111111111111111111111"
+    Mixed => repo_reset mode="mixed" oid="1111111111111111111111111111111111111111"
+    Hard (red) => ask in red "Hard" "Discard every commit after this one on the branch and reset the working directory to it?" "Reset"; repo_reset mode="hard" oid="1111111111111111111111111111111111111111"
+Revert commit => repo_revert mainline=null oid="1111111111111111111111111111111111111111"
+---
+Explain with AI => panel "AI explanation" "1111111 First"; ai_explain_changes target="commit:1111111111111111111111111111111111111111"
+Copy >
+    Copy commit ID => copy "1111111111111111111111111111111111111111"
+    Copy short ID => copy "1111111"
+    Copy summary => copy "First"
+    Copy full message => commit_message oid="1111111111111111111111111111111111111111"
+    Copy URL => copy "https://bitbucket.org/o/r/commits/1111111111111111111111111111111111111111"
+
+## worktree C:/src/r
+Open as a repository => open "C:/src/r"
+Copy path => copy "C:/src/r"
+---
+Remove worktree… (off) (red)
+
+## branch main dropped on commit
+(no menu)
+
+## branch main dropped on remote origin/main
+(empty)
+
+## remote origin/main dropped on branch main
+Check out main and fast-forward to origin/main => checkout_branch target="main"; say "Now on main."; repo_merge ffOnly=true oid="origin/main"; say "Merged origin/main."
+Check out main and merge origin/main => checkout_branch target="main"; say "Now on main."; repo_merge ffOnly=false oid="origin/main"; say "Merged origin/main."
+
+# nothing but here
+
+## branch main
+Pull (fast-forward if possible) (off)
+Publish branch (off)
+Push main and start a pull request (off)
+Set upstream >
+    No remote branches — fetch first (off)
+---
+Create branch here… => form "Create branch" "Starting at main"; create_branch name="N" startPoint="1111111111111111111111111111111111111111"
+Create tag here… => form "Create tag" "Starting at main"; repo_tag_create force=false message=null name="N" target="1111111111111111111111111111111111111111"
+Create worktree here… => form "Add worktree" "Starting at main"; repo_worktree_add base="1111111111111111111111111111111111111111" branch=null detach=false dir="D"
+---
+Explain branch changes (preview) => panel "AI explanation" "main"; ai_explain_changes target="commit:1111111111111111111111111111111111111111"
+Copy >
+    Copy branch name => copy "main"
+    Copy commit sha => copy "1111111111111111111111111111111111111111"
+    Copy link to branch (off)
+Hide in graph => hide ["main"] true
+---
+Rename… => form "Rename branch" ""; rename_branch new="N" old="main"
+Delete… (off) (red)
+
+## branch side
+Check out side => checkout_branch target="side"; say "Now on side."
+Publish branch (off)
+Push side and start a pull request (off)
+Set upstream >
+    No remote branches — fetch first (off)
+---
+Merge side into main => repo_merge ffOnly=false oid="side"; say "Merged side."
+Rebase main onto side => repo_rebase_onto base="side"
+Interactive rebase main onto side => repo_rebase_start base="side"
+---
+Create branch here… => form "Create branch" "Starting at side"; create_branch name="N" startPoint="2222222222222222222222222222222222222222"
+Create tag here… => form "Create tag" "Starting at side"; repo_tag_create force=false message=null name="N" target="2222222222222222222222222222222222222222"
+Create worktree here… => form "Add worktree" "Starting at side"; repo_worktree_add base="2222222222222222222222222222222222222222" branch=null detach=false dir="D"
+---
+Explain branch changes (preview) => panel "AI explanation" "side"; ai_explain_changes target="commit:2222222222222222222222222222222222222222"
+Copy >
+    Copy branch name => copy "side"
+    Copy commit sha => copy "2222222222222222222222222222222222222222"
+    Copy link to branch (off)
+Hide in graph => hide ["side"] true
+---
+Rename… => form "Rename branch" ""; rename_branch new="N" old="side"
+Delete… (red) => ask in red "Delete branch" "Delete branch side?" "Delete"; delete_branch force=false name="side"
+
+## commit 2222222
+Check out this commit => checkout_branch target="2222222222222222222222222222222222222222"; say "Now on 2222222222222222222222222222222222222222."
+Create branch here… => form "Create branch" "Starting at 2222222 Side"; create_branch name="N" startPoint="2222222222222222222222222222222222222222"
+Create tag here… => form "Create tag" "Starting at 2222222 Side"; repo_tag_create force=false message=null name="N" target="2222222222222222222222222222222222222222"
+Create worktree from this commit… => form "Add worktree" "Starting at 2222222 Side"; repo_worktree_add base="2222222222222222222222222222222222222222" branch=null detach=false dir="D"
+---
+Cherry pick commit => repo_cherry_pick oids=["2222222222222222222222222222222222222222"]
+Merge into current branch => repo_merge ffOnly=false oid="2222222222222222222222222222222222222222"; say "Merged 2222222."
+Rebase main onto this commit => repo_rebase_start base="2222222222222222222222222222222222222222"
+Reset main to this commit >
+    Soft => repo_reset mode="soft" oid="2222222222222222222222222222222222222222"
+    Mixed => repo_reset mode="mixed" oid="2222222222222222222222222222222222222222"
+    Hard (red) => ask in red "Hard" "Discard every commit after this one on the branch and reset the working directory to it?" "Reset"; repo_reset mode="hard" oid="2222222222222222222222222222222222222222"
+Revert commit => repo_revert mainline=null oid="2222222222222222222222222222222222222222"
+---
+Explain with AI => panel "AI explanation" "2222222 Side"; ai_explain_changes target="commit:2222222222222222222222222222222222222222"
+Copy >
+    Copy commit ID => copy "2222222222222222222222222222222222222222"
+    Copy short ID => copy "2222222"
+    Copy summary => copy "Side"
+    Copy full message => commit_message oid="2222222222222222222222222222222222222222"
+    Copy URL (off)
+
+## tag v1
+Check out v1 => checkout_branch target="v1"; say "Now on v1."
+Create branch here… => form "Create branch" "Starting at v1"; create_branch name="N" startPoint="v1"
+Push tag (off)
+---
+Copy tag name => copy "v1"
+---
+Delete… (red) => ask in red "git tag -d — local only; the remote copy survives" "Delete the local tag v1? A copy on the remote stays there." "Delete"; repo_tag_delete name="v1"
+
+## branch main dropped on branch side
+Rebase main onto side => repo_rebase_onto base="side"
+Interactive rebase main onto side => repo_rebase_start base="side"
+---
+Check out side and fast-forward to main => checkout_branch target="side"; say "Now on side."; repo_merge ffOnly=true oid="main"; say "Merged main."
+Check out side and merge main => checkout_branch target="side"; say "Now on side."; repo_merge ffOnly=false oid="main"; say "Merged main."
+---
+Reset main to this commit >
+    Soft => repo_reset mode="soft" oid="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    Mixed => repo_reset mode="mixed" oid="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    Hard (red) => ask in red "Hard" "Discard every commit after this one on the branch and reset the working directory to it?" "Reset"; repo_reset mode="hard" oid="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+## branch side dropped on branch main
+Fast-forward main to side => repo_merge ffOnly=true oid="side"; say "Merged side."
+Merge side into main => repo_merge ffOnly=false oid="side"; say "Merged side."
+Rebase main onto side => repo_rebase_onto base="side"
+
+# remotes without a web page, none called origin
+
+## remote disk
+Fetch disk => fetch_remote remote="disk"
+---
+Change address… => form "Address of disk" ""; set_remote_url name="disk" url="U"
+Copy URL => copy "D:\\git\\r.git"
+---
+Remove… (red) => ask in red "Remove remote" "disk and its branches disappear from this repository. Nothing changes on the server." "Remove"; remove_remote name="disk"
+
+## remote host
+Fetch host => fetch_remote remote="host"
+---
+Change address… => form "Address of host" ""; set_remote_url name="host" url="U"
+Copy URL => copy "https://git.corp.example/o/r"
+---
+Remove… (red) => ask in red "Remove remote" "host and its branches disappear from this repository. Nothing changes on the server." "Remove"; remove_remote name="host"
+
+## branch main
+Pull (fast-forward if possible) => pull_repo
+Push => push_repo branch="main:refs/heads/main" remote="disk" setUpstream=false
+Push main and start a pull request => pull request "disk" "main"
+Set upstream >
+    disk/main => set_upstream name="main" upstream="disk/main"
+    host/main => set_upstream name="main" upstream="host/main"
+    host/x y => set_upstream name="main" upstream="host/x y"
+---
+Create branch here… => form "Create branch" "Starting at main"; create_branch name="N" startPoint="1111111111111111111111111111111111111111"
+Create tag here… => form "Create tag" "Starting at main"; repo_tag_create force=false message=null name="N" target="1111111111111111111111111111111111111111"
+Create worktree here… => form "Add worktree" "Starting at main"; repo_worktree_add base="1111111111111111111111111111111111111111" branch=null detach=false dir="D"
+---
+Explain branch changes (preview) => panel "AI explanation" "main"; ai_explain_changes target="range:disk/main..main"
+Copy >
+    Copy branch name => copy "main"
+    Copy commit sha => copy "1111111111111111111111111111111111111111"
+    Copy link to branch => say "This remote has no web page GitGud knows about."
+Hide in graph => hide ["main"] true
+---
+Rename… => form "Rename branch" ""; rename_branch new="N" old="main"
+Delete (red) >
+    Local branch only… (off) (red)
+    Branch on disk only… (red) => commits_only_on local=null remote="disk/main"; ask in red "Delete remote branch" "disk/main will be deleted on the server for everyone.\n\n2 commits are on no other branch or tag and will be lost." "Delete"; delete_remote_branch name="main" remote="disk"
+    Both… (off) (red)
+
+## branch x y
+Check out x y => checkout_branch target="x y"; say "Now on x y."
+Push => push_repo branch="x y:refs/heads/x y" remote="host" setUpstream=false
+Push x y and start a pull request => pull request "host" "x y"
+Set upstream >
+    disk/main => set_upstream name="x y" upstream="disk/main"
+    host/main => set_upstream name="x y" upstream="host/main"
+    host/x y => set_upstream name="x y" upstream="host/x y"
+---
+Merge x y into main => repo_merge ffOnly=false oid="x y"; say "Merged x y."
+Rebase main onto x y => repo_rebase_onto base="x y"
+Interactive rebase main onto x y => repo_rebase_start base="x y"
+---
+Create branch here… => form "Create branch" "Starting at x y"; create_branch name="N" startPoint="2222222222222222222222222222222222222222"
+Create tag here… => form "Create tag" "Starting at x y"; repo_tag_create force=false message=null name="N" target="2222222222222222222222222222222222222222"
+Create worktree here… => form "Add worktree" "Starting at x y"; repo_worktree_add base="2222222222222222222222222222222222222222" branch=null detach=false dir="D"
+---
+Explain branch changes (preview) => panel "AI explanation" "x y"; ai_explain_changes target="range:host/x y..x y"
+Copy >
+    Copy branch name => copy "x y"
+    Copy commit sha => copy "2222222222222222222222222222222222222222"
+    Copy link to branch => copy "https://git.corp.example/o/r"
+Hide in graph => hide ["x y"] true
+---
+Rename… => form "Rename branch" ""; rename_branch new="N" old="x y"
+Delete (red) >
+    Local branch only… (red) => ask in red "Delete branch" "Delete branch x y?" "Delete"; delete_branch force=false name="x y"
+    Branch on host only… (red) => commits_only_on local=null remote="host/x y"; ask in red "Delete remote branch" "host/x y will be deleted on the server for everyone.\n\n2 commits are on no other branch or tag and will be lost." "Delete"; delete_remote_branch name="x y" remote="host"
+    Both… (red) => commits_only_on local="x y" remote="host/x y"; ask in red "Delete both branches" "The local branch x y will be deleted, and host/x y on the server for everyone.\n\n2 commits are on no other branch or tag and will be lost." "Delete"; delete_remote_branch name="x y" remote="host"
+
+## remote branch disk/main
+Check out main => 
+---
+Merge disk/main into main => repo_merge ffOnly=false oid="disk/main"; say "Merged disk/main."
+Rebase main onto disk/main => repo_rebase_onto base="disk/main"
+Interactive rebase main onto disk/main => repo_rebase_start base="disk/main"
+---
+Create branch here… => form "Create branch" "Starting at disk/main"; create_branch name="N" startPoint="disk/main"
+Start a pull request => pull request "disk" "main"
+---
+Copy branch name => copy "disk/main"
+Copy link to branch => say "This remote has no web page GitGud knows about."
+---
+Delete (red) >
+    Local branch only… (off) (red)
+    Branch on disk only… (red) => commits_only_on local=null remote="disk/main"; ask in red "Delete remote branch" "disk/main will be deleted on the server for everyone.\n\n2 commits are on no other branch or tag and will be lost." "Delete"; delete_remote_branch name="main" remote="disk"
+    Both… (off) (red)
+
+## remote branch host/main
+Check out main => 
+---
+Merge host/main into main => repo_merge ffOnly=false oid="host/main"; say "Merged host/main."
+Rebase main onto host/main => repo_rebase_onto base="host/main"
+Interactive rebase main onto host/main => repo_rebase_start base="host/main"
+---
+Create branch here… => form "Create branch" "Starting at host/main"; create_branch name="N" startPoint="host/main"
+Start a pull request => pull request "host" "main"
+---
+Copy branch name => copy "host/main"
+Copy link to branch => copy "https://git.corp.example/o/r"
+---
+Delete (red) >
+    Local branch only… (off) (red)
+    Branch on host only… (red) => commits_only_on local=null remote="host/main"; ask in red "Delete remote branch" "host/main will be deleted on the server for everyone.\n\n2 commits are on no other branch or tag and will be lost." "Delete"; delete_remote_branch name="main" remote="host"
+    Both… (off) (red)
+
+## remote branch host/x y
+Check out x y => checkout_branch target="x y"; say "Now on x y."
+---
+Merge host/x y into main => repo_merge ffOnly=false oid="host/x y"; say "Merged host/x y."
+Rebase main onto host/x y => repo_rebase_onto base="host/x y"
+Interactive rebase main onto host/x y => repo_rebase_start base="host/x y"
+---
+Create branch here… => form "Create branch" "Starting at host/x y"; create_branch name="N" startPoint="host/x y"
+Start a pull request => pull request "host" "x y"
+---
+Copy branch name => copy "host/x y"
+Copy link to branch => copy "https://git.corp.example/o/r"
+---
+Delete (red) >
+    Local branch only… (red) => ask in red "Delete branch" "Delete branch x y?" "Delete"; delete_branch force=false name="x y"
+    Branch on host only… (red) => commits_only_on local=null remote="host/x y"; ask in red "Delete remote branch" "host/x y will be deleted on the server for everyone.\n\n2 commits are on no other branch or tag and will be lost." "Delete"; delete_remote_branch name="x y" remote="host"
+    Both… (red) => commits_only_on local="x y" remote="host/x y"; ask in red "Delete both branches" "The local branch x y will be deleted, and host/x y on the server for everyone.\n\n2 commits are on no other branch or tag and will be lost." "Delete"; delete_remote_branch name="x y" remote="host"
+
+## commit 2222222
+Check out this commit => checkout_branch target="2222222222222222222222222222222222222222"; say "Now on 2222222222222222222222222222222222222222."
+Create branch here… => form "Create branch" "Starting at 2222222 Side"; create_branch name="N" startPoint="2222222222222222222222222222222222222222"
+Create tag here… => form "Create tag" "Starting at 2222222 Side"; repo_tag_create force=false message=null name="N" target="2222222222222222222222222222222222222222"
+Create worktree from this commit… => form "Add worktree" "Starting at 2222222 Side"; repo_worktree_add base="2222222222222222222222222222222222222222" branch=null detach=false dir="D"
+---
+Cherry pick commit => repo_cherry_pick oids=["2222222222222222222222222222222222222222"]
+Merge into current branch => repo_merge ffOnly=false oid="2222222222222222222222222222222222222222"; say "Merged 2222222."
+Rebase main onto this commit => repo_rebase_start base="2222222222222222222222222222222222222222"
+Reset main to this commit >
+    Soft => repo_reset mode="soft" oid="2222222222222222222222222222222222222222"
+    Mixed => repo_reset mode="mixed" oid="2222222222222222222222222222222222222222"
+    Hard (red) => ask in red "Hard" "Discard every commit after this one on the branch and reset the working directory to it?" "Reset"; repo_reset mode="hard" oid="2222222222222222222222222222222222222222"
+Revert commit => repo_revert mainline=null oid="2222222222222222222222222222222222222222"
+---
+Explain with AI => panel "AI explanation" "2222222 Side"; ai_explain_changes target="commit:2222222222222222222222222222222222222222"
+Copy >
+    Copy commit ID => copy "2222222222222222222222222222222222222222"
+    Copy short ID => copy "2222222"
+    Copy summary => copy "Side"
+    Copy full message => commit_message oid="2222222222222222222222222222222222222222"
+    Copy URL => say "This remote has no web page GitGud knows about."
+
+## tag v2
+Check out v2 => checkout_branch target="v2"; say "Now on v2."
+Create branch here… => form "Create branch" "Starting at v2"; create_branch name="N" startPoint="v2"
+Push tag => push_repo branch="refs/tags/v2" remote="disk" setUpstream=false
+---
+Copy tag name => copy "v2"
+---
+Delete… (red) => ask in red "git tag -d — local only; the remote copy survives" "Delete the local tag v2? A copy on the remote stays there." "Delete"; repo_tag_delete name="v2"
+
+## branch x y dropped on branch main
+Fast-forward main to x y => repo_merge ffOnly=true oid="x y"; say "Merged x y."
+Merge x y into main => repo_merge ffOnly=false oid="x y"; say "Merged x y."
+Rebase main onto x y => repo_rebase_onto base="x y"
+---
+Push main to disk/x y => repo_push_head_to branch="x y" remote="disk"
+
+## remote host/x y dropped on branch main
+Fast-forward main to host/x y => repo_merge ffOnly=true oid="host/x y"; say "Merged host/x y."
+Merge host/x y into main => repo_merge ffOnly=false oid="host/x y"; say "Merged host/x y."
+Rebase main onto host/x y => repo_rebase_onto base="host/x y"
+---
+Push main to host/x y => repo_push_head_to branch="x y" remote="host"
+
+# still loading
+
+## branch main
+Pull (fast-forward if possible) => pull_repo
+Push (off)
+Push main and start a pull request (off)
+Set upstream >
+    No remote branches — fetch first (off)
+---
+Create branch here… => form "Create branch" "Starting at main"; create_branch name="N" startPoint="1111111111111111111111111111111111111111"
+Create tag here… => form "Create tag" "Starting at main"; repo_tag_create force=false message=null name="N" target="1111111111111111111111111111111111111111"
+Create worktree here… => form "Add worktree" "Starting at main"; repo_worktree_add base="1111111111111111111111111111111111111111" branch=null detach=false dir="D"
+---
+Explain branch changes (preview) => panel "AI explanation" "main"; ai_explain_changes target="range:origin/main..main"
+Copy >
+    Copy branch name => copy "main"
+    Copy commit sha => copy "1111111111111111111111111111111111111111"
+    Copy link to branch (off)
+Hide in graph => hide ["main"] true
+---
+Rename… => form "Rename branch" ""; rename_branch new="N" old="main"
+Delete… (off) (red)
+
+## commit 1111111
+Check out this commit => checkout_branch target="1111111111111111111111111111111111111111"; say "Now on 1111111111111111111111111111111111111111."
+Create branch here… => form "Create branch" "Starting at 1111111 First"; create_branch name="N" startPoint="1111111111111111111111111111111111111111"
+Create tag here… => form "Create tag" "Starting at 1111111 First"; repo_tag_create force=false message=null name="N" target="1111111111111111111111111111111111111111"
+Create worktree from this commit… => form "Add worktree" "Starting at 1111111 First"; repo_worktree_add base="1111111111111111111111111111111111111111" branch=null detach=false dir="D"
+---
+Cherry pick commit (off)
+Merge into current branch (off)
+Rebase onto this commit (off)
+Reset to this commit >
+    Soft => repo_reset mode="soft" oid="1111111111111111111111111111111111111111"
+    Mixed => repo_reset mode="mixed" oid="1111111111111111111111111111111111111111"
+    Hard (red) => ask in red "Hard" "Discard every commit after this one on the branch and reset the working directory to it?" "Reset"; repo_reset mode="hard" oid="1111111111111111111111111111111111111111"
+Revert commit => repo_revert mainline=null oid="1111111111111111111111111111111111111111"
+Edit commit message… => commit_message oid="1111111111111111111111111111111111111111"
+Recompose commit with AI (preview) => panel "Recomposed commit message — review before amending" ""; ai_recompose_commit_message oid="1111111111111111111111111111111111111111"
+---
+Explain with AI => panel "AI explanation" "1111111 First"; ai_explain_changes target="commit:1111111111111111111111111111111111111111"
+Copy >
+    Copy commit ID => copy "1111111111111111111111111111111111111111"
+    Copy short ID => copy "1111111"
+    Copy summary => copy "First"
+    Copy full message => commit_message oid="1111111111111111111111111111111111111111"
+    Copy URL (off)
+
+## tag v3
+Check out v3 => checkout_branch target="v3"; say "Now on v3."
+Create branch here… => form "Create branch" "Starting at v3"; create_branch name="N" startPoint="v3"
+Push tag (off)
+---
+Copy tag name => copy "v3"
+---
+Delete… (red) => ask in red "git tag -d — local only; the remote copy survives" "Delete the local tag v3? A copy on the remote stays there." "Delete"; repo_tag_delete name="v3"
+
+## branch main dropped on commit
+(no menu)
+
+# files
+
+## unstaged new.ts
+Stage => stage_files paths=["new.ts"]
+---
+Open in external editor => open_file_in_editor file="new.ts"
+Open in diff tool (off)
+Copy path => copy "new.ts"
+---
+Discard changes… (red) => ask in red "Discard changes" "Discard the changes in new.ts? This cannot be undone." "Discard"; discard_files tracked=[] untracked=["new.ts"]
+
+## unstaged src/a.ts
+Stage => stage_files paths=["src/a.ts"]
+---
+Open in external editor => open_file_in_editor file="src/a.ts"
+Open in diff tool => open_in_diff_tool file="src/a.ts" staged=false
+Copy path => copy "src/a.ts"
+---
+Discard changes… (red) => ask in red "Discard changes" "Discard the changes in src/a.ts? This cannot be undone." "Discard"; discard_files tracked=["src/a.ts"] untracked=[]
+
+## staged src/a.ts
+Unstage => unstage_files paths=["src/a.ts"]
+---
+Open in external editor => open_file_in_editor file="src/a.ts"
+Open in diff tool => open_in_diff_tool file="src/a.ts" staged=true
+Copy path => copy "src/a.ts"
+
+## staged src/staged.ts
+Unstage => unstage_files paths=["src/staged.ts"]
+---
+Open in external editor => open_file_in_editor file="src/staged.ts"
+Open in diff tool => open_in_diff_tool file="src/staged.ts" staged=true
+Copy path => copy "src/staged.ts"
+
+## unstaged src/open.ts
+Stage => stage_files paths=["src/open.ts"]
+---
+Open in external editor => open_file_in_editor file="src/open.ts"
+Open in diff tool => open_in_diff_tool file="src/open.ts" staged=false
+Copy path => copy "src/open.ts"
+---
+Discard changes… (red) => ask in red "Discard changes" "Discard the changes in src/open.ts? This cannot be undone." "Discard"; discard_files tracked=["src/open.ts"] untracked=[]
+
+## unstaged src/now.ts
+Stage => stage_files paths=["src/now.ts"]
+---
+Open in external editor => open_file_in_editor file="src/now.ts"
+Open in diff tool => open_in_diff_tool file="src/now.ts" staged=false
+Copy path => copy "src/now.ts"
+---
+Discard changes… (red) => ask in red "Discard changes" "Discard the changes in src/now.ts? This cannot be undone." "Discard"; discard_files tracked=["src/now.ts"] untracked=[]
+
+## staged src/now.ts
+Unstage => unstage_files paths=["src/now.ts","src/then.ts"]
+---
+Open in external editor => open_file_in_editor file="src/now.ts"
+Open in diff tool => open_in_diff_tool file="src/now.ts" staged=true
+Copy path => copy "src/now.ts"
+
+## unstaged src/here.ts
+Stage => stage_files paths=["src/here.ts","src/there.ts"]
+---
+Open in external editor => open_file_in_editor file="src/here.ts"
+Open in diff tool => open_in_diff_tool file="src/here.ts" staged=false
+Copy path => copy "src/here.ts"
+---
+Discard changes… (red) => ask in red "Discard changes" "Discard the changes in src/here.ts? This cannot be undone." "Discard"; discard_files tracked=["src/here.ts","src/there.ts"] untracked=[]
+
+## unstaged both.ts
+Open in external editor => open_file_in_editor file="both.ts"
+Open in diff tool (off)
+Copy path => copy "both.ts"
+
+## staged both.ts
+Open in external editor => open_file_in_editor file="both.ts"
+Open in diff tool (off)
+Copy path => copy "both.ts"

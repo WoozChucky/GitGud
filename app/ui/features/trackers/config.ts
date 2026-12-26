@@ -1,5 +1,5 @@
 import type { IconName } from '../../shared/Icon';
-import type { Comment, Label, UserRef } from '../../shared/hosting';
+import type { Label, UserRef } from '../../shared/hosting';
 import type { Shell } from '../../shared/shell';
 
 export type TrackerIssue = {
@@ -11,7 +11,8 @@ export type TrackerIssue = {
   labels: Label[]; description: string | null;
   transitions: Array<{ id: string; name: string; to_status: string }>;
 };
-export type TrackerComment = Comment;
+/** The account at Jira or Trello that issues were loaded with. As with `Host`. */
+export type TrackerAccount = { profile: string; tracker: string; site: string | null; login: string };
 export type TrackerQuery = { mine: boolean; state: 'open' | 'closed' | 'all'; project: string; text: string };
 export type Board = { id: string; name: string };
 
@@ -24,8 +25,8 @@ export type TrackerConfig = {
   showKey: boolean;
   chipClasses: Record<string, string>;
   keys: { empty: string; noTransitions: string; open: string };
-  list: (shell: Shell, query: TrackerQuery, board: string | null) => Promise<TrackerIssue[]>;
-  transition: (shell: Shell, key: string, id: string) => Promise<unknown>;
+  list: (shell: Shell, account: TrackerAccount, query: TrackerQuery, board: string | null) => Promise<TrackerIssue[]>;
+  transition: (shell: Shell, account: TrackerAccount, key: string, id: string) => Promise<unknown>;
   transitionLabel: (transition: TrackerIssue['transitions'][number]) => string;
   transitionedMessage: (shell: Shell, issue: TrackerIssue, transition: TrackerIssue['transitions'][number]) => string;
   meta: (shell: Shell, issue: TrackerIssue, boardName: string) => string[];
@@ -41,10 +42,10 @@ export const TRACKERS: Record<TrackerConfig['id'], TrackerConfig> = {
     showKey: true,
     chipClasses: { new: 'new', indeterminate: 'indeterminate', done: 'done' },
     keys: { empty: 'tabs.jira.noIssues', noTransitions: 'tabs.jira.noTransitions', open: 'tabs.jira.openOnJira' },
-    list: (shell, query) => shell.invoke('jira_list', {
-      mine: query.mine, stateFilter: query.state, project: query.project || null, text: query.text || null, limit: LIMIT,
+    list: (shell, account, query) => shell.invoke('jira_list', {
+      account, mine: query.mine, stateFilter: query.state, project: query.project || null, text: query.text || null, limit: LIMIT,
     }),
-    transition: (shell, key, transitionId) => shell.invoke('jira_transition', { key, transitionId }),
+    transition: (shell, account, key, transitionId) => shell.invoke('jira_transition', { account, key, transitionId }),
     transitionLabel: transition => transition.name + ' → ' + transition.to_status,
     transitionedMessage: (shell, issue, transition) => shell.t('tabs.jira.transitioned', { key: issue.key, status: transition.to_status }),
     meta: (shell, issue) => [
@@ -62,8 +63,8 @@ export const TRACKERS: Record<TrackerConfig['id'], TrackerConfig> = {
     showKey: false,
     chipClasses: { open: 'new', done: 'done' },
     keys: { empty: 'tabs.trello.noCards', noTransitions: 'tabs.trello.noLists', open: 'tabs.trello.openOnTrello' },
-    list: (shell, query, board) => shell.invoke('trello_list', { board, stateFilter: query.state, text: query.text || null, limit: LIMIT }),
-    transition: (shell, key, listId) => shell.invoke('trello_move', { key, listId }),
+    list: (shell, account, query, board) => shell.invoke('trello_list', { account, board, stateFilter: query.state, text: query.text || null, limit: LIMIT }),
+    transition: (shell, account, key, listId) => shell.invoke('trello_move', { account, key, listId }),
     transitionLabel: transition => transition.name,
     transitionedMessage: (shell, _issue, transition) => shell.t('tabs.trello.moved', { status: transition.name }),
     meta: (shell, issue, boardName) => [

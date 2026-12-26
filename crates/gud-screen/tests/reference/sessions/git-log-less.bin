@@ -1,0 +1,111 @@
+[?9001h[?1004h[m]0;C:\WINDOWS\system32\cmd.exe[?25h]0;C:\WINDOWS\system32\cmd.exe - chcp  65001 
+$ ]0;C:\WINDOWS\system32\cmd.exegit log --color
+]0;C:\WINDOWS\system32\cmd.exe - git  log --color[?1h=[?25l[33mcommit 3b24f4b2a35427e6925d131e87bb1eb5181f9b73 ([36m[1mHEAD[33m[22m -> [32m[1mmain[33m[22m)[m
+Merge: eb70d85 19dca75
+Author: Someone <someone@example.com>
+Date:   Wed Jan 14 12:00:00 2026 +0000[8;1H    Merge branch 'topic/older'[33m[10;1Hcommit 19dca758f99a838daba92717121e31438af68934 ([32m[1mtopic/older[33m[22m)[m
+Author: Someone <someone@example.com>
+Date:   Tue Jan 13 12:00:00 2026 +0000[14;1H    Add another file[33m[16;1Hcommit eb70d8507ddd2b90e83c45e35a76d7699e8d9053[m
+Author: Someone <someone@example.com>
+Date:   Mon Jan 12 12:00:00 2026 +0000[20;1H    Change line 12 of the poem
+    
+    This one says why, in a line that is a little longer than others.[33m[24;1Hcommit 00eca30891e1063e5be4a6ae8357d19baf8d3db4[?25h[m
+Author: Someone <someone@example.com>
+:Date:   Sun Jan 11 12:00:00 2026 +0000[K
+
+    Change line 11 of the poem
+[4C
+    This one says why, in a line that is a little longer than others.
+
+[33mcommit ac282e654839042ae095b9da9158583c7679fbb6[m
+Author: Someone <someone@example.com>
+Date:   Sat Jan 10 12:00:00 2026 +0000
+
+    Change line 10 of the poem
+[4C
+    This one says why, in a line that is a little longer than others.
+
+[33mcommit bdca978a710e1459809feaf9922e957263c00307[m
+Author: Someone <someone@example.com>
+Date:   Fri Jan 9 12:00:00 2026 +0000
+
+    Change line 9 of the poem
+[4C
+    This one says why, in a line that is a little longer than others.
+
+[33mcommit e9121e2041c08111ccae5875fa007d7d575aa324[m
+:Author: Someone <someone@example.com>[K
+Date:   Thu Jan 8 12:00:00 2026 +0000
+
+    Change line 8 of the poem
+[4C
+    This one says why, in a line that is a little longer than others.
+
+[33mcommit 5add7184fb7fa4051857639fa18a668d3ce9c914[m
+Author: Someone <someone@example.com>
+Date:   Wed Jan 7 12:00:00 2026 +0000
+
+    Change line 7 of the poem
+[4C
+    This one says why, in a line that is a little longer than others.
+
+[33mcommit ac0cc27b50ba45f79a963d0156380b2e2392d2cd ([1mtag: v1.0[22m)[K[m
+Author: Someone <someone@example.com>
+Date:   Tue Jan 6 12:00:00 2026 +0000
+
+    Change line 6 of the poem
+[4C
+    This one says why, in a line that is a little longer than others.
+
+:[?25l[HDate:   Sun Jan 11 12:00:00 2026 +0000[K
+[K
+    Change line 11 of the poem[K
+[K
+    This one says why, in a line that is a little longer than others.[K
+[K[33m
+commit ac282e654839042ae095b9da9158583c7679fbb6[K[m
+Author: Someone <someone@example.com>[K
+Date:   Sat Jan 10 12:00:00 2026 +0000[K
+[K
+    Change line 10 of the poem[K
+[K
+    This one says why, in a line that is a little longer than others.[K
+[K[33m
+commit bdca978a710e1459809feaf9922e957263c00307[K[m
+Author: Someone <someone@example.com>[K
+Date:   Fri Jan 9 12:00:00 2026 +0000[K
+[K
+    Change line 9 of the poem[K
+[K
+    This one says why, in a line that is a little longer than others.[K
+[K[33m
+commit e9121e2041c08111ccae5875fa007d7d575aa324[K[m
+:[K[?25h[?25l[HDate:   Sun Jan 11 12:00:00 2026 +0000[K
+[K
+    Change [7mline[27m 11 of the poem[K
+[K
+    This one says why, in a [7mline[27m that is a little longer than others.[K
+[K[33m
+commit ac282e654839042ae095b9da9158583c7679fbb6[K[m
+Author: Someone <someone@example.com>[K
+Date:   Sat Jan 10 12:00:00 2026 +0000[K
+[K
+    Change [7mline[27m 10 of the poem[K
+[K
+    This one says why, in a [7mline[27m that is a little longer than others.[K
+[K[33m
+commit bdca978a710e1459809feaf9922e957263c00307[K[m
+Author: Someone <someone@example.com>[K
+Date:   Fri Jan 9 12:00:00 2026 +0000[K
+[K
+    Change [7mline[27m 9 of the poem[K
+[K
+    This one says why, in a [7mline[27m that is a little longer than others.[K
+[K[33m
+commit e9121e2041c08111ccae5875fa007d7d575aa324[K[m
+[K[23;48H[?25h
+Author: Someone <someone@example.com>
+Date:   Thu Jan 8 12:00:00 2026 +0000
+:[K
+    Change [7mline[27m 8 of the poem[K
+:

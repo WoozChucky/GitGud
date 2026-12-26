@@ -18,7 +18,8 @@ use crate::protocol::{Response, READY};
 /// unless the implementation decides otherwise.
 ///
 /// RPITIT + explicit `Send` bound: the connection task is spawned on the
-/// tokio multi-thread runtime, so the handler future must be `Send`.
+/// tokio multi-thread runtime, so the handler future must be `Send`. It is
+/// dropped when the client hangs up, since nobody hears the answer then.
 pub trait DomainHandler: Send + Sync + 'static {
     fn handle(&self, domain: &str, request: Value) -> impl std::future::Future<Output = Response> + Send;
 }
@@ -100,7 +101,13 @@ async fn serve_connection<H: DomainHandler>(
                 continue;
             }
         };
-        let resp = handler.handle(&domain, request).await;
+        let resp = tokio::select! {
+            // The handler first: what it does without waiting, it does even
+            // for a client that has hung up already.
+            biased;
+            resp = handler.handle(&domain, request) => resp,
+            () = fr.closed() => return Ok(()),
+        };
         let out = serde_json::to_string(&resp)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
         fr.write_frame(out.as_bytes()).await?;
@@ -149,6 +156,54 @@ mod tests {
         for n in 1..=3 {
             let resp = client.request(&json!({ "n": n })).await.unwrap();
             assert_eq!(resp["r"]["echo"]["n"], json!(n));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_client_that_hangs_up_ends_what_is_done_for_it() {
+        /// Says when it starts to wait and, by being dropped, when it stops.
+        struct Patient(tokio::sync::mpsc::UnboundedSender<String>);
+        struct Note<'a>(&'a Patient);
+        impl Drop for Note<'_> {
+            fn drop(&mut self) {
+                let _ = self.0 .0.send("dropped".into());
+            }
+        }
+        impl DomainHandler for Patient {
+            async fn handle(&self, _domain: &str, request: Value) -> Response {
+                let _ = self.0.send(request.to_string());
+                if request == json!("quick") {
+                    return Response::exit(0);
+                }
+                let _note = Note(self);
+                std::future::pending().await
+            }
+        }
+        let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let svc = SocketService::start(Patient(sender)).await.unwrap();
+        let mut next = async || {
+            let limit = std::time::Duration::from_secs(10);
+            tokio::time::timeout(limit, events.recv()).await.expect("nothing happened").unwrap()
+        };
+
+        let mut client = SocketClient::connect(svc.port(), DOMAIN_CLI).await.unwrap();
+        let request = json!("slow");
+        let mut waiting = Box::pin(client.request(&request));
+        tokio::select! {
+            _ = &mut waiting => panic!("it was answered"),
+            seen = next() => assert_eq!(seen, "\"slow\""),
+        }
+        drop(waiting);
+        drop(client);
+        assert_eq!(next().await, "dropped");
+
+        // One that does not wait for its answer is heard all the same.
+        for _ in 0..50 {
+            let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", svc.port())).await.unwrap();
+            let all = format!("{DOMAIN_CLI}\0\"quick\"\0");
+            tokio::io::AsyncWriteExt::write_all(&mut stream, all.as_bytes()).await.unwrap();
+            tokio::io::AsyncWriteExt::shutdown(&mut stream).await.unwrap();
+            assert_eq!(next().await, "\"quick\"");
         }
     }
 

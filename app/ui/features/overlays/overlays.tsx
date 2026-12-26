@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { mount, unmount } from '../../mount';
-import type { ConfirmOptions, Translate } from '../../shared/shell';
+import type { ConfirmOptions, ToastAction, Translate } from '../../shared/shell';
 import { CreatePull, type CreatePullOptions } from '../pull-requests/CreatePull';
 import { About, type AboutInfo } from './About';
 import { AiExplanation, type AnswerOptions, type AnswerState } from './AiExplanation';
@@ -33,10 +33,10 @@ type Layer = ReturnType<typeof openLayer>;
 let toastLayer: Layer | null = null;
 let toastId = 0;
 
-export function showToast(message: string, isError: boolean, t: Translate): void {
+export function showToast(message: string, isError: boolean, t: Translate, action?: ToastAction): void {
   toastLayer ??= openLayer();
   const layer = toastLayer;
-  layer.render(<Toast key={++toastId} message={message} isError={isError} closeLabel={t('toasts.close')}
+  layer.render(<Toast key={++toastId} message={message} isError={isError} closeLabel={t('toasts.close')} action={action}
     onClose={() => layer.render(null)}/>);
 }
 
@@ -94,7 +94,7 @@ export function openCreatePull(options: CreatePullOptions): void {
   layer.render(<CreatePull onClose={close} options={{
     ...options,
     onUnsupported: () => { close(); options.onUnsupported(); },
-    onCreated: (pr, target) => { close(); options.onCreated(pr, target); },
+    onCreated: (...made) => { close(); options.onCreated(...made); },
   }}/>);
 }
 

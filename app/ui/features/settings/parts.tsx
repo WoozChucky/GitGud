@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 
-export function Section({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
-  return <section className="set-section"><h2>{title}</h2>{hint && <p className="hint">{hint}</p>}{children}</section>;
+export function Section({ id, title, hint, children }: { id?: string; title: string; hint?: string; children: ReactNode }) {
+  return <section id={id} className="set-section"><h2>{title}</h2>{hint && <p className="hint">{hint}</p>}{children}</section>;
 }
 
 export function Row({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {

@@ -7,10 +7,27 @@ export type Tag = { name: string; annotated: boolean; oid: string; subject: stri
 export type StashEntry = { index: string; oid: string; subject: string };
 export type Worktree = { path: string; head_oid: string; branch: string | null; prunable: string | null; is_main: boolean };
 export type Submodule = { path: string; oid: string; state: 'in-sync' | 'uninitialized' | 'modified' | 'conflicted'; describe: string | null };
-export type RebaseStatus = { in_progress: boolean; head_name: string | null; onto: string | null } | null;
-export type CherryPickStatus = { in_progress: boolean; picked_oid: string | null } | null;
+type Named = { branch: string | null; oid: string | null; subject: string | null };
+/** A merge, revert, cherry-pick or rebase that waits. Without `oid` it is
+ * between two commits. In a rebase, theirs is the own branch. */
+export type Stopped = { kind: 'merge' | 'revert' | 'cherry_pick' | 'rebase'; oid: string | null; ours: Named; theirs: Named; message: string };
+/** How an abort or a skip went, and the copy that was made before. */
+export type EndedOutput = OpOutput & { kept: string | null };
+export type BroughtBack = { folder: string; branch: string | null; renamed: Array<{ path: string; to: string }> };
+/** What goes when it ends. All of it is copied first, but for `not_kept`. */
+export type Losses = {
+  files: Array<{ path: string; work: 'solution' | 'changed' | 'staged' | 'deleted' | 'in_the_way' }>;
+  commits: Named[];
+  not_kept: Array<{ path: string; why: 'too_large' | 'repository' | 'name' }>;
+  /** To agree to them. */
+  seen: string;
+};
 export type ConflictFile = {
   xy: string; path: string; worktree: string | null; binary: boolean; has_markers: boolean; has_ours: boolean; has_theirs: boolean;
+  /** The versions, which tell this conflict from the next one of the file. */
+  stages: { base: string | null; ours: string | null; theirs: string | null };
+  /** Why its content is not known now. */
+  error?: string | null;
 };
 
 export type RawEntry = {

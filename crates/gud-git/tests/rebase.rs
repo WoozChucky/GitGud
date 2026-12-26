@@ -299,7 +299,7 @@ async fn conflict_abort_restores_original_branch() {
     let run = rebase_start(&with_editor(editor_exit(tmp.path(), "accept", 0)), &repo, "main").await.unwrap();
     assert_ne!(run.code, Some(0));
 
-    let run = rebase_abort(&exec(), &repo).await.unwrap();
+    let run = rebase_abort(&exec(), &repo).await.unwrap().run;
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     let st = rebase_status(&exec(), &repo).await.unwrap();
     assert!(!st.in_progress);

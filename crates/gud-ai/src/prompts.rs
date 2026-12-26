@@ -6,7 +6,7 @@
 
 use std::borrow::Cow;
 
-use crate::client::ChatMessage;
+use crate::client::{AiError, ChatMessage};
 
 pub const PROMPT_VERSION: u32 = 4;
 
@@ -171,17 +171,18 @@ pub fn pull_request_prompt(context: &PullRequestContext, user_instructions: &str
 }
 
 /// Like [`clean_commit_message`]; models also like to mark the title as one.
-pub fn clean_pull_request(reply: &str) -> String {
-    let text = clean_commit_message(reply);
+pub fn clean_pull_request(reply: &str) -> Result<String, AiError> {
+    let text = clean_commit_message(reply)?;
     let (title, body) = text.split_once('\n').unwrap_or((&text, ""));
     let title = title.trim_start_matches('#').trim().trim_matches('*').trim();
     let title = title.strip_prefix("Title:").unwrap_or(title).trim_start_matches('*').trim();
-    format!("{title}\n{body}").trim_end().to_string()
+    something(format!("{title}\n{body}").trim_end())
 }
 
 /// Remove what models add around a commit message despite being told not to:
-/// a code fence, or quotes around a one-line message.
-pub fn clean_commit_message(reply: &str) -> String {
+/// a code fence, or quotes around a one-line message. An error when nothing is
+/// left: it would replace what somebody typed.
+pub fn clean_commit_message(reply: &str) -> Result<String, AiError> {
     let mut text = reply.trim();
     if let Some(inner) = text.strip_prefix("```").and_then(|rest| rest.strip_suffix("```")) {
         // The rest of the opening line is a language name.
@@ -196,7 +197,14 @@ pub fn clean_commit_message(reply: &str) -> String {
             }
         }
     }
-    text.to_string()
+    something(text)
+}
+
+fn something(text: &str) -> Result<String, AiError> {
+    match text.trim().is_empty() {
+        true => Err(AiError::BadResponse("the AI wrote nothing".into())),
+        false => Ok(text.to_string()),
+    }
 }
 
 /// Commit-message rewrite (the sidebar branch menu's "Recompose commit

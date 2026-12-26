@@ -40,13 +40,14 @@
 .gg-modal-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
 /* Shortcuts overlay rows (7i): key cap + description. */
+.gg-shortcuts-card { width: 492px; }
 .gg-shortcuts { display: flex; flex-direction: column; gap: 6px; }
 
 .gg-shortcut-row { display: flex; align-items: baseline; gap: 10px; }
 
 .gg-shortcut-row kbd {
   flex: none;
-  min-width: 100px;
+  min-width: 172px;
   font-family: var(--font-mono);
   font-size: var(--fs-sm);
   color: var(--fg-soft);

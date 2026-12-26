@@ -246,6 +246,24 @@ async fn manual_resolution_roundtrip() {
     assert!(unmerged(&e, &repo).await.is_empty());
 }
 
+/// Half of it is solved: the file is written, and for Git nothing has changed.
+#[tokio::test]
+async fn a_file_is_kept_without_ending_its_conflict() {
+    let (_tmp, repo) = &conflicting().await;
+    let e = exec();
+    gud_git::rebase_start(&e, repo, "main").await.unwrap();
+    let keep = |text: &str| gud_git::ResolveStrategy::Keep(text.into());
+    let before = git(repo, &["ls-files", "-s"]).await;
+    gud_git::resolve_conflict(&e, repo, "a.txt", keep("half\n")).await.unwrap();
+    assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "half\n");
+    assert_eq!(git(repo, &["ls-files", "-s"]).await, before);
+    // Its markers have no place in a file that is solved.
+    git(repo, &["add", "a.txt"]).await;
+    let refused = gud_git::resolve_conflict(&e, repo, "a.txt", keep("<<<<<<< a\n")).await;
+    assert!(refused.unwrap_err().to_string().contains("not in conflict"));
+    assert_eq!(std::fs::read_to_string(repo.join("a.txt")).unwrap(), "half\n");
+}
+
 #[tokio::test]
 async fn resolving_a_bogus_path_fails_cleanly() {
     let (_tmp, repo) = conflicting().await;
@@ -257,4 +275,211 @@ async fn resolving_a_bogus_path_fails_cleanly() {
     // modify/delete fixture above.)
     let run = gud_git::resolve_conflict(&e, &repo, "nope.txt", gud_git::ResolveStrategy::Ours).await.unwrap();
     assert_ne!(run.code, Some(0), "bogus path must fail cleanly");
+}
+
+// ---- names with brackets ----
+
+/// A stopped merge: `file` is in conflict, `i.tsx`, `b.txt` and `old.txt` are
+/// committed and unchanged.
+async fn stopped_merge(file: &str) -> Repo {
+    let tmp = TempDir::new().unwrap();
+    let repo = init_repo(&tmp).await;
+    for (name, text) in [(file, "base\n"), ("i.tsx", "committed\n"), ("b.txt", "b\n"), ("old.txt", "old\n")] {
+        std::fs::write(repo.join(name), text).unwrap();
+    }
+    git(&repo, &["add", "-A"]).await;
+    git(&repo, &["commit", "-q", "-m", "base"]).await;
+    git(&repo, &["checkout", "-q", "-b", "side"]).await;
+    std::fs::write(repo.join(file), "side\n").unwrap();
+    git(&repo, &["commit", "-q", "-a", "-m", "side"]).await;
+    git(&repo, &["checkout", "-q", "main"]).await;
+    std::fs::write(repo.join(file), "main\n").unwrap();
+    git(&repo, &["commit", "-q", "-a", "-m", "main"]).await;
+    let run = gud_git::merge_commit(&exec(), &repo, "side", false).await.unwrap();
+    assert_ne!(run.code, Some(0), "the merge must stop");
+    (tmp, repo)
+}
+
+#[tokio::test]
+async fn resolving_a_file_with_brackets_leaves_others_alone() {
+    use gud_git::ResolveStrategy::{Accept, Delete, Manual, Ours, Theirs};
+    for (strategy, expected) in [
+        (Ours, Some("main\n")),
+        (Theirs, Some("side\n")),
+        (Manual("by hand\n".into()), Some("by hand\n")),
+        (Accept, None),
+        (Delete, None),
+    ] {
+        let name = format!("{strategy:?}");
+        let (_tmp, repo) = stopped_merge("[id].tsx").await;
+        std::fs::write(repo.join("i.tsx"), "mine").unwrap();
+
+        let run = gud_git::resolve_conflict(&exec(), &repo, "[id].tsx", strategy).await.unwrap();
+        assert_eq!(run.code, Some(0), "{name}: {}", run.stderr);
+
+        assert!(unmerged(&exec(), &repo).await.is_empty(), "{name}: the conflict is resolved");
+        if let Some(expected) = expected {
+            let text = std::fs::read_to_string(repo.join("[id].tsx")).unwrap().replace("\r\n", "\n");
+            assert_eq!(text, expected, "{name}");
+        }
+        let other = std::fs::read_to_string(repo.join("i.tsx"));
+        assert_eq!(other.ok().as_deref(), Some("mine"), "{name}: the other file keeps its work");
+        let staged = git(&repo, &["diff", "--cached", "--name-only", "--", ":(literal)i.tsx"]).await;
+        assert_eq!(staged, "", "{name}: the other file is not staged");
+    }
+}
+
+// ---- staging next to a conflict ----
+
+async fn stage(repo: &Path, paths: &[&str]) -> Result<gud_git::GitRun, gud_git::GitError> {
+    gud_git::stage(&exec(), repo, &paths.iter().map(|path| path.to_string()).collect::<Vec<_>>()).await
+}
+
+async fn unstage(repo: &Path, paths: &[&str]) -> Result<gud_git::GitRun, gud_git::GitError> {
+    gud_git::unstage(&exec(), repo, &paths.iter().map(|path| path.to_string()).collect::<Vec<_>>()).await
+}
+
+/// What is staged, sorted, without the files in conflict.
+async fn staged(repo: &Path) -> Vec<String> {
+    let args = ["diff", "--cached", "--name-only", "--no-renames", "--diff-filter=u"];
+    git(repo, &args).await.lines().map(str::to_string).collect()
+}
+
+#[tokio::test]
+async fn staging_a_conflicted_file_is_refused() {
+    let (_tmp, repo) = stopped_merge("a.txt").await;
+    std::fs::write(repo.join("b.txt"), "changed\n").unwrap();
+    for paths in [&["a.txt"][..], &["b.txt", "a.txt"]] {
+        let result = stage(&repo, paths).await;
+        assert!(matches!(result, Err(gud_git::GitError::InvalidArg(_))), "{result:?}");
+        assert!(git(&repo, &["ls-files", "-u"]).await.contains("a.txt"));
+    }
+    assert!(staged(&repo).await.is_empty(), "a refused call stages nothing");
+    stage(&repo, &["b.txt"]).await.unwrap();
+    assert_eq!(staged(&repo).await, ["b.txt"]);
+}
+
+#[tokio::test]
+async fn unstaging_a_conflicted_file_is_refused() {
+    let (_tmp, repo) = stopped_merge("a.txt").await;
+    std::fs::write(repo.join("b.txt"), "changed\n").unwrap();
+    git(&repo, &["add", "b.txt"]).await;
+    for paths in [&["a.txt"][..], &["b.txt", "a.txt"]] {
+        let result = unstage(&repo, paths).await;
+        assert!(matches!(result, Err(gud_git::GitError::InvalidArg(_))), "{result:?}");
+        assert!(git(&repo, &["ls-files", "-u"]).await.contains("a.txt"));
+    }
+    assert_eq!(staged(&repo).await, ["b.txt"], "a refused call unstages nothing");
+    unstage(&repo, &["b.txt"]).await.unwrap();
+    assert!(staged(&repo).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_folder_with_a_conflict_is_refused() {
+    let tmp = TempDir::new().unwrap();
+    let repo = init_repo(&tmp).await;
+    std::fs::create_dir(repo.join("dir")).unwrap();
+    for (branch, text) in [("main", "base"), ("side", "side"), ("main", "main")] {
+        if branch == "side" {
+            git(&repo, &["checkout", "-q", "-b", "side"]).await;
+        } else if text == "main" {
+            git(&repo, &["checkout", "-q", "main"]).await;
+        }
+        std::fs::write(repo.join("dir/a.txt"), text).unwrap();
+        git(&repo, &["add", "-A"]).await;
+        git(&repo, &["commit", "-q", "-m", text]).await;
+    }
+    gud_git::merge_commit(&exec(), &repo, "side", false).await.unwrap();
+    for path in ["dir", "dir/"] {
+        assert!(matches!(stage(&repo, &[path]).await, Err(gud_git::GitError::InvalidArg(_))), "{path}");
+        assert!(matches!(unstage(&repo, &[path]).await, Err(gud_git::GitError::InvalidArg(_))), "{path}");
+        assert!(git(&repo, &["ls-files", "-u"]).await.contains("dir/a.txt"));
+    }
+}
+
+#[tokio::test]
+async fn stage_all_leaves_conflicts_alone() {
+    let (_tmp, repo) = stopped_merge("a.txt").await;
+    // Nothing but the conflict: nothing to do, and no reason to fail.
+    stage(&repo, &[]).await.unwrap();
+    assert!(git(&repo, &["ls-files", "-u"]).await.contains("a.txt"));
+
+    std::fs::write(repo.join("b.txt"), "changed\n").unwrap();
+    std::fs::write(repo.join("[b].txt"), "new\n").unwrap();
+    std::fs::create_dir(repo.join("new dir")).unwrap();
+    std::fs::write(repo.join("new dir/n.txt"), "new\n").unwrap();
+    std::fs::remove_file(repo.join("old.txt")).unwrap();
+    // Already staged as deleted: there is no such file to add any more.
+    git(&repo, &["rm", "-q", "i.tsx"]).await;
+    stage(&repo, &[]).await.unwrap();
+
+    assert!(git(&repo, &["ls-files", "-u"]).await.contains("a.txt"));
+    assert_eq!(git(&repo, &["diff", "--name-only", "--", "b.txt"]).await, "");
+    assert_eq!(staged(&repo).await, ["[b].txt", "b.txt", "i.tsx", "new dir/n.txt", "old.txt"]);
+    assert_eq!(git(&repo, &["ls-files", "-o"]).await, "", "nothing is left untracked");
+}
+
+#[tokio::test]
+async fn stage_all_next_to_a_conflict_respects_ignored_files() {
+    let (_tmp, repo) = stopped_merge("a.txt").await;
+    std::fs::write(repo.join(".gitignore"), "ignored/\n*.log\n").unwrap();
+    std::fs::create_dir(repo.join("ignored")).unwrap();
+    std::fs::write(repo.join("ignored/tracked.txt"), "t\n").unwrap();
+    git(&repo, &["add", "-f", ".gitignore", "ignored/tracked.txt"]).await;
+    // A tracked file in an ignored folder is deleted, and another tracked file
+    // gives way to a folder that has an ignored file in it.
+    std::fs::remove_file(repo.join("ignored/tracked.txt")).unwrap();
+    std::fs::remove_file(repo.join("old.txt")).unwrap();
+    std::fs::create_dir(repo.join("old.txt")).unwrap();
+    std::fs::write(repo.join("old.txt/new.txt"), "new\n").unwrap();
+    std::fs::write(repo.join("old.txt/secret.log"), "secret\n").unwrap();
+    stage(&repo, &[]).await.unwrap();
+
+    assert!(git(&repo, &["ls-files", "-u"]).await.contains("a.txt"));
+    assert_eq!(staged(&repo).await, [".gitignore", "old.txt", "old.txt/new.txt"]);
+    assert_eq!(git(&repo, &["ls-files", "ignored"]).await, "", "the deleted file is staged as deleted");
+}
+
+#[tokio::test]
+async fn unstage_all_leaves_conflicts_alone() {
+    let (_tmp, repo) = stopped_merge("a.txt").await;
+    unstage(&repo, &[]).await.unwrap();
+    assert!(git(&repo, &["ls-files", "-u"]).await.contains("a.txt"));
+
+    std::fs::write(repo.join("b.txt"), "changed\n").unwrap();
+    std::fs::write(repo.join("[b].txt"), "new\n").unwrap();
+    git(&repo, &["add", "b.txt", "[b].txt"]).await;
+    git(&repo, &["mv", "old.txt", "renamed.txt"]).await;
+    git(&repo, &["rm", "-q", "i.tsx"]).await;
+    unstage(&repo, &[]).await.unwrap();
+
+    assert!(git(&repo, &["ls-files", "-u"]).await.contains("a.txt"));
+    assert_eq!(git(&repo, &["diff", "--cached", "--name-only", "--", "b.txt"]).await, "");
+    assert!(staged(&repo).await.is_empty(), "{:?}", staged(&repo).await);
+    assert_eq!(std::fs::read_to_string(repo.join("b.txt")).unwrap(), "changed\n");
+}
+
+#[tokio::test]
+async fn staging_works_before_the_first_commit() {
+    let tmp = TempDir::new().unwrap();
+    let repo = init_repo(&tmp).await;
+    std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+    std::fs::write(repo.join(" b.txt"), "b\n").unwrap();
+    stage(&repo, &[" b.txt"]).await.unwrap();
+    assert_eq!(git(&repo, &["ls-files"]).await, " b.txt\n");
+    stage(&repo, &[]).await.unwrap();
+    assert_eq!(git(&repo, &["ls-files"]).await, " b.txt\na.txt\n");
+}
+
+#[tokio::test]
+async fn unstaging_works_before_the_first_commit() {
+    let tmp = TempDir::new().unwrap();
+    let repo = init_repo(&tmp).await;
+    std::fs::write(repo.join("a.txt"), "a\n").unwrap();
+    std::fs::write(repo.join("b.txt"), "b\n").unwrap();
+    git(&repo, &["add", "-A"]).await;
+    unstage(&repo, &["a.txt"]).await.unwrap();
+    assert_eq!(git(&repo, &["ls-files"]).await, "b.txt\n");
+    unstage(&repo, &[]).await.unwrap();
+    assert_eq!(git(&repo, &["ls-files"]).await, "");
 }

@@ -43,6 +43,22 @@ function unwrap(text: string): string {
   return fenced ? fenced[1] : text;
 }
 
+/** The characters that `&amp;`, `&#39;` and the like stand for: marked leaves
+ * them to its HTML writer. The browser knows the names. It is given one at a
+ * time, in a field that holds nothing but text, so no element can come of it. */
+function decode(text: string): string {
+  return text.replace(/&(?:#(\d{1,7})|#x([\da-f]{1,6})|[a-z][a-z\d]*);/gi, (entity, decimal, hex) => {
+    if (decimal || hex) {
+      const code = decimal ? parseInt(decimal, 10) : parseInt(hex, 16);
+      return code === 0 || code > 0x10ffff || code >= 0xd800 && code <= 0xdfff ? '\ufffd' : String.fromCodePoint(code);
+    }
+    const field = document.createElement('textarea');
+    field.innerHTML = entity;
+    // The browser also reads the start of a name, as in "&notit;", but keeps its ";".
+    return field.value.endsWith(';') && entity !== '&semi;' ? entity : field.value;
+  });
+}
+
 /** A paragraph that is one bold phrase is meant as a heading. */
 const isHeading = ({ tokens }: Tokens.Paragraph) => tokens.length === 1 && tokens[0].type === 'strong'
   || tokens.length === 2 && tokens[0].type === 'strong' && tokens[1].raw.trim() === ':';
@@ -72,8 +88,8 @@ function node(token: Tokens.Generic, context: Context): ReactNode {
     case 'br': return <br/>;
     case 'hr': return <hr/>;
     case 'checkbox': return token.checked ? '☑ ' : '☐ ';
-    case 'image': return link(token.href, token.text || token.href, context);
-    case 'link': return link(token.href, render(token.tokens, { ...context, onLink: null }), context);
+    case 'image': return link(decode(token.href), decode(token.text || token.href), context);
+    case 'link': return link(decode(token.href), render(token.tokens, { ...context, onLink: null }), context);
     case 'html': {
       const text = plain(token.raw);
       if (text === token.raw) return text;
@@ -92,6 +108,6 @@ function node(token: Tokens.Generic, context: Context): ReactNode {
       </table></div>;
     }
     // Text holds nested tokens inside list items; anything unknown stays readable.
-    default: return token.tokens ? inner() : token.type === 'text' || token.type === 'escape' ? token.text : token.raw;
+    default: return token.tokens ? inner() : token.type === 'text' ? decode(token.text) : token.type === 'escape' ? token.text : token.raw;
   }
 }

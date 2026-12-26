@@ -10,9 +10,23 @@ description = "GitGud settings & persistent state"
 [dependencies]
 serde.workspace = true
 toml = "1"
+# Changes a file and leaves the comments in it.
+toml_edit = "0.25"
 dirs = "7"
 thiserror.workspace = true
 keyring = "4.2"
+sha2.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+
+[features]
+# For tests: see `credentials::use_memory`.
+memory-credentials = []
+
+[[test]]
+name = "memory"
+required-features = ["memory-credentials"]
 
 [lints]
 workspace = true

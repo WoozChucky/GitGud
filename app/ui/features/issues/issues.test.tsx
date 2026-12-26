@@ -1,10 +1,12 @@
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mount } from '../../mount';
-import type { Issue } from '../../shared/hosting';
+import type { Host, Issue } from '../../shared/hosting';
 import { $, click, createHost, deferred, fakeShell, press, settle, texts, type, type Handler } from '../../test-utils';
+import { forgetUnsent } from '../../shared/unsent';
 import { issueBranch, IssuesPanel, type IssuesPanelProps } from './IssuesPanel';
 
+const at: Host = { profile: 'default', provider: 'github', server: null, repo: { owner: 'o', name: 'r' }, login: 'x' };
 const user = (login: string) => ({ login, avatar_url: null });
 const issue = (number: number, patch: Partial<Issue> = {}): Issue => ({
   number, title: 'Issue ' + number, state: 'open', status: null, kind: null, author: user('ann'), assignees: [], body: '',
@@ -24,13 +26,14 @@ const openFirst = async () => { await click($('.issue-row')); await settle(); };
 
 beforeEach(() => {
   host = createHost();
+  forgetUnsent('default');
   handlers = {
-    integrations_status: () => ({ provider: 'github', repo: { owner: 'o', name: 'r' }, has_token: true }),
+    integrations_status: () => ({ provider: 'github', repo: { owner: 'o', name: 'r' }, has_token: true, host: at }),
     repo_issues: () => [
       issue(12, { title: 'Crash', labels: [{ name: 'bug', color: 'ff0000' }], assignees: [user('bob')], body: 'It **breaks**\nhere <!-- hint -->' }),
       issue(7, { status: 'Active', kind: 'Epic' }),
     ],
-    repo_issue_comments: () => [{ id: 1, author: user('cat'), body: 'see `main`', created_at: '' }],
+    repo_issue_comments: () => ({ comments: [{ id: '1', author: user('cat'), body: 'see `main`', created_at: '' }], has_more: false }),
     open_in_browser: () => null,
   };
   shell = fakeShell(handlers);
@@ -43,7 +46,7 @@ describe('issue list', () => {
     await render({ active: false });
     expect(shell.invoke).not.toHaveBeenCalled();
     await render({ active: true });
-    expect(calls('repo_issues')).toEqual([{ path: '/a', stateFilter: 'open', limit: 100 }]);
+    expect(calls('repo_issues')).toEqual([{ host: at, stateFilter: 'open', limit: 100 }]);
     expect(props.onCount).toHaveBeenLastCalledWith(2);
     for (const [query, found] of [['BUG', ['#12']], ['bob', ['#12']], ['#7', ['#7']], ['epic', ['#7']], ['zzz', []]] as const) {
       await type($<HTMLInputElement>('#issues-search'), query);
@@ -51,7 +54,7 @@ describe('issue list', () => {
     }
     await click(document.querySelectorAll('.issues-state')[1]);
     await settle();
-    expect(calls('repo_issues')[1]).toEqual({ path: '/a', stateFilter: 'closed', limit: 100 });
+    expect(calls('repo_issues')[1]).toEqual({ host: at, stateFilter: 'closed', limit: 100 });
   });
 
   it('takes in news quietly: no flash, and a failure changes nothing', async () => {
@@ -74,6 +77,102 @@ describe('issue list', () => {
     await click($('#btn-issues-refresh'));
     await settle();
     expect(texts('.empty-state-hint')).toEqual(['offline']);
+  });
+});
+
+describe('an issue that somebody else changes', () => {
+  const lists = (open: Issue[], closed: () => Issue[] | Promise<Issue[]>) => {
+    handlers.repo_issues = args => (args as { stateFilter: string }).stateFilter === 'open' ? open : closed();
+  };
+  const status = () => texts('#issue-facts dd')[0];
+
+  it('says that it was closed, and keeps what is written', async () => {
+    await render();
+    await openFirst();
+    await type($<HTMLTextAreaElement>('#issue-comment-input'), 'half a thou');
+    // Only not listed any more: nobody can say why.
+    lists([issue(7)], () => []);
+    await render({ poll: 1 });
+    expect(calls('repo_issues').at(-1)).toEqual({ host: at, stateFilter: 'closed', limit: 100 });
+    expect(status()).toBe('tabs.pulls.stateOpen');
+    lists([issue(7)], () => [issue(12, { state: 'closed' })]);
+    await render({ poll: 2 });
+    expect(status()).toBe('tabs.pulls.stateClosed');
+    expect(shell.toast).toHaveBeenCalledTimes(1);
+    expect(String(shell.toast.mock.calls[0][0])).toContain('tabs.issues.nowClosed');
+    expect($<HTMLTextAreaElement>('#issue-comment-input').value).toBe('half a thou');
+    // It is known now, and not asked for again.
+    const asked = calls('repo_issues').length;
+    await render({ poll: 3 });
+    expect(calls('repo_issues')).toHaveLength(asked + 1);
+    expect(status()).toBe('tabs.pulls.stateClosed');
+    lists([issue(12)], () => []);
+    await render({ poll: 4 });
+    expect(status()).toBe('tabs.pulls.stateOpen');
+  });
+
+  it('does not open its dialog again when the answer is late', async () => {
+    await render();
+    await openFirst();
+    const late = deferred<Issue[]>();
+    lists([issue(7)], () => late.promise);
+    await render({ poll: 1 });
+    await press($('#issue-body'), 'Escape');
+    await act(async () => late.resolve([issue(12, { state: 'closed' })]));
+    await settle();
+    expect($('#issue-dialog')).toBeNull();
+    expect(shell.toast).not.toHaveBeenCalled();
+  });
+});
+
+describe('an origin that becomes another repository', () => {
+  const other: Host = { ...at, repo: { owner: 'example', name: 'other' } };
+  const goTo = (host: Host) => { handlers.integrations_status = () => ({ provider: 'github', repo: host.repo, has_token: true, host }); };
+
+  // As news in the background and as a list that somebody waits for.
+  it.each([{ poll: 1 }, { revision: 1 }])('closes the dialog, and opens none for the same number there: %o', async change => {
+    await render();
+    await openFirst();
+    await type($<HTMLTextAreaElement>('#issue-comment-input'), 'for the first one');
+    goTo(other);
+    handlers.repo_issues = () => [issue(12, { title: 'Quite another' })];
+    await render(change);
+    expect(texts('.issue-row .pulls-title')).toEqual(['Quite another']);
+    expect($('#issue-dialog')).toBeNull();
+    await render({ poll: 2 });
+    expect($('#issue-dialog')).toBeNull();
+    // What was written is not for that one.
+    await openFirst();
+    expect($<HTMLTextAreaElement>('#issue-comment-input').value).toBe('');
+    await press($('#issue-body'), 'Escape');
+    goTo(at);
+    await render({ poll: 3 });
+    expect($('#issue-dialog')).toBeNull();
+    await openFirst();
+    expect($<HTMLTextAreaElement>('#issue-comment-input').value).toBe('for the first one');
+  });
+
+  it('asks nothing there about the one that was open', async () => {
+    await render();
+    await openFirst();
+    goTo(other);
+    handlers.repo_issues = () => [issue(3)];
+    await render({ poll: 1 });
+    expect(calls('repo_issues').filter(args => (args as { stateFilter: string }).stateFilter === 'closed')).toEqual([]);
+    expect(calls('repo_issue_comments').every(args => (args as { host: Host }).host === at)).toBe(true);
+  });
+});
+
+describe('comments that are not all read', () => {
+  it('says what is known of them', async () => {
+    const some = { id: '1', author: user('cat'), body: 'x', created_at: '' };
+    handlers.repo_issue_comments = () => ({ comments: [some], has_more: true });
+    await render();
+    await openFirst();
+    expect(texts('#issue-comments > .hint')).toEqual(['common.moreComments {"n":1}']);
+    handlers.repo_issue_comments = () => ({ comments: [], has_more: true });
+    await render({ poll: 1 });
+    expect(texts('#issue-comments > .hint')).toEqual(['common.olderComments']);
   });
 });
 
@@ -107,7 +206,7 @@ describe('issue dialog', () => {
     handlers.repo_issue_comment = () => null;
     await click($('#btn-issue-comment'));
     await settle();
-    expect(calls('repo_issue_comment')).toEqual([{ path: '/a', number: 12, body: 'draft' }]);
+    expect(calls('repo_issue_comment')).toEqual([{ host: at, number: 12, body: 'draft' }]);
     expect($<HTMLTextAreaElement>('#issue-comment-input').value).toBe('');
     await click($('#btn-issue-open'));
     expect(calls('open_in_browser')).toEqual([{ url: 'https://x/12' }]);

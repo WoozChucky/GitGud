@@ -18,10 +18,19 @@
 //! plain entry names; the others prefix them with the profile id. A vault
 //! never looks into another one: a token stored for work must not be used
 //! from the personal profile, not even as a fallback.
+//!
+//! Windows does not tell `Work` from `work` in the name of an entry, so names
+//! that differ in nothing else share one secret ([`is_same_name`]).
+//!
+//! A GitGud with a config folder of its own (`GUD_CONFIG_DIR`) has entries of
+//! its own too: `test-<start of the folder's SHA-256>/` comes before the rest
+//! of the name. Trying something out never changes a saved login.
 
 use keyring::v1::{Entry, Result as KeyringResult};
+use sha2::{Digest, Sha256};
 
 use crate::profiles::DEFAULT_PROFILE;
+use crate::Settings;
 
 /// Service name visible in the OS credential store (Credential Manager
 /// "Generic Credential" entries).
@@ -34,8 +43,99 @@ pub const PROVIDERS: [&str; 7] =
 /// Kinds outside the askpass wire codes (`u`/`pw`/`p`): API keys of AI
 /// providers (target = provider name) and integration tokens (target =
 /// provider id). Neither ever touches a settings file.
-const AI: &str = "ai";
-const INTEGRATION: &str = "int";
+pub(crate) const AI: &str = "ai";
+pub(crate) const INTEGRATION: &str = "int";
+
+/// Whether two names may lead to the same entry. Yes for a few that Windows does
+/// tell apart, such as `ß` and `ẞ`, which nobody should rely on.
+pub fn is_same_name(one: &str, other: &str) -> bool {
+    let plain = |name: &str| name.to_uppercase().to_lowercase();
+    plain(one) == plain(other)
+}
+
+/// The secrets, once they are kept in memory. As in Windows, names are compared
+/// without their case, and a secret has at most 2560 bytes.
+#[cfg(feature = "memory-credentials")]
+mod memory {
+    use std::collections::{HashMap, HashSet};
+    use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+
+    use keyring::v1::{Error, Result};
+
+    #[derive(Default)]
+    pub struct Entries {
+        secrets: HashMap<String, String>,
+        /// Profiles whose secrets cannot be changed.
+        pub stuck: HashSet<String>,
+    }
+
+    pub static ENTRIES: OnceLock<Mutex<Entries>> = OnceLock::new();
+
+    pub fn entries() -> Option<MutexGuard<'static, Entries>> {
+        // For a program that a test starts, which cannot call `use_memory`.
+        if std::env::var_os("GUD_TEST_SECRETS").is_some() {
+            super::use_memory();
+        }
+        Some(ENTRIES.get()?.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Windows compares capital letters, one by one, and `ı` is no `I`.
+    pub fn plain(name: &str) -> String {
+        let capital = |char: char| {
+            let mut capitals = char.to_uppercase();
+            let only = capitals.next().filter(|_| capitals.next().is_none());
+            only.filter(|capital| capital.is_ascii() == char.is_ascii()).unwrap_or(char)
+        };
+        name.chars().map(capital).collect()
+    }
+
+    impl Entries {
+        fn check(&self, profile: &str) -> Result<()> {
+            match self.stuck.contains(profile) {
+                true => Err(Error::NoStorageAccess("a test wants it so".into())),
+                false => Ok(()),
+            }
+        }
+
+        pub fn get(&self, name: &str) -> Result<String> {
+            self.secrets.get(&plain(name)).cloned().ok_or(Error::NoEntry)
+        }
+
+        pub fn set(&mut self, profile: &str, name: &str, secret: &str) -> Result<()> {
+            self.check(profile)?;
+            if secret.encode_utf16().count() * 2 > 2560 {
+                return Err(Error::TooLong("password encoded as UTF-16".into(), 2560));
+            }
+            self.secrets.insert(plain(name), secret.to_string());
+            Ok(())
+        }
+
+        pub fn delete(&mut self, profile: &str, name: &str) -> Result<()> {
+            self.check(profile)?;
+            self.secrets.remove(&plain(name)).map(drop).ok_or(Error::NoEntry)
+        }
+    }
+}
+
+/// Keeps all secrets of this process in memory from now on, so that nothing
+/// is read from or written to Windows. For tests; call it before anything else.
+#[cfg(feature = "memory-credentials")]
+pub fn use_memory() {
+    memory::ENTRIES.get_or_init(Default::default);
+}
+
+/// Nothing can store or delete a secret of this profile, until `stuck` is false.
+/// For tests, after `use_memory`.
+#[cfg(feature = "memory-credentials")]
+pub fn set_stuck(profile: &str, stuck: bool) {
+    if let Some(mut entries) = memory::entries() {
+        if stuck {
+            entries.stuck.insert(profile.to_string());
+        } else {
+            entries.stuck.remove(profile);
+        }
+    }
+}
 
 /// One profile's secrets.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,11 +152,21 @@ impl Vault {
         &self.profile
     }
 
-    fn name(&self, kind: &str, target: &str) -> String {
+    pub(crate) fn name(&self, kind: &str, target: &str) -> String {
+        self.name_in(Settings::own_dir().as_deref(), kind, target)
+    }
+
+    /// `own_dir` is the folder in `GUD_CONFIG_DIR`, if one is set.
+    fn name_in(&self, own_dir: Option<&str>, kind: &str, target: &str) -> String {
+        let copy = own_dir.map_or(String::new(), |dir| {
+            let digest = Sha256::digest(dir.as_bytes());
+            let start: String = digest.iter().take(4).map(|byte| format!("{byte:02x}")).collect();
+            format!("test-{start}/")
+        });
         if self.profile == DEFAULT_PROFILE {
-            format!("{kind}:{target}")
+            format!("{copy}{kind}:{target}")
         } else {
-            format!("{}/{kind}:{target}", self.profile)
+            format!("{copy}{}/{kind}:{target}", self.profile)
         }
     }
 
@@ -68,17 +178,50 @@ impl Vault {
     /// prompt); store errors also yield `None` so a broken keyring degrades
     /// to "ask the user" instead of failing the git operation.
     pub fn get(&self, kind: &str, target: &str) -> Option<String> {
-        self.entry(kind, target).ok()?.get_password().ok()
+        self.read(kind, target).ok().flatten()
+    }
+
+    /// The same for whoever has to know that there is none.
+    pub fn read(&self, kind: &str, target: &str) -> KeyringResult<Option<String>> {
+        match self.lookup(kind, target) {
+            Ok(secret) => Ok(Some(secret)),
+            Err(keyring::v1::Error::NoEntry) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn lookup(&self, kind: &str, target: &str) -> KeyringResult<String> {
+        #[cfg(feature = "memory-credentials")]
+        if let Some(entries) = memory::entries() {
+            return entries.get(&self.name(kind, target));
+        }
+        self.entry(kind, target)?.get_password()
     }
 
     /// Store (or replace) a credential.
     pub fn set(&self, kind: &str, target: &str, secret: &str) -> KeyringResult<()> {
+        #[cfg(feature = "memory-credentials")]
+        if let Some(mut entries) = memory::entries() {
+            return entries.set(&self.profile, &self.name(kind, target), secret);
+        }
         self.entry(kind, target)?.set_password(secret)
     }
 
     /// Remove a stored credential (escape hatch for wrong/stale secrets).
     pub fn delete(&self, kind: &str, target: &str) -> KeyringResult<()> {
+        #[cfg(feature = "memory-credentials")]
+        if let Some(mut entries) = memory::entries() {
+            return entries.delete(&self.profile, &self.name(kind, target));
+        }
         self.entry(kind, target)?.delete_credential()
+    }
+
+    /// The same, but one that is gone already is no error.
+    pub fn forget(&self, kind: &str, target: &str) -> KeyringResult<()> {
+        match self.delete(kind, target) {
+            Err(keyring::v1::Error::NoEntry) => Ok(()),
+            result => result,
+        }
     }
 
     /// An AI provider's API key; `None` when absent (Ollama, LM Studio and
@@ -107,16 +250,21 @@ impl Vault {
     pub fn delete_token(&self, provider: &str) -> KeyringResult<()> {
         self.delete(INTEGRATION, provider)
     }
+
+    pub fn forget_token(&self, provider: &str) -> KeyringResult<()> {
+        self.forget(INTEGRATION, provider)
+    }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Credential Manager calls from parallel test threads race (a read
     /// right after a write can miss — observed under full-workspace
-    /// load); serialize every test that touches the store.
-    static STORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// load); serialize every test that touches the store, or the variable
+    /// its names depend on.
+    pub(crate) static STORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn vault() -> Vault {
         Vault::new(DEFAULT_PROFILE)
@@ -125,8 +273,17 @@ mod tests {
     /// Entry names are a contract with existing installations.
     #[test]
     fn entry_names() {
-        assert_eq!(vault().name("int", "github"), "int:github");
-        assert_eq!(Vault::new("work").name("int", "github"), "work/int:github");
+        assert_eq!(vault().name_in(None, "int", "github"), "int:github");
+        assert_eq!(Vault::new("work").name_in(None, "int", "github"), "work/int:github");
+    }
+
+    /// `printf 'C:\\GitGud test' | sha256sum` starts with e896e873.
+    #[test]
+    fn a_config_folder_of_its_own_has_entries_of_its_own() {
+        let name = |vault: Vault| vault.name_in(Some(r"C:\GitGud test"), "int", "github");
+        assert_eq!(name(vault()), "test-e896e873/int:github");
+        assert_eq!(name(Vault::new("work")), "test-e896e873/work/int:github");
+        assert_ne!(vault().name_in(Some(r"C:\other"), "int", "github"), name(vault()));
     }
 
     #[test]
@@ -167,6 +324,40 @@ mod tests {
         // Delete.
         vault().delete(&kind, target).unwrap();
         assert_eq!(vault().get(&kind, target), None);
+    }
+
+    /// What `is_same_name` refuses and what the memory of the tests does has to
+    /// be what Windows does.
+    #[cfg(windows)]
+    #[test]
+    fn names_are_the_same_as_in_windows() {
+        let _store = STORE_LOCK.lock().unwrap();
+        let start = format!("test-names-{}-", std::process::id());
+        for (one, other) in [
+            ("OpenAI", "openai"),
+            ("ÁÇÃO ñ", "áção Ñ"),
+            ("Привет", "пРИВЕТ"),
+            ("straße", "STRASSE"),
+            ("straße", "straẞe"),
+            ("ı", "I"),
+            ("ſ", "s"),
+            ("one", "One "),
+            ("one", "two"),
+        ] {
+            let (one, other) = (format!("{start}{one}"), format!("{start}{other}"));
+            if vault().set_ai_key(&one, "secret").is_err() {
+                eprintln!("skipping: no usable credential store");
+                return;
+            }
+            let shares = vault().ai_key(&other).is_some();
+            vault().delete_ai_key(&one).unwrap();
+            assert!(!shares || is_same_name(&one, &other), "{one} and {other} have one secret");
+            #[cfg(feature = "memory-credentials")]
+            assert_eq!(shares, memory::plain(&one) == memory::plain(&other), "{one}, {other}");
+            if one.ends_with("OpenAI") {
+                assert!(shares, "Windows tells them apart by now");
+            }
+        }
     }
 
     #[test]

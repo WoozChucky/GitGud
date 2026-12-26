@@ -21,7 +21,7 @@ use serde::Serialize;
 use crate::executor::{GitError, GitExecutor, GitRun};
 
 /// One `git worktree list --porcelain` record.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct WorktreeInfo {
     /// Absolute path, forward slashes (git's own output format).
     pub path: String,
@@ -74,7 +74,7 @@ fn parse_porcelain(text: &str) -> Vec<WorktreeInfo> {
 
 /// `git worktree list --porcelain` parsed into entries.
 pub async fn worktree_list(exec: &GitExecutor, repo: &Path) -> Result<Vec<WorktreeInfo>, GitError> {
-    let run = exec.run_ok(repo, &["worktree", "list", "--porcelain"]).await?;
+    let run = exec.plain().run_ok(repo, &["worktree", "list", "--porcelain"]).await?;
     Ok(parse_porcelain(&run.stdout))
 }
 

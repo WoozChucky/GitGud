@@ -1,0 +1,18 @@
+[package]
+name = "gud-markdown"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Markdown from outside GitGud, read into a tree that cannot load or run anything"
+
+[dependencies]
+comrak = { version = "=1.4.0", default-features = false }
+regex = "1.13.2"
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

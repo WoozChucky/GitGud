@@ -34,7 +34,7 @@ pub enum SubmoduleState {
 }
 
 /// One submodule from `git submodule status`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SubmoduleInfo {
     /// Path inside the superproject.
     pub path: String,

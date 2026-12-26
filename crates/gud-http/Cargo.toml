@@ -1,0 +1,22 @@
+[package]
+name = "gud-http"
+description = "The client that every request with a secret goes out with, and secrets kept out of errors"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64.workspace = true
+reqwest = "0.13"
+
+[features]
+# For tests: nothing but 127.0.0.1 can be asked. Never in a release, see ci.yml.
+test-hosts = []
+
+[dev-dependencies]
+tokio.workspace = true
+
+[lints]
+workspace = true

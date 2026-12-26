@@ -83,8 +83,19 @@ describe('background sync', () => {
     expect(arrived).toHaveBeenCalledOnce();
   });
 
+  it('does not look when nothing has come', async () => {
+    await pass(0);
+    const looked = fake.calls('repo_status').length;
+    await pass(MINUTE);
+    expect(fake.calls('repo_status')).toHaveLength(looked + 1);
+    fake.handlers.fetch_in_background = () => ({ ran: true, has_news: false });
+    await pass(MINUTE);
+    expect([fetches().length, fake.calls('repo_status').length]).toEqual([3, looked + 1]);
+    expect(report).toHaveBeenLastCalledWith('/src/alpha', { at: expect.any(Number), error: null });
+  });
+
   it('tells the reason of a failure and tries less often until one works', async () => {
-    fake.handlers.fetch_in_background = () => { throw 'git exited with Some(128): fatal: could not read Username\nhint: x'; };
+    fake.handlers.fetch_in_background = () => { throw 'fatal: could not read Username\nhint: x'; };
     await pass(0);
     expect(report.mock.lastCall![1].error).toBe('fatal: could not read Username');
     await pass(MINUTE);
@@ -93,7 +104,7 @@ describe('background sync', () => {
     expect(fetches()).toHaveLength(2);
     for (let n = 0; n < 60; n++) await pass(MINUTE);
     expect(fetches().length).toBeLessThan(8);
-    fake.handlers.fetch_in_background = () => true;
+    fake.handlers.fetch_in_background = () => ({ ran: true, has_news: false });
     await pass(15 * MINUTE);
     const before = fetches().length;
     await pass(MINUTE);

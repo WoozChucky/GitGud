@@ -1,7 +1,6 @@
 /* Commit-detail panel and its file-list presentation. */
 #rp-detail {
-  flex: 1;
-  min-height: 0;
+  flex: 1 0 165px;
   display: flex;
   flex-direction: column;
   overflow: hidden;

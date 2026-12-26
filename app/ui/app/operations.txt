@@ -1,0 +1,43 @@
+Fetch | Fetch | all
+Pull | Pull | all
+Push | Push | all
+PushTags | Push all tags | all
+AddRemote | Add remote | all
+EditRemote | Address of origin | all
+RemoveRemote | Remove remote | all
+SetUpstream | Set upstream | all
+Checkout | Checkout | all
+CreateBranch | Create branch | all
+RenameBranch | Rename branch | all
+DeleteBranch | Delete branch | all
+DeleteRemoteBranch | Delete remote branch | all
+DeleteBothBranches | Delete both branches | all
+Merge | Merge | all | Stopped on conflicts. Resolve them in the right panel.
+Rebase | Rebase | all | Stopped on conflicts. Resolve them in the right panel.
+InteractiveRebase | Interactive rebase | all | Stopped on conflicts. Resolve them in the right panel.
+CherryPick | Cherry-pick | all | Stopped on conflicts. Resolve them in the right panel.
+Continue | Continue | all | Stopped on conflicts. Resolve them in the right panel.
+Skip | Skip | all | Stopped on conflicts. Resolve them in the right panel.
+Abort | Abort | all
+Revert | Revert commit | all | Stopped on conflicts. Resolve them in the right panel.
+Reset | Reset | all
+Stage | Stage | files
+Unstage | Unstage | files
+StageHunk | Stage this hunk | files
+UnstageHunk | Unstage this hunk | files
+Discard | Discard changes | files
+Commit | Commit | all
+EditMessage | Edit commit message | all
+RecomposeMessage | Recomposed commit message — review before amending | all
+ResolveConflict | Conflicts | all
+ApplyPatch | Apply patch… | all
+Stash | Stash | all
+StashPop | Pop | all | The stash was applied with conflicts and kept. Resolve them, then delete it.
+StashApply | Apply | all | Stopped on conflicts. Resolve them in the right panel.
+StashDrop | Delete stash | all
+CreateTag | Create tag | all
+DeleteTag | git tag -d — local only; the remote copy survives | all
+AddWorktree | Add worktree | all
+PruneWorktrees | Prune stale | all
+RemoveWorktree | Remove worktree… | all
+UpdateSubmodules | Update all | all

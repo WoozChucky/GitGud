@@ -4,6 +4,7 @@ import type { GitPromptBridge } from '../features/git-prompts/useSessionQueue';
 import { RepoView } from '../features/layout/RepoView';
 import { StatusBar } from '../features/layout/StatusBar';
 import { TopBar } from '../features/layout/TopBar';
+import { NativeOffer } from '../features/overlays/NativeOffer';
 import { openShortcuts, overlayOpen } from '../features/overlays/overlays';
 import { FocusFeed } from '../features/pull-requests/FocusFeed';
 import { RepoDialog } from '../features/repositories/RepoDialog';
@@ -20,9 +21,9 @@ const isField = (target: EventTarget | null) =>
 export function Shell() {
   const { app, terminals, t } = useApp();
   const { workspace } = app;
-  const { ready, settingsTab, repoDialog, focusMode, revision, poll } = useAppState(state => state);
+  const { ready, settingsTab, repoDialog, focusMode, revision, poll, profile } = useAppState(state => state);
   const { tabs, active } = useStore(workspace.store, state => state);
-  const shell = useMemo(() => app.shell(), [app, t]);
+  const shell = useMemo(() => app.shell(), [app, t, profile]);
   const bridge = useMemo<GitPromptBridge>(() => ({
     invoke: app.backend.invoke, onError: message => app.notify(message, true),
     listen: <T,>(event: string, handler: (event: { payload: T }) => void) => app.backend.listen<T>(event, payload => handler({ payload })),
@@ -31,10 +32,16 @@ export function Shell() {
   useEffect(() => terminals.endAllExcept(tabs.map(tab => tab.path)), [tabs]);
 
   useEffect(() => {
+    let focused: number | null = null;
     const onFocus = () => {
       const { active: path } = workspace.store.get();
-      if (path) void workspace.refresh(path);
+      // The window and the page in it both get the focus, one after the other.
+      // What was done elsewhere was done before the first of them.
+      const now = performance.now();
+      if (focused === null || now - focused > 1000) focused = now;
+      if (path) void workspace.refresh(path, 'all', focused - 1);
     };
+    const onBlur = () => { focused = null; };
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || overlayOpen()) return;
       const inTerminal = event.target instanceof Element && event.target.closest('#terminal-panel') !== null;
@@ -48,6 +55,12 @@ export function Shell() {
         if (open.length < 2) return;
         const index = open.findIndex(tab => tab.path === path);
         void workspace.open(open[(index + (event.shiftKey ? open.length - 1 : 1)) % open.length].path);
+      } else if (event.ctrlKey && event.shiftKey && !event.altKey && (event.key === 'PageUp' || event.key === 'PageDown') && !inTerminal) {
+        // The tab that shows the keyboard, else the one that is highlighted.
+        const focused = document.activeElement?.closest<HTMLElement>('.repo-tab:focus-visible')?.dataset.path;
+        const path = focused ?? (settings ? null : workspace.store.get().active);
+        if (!path) return;
+        workspace.stepTab(path, event.key === 'PageUp');
       } else if (event.key === 'BrowserBack' || event.key === 'BrowserForward') {
         if (event.key === 'BrowserBack') app.history.back(); else app.history.forward();
       } else if (isField(event.target)) {
@@ -75,11 +88,13 @@ export function Shell() {
     window.addEventListener('mousedown', onMouse, true);
     window.addEventListener('mouseup', onMouse, true);
     window.addEventListener('focus', onFocus);
+    window.addEventListener('blur', onBlur);
     window.addEventListener('keydown', onKey);
     return () => {
       window.removeEventListener('mousedown', onMouse, true);
       window.removeEventListener('mouseup', onMouse, true);
       window.removeEventListener('focus', onFocus);
+      window.removeEventListener('blur', onBlur);
       window.removeEventListener('keydown', onKey);
     };
   }, [app]);
@@ -95,5 +110,6 @@ export function Shell() {
     <StatusBar/>
     {repoDialog && <RepoDialog tab={repoDialog}/>}
     <GitPrompts bridge={bridge} t={t}/>
+    <NativeOffer/>
   </>;
 }

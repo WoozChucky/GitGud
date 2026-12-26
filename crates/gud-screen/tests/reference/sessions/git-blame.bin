@@ -1,0 +1,73 @@
+[?9001h[?1004h[m]0;C:\WINDOWS\system32\cmd.exe[?25h]0;C:\WINDOWS\system32\cmd.exe - chcp  65001 
+$ ]0;C:\WINDOWS\system32\cmd.exegit --no-pager blame --color-lines --color-by-age poem.txt
+]0;C:\WINDOWS\system32\cmd.exe - git  --no-pager blame --color-lines --color-by-age poem.txt[37m0[m[37m0eca308 (Someone           2026-01-11 12:00:00 +0000  1) [mThis is line 1 of a poem[37m
+eb70d850 (Someone           2026-01-12 12:00:00 +0000  2) [mThis is line 2 of a poem[31m
+00000000 (Not Committed Yet 2026-12-24 06:08:13 +0000  3) [mThis is line three of a poem[37m
+546e9fb0 (Someone           2026-01-05 12:00:00 +0000  4) [mThis is line 4 of a poem[31m
+00000000 (Not Committed Yet 2026-12-24 06:08:13 +0000  5) [mAnother line 5 of a poem[37m
+5add7184 (Someone           2026-01-07 12:00:00 +0000  6) [mThis is line 6 of a poem[37m
+e9121e20 (Someone           2026-01-08 12:00:00 +0000  7) [mThis is line 7 of a poem[37m
+bdca978a (Someone           2026-01-09 12:00:00 +0000  8) [mThis is line 8 of a poem[37m
+ac282e65 (Someone           2026-01-10 12:00:00 +0000  9) [mThis is line 9 of a poem[37m
+00eca308 (Someone           2026-01-11 12:00:00 +0000 10) [mThis is line 10 of a poem[37m
+eb70d850 (Someone           2026-01-12 12:00:00 +0000 11) [mThis is line 11 of a poem
+[31m00000000 (Not Committed Yet 2026-12-24 06:08:13 +0000 12) [mThis is line 12 of a p
+[23;80Hpoem
+[37m546e9fb0 (Someone           2026-01-05 12:00:00 +0000 13) [mThis is line 13 of a p
+[23;80Hpoem
+[31m00000000 (Not Committed Yet 2026-12-24 06:08:13 +0000 14) [mAnother line 14 of a p
+[23;80Hpoem
+[37m5add7184 (Someone           2026-01-07 12:00:00 +0000 15) [mThis is line 15 of a p
+[23;80Hpoem
+[37me9121e20 (Someone           2026-01-08 12:00:00 +0000 16) [mThis is line 16 of a p
+[23;80Hpoem
+[37mbdca978a (Someone           2026-01-09 12:00:00 +0000 17) [mThis is line 17 of a p
+[23;80Hpoem
+[37mac282e65 (Someone           2026-01-10 12:00:00 +0000 18) [mThis is line 18 of a p
+[23;80Hpoem
+[37m00eca308 (Someone           2026-01-11 12:00:00 +0000 19) [mThis is line 19 of a p
+[23;80Hpoem
+[37meb70d850 (Someone           2026-01-12 12:00:00 +0000 20) [mThis is line 20 of a p
+[23;80Hpoem
+[31m00000000 (Not Committed Yet 2026-12-24 06:08:13 +0000[1C[m[31m21) [mThis is line 21 of a p
+[23;80Hpoem
+[37m546e9fb0 (Someone           2026-01-05 12:00:00 +0000 22) [mThis is line 22 of a p
+[23;80Hpoem
+[31m00000000 (Not Committed Yet 2026-12-24 06:08:13 +0000 23) [mAnother line 23 of a p
+[23;80Hpoem
+[37m5add7184 (Someone           2026-01-07 12:00:00 +0000 24) [mThis is line 24 of a p
+[23;80Hpoem
+[37me9121e20 (Someone           2026-01-08 12:00:00 +0000 25) [mThis is line 25 of a p
+[23;80Hpoem
+[37mbdca978a (Someone           2026-01-09 12:00:00 +0000 26) [mThis is line 26 of a p
+[23;80Hpoem
+[37mac282e65 (Someone           2026-01-10 12:00:00 +0000 27) [mThis is line 27 of a p
+[23;80Hpoem
+[37m00eca308 (Someone           2026-01-11 12:00:00 +0000 28) [mThis is line 28 of a p
+[23;80Hpoem
+[37meb70d850 (Someone           2026-01-12 12:00:00 +0000 29) [mThis is line 29 of a p
+[23;80Hpoem
+[31m00000000 (Not Committed Yet 2026-12-24 06:08:13 +0000 30) [mThis is line thirty of
+[23;80Hf a poem
+[37m546e9fb0 (Someone           2026-01-05 12:00:00 +0000 31) [mThis is line 31 of a p
+[23;80Hpoem
+[31m00000000 (Not Committed Yet 2026-12-24 06:08:13 +0000 32) [mAnother line 32 of a p
+[23;80Hpoem
+[37m5add7184 (Someone           2026-01-07 12:00:00 +0000 33) [mThis is line 33 of a p
+[23;80Hpoem
+[37me9121e20 (Someone           2026-01-08 12:00:00 +0000 34) [mThis is line 34 of a p
+[23;80Hpoem
+[37mbdca978a (Someone           2026-01-09 12:00:00 +0000 35) [mThis is line 35 of a p
+[23;80Hpoem
+[37mac282e65 (Someone           2026-01-10 12:00:00 +0000 36) [mThis is line 36 of a p
+[23;80Hpoem
+[37m00eca308 (Someone           2026-01-11 12:00:00 +0000 37) [mThis is line 37 of a p
+[23;80Hpoem
+[37meb70d850 (Someone           2026-01-12 12:00:00 +0000 38) [mThis is line 38 of a p
+[23;80Hpoem
+[31m00000000 (Not Committed Yet 2026-12-24 06:08:13 +0000 39) [mThis is line 39 of a p
+[23;80Hpoem
+[37m546e9fb0 (Someone           2026-01-05 12:00:00 +0000 40) [mThis is line 40 of a p
+[23;80Hpoem
+]0;C:\WINDOWS\system32\cmd.exe
+$[1C

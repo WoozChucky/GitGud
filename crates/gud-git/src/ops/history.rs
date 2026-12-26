@@ -20,7 +20,7 @@ pub async fn reset_to(exec: &GitExecutor, repo: &Path, oid: &str, mode: &str) ->
         "hard" => "--hard",
         other => return Err(GitError::InvalidArg(format!("unknown reset mode: {other}"))),
     };
-    exec.run(repo, &["reset", flag, oid]).await
+    exec.run_ok(repo, &["reset", flag, oid]).await
 }
 
 /// `git merge <oid>` into the checked-out branch (the commit-menu "Merge

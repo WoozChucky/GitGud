@@ -17,8 +17,8 @@ export type ChangesListProps = {
   selected: { path: string; side: ChangeSide } | null;
   t: Translate;
   onSelect: (entry: ChangeEntry, side: ChangeSide) => void;
-  onStage: (paths: string[]) => void;
-  onUnstage: (paths: string[]) => void;
+  onStage: (entries: ChangeEntry[]) => void;
+  onUnstage: (entries: ChangeEntry[]) => void;
   onDiscard: (entries: ChangeEntry[]) => void;
   onContext: (entry: ChangeEntry, side: ChangeSide, x: number, y: number) => void;
   onToggleFolder: (path: string) => void;
@@ -29,13 +29,15 @@ function ChangeRow({ entry, side, depth, props }: { entry: ChangeEntry; side: Ch
   const selected = props.selected?.path === entry.path && props.selected.side === side;
   const staged = side === 'staged';
   const slash = entry.path.replace(/\/$/, '').lastIndexOf('/');
-  const move = () => staged ? props.onUnstage([entry.path]) : props.onStage([entry.path]);
+  // Only resolving a conflict stages it.
+  const movable = entry.kind !== 'conflicted';
+  const move = () => staged ? props.onUnstage([entry]) : props.onStage([entry]);
   function onKey(event: KeyboardEvent<HTMLDivElement>) {
     if (event.target !== event.currentTarget) return;
     if (walkFiles(event, event.currentTarget.closest('section')!.parentElement!)) event.preventDefault();
     else if (event.type === 'keydown' && (event.key === 'Enter' || event.key === ' ')) {
       event.preventDefault();
-      if (event.key === 'Enter') props.onSelect(entry, side); else move();
+      if (event.key === 'Enter') props.onSelect(entry, side); else if (movable) move();
     }
   }
   const action = (icon: 'plus' | 'minus' | 'trash', label: string, run: () => void) =>
@@ -48,8 +50,8 @@ function ChangeRow({ entry, side, depth, props }: { entry: ChangeEntry; side: Ch
     <span className="change-path">{props.viewMode === 'path' && slash > 0 && <span className="change-folder">{entry.path.slice(0, slash + 1)}</span>}
       <span className="change-name">{entry.path.slice(slash + 1)}</span></span>
     <span className="row-actions">
-      {!staged && entry.kind !== 'conflicted' && action('trash', t('menu.discardFile'), () => props.onDiscard([entry]))}
-      {entry.kind !== 'conflicted' && action(staged ? 'minus' : 'plus', t(staged ? 'tabs.changes.unstage' : 'tabs.changes.stage'), move)}
+      {!staged && movable && action('trash', t('menu.discardFile'), () => props.onDiscard([entry]))}
+      {movable && action(staged ? 'minus' : 'plus', t(staged ? 'tabs.changes.unstage' : 'tabs.changes.stage'), move)}
     </span>
   </div>;
 }
@@ -65,10 +67,10 @@ export function ChangesList(props: ChangesListProps) {
       <div className="rp-section-head"><span>{t(side === 'staged' ? 'tabs.changes.stagedFiles' : 'tabs.changes.unstagedFiles', { n: entries.length })}</span>
         {side === 'unstaged' && movable.length > 0 && <>
           <button className="stage-all-btn btn-ghost" onClick={() => props.onDiscard(movable)}>{t('tabs.changes.discardAll')}</button>
-          <button className="stage-all-btn" title={t('tabs.changes.stageAllTitle')} onClick={() => props.onStage(movable.map(entry => entry.path))}>{t('tabs.changes.stageAll')}</button>
+          <button className="stage-all-btn" title={t('tabs.changes.stageAllTitle')} onClick={() => props.onStage(movable)}>{t('tabs.changes.stageAll')}</button>
         </>}
         {side === 'staged' && movable.length > 0 &&
-          <button className="stage-all-btn" onClick={() => props.onUnstage(movable.map(entry => entry.path))}>{t('tabs.changes.unstageAll')}</button>}
+          <button className="stage-all-btn" onClick={() => props.onUnstage(movable)}>{t('tabs.changes.unstageAll')}</button>}
       </div>
       {props.viewMode === 'tree'
         ? <FileTree items={entries} collapsed={props.collapsed} onToggleFolder={props.onToggleFolder} renderFile={row}/>

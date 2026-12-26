@@ -9,11 +9,12 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use gud_git::ops::log::{commits_between, count_between, log, CommitText};
 use gud_git::{
     apply_patch_file, branches, checkout, commit, commit_file_sides, commit_file_statuses, commit_message,
     create_branch, delete_branch, diff_text, fetch, fetch_quietly, graph, head_branch, head_commit_oid, pull,
-    push, push_head_to, remote_branches, remotes, rename_branch, set_upstream, stage, status, unstage,
-    working_file_sides, BranchInfo, CommitOptions, DiffTarget, GitExecutor, GraphRow, StatusEntry,
+    push, push_head_to, remote_branches, remotes, rename_branch, set_upstream, stage, status, tags, unstage,
+    working_file_sides, BranchInfo, CommitOptions, DiffTarget, GitError, GitExecutor, GraphRow, StatusEntry,
 };
 use tempfile::TempDir;
 
@@ -38,6 +39,23 @@ async fn git_at(dir: &Path, args: &[&str], date: Option<&str>) {
     }
     let out = cmd.output().await.expect("spawn git");
     assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// Raw git that reads `input`; returns what it prints.
+async fn git_with_input(dir: &Path, args: &[&str], input: &[u8]) -> String {
+    use tokio::io::AsyncWriteExt;
+    let mut child = tokio::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn git");
+    child.stdin.take().unwrap().write_all(input).await.unwrap();
+    let out = child.wait_with_output().await.unwrap();
+    assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
 }
 
 /// Fixture history (fixed dates keep ordering deterministic):
@@ -193,6 +211,103 @@ async fn staging_and_commit_roundtrip() {
     assert_eq!(feed.rows[0].lane, 0);
 }
 
+/// A repository with one commit and something to commit.
+async fn something_staged() -> (TempDir, PathBuf) {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]).await;
+    for (key, value) in [("user.name", "T"), ("user.email", "t@test.invalid"), ("commit.gpgsign", "false")] {
+        git(&repo, &["config", key, value]).await;
+    }
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "root"]).await;
+    std::fs::write(repo.join("a.txt"), "one").unwrap();
+    git(&repo, &["add", "-A"]).await;
+    (tmp, repo)
+}
+
+/// More than Windows lets a command line hold.
+fn long_message() -> String {
+    let line = "Every word of it has to arrive, also this one: caf\u{e9}.\n";
+    let message = format!("A long story\n\n{}", line.repeat(40_000 / line.chars().count() + 1));
+    assert!(message.chars().count() > 40_000);
+    message
+}
+
+#[tokio::test]
+async fn a_long_commit_message_arrives_whole() {
+    let (_tmp, repo) = something_staged().await;
+    let message = long_message();
+    commit(&exec(), &repo, &message, &CommitOptions::default()).await.unwrap();
+    assert_eq!(commit_message(&exec(), &repo, "HEAD").await.unwrap(), message.trim_end());
+
+    let amended = message.replace("story", "tale");
+    let options = CommitOptions { amend: true, message_only: true, ..Default::default() };
+    commit(&exec(), &repo, &amended, &options).await.unwrap();
+    assert_eq!(commit_message(&exec(), &repo, "HEAD").await.unwrap(), amended.trim_end());
+}
+
+/// Whatever the user has set for cleaning up messages, one written in GitGud
+/// becomes what `git commit -m` makes of it.
+#[tokio::test]
+async fn a_message_is_cleaned_up_like_one_on_the_command_line() {
+    let (_tmp, repo) = something_staged().await;
+    let message = "\n\nsubject  \n\n\n# a line with a hash\n#123 is fixed\n\n\
+        # ------------------------ >8 ------------------------\nlast\n\n";
+    let raw = async || git_with_input(&repo, &["cat-file", "commit", "HEAD"], b"").await;
+    let text = |raw: String| raw.split_once("\n\n").map(|(_, text)| text.to_string()).unwrap();
+    for cleanup in ["", "default", "whitespace", "strip", "scissors", "verbatim"] {
+        if !cleanup.is_empty() {
+            git(&repo, &["config", "commit.cleanup", cleanup]).await;
+        }
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", message]).await;
+        let expected = text(raw().await);
+        let options = CommitOptions { allow_empty: true, ..Default::default() };
+        commit(&exec(), &repo, message, &options).await.unwrap();
+        assert_eq!(text(raw().await), expected, "commit.cleanup = {cleanup:?}");
+        assert_eq!(expected.contains("# a line with a hash"), cleanup != "strip", "{cleanup:?}: {expected}");
+    }
+    // Nothing left of it is still no message.
+    git(&repo, &["config", "commit.cleanup", "default"]).await;
+    let options = CommitOptions { allow_empty: true, ..Default::default() };
+    let refused = commit(&exec(), &repo, " \n", &options).await;
+    assert!(
+        matches!(&refused, Err(GitError::Failed { stderr, .. }) if stderr.contains("empty commit message"))
+    );
+}
+
+/// Git runs the hook before it reads the message. What the hook prints and
+/// the message are both more than a pipe holds.
+#[tokio::test]
+async fn a_hook_that_talks_a_lot_does_not_stop_a_long_message() {
+    let (tmp, repo) = something_staged().await;
+    let hooks = tmp.path().join("hooks");
+    std::fs::create_dir(&hooks).unwrap();
+    git(&repo, &["config", "core.hooksPath", &hooks.to_string_lossy()]).await;
+    let hook = |end: &str| {
+        let text = format!(
+            "#!/bin/sh\nhead -c 300000 /dev/zero | tr '\\0' x >&2\necho >&2\necho 'the last word' >&2\n{end}\n"
+        );
+        std::fs::write(hooks.join("pre-commit"), text).unwrap();
+    };
+    let message = long_message().repeat(8);
+    let commit = async || {
+        let (exec, options) = (exec(), CommitOptions::default());
+        let commit = commit(&exec, &repo, &message, &options);
+        tokio::time::timeout(Duration::from_secs(30), commit).await.expect("both wait for each other")
+    };
+
+    hook("exit 1");
+    let refused = commit().await;
+    let Err(GitError::Failed { code: Some(1), stderr }) = &refused else {
+        panic!("not what the hook said: {:.300}", format!("{refused:?}"))
+    };
+    assert!(stderr.contains("the last word"));
+    hook("exit 0");
+    commit().await.unwrap();
+    assert_eq!(commit_message(&exec(), &repo, "HEAD").await.unwrap(), message.trim_end());
+}
+
 #[tokio::test]
 async fn branch_lifecycle() {
     let (_tmp, repo) = fixture().await;
@@ -260,7 +375,7 @@ async fn quiet_fetch_brings_new_commits_and_leaves_fetch_head_alone() {
 #[tokio::test]
 async fn quiet_fetch_never_asks_and_never_hangs() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let (_tmp, repo) = fixture().await;
+    let (tmp, repo) = fixture().await;
     let server = |answers: bool| async move {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/x.git", listener.local_addr().unwrap());
@@ -279,7 +394,10 @@ async fn quiet_fetch_never_asks_and_never_hangs() {
         url
     };
     // Running this would fail with its name in git's output.
-    let asking = exec().with_askpass(gud_git::AskpassConfig { bin: "the-prompt".into(), socket_port: None });
+    let asking = exec()
+        .with_askpass(gud_git::AskpassConfig { bin: "the-prompt".into(), socket_port: None })
+        // Git Credential Manager notes every server in the user's settings.
+        .with_env("GIT_CONFIG_GLOBAL", tmp.path().join("settings").to_string_lossy());
 
     git(&repo, &["remote", "add", "origin", &server(true).await]).await;
     let error = fetch_quietly(&asking, &repo, Duration::from_secs(30)).await.unwrap_err().to_string();
@@ -360,6 +478,240 @@ async fn graph_excludes_hidden_branch() {
         c1.refs.iter().any(|r| r.name == "v1.0" && r.kind == "tag"),
         "tag decoration survives the re-walk"
     );
+}
+
+/// Git can be set to print what it thinks of a signature before each commit.
+#[tokio::test]
+async fn graph_reads_signed_commits_when_git_prints_signatures() {
+    let (_tmp, repo) = fixture().await;
+    git(&repo, &["config", "log.showSignature", "true"]).await;
+    let tree = git_with_input(&repo, &["rev-parse", "HEAD^{tree}"], b"").await;
+    let head = git_with_input(&repo, &["rev-parse", "HEAD"], b"").await;
+    let signed = format!(
+        "tree {tree}\nparent {head}\nauthor S <s@test.invalid> 1800000000 +0000\n\
+         committer S <s@test.invalid> 1800000000 +0000\n\
+         gpgsig -----BEGIN SSH SIGNATURE-----\n AAAA\n -----END SSH SIGNATURE-----\n\nsigned\n"
+    );
+    let args = ["hash-object", "-t", "commit", "-w", "--stdin"];
+    let signed = git_with_input(&repo, &args, signed.as_bytes()).await;
+    git(&repo, &["update-ref", "refs/heads/main", &signed]).await;
+
+    for hidden in [vec![], vec!["feature".to_string()]] {
+        let feed = graph(&exec(), &repo, None, &hidden).await.unwrap();
+        assert_eq!((feed.rows.len(), &feed.rows[0].oid), (8, &signed));
+        assert!(feed.rows[0].is_head);
+        assert_eq!((feed.rows[0].lane, feed.rows[1].lane), (0, 0));
+    }
+}
+
+/// `main` with one commit, and the unmerged branches `other` and `solo` with
+/// one more each.
+async fn unmerged_branches() -> (TempDir, PathBuf) {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().to_path_buf();
+    git(&repo, &["init", "-q", "-b", "main"]).await;
+    git(&repo, &["config", "user.name", "Test Author"]).await;
+    git(&repo, &["config", "user.email", "author@test.invalid"]).await;
+    git(&repo, &["config", "commit.gpgsign", "false"]).await;
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "on main"]).await;
+    for branch in ["other", "solo"] {
+        git(&repo, &["checkout", "-q", "-b", branch, "main"]).await;
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", &format!("on {branch}")]).await;
+    }
+    git(&repo, &["checkout", "-q", "main"]).await;
+    (tmp, repo)
+}
+
+fn subjects(feed: &gud_git::GraphFeed) -> Vec<&str> {
+    feed.rows.iter().map(|r| r.subject.as_str()).collect()
+}
+
+#[tokio::test]
+async fn hiding_a_branch_keeps_the_others() {
+    let (_tmp, repo) = unmerged_branches().await;
+    let feed = graph(&exec(), &repo, None, &["solo".to_string()]).await.unwrap();
+    let subjects = subjects(&feed);
+    assert!(subjects.contains(&"on other") && !subjects.contains(&"on solo"), "{subjects:?}");
+    assert!(subjects.contains(&"on main"), "{subjects:?}");
+}
+
+/// Git calls such a branch `heads/<name>`, and so does the sidebar.
+#[tokio::test]
+async fn branches_named_like_a_tag_are_shown_and_hidden() {
+    let (_tmp, repo) = unmerged_branches().await;
+    for name in ["other", "solo"] {
+        git(&repo, &["tag", name, "main"]).await;
+    }
+    let listed = branches(&exec(), &repo).await.unwrap();
+    let solo = listed.iter().find(|b| b.name.ends_with("solo")).unwrap().name.clone();
+    let feed = graph(&exec(), &repo, None, &[solo]).await.unwrap();
+    let subjects = subjects(&feed);
+    assert!(subjects.contains(&"on other") && !subjects.contains(&"on solo"), "{subjects:?}");
+}
+
+/// Together their names are longer than a Windows command line may be.
+#[tokio::test]
+async fn a_hidden_branch_with_thousands_of_others_still_loads() {
+    let (_tmp, repo) = unmerged_branches().await;
+    let refs: String =
+        (0..3000).map(|n| format!("create refs/heads/feature/number-{n:04} refs/heads/main\n")).collect();
+    git_with_input(&repo, &["update-ref", "--stdin"], refs.as_bytes()).await;
+    let feed = graph(&exec(), &repo, None, &["solo".to_string()]).await.unwrap();
+    let subjects = subjects(&feed);
+    assert!(subjects.contains(&"on other") && !subjects.contains(&"on solo"), "{subjects:?}");
+    // All of them label the one commit, next to main.
+    let main = feed.rows.iter().find(|r| r.subject == "on main").unwrap();
+    assert_eq!(main.refs.len(), 3001);
+}
+
+/// A commit after `main`. Other tools and old versions of Git wrote text in
+/// the encoding of the system without saying so.
+async fn badly_encoded_commit(repo: &Path) -> String {
+    let tree = git_with_input(repo, &["rev-parse", "main^{tree}"], b"").await;
+    let parent = git_with_input(repo, &["rev-parse", "main"], b"").await;
+    let mut raw = format!(
+        "tree {tree}\nparent {parent}\nauthor A <a@test.invalid> 1700000000 +0000\n\
+         committer A <a@test.invalid> 1700000000 +0000\n\ncaf"
+    )
+    .into_bytes();
+    raw.extend(b"\xE9\n");
+    git_with_input(repo, &["hash-object", "-t", "commit", "-w", "--literally", "--stdin"], &raw).await
+}
+
+#[tokio::test]
+async fn one_badly_encoded_commit_does_not_hide_the_graph() {
+    let (_tmp, repo) = unmerged_branches().await;
+    let oid = badly_encoded_commit(&repo).await;
+    git(&repo, &["update-ref", "refs/heads/main", &oid]).await;
+    git(&repo, &["branch", "-q", "-D", "other"]).await;
+
+    // Read with a hidden branch, then without any.
+    for hidden in [vec!["solo".to_string()], vec![]] {
+        if hidden.is_empty() {
+            git(&repo, &["branch", "-q", "-D", "solo"]).await;
+        }
+        let feed = graph(&exec(), &repo, None, &hidden).await.unwrap();
+        assert_eq!(feed.rows.len(), 2);
+        assert!(feed.rows[0].subject.contains('\u{FFFD}'), "{}", feed.rows[0].subject);
+        assert_eq!(feed.rows[1].subject, "on main");
+    }
+    // The window loads the graph together with the branches, and shows
+    // neither when one of them fails.
+    let main = main_branch(&exec(), &repo).await;
+    assert!(main.subject.contains('\u{FFFD}'), "{}", main.subject);
+}
+
+#[tokio::test]
+async fn one_badly_encoded_commit_does_not_hide_remote_branches_or_tags() {
+    let (_tmp, repo) = unmerged_branches().await;
+    let oid = badly_encoded_commit(&repo).await;
+    git(&repo, &["update-ref", "refs/remotes/origin/main", &oid]).await;
+    git(&repo, &["update-ref", "refs/remotes/origin/other", "other"]).await;
+    git(&repo, &["tag", "odd", &oid]).await;
+    git(&repo, &["tag", "plain", "main"]).await;
+
+    let remote = remote_branches(&exec(), &repo).await;
+    let tags = tags(&exec(), &repo).await;
+    let remote: Vec<_> = remote.unwrap().into_iter().map(|b| (b.name, b.subject)).collect();
+    let tags: Vec<_> = tags.unwrap().into_iter().map(|t| (t.name, t.subject)).collect();
+    let pair = |name: &str, subject: &str| (name.to_string(), subject.to_string());
+    assert_eq!(remote, [pair("main", "caf\u{FFFD}"), pair("other", "on other")]);
+    assert_eq!(tags, [pair("odd", "caf\u{FFFD}"), pair("plain", "on main")]);
+}
+
+#[tokio::test]
+async fn remote_branches_and_tags_that_cannot_be_read_are_an_error() {
+    let (_tmp, repo) = unmerged_branches().await;
+    let lost = git_with_input(&repo, &["rev-parse", "solo"], b"").await;
+    git(&repo, &["update-ref", "refs/remotes/origin/solo", &lost]).await;
+    git(&repo, &["tag", "lost", &lost]).await;
+    let object = repo.join(".git/objects").join(&lost[..2]).join(&lost[2..]);
+    std::fs::rename(object, repo.join("lost")).unwrap();
+    let remote = remote_branches(&exec(), &repo).await;
+    assert!(matches!(remote, Err(GitError::Failed { .. })), "{remote:?}");
+    let tags = tags(&exec(), &repo).await;
+    assert!(matches!(tags, Err(GitError::Failed { .. })), "{tags:?}");
+}
+
+/// Git cannot tell whether HEAD then means the commit or the file.
+#[tokio::test]
+async fn a_file_named_head_does_not_hide_the_graph() {
+    let (_tmp, repo) = unmerged_branches().await;
+    std::fs::write(repo.join("HEAD"), "a file").unwrap();
+    for (hidden, rows) in [(vec![], 3), (vec!["solo".to_string()], 2)] {
+        let feed = graph(&exec(), &repo, Some(10), &hidden).await;
+        assert_eq!(feed.unwrap().rows.len(), rows, "hidden: {hidden:?}");
+    }
+}
+
+#[tokio::test]
+async fn names_in_the_graph_are_readable_whatever_encoding_git_prints() {
+    let (_tmp, repo) = unmerged_branches().await;
+    git(&repo, &["config", "user.name", "Zoë Čapek"]).await;
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "café"]).await;
+    git(&repo, &["config", "i18n.logOutputEncoding", "ISO-8859-2"]).await;
+    for hidden in [vec![], vec!["solo".to_string()]] {
+        let feed = graph(&exec(), &repo, None, &hidden).await.unwrap();
+        let head = feed.rows.iter().find(|row| row.is_head).unwrap();
+        assert_eq!((head.author_name.as_str(), head.subject.as_str()), ("Zoë Čapek", "café"));
+    }
+}
+
+#[tokio::test]
+async fn one_badly_encoded_commit_does_not_hide_the_log() {
+    let (_tmp, repo) = unmerged_branches().await;
+    let oid = badly_encoded_commit(&repo).await;
+    git(&repo, &["update-ref", "refs/heads/main", &oid]).await;
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "after it"]).await;
+    let shown = |subjects: Vec<&str>| {
+        assert_eq!(subjects[0], "after it");
+        assert!(subjects[1].contains('\u{FFFD}'), "{subjects:?}");
+    };
+    let entries = log(&exec(), &repo, None).await.unwrap();
+    assert_eq!((entries.len(), entries[2].subject.as_str()), (3, "on main"));
+    shown(entries.iter().map(|entry| entry.subject.as_str()).collect());
+    let texts = commits_between(&exec(), &repo, "main~2", "main", 10).await.unwrap();
+    assert_eq!(texts.len(), 2);
+    shown(texts.iter().map(|text| text.subject.as_str()).collect());
+}
+
+#[tokio::test]
+async fn the_log_is_readable_whatever_encoding_git_prints() {
+    let (_tmp, repo) = unmerged_branches().await;
+    git(&repo, &["config", "user.name", "Zoë Čapek"]).await;
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "café", "-m", "kávé"]).await;
+    git(&repo, &["config", "i18n.logOutputEncoding", "ISO-8859-2"]).await;
+    // Git prints UTF-8 anyway when a text has a letter the encoding lacks.
+    let entry = log(&exec(), &repo, Some(1)).await.unwrap().remove(0);
+    assert_eq!((entry.author_name.as_str(), entry.subject.as_str()), ("Zoë Čapek", "café"));
+    let texts = commits_between(&exec(), &repo, "main~1", "main", 10).await.unwrap();
+    assert_eq!(texts, [CommitText { subject: "café".into(), body: "kávé".into() }]);
+}
+
+/// What Git printed before it gave up is not a history.
+#[tokio::test]
+async fn a_history_that_cannot_be_read_is_an_error() {
+    let (_tmp, repo) = unmerged_branches().await;
+    let lost = git_with_input(&repo, &["rev-parse", "main"], b"").await;
+    git(&repo, &["checkout", "-q", "other"]).await;
+    git(&repo, &["branch", "-q", "-D", "main"]).await;
+    let object = repo.join(".git/objects").join(&lost[..2]).join(&lost[2..]);
+    std::fs::rename(object, repo.join("lost")).unwrap();
+    for hidden in [vec![], vec!["solo".to_string()]] {
+        let result = graph(&exec(), &repo, None, &hidden).await;
+        assert!(matches!(result, Err(GitError::Failed { .. })), "hidden: {hidden:?}, {result:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_graph_of_a_repository_without_commits_is_empty() {
+    let tmp = TempDir::new().unwrap();
+    git(tmp.path(), &["init", "-q", "-b", "main"]).await;
+    for hidden in [vec![], vec!["main".to_string()], vec!["solo".to_string()]] {
+        let feed = graph(&exec(), tmp.path(), None, &hidden).await.unwrap();
+        assert!(feed.rows.is_empty() && feed.edges.is_empty(), "hidden: {hidden:?}");
+        assert!(feed.head_oid.is_none());
+    }
 }
 
 #[tokio::test]
@@ -445,7 +797,6 @@ async fn commit_file_sides_covers_all_four_shapes() {
 
 #[tokio::test]
 async fn commits_between_are_those_only_the_branch_has() {
-    use gud_git::ops::log::{commits_between, count_between};
     let tmp = TempDir::new().unwrap();
     let repo = tmp.path().to_path_buf();
     git(&repo, &["init", "-q", "-b", "main"]).await;

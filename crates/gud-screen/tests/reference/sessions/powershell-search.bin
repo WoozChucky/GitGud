@@ -1,0 +1,7 @@
+[?9001h[?1004h[m]0;C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe[?25hPS> [?25l[93mecho [37mfir[m[93m[1;5Hecho [37mfirst
+[?25h[mfirst
+PS> [?25l[93mecho [37msecond
+[?25h[msecond
+PS> [?25l
+bck-i-search: _[5;5H[?25h[?25l[93mecho [96mfir[37mst[m
+bck-i-search: fir_[5;10H[?25h

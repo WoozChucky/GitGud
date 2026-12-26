@@ -14,14 +14,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::adapter::{HostingAdapter, MAX_BRANCHES};
-use crate::error::{snippet, IntegrationsError};
+use crate::error::{snippet, unreadable, IntegrationsError};
 use crate::models::{
-    AccountRepo, Comment, Issue, IssueState, Label, MergeMethod, NewPullRequest, PrState, PullRequest,
-    RepoInfo, RepoRef, UserRef,
+    AccountRepo, Comment, Discussion, Issue, IssueState, Label, MergeMethod, MergeOutcome, NewPullRequest,
+    PrState, PullRequest, RepoInfo, RepoRef, UserRef,
 };
+use crate::reading::Reading;
 
 /// gitlab.com API root (self-hosted: `<host>/api/v4`).
-const GITLAB_COM_API: &str = "https://gitlab.com/api/v4";
+/// Where the interface of gitlab.com is.
+pub const API: &str = "https://gitlab.com/api/v4";
 
 /// GitLab doesn't require one; we send it anyway (polite bot identity).
 const USER_AGENT: &str = "GitGud";
@@ -41,7 +43,7 @@ pub struct GitLabAdapter {
 impl GitLabAdapter {
     /// Adapter for gitlab.com with the given PAT.
     pub fn new(token: impl Into<String>) -> Result<Self, IntegrationsError> {
-        Self::with_base_url(GITLAB_COM_API, token)
+        Self::with_base_url(API, token)
     }
 
     /// Adapter for an arbitrary API root (self-hosted `<host>/api/v4`, or
@@ -60,7 +62,7 @@ impl GitLabAdapter {
         if token.trim().is_empty() {
             return Err(IntegrationsError::Config("GitLab token is empty".into()));
         }
-        let client = reqwest::Client::builder().timeout(TIMEOUT).build()?;
+        let client = crate::http::client(TIMEOUT)?;
         Ok(Self { base_url, token, client })
     }
 
@@ -117,16 +119,29 @@ impl GitLabAdapter {
         body: Option<Value>,
         what: &str,
     ) -> Result<Value, IntegrationsError> {
+        Ok(self.call_for_page(method, path, query, body, what).await?.0)
+    }
+
+    /// Also whether the answer says that it is the last page. None when it does
+    /// not say.
+    async fn call_for_page(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        query: &[(String, String)],
+        body: Option<Value>,
+        what: &str,
+    ) -> Result<(Value, Option<bool>), IntegrationsError> {
         let url = self.build_url(path, query);
         let resp = self.dispatch(method, url, body).await?;
         let status = resp.status();
         let headers = resp.headers().clone();
         let text = resp.text().await?;
         if !status.is_success() {
-            return Err(map_error(status.as_u16(), &headers, &text, what));
+            return Err(map_error(status.as_u16(), &headers, &text, what, &[&self.token]));
         }
-        serde_json::from_str(&text)
-            .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}: {}", snippet(&text))))
+        let json = serde_json::from_str(&text).map_err(|e| unreadable(what, e, &text, &[&self.token]))?;
+        Ok((json, headers.get("x-next-page").map(|next| next.is_empty())))
     }
 
     /// Notes live on two endpoints (merge-request vs issue notes) and the
@@ -144,13 +159,13 @@ impl GitLabAdapter {
         query: &[(String, String)],
         body: Option<Value>,
         what: &str,
-    ) -> Result<Value, IntegrationsError> {
+    ) -> Result<(Value, Option<bool>), IntegrationsError> {
         let mr = format!("{}/notes", Self::mr_path(repo, iid));
-        match self.call(method.clone(), &mr, query, body.clone(), what).await {
+        match self.call_for_page(method.clone(), &mr, query, body.clone(), what).await {
             Ok(v) => Ok(v),
             Err(IntegrationsError::NotFound { .. }) => {
                 let issue = format!("{}/issues/{}/notes", Self::project_path(repo), iid);
-                self.call(method, &issue, query, body, what).await
+                self.call_for_page(method, &issue, query, body, what).await
             }
             Err(e) => Err(e),
         }
@@ -175,7 +190,13 @@ fn encode_project_path(path: &str) -> String {
 /// Status → `IntegrationsError` (normalization layer; GitHub
 /// parity except GitLab has no 403-rate-limit header convention — 403 is
 /// insufficient scopes, rate limits are 429 + `RateLimit-Reset`).
-fn map_error(status: u16, headers: &reqwest::header::HeaderMap, body: &str, what: &str) -> IntegrationsError {
+fn map_error(
+    status: u16,
+    headers: &reqwest::header::HeaderMap,
+    body: &str,
+    what: &str,
+    secrets: &[&str],
+) -> IntegrationsError {
     let reset = || {
         headers
             .get("ratelimit-reset")
@@ -187,7 +208,7 @@ fn map_error(status: u16, headers: &reqwest::header::HeaderMap, body: &str, what
         401 | 403 => IntegrationsError::Auth { status },
         429 => IntegrationsError::RateLimited { reset: reset() },
         404 => IntegrationsError::NotFound { what: what.to_string() },
-        _ => IntegrationsError::Http { status, body: snippet(body) },
+        _ => IntegrationsError::Http { status, body: snippet(body, secrets) },
     }
 }
 
@@ -216,6 +237,9 @@ struct GlMr {
     target_branch: String,
     #[serde(default)]
     draft: bool,
+    /// Null while the source branch has no commit.
+    #[serde(default)]
+    sha: Option<String>,
     created_at: String,
     updated_at: String,
     web_url: String,
@@ -304,6 +328,7 @@ fn pr_from_gl(mr: GlMr) -> PullRequest {
         url: mr.web_url,
         labels: labels_ref(mr.labels),
         body: mr.description.unwrap_or_default(),
+        head_commit: mr.sha,
     }
 }
 
@@ -325,7 +350,7 @@ fn issue_from_gl(issue: GlIssue) -> Issue {
 }
 
 fn note_from_gl(n: GlNote) -> Comment {
-    Comment { id: n.id, author: user_ref(n.author), body: n.body, created_at: n.created_at }
+    Comment { id: n.id.to_string(), author: user_ref(n.author), body: n.body, created_at: n.created_at }
 }
 
 #[async_trait::async_trait]
@@ -469,12 +494,13 @@ impl HostingAdapter for GitLabAdapter {
         repo: &RepoRef,
         number: u64,
         method: MergeMethod,
-    ) -> Result<(), IntegrationsError> {
+        seen: Option<&str>,
+    ) -> Result<MergeOutcome, IntegrationsError> {
         // GitLab's merge endpoint takes no per-request method parameter
         // (verified against docs.gitlab.com 2026-12-22): the project's
         // configured merge method applies server-side. Squash is the only
         // per-MR choice; rebase-merge cannot be requested.
-        let body = match method {
+        let mut body = match method {
             MergeMethod::Merge => json!({}),
             MergeMethod::Squash => json!({ "squash": true }),
             MergeMethod::Rebase => {
@@ -483,11 +509,17 @@ impl HostingAdapter for GitLabAdapter {
                 ));
             }
         };
+        if let Some(seen) = seen {
+            body["sha"] = seen.into();
+        }
         let what = format!("merge of merge request !{} of {}", number, repo.full_name());
         let path = format!("{}/merge", Self::mr_path(repo, number));
         let url = self.build_url(&path, &[]);
         let resp = self.dispatch(reqwest::Method::PUT, url, Some(body)).await?;
         let status = resp.status();
+        if seen.is_some() && status.as_u16() == 409 {
+            return Err(IntegrationsError::NewCommits);
+        }
         // GitLab answers 405 when the MR cannot be merged (conflicts,
         // pipeline, approvals, already merged) — same convention as GitHub.
         if status.as_u16() == 405 {
@@ -496,9 +528,9 @@ impl HostingAdapter for GitLabAdapter {
         let headers = resp.headers().clone();
         let text = resp.text().await?;
         if !status.is_success() {
-            return Err(map_error(status.as_u16(), &headers, &text, &what));
+            return Err(map_error(status.as_u16(), &headers, &text, &what, &[&self.token]));
         }
-        Ok(())
+        Ok(MergeOutcome::Merged)
     }
 
     async fn list_issues(
@@ -530,7 +562,7 @@ impl HostingAdapter for GitLabAdapter {
         body: &str,
     ) -> Result<Comment, IntegrationsError> {
         let what = format!("comment on #{} of {}", number, repo.full_name());
-        let v = self
+        let (v, _) = self
             .note_call(
                 reqwest::Method::POST,
                 repo,
@@ -545,17 +577,30 @@ impl HostingAdapter for GitLabAdapter {
         Ok(note_from_gl(n))
     }
 
-    async fn list_comments(&self, repo: &RepoRef, number: u64) -> Result<Vec<Comment>, IntegrationsError> {
+    async fn list_comments(&self, repo: &RepoRef, number: u64) -> Result<Discussion, IntegrationsError> {
         let what = format!("comments on #{} of {}", number, repo.full_name());
-        let query = vec![
-            ("order_by".into(), "created_at".into()),
-            ("sort".into(), "asc".into()),
-            ("per_page".into(), MAX_PER_PAGE.to_string()),
-        ];
-        let v = self.note_call(reqwest::Method::GET, repo, number, &query, None, &what).await?;
-        let ns: Vec<GlNote> =
-            serde_json::from_value(v).map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))?;
-        Ok(ns.into_iter().map(note_from_gl).collect())
+        let mut reading = Reading::new();
+        let mut page = 0;
+        loop {
+            page += 1;
+            let query = [
+                ("order_by", "created_at".into()),
+                ("sort", "desc".into()),
+                ("per_page", MAX_PER_PAGE.to_string()),
+                ("page", page.to_string()),
+            ];
+            let query = query.map(|(k, v)| (k.to_string(), v));
+            let (v, is_last) =
+                self.note_call(reqwest::Method::GET, repo, number, &query, None, &what).await?;
+            let notes: Vec<GlNote> = serde_json::from_value(v)
+                .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))?;
+            // A page can have fewer than it was asked for.
+            let is_last = notes.is_empty() || is_last == Some(true);
+            let notes = notes.into_iter().map(|note| (note.id.to_string(), Some(note_from_gl(note))));
+            if !reading.goes_on(notes) || is_last {
+                return Ok(reading.end(is_last));
+            }
+        }
     }
 
     // An issue and a merge request can have the same number, so these never
@@ -565,18 +610,33 @@ impl HostingAdapter for GitLabAdapter {
         &self,
         repo: &RepoRef,
         number: u64,
-    ) -> Result<Vec<Comment>, IntegrationsError> {
+    ) -> Result<Discussion, IntegrationsError> {
         let what = format!("comments on issue #{} of {}", number, repo.full_name());
-        let query = vec![
-            ("order_by".into(), "created_at".into()),
-            ("sort".into(), "asc".into()),
-            ("per_page".into(), MAX_PER_PAGE.to_string()),
-        ];
         let path = format!("{}/issues/{number}/notes", Self::project_path(repo));
-        let v = self.call(reqwest::Method::GET, &path, &query, None, &what).await?;
-        let notes: Vec<GlNote> =
-            serde_json::from_value(v).map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))?;
-        Ok(notes.into_iter().filter(|note| !note.system).map(note_from_gl).collect())
+        let mut reading = Reading::new();
+        let mut page = 0;
+        loop {
+            page += 1;
+            let query = [
+                ("order_by".into(), "created_at".into()),
+                ("sort".into(), "desc".into()),
+                ("per_page".into(), MAX_PER_PAGE.to_string()),
+                ("page".into(), page.to_string()),
+            ];
+            let (v, is_last) = self.call_for_page(reqwest::Method::GET, &path, &query, None, &what).await?;
+            let notes: Vec<GlNote> = serde_json::from_value(v)
+                .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))?;
+            // A page can have fewer than it was asked for.
+            let is_last = notes.is_empty() || is_last == Some(true);
+            // What GitLab writes itself comes between the comments, and can be
+            // much more than those.
+            let notes = notes
+                .into_iter()
+                .map(|note| (note.id.to_string(), (!note.system).then(|| note_from_gl(note))));
+            if !reading.goes_on(notes) || is_last {
+                return Ok(reading.end(is_last));
+            }
+        }
     }
 
     async fn add_issue_comment(

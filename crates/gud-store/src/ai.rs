@@ -7,10 +7,13 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::credentials::is_same_name;
+
 /// A configured provider. `base_url` is the API root WITHOUT a trailing
 /// slash (client appends `/chat/completions`), e.g.
 /// `https://api.openai.com/v1` or `http://localhost:11434/v1`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct ProviderConfig {
     /// Unique provider name (also the keyring address suffix).
     pub name: String,
@@ -20,9 +23,9 @@ pub struct ProviderConfig {
     pub default_model: Option<String>,
 }
 
-/// The `ai` section of Settings. Serde-default so settings.toml files
-/// written before this section existed still load.
+/// The `ai` section of Settings.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
 pub struct AiSettings {
     pub providers: Vec<ProviderConfig>,
     /// Active provider name (None = AI disabled).
@@ -37,6 +40,12 @@ pub struct AiSettings {
 impl AiSettings {
     pub fn provider(&self, name: &str) -> Option<&ProviderConfig> {
         self.providers.iter().find(|p| p.name == name)
+    }
+
+    /// Another provider whose key is the same entry in Windows, because the names
+    /// differ only in capital letters.
+    pub fn twin(&self, name: &str) -> Option<&ProviderConfig> {
+        self.providers.iter().find(|p| p.name != name && is_same_name(&p.name, name))
     }
 
     /// Upsert a provider by name (replaces on collision).

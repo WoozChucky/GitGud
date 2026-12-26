@@ -9,7 +9,8 @@ pub mod ops;
 pub mod resolve;
 
 pub use executor::{
-    AskpassConfig, EditorConfig, GitError, GitExecutor, GitRun, GitScope, SequenceEditorConfig,
+    AskpassConfig, CommandWatcher, EditorConfig, GitError, GitExecutor, GitRun, GitScope,
+    SequenceEditorConfig,
 };
 pub use ops::{
     apply_edits, apply_patch_file, blame_file, branches, checkout, cherry_pick, cherry_pick_abort,
@@ -21,12 +22,13 @@ pub use ops::{
     parse_todo, patch_for_hunk, pull, push, push_head_to, push_tags, rebase_abort, rebase_continue,
     rebase_plain, rebase_start, rebase_status, reflog, remote_branches, remotes, rename_branch, reset_to,
     resolve_conflict, revert_commit, serialize_todo, set_upstream, stage, stage_hunk, stash_apply,
-    stash_drop, stash_list, stash_pop, stash_push, status, submodule_update, submodules, tags, unstage,
-    unstage_hunk, working_file_sides, worktree_add, worktree_list, worktree_prune, worktree_remove,
-    BlameLine, BranchInfo, CherryPickStatus, CliGraphSource, CommitFileSides, CommitFileStatus,
-    CommitOptions, ConflictFile, DiffMode, DiffTarget, FeedData, FileDiff, GraphEdge, GraphFeed, GraphRow,
-    GraphSource, HeadState, Hunk, LaunchPlan, RawRef, RebaseStatus, RefInfo, ReflogEntry, RemoteBranchInfo,
-    RemoteInfo, ResolveStrategy, StashEntry, StatusEntry, StatusReport, SubmoduleInfo, SubmoduleState,
-    TagInfo, TodoAction, TodoLine, ToolKind, WorktreeInfo,
+    stash_drop, stash_list, stash_pop, stash_push, status, stopped, submodule_update, submodules, tags,
+    to_merge, unstage, unstage_hunk, working_file_sides, worktree_add, worktree_list, worktree_prune,
+    worktree_remove, BlameLine, BranchInfo, BroughtBack, CherryPickStatus, CliGraphSource, CommitFileSides,
+    CommitFileStatus, CommitOptions, ConflictFile, DiffMode, DiffTarget, Ended, FeedData, FileDiff,
+    GraphEdge, GraphFeed, GraphRow, GraphSource, HeadState, How, Hunk, Kept, LaunchPlan, Losses, LostFile,
+    MergeText, Named, NotAsText, RawRef, ReadFrom, RebaseStatus, RefInfo, ReflogEntry, RemoteBranchInfo,
+    RemoteInfo, ResolveStrategy, StashEntry, StatusEntry, StatusReport, Stopped, StoppedKind, SubmoduleInfo,
+    SubmoduleState, TagInfo, ToMerge, TodoAction, TodoLine, ToolKind, Work, WorktreeInfo,
 };
 pub use resolve::{git_candidates, resolve_git_bin, resolve_git_bin_with, GIT_BIN_ENV};

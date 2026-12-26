@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+build = "../helper-build.rs"
 description = "GitGud zip extraction helper for the bundled-git installer step"
 
 [dependencies]
@@ -12,6 +13,10 @@ zip.workspace = true
 
 [dev-dependencies]
 tempfile = "3.27"
+
+[build-dependencies]
+embed-resource.workspace = true
+static_vcruntime.workspace = true
 
 [lints]
 workspace = true

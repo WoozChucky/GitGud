@@ -15,15 +15,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::adapter::{HostingAdapter, MAX_BRANCHES};
-use crate::error::{snippet, IntegrationsError};
+use crate::error::{snippet, unreadable, IntegrationsError};
 use crate::models::{
-    AccountRepo, Comment, Issue, IssueState, MergeMethod, NewPullRequest, PrState, PullRequest, RepoInfo,
-    RepoRef, UserRef,
+    AccountRepo, Comment, Discussion, Issue, IssueState, MergeMethod, MergeOutcome, NewPullRequest, PrState,
+    PullRequest, RepoInfo, RepoRef, UserRef,
 };
+use crate::reading::Reading;
 
 /// Bitbucket Cloud REST API root (the versioned path is part of the
 /// base — every endpoint hangs off `/2.0`).
-const DEFAULT_BASE: &str = "https://api.bitbucket.org/2.0";
+/// Where the interface of the server is.
+pub const API: &str = "https://api.bitbucket.org/2.0";
 
 /// Bitbucket answers without a User-Agent header in practice, but
 /// sending one keeps the traffic identifiable (GitHub parity).
@@ -33,9 +35,11 @@ const USER_AGENT: &str = "GitGud";
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Page cap per list request — same precedent as the GitHub/GitLab
-/// adapters (the caller's `limit` caps the single page; no pagination
-/// loop).
+/// adapters.
 const MAX_PER_PAGE: u64 = 100;
+
+/// Some lists allow fewer, and refuse the request otherwise.
+const PULLS_PER_PAGE: u64 = 50;
 
 /// Percent-encode a query component (RFC3986 unreserved set kept) —
 /// same helper semantics as the GitHub adapter.
@@ -60,7 +64,7 @@ impl BitbucketAdapter {
     /// Adapter for Bitbucket Cloud (bitbucket.org) with the given
     /// token.
     pub fn new(token: impl Into<String>) -> Result<Self, IntegrationsError> {
-        Self::with_base_url(DEFAULT_BASE, token)
+        Self::with_base_url(API, token)
     }
 
     /// Adapter for an arbitrary API root. Cloud-only provider: this is
@@ -79,7 +83,7 @@ impl BitbucketAdapter {
         if token.trim().is_empty() {
             return Err(IntegrationsError::Config("Bitbucket token is empty".into()));
         }
-        let client = reqwest::Client::builder().timeout(TIMEOUT).build()?;
+        let client = crate::http::client(TIMEOUT)?;
         Ok(Self { base_url, token, client })
     }
 
@@ -136,10 +140,9 @@ impl BitbucketAdapter {
         let status = resp.status();
         let text = resp.text().await?;
         if !status.is_success() {
-            return Err(map_error(status.as_u16(), &text, what));
+            return Err(map_error(status.as_u16(), &text, what, &[&self.token]));
         }
-        serde_json::from_str(&text)
-            .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}: {}", snippet(&text))))
+        serde_json::from_str(&text).map_err(|e| unreadable(what, e, &text, &[&self.token]))
     }
 
     /// Reads a list page by page, up to `limit` entries.
@@ -151,21 +154,52 @@ impl BitbucketAdapter {
         what: &str,
     ) -> Result<Vec<T>, IntegrationsError> {
         let mut found: Vec<T> = Vec::new();
-        for page in 1.. {
-            let mut query = query.to_vec();
-            query.extend([("pagelen".into(), MAX_PER_PAGE.to_string()), ("page".into(), page.to_string())]);
-            let mut v = self.call(reqwest::Method::GET, path, &query, None, what).await?;
-            let values: Vec<T> = serde_json::from_value(v["values"].take())
-                .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))?;
-            let empty = values.is_empty();
+        let mut next = Some("1".to_string());
+        while let Some(page) = next.take().filter(|_| found.len() < limit) {
+            let (values, following) = self.page(path, query, &page, what).await?;
+            next = following.filter(|_| !values.is_empty());
             found.extend(values);
-            if empty || found.len() >= limit || !v["next"].is_string() {
-                break;
-            }
         }
         found.truncate(limit);
         Ok(found)
     }
+
+    /// One page of a list, and which one follows. `query` can ask for fewer
+    /// on each.
+    async fn page<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(String, String)],
+        page: &str,
+        what: &str,
+    ) -> Result<(Vec<T>, Option<String>), IntegrationsError> {
+        let mut query = query.to_vec();
+        if !query.iter().any(|(name, _)| name == "pagelen") {
+            query.push(("pagelen".into(), MAX_PER_PAGE.to_string()));
+        }
+        query.push(("page".into(), page.into()));
+        let mut v = self.call(reqwest::Method::GET, path, &query, None, what).await?;
+        let values: Vec<T> = serde_json::from_value(v["values"].take())
+            .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))?;
+        let next = match v["next"].as_str() {
+            // A part must not pass for the whole.
+            Some(next) => Some(next_page(next, page).ok_or_else(|| {
+                IntegrationsError::BadResponse(format!("{what}: the next page has no number"))
+            })?),
+            None => None,
+        };
+        Ok((values, next))
+    }
+}
+
+/// What the address of the next page says about it. Only that: the address
+/// could lead to another server. It need not be a number.
+fn next_page(address: &str, page: &str) -> Option<String> {
+    let address = reqwest::Url::parse(address).ok();
+    let named = address.and_then(|address| {
+        address.query_pairs().find(|(name, _)| name == "page").map(|(_, page)| page.into_owned())
+    });
+    named.or_else(|| Some(page.parse::<u64>().ok()?.checked_add(1)?.to_string()))
 }
 
 /// The scopes Bitbucket asks for in a refusal and the token does not have.
@@ -182,7 +216,7 @@ fn missing_scopes(body: &str) -> Vec<String> {
 /// Status → `IntegrationsError` (normalization layer).
 /// Bitbucket signals permissions with 401/403 and rate limits with 429
 /// (no reset header convention worth parsing — `reset: None`).
-fn map_error(status: u16, body: &str, what: &str) -> IntegrationsError {
+fn map_error(status: u16, body: &str, what: &str, secrets: &[&str]) -> IntegrationsError {
     match status {
         403 if !missing_scopes(body).is_empty() => IntegrationsError::Config(format!(
             "Bitbucket: the token lacks permissions this needs: {}",
@@ -191,7 +225,7 @@ fn map_error(status: u16, body: &str, what: &str) -> IntegrationsError {
         401 | 403 => IntegrationsError::Auth { status },
         429 => IntegrationsError::RateLimited { reset: None },
         404 => IntegrationsError::NotFound { what: what.to_string() },
-        _ => IntegrationsError::Http { status, body: snippet(body) },
+        _ => IntegrationsError::Http { status, body: snippet(body, secrets) },
     }
 }
 
@@ -283,9 +317,18 @@ struct BbBranch {
     name: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 struct BbBranchRef {
-    branch: BbBranch,
+    #[serde(default)]
+    branch: Option<BbBranch>,
+    /// Null when it is not there any more.
+    #[serde(default)]
+    commit: Option<BbCommit>,
+}
+
+#[derive(Debug, Deserialize)]
+struct BbCommit {
+    hash: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -293,56 +336,65 @@ struct BbHtmlLink {
     href: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 struct BbPrLinks {
-    html: BbHtmlLink,
+    #[serde(default)]
+    html: Option<BbHtmlLink>,
 }
 
+/// Its description says of no field that it is always there. Without its number
+/// and state one is not worth showing.
 #[derive(Debug, Deserialize)]
 struct BbPr {
     id: u64,
+    #[serde(default)]
     title: String,
     /// OPEN | MERGED | DECLINED | SUPERSEDED (mapped defensively).
     state: String,
     #[serde(default)]
     author: Option<BbUser>,
+    #[serde(default)]
     source: BbBranchRef,
+    #[serde(default)]
     destination: BbBranchRef,
     /// Bitbucket Cloud draft PRs (newer field — absent on older
     /// responses; `default` covers both).
     #[serde(default)]
     draft: bool,
+    #[serde(default)]
     created_on: String,
+    #[serde(default)]
     updated_on: String,
+    #[serde(default)]
     links: BbPrLinks,
+    /// Not in its description, which has the same text in `summary`.
     #[serde(default)]
     description: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct BbPrPage {
     #[serde(default)]
-    values: Vec<BbPr>,
+    summary: Option<BbContent>,
 }
 
-#[derive(Debug, Deserialize)]
-struct BbCommentContent {
+#[derive(Debug, Default, Deserialize)]
+struct BbContent {
+    #[serde(default)]
     raw: String,
 }
 
 #[derive(Debug, Deserialize)]
 struct BbComment {
-    comment_id: u64,
-    content: BbCommentContent,
+    id: u64,
+    #[serde(default)]
+    content: Option<BbContent>,
+    #[serde(default)]
     created_on: String,
     #[serde(default)]
     user: Option<BbUser>,
-}
-
-#[derive(Debug, Deserialize)]
-struct BbCommentPage {
+    /// Its place stays when it has answers.
     #[serde(default)]
-    values: Vec<BbComment>,
+    deleted: bool,
+    /// Of a review that is not sent yet: only who writes it can see it.
+    #[serde(default)]
+    pending: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -371,34 +423,40 @@ fn pr_from_bb(pr: BbPr) -> PullRequest {
         // OPEN — and anything unrecognized, defensively (GitHub pattern).
         _ => PrState::Open,
     };
+    let branch = |branch: Option<BbBranch>| branch.map(|branch| branch.name).unwrap_or_default();
     PullRequest {
         number: pr.id,
         title: pr.title,
         state,
         author: user_ref(pr.author),
-        source_branch: pr.source.branch.name,
-        target_branch: pr.destination.branch.name,
+        source_branch: branch(pr.source.branch),
+        target_branch: branch(pr.destination.branch),
         draft: pr.draft,
         created_at: pr.created_on,
         updated_at: pr.updated_on,
-        url: pr.links.html.href,
+        url: pr.links.html.map(|link| link.href).unwrap_or_default(),
         // Bitbucket pull requests carry no labels.
         labels: Vec::new(),
-        body: pr.description.unwrap_or_default(),
+        body: pr.description.or(pr.summary.map(|text| text.raw)).unwrap_or_default(),
+        head_commit: pr.source.commit.and_then(|commit| commit.hash),
     }
 }
 
 fn comment_from_bb(c: BbComment) -> Comment {
-    Comment { id: c.comment_id, author: user_ref(c.user), body: c.content.raw, created_at: c.created_on }
+    Comment {
+        id: c.id.to_string(),
+        author: user_ref(c.user),
+        body: c.content.unwrap_or_default().raw,
+        created_at: c.created_on,
+    }
 }
 
-/// Unified state → the API's `state` filter values. Closed maps to
-/// DECLINED — SUPERSEDED is not filterable.
-fn pr_state_query(state: PrState) -> &'static str {
+/// Unified state → the API's `state` filter values.
+fn pr_state_query(state: PrState) -> &'static [&'static str] {
     match state {
-        PrState::Open => "OPEN",
-        PrState::Merged => "MERGED",
-        PrState::Closed => "DECLINED",
+        PrState::Open => &["OPEN"],
+        PrState::Merged => &["MERGED"],
+        PrState::Closed => &["DECLINED", "SUPERSEDED"],
     }
 }
 
@@ -455,16 +513,13 @@ impl HostingAdapter for BitbucketAdapter {
         limit: usize,
     ) -> Result<Vec<PullRequest>, IntegrationsError> {
         let what = format!("pull requests for {}", repo.full_name());
-        let query = vec![
-            ("state".into(), pr_state_query(state).into()),
-            ("pagelen".into(), limit.min(MAX_PER_PAGE as usize).to_string()),
-            ("sort".into(), "-updated_on".into()),
-        ];
+        let mut query: Vec<(String, String)> =
+            pr_state_query(state).iter().map(|state| ("state".into(), (*state).into())).collect();
+        query.push(("sort".into(), "-updated_on".into()));
+        query.push(("pagelen".into(), limit.clamp(1, PULLS_PER_PAGE as usize).to_string()));
         let path = format!("{}/pullrequests", Self::repo_path(repo));
-        let v = self.call(reqwest::Method::GET, &path, &query, None, &what).await?;
-        let page: BbPrPage =
-            serde_json::from_value(v).map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))?;
-        Ok(page.values.into_iter().map(pr_from_bb).collect())
+        let pulls: Vec<BbPr> = self.pages(&path, &query, limit, &what).await?;
+        Ok(pulls.into_iter().map(pr_from_bb).collect())
     }
 
     async fn get_pr(&self, repo: &RepoRef, number: u64) -> Result<PullRequest, IntegrationsError> {
@@ -485,27 +540,9 @@ impl HostingAdapter for BitbucketAdapter {
 
     async fn list_branches(&self, repo: &RepoRef) -> Result<Vec<String>, IntegrationsError> {
         let what = format!("branches of {}", repo.full_name());
-        let mut names = Vec::new();
-        for page in 1..=MAX_BRANCHES / 100 {
-            let query = [("pagelen".to_string(), "100".to_string()), ("page".to_string(), page.to_string())];
-            let v = self
-                .call(
-                    reqwest::Method::GET,
-                    &format!("{}/refs/branches", Self::repo_path(repo)),
-                    &query,
-                    None,
-                    &what,
-                )
-                .await?;
-            let found: Vec<BbBranch> = serde_json::from_value(v["values"].clone())
-                .map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))?;
-            let last = found.len() < 100;
-            names.extend(found.into_iter().map(|branch| branch.name));
-            if last {
-                break;
-            }
-        }
-        Ok(names)
+        let path = format!("{}/refs/branches", Self::repo_path(repo));
+        let branches: Vec<BbBranch> = self.pages(&path, &[], MAX_BRANCHES, &what).await?;
+        Ok(branches.into_iter().map(|branch| branch.name).collect())
     }
 
     async fn create_pr(&self, repo: &RepoRef, pr: &NewPullRequest) -> Result<PullRequest, IntegrationsError> {
@@ -527,7 +564,13 @@ impl HostingAdapter for BitbucketAdapter {
         repo: &RepoRef,
         number: u64,
         method: MergeMethod,
-    ) -> Result<(), IntegrationsError> {
+        seen: Option<&str>,
+    ) -> Result<MergeOutcome, IntegrationsError> {
+        // Its API cannot be told which commit is meant, so this looks right
+        // before. What comes in the moment between is merged with the rest.
+        if seen.is_some() && self.get_pr(repo, number).await?.is_ahead_of(seen) {
+            return Err(IntegrationsError::NewCommits);
+        }
         let body = json!({
             "merge_strategy": merge_strategy_wire(method),
             // Keep the source branch (GitHub default parity); Bitbucket's
@@ -539,21 +582,26 @@ impl HostingAdapter for BitbucketAdapter {
         let url = self.build_url(&path, &[]);
         let resp = self.dispatch(reqwest::Method::POST, url, Some(body)).await?;
         let status = resp.status();
-        // Bitbucket answers 409 when the PR cannot be merged (conflicts,
-        // not open, checks failing) — same convention as GitHub 405 /
-        // GitLab 405.
+        // One of the branches changed right then. What cannot be merged at all
+        // is a 400 with the reason.
         if status.as_u16() == 409 {
-            return Err(IntegrationsError::NotMergeable);
+            if seen.is_some() && self.get_pr(repo, number).await.is_ok_and(|pull| pull.is_ahead_of(seen)) {
+                return Err(IntegrationsError::NewCommits);
+            }
+            let body = "one of its branches changed meanwhile, so nothing was merged".into();
+            return Err(IntegrationsError::Http { status: 409, body });
         }
         let text = resp.text().await?;
         if !status.is_success() {
-            return Err(map_error(status.as_u16(), &text, &what));
+            return Err(map_error(status.as_u16(), &text, &what, &[&self.token]));
         }
-        // 200 = merged now (PR object in the body); 202 = queued behind
-        // an active merge queue (polling link in the Location header).
-        // Both are success for the fire-and-confirm contract — no queue
-        // progress polling.
-        Ok(())
+        // 202: it goes on there, behind others or because it takes long. The pull
+        // request can say that it is queued, too.
+        let is_queued = || {
+            let pull = serde_json::from_str::<Value>(&text).unwrap_or_default();
+            pull["queued"] == true && pull["state"] != "MERGED"
+        };
+        Ok(if status.as_u16() == 202 || is_queued() { MergeOutcome::Queued } else { MergeOutcome::Merged })
     }
 
     async fn list_issues(
@@ -589,14 +637,24 @@ impl HostingAdapter for BitbucketAdapter {
         Ok(comment_from_bb(c))
     }
 
-    async fn list_comments(&self, repo: &RepoRef, number: u64) -> Result<Vec<Comment>, IntegrationsError> {
+    async fn list_comments(&self, repo: &RepoRef, number: u64) -> Result<Discussion, IntegrationsError> {
         let what = format!("comments on #{} of {}", number, repo.full_name());
-        let query = vec![("pagelen".into(), MAX_PER_PAGE.to_string())];
-        let v =
-            self.call(reqwest::Method::GET, &Self::comments_path(repo, number), &query, None, &what).await?;
-        let page: BbCommentPage =
-            serde_json::from_value(v).map_err(|e| IntegrationsError::BadResponse(format!("{what}: {e}")))?;
-        // The API returns the thread oldest-first (its default order).
-        Ok(page.values.into_iter().map(comment_from_bb).collect())
+        // The newest first: of a long discussion the end is wanted.
+        let newest = [("sort".into(), "-created_on".into())];
+        let path = Self::comments_path(repo, number);
+        let mut reading = Reading::new();
+        let mut page = "1".to_string();
+        loop {
+            let (comments, next) = self.page::<BbComment>(&path, &newest, &page, &what).await?;
+            let next = next.filter(|_| !comments.is_empty());
+            let comments = comments.into_iter().map(|comment| {
+                let is_shown = !comment.deleted && !comment.pending;
+                (comment.id.to_string(), is_shown.then(|| comment_from_bb(comment)))
+            });
+            match (reading.goes_on(comments), next) {
+                (true, Some(next)) => page = next,
+                (_, next) => return Ok(reading.end(next.is_none())),
+            }
+        }
     }
 }

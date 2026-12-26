@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ConflictFile } from '../../app/types';
 import { Modal } from '../../shared/Modal';
 import './conflicts.css';
@@ -30,12 +30,21 @@ export type ConflictResolverProps = {
   /** Resolves false when the conflict could not be resolved. */
   onResolve: (file: ConflictFile, strategy: string, content?: string) => Promise<boolean>;
   onOpenTool: (file: ConflictFile) => void;
+  /** The file with a text that is nowhere but here, or null. */
+  onUnsaved?: (path: string | null) => void;
 };
 
 export function ConflictResolver(props: ConflictResolverProps) {
   const [editing, setEditing] = useState<ConflictFile | null>(null);
   const [content, setContent] = useState('');
   const [saving, setSaving] = useState(false);
+  const { onUnsaved } = props;
+  const unsaved = editing && content !== (editing.worktree ?? '') ? editing.path : null;
+  useEffect(() => {
+    onUnsaved?.(unsaved);
+    return () => onUnsaved?.(null);
+  }, [onUnsaved, unsaved]);
+
   function openEdit(file: ConflictFile) {
     setEditing(file);
     setContent(file.worktree ?? '');
@@ -59,6 +68,7 @@ export function ConflictResolver(props: ConflictResolverProps) {
       <div id="conflicts-list">{props.files.map(file => <div className="conflict-row" key={file.path}>
         <span className="badge" title={file.xy}>{props.labels.kind(file.xy)}</span>
         <span className="conflict-path" title={file.path}>{file.path}</span>
+        {file.error && <span className="conflict-error">{file.error}</span>}
         <span className="conflict-actions">
           <button title={props.labels.openInToolTitle} onClick={() => props.onOpenTool(file)}>{props.labels.openInTool}</button>
           <button title={props.labels.stageResolvedTitle} disabled={file.worktree == null || file.has_markers} onClick={() => void props.onResolve(file, 'accept')}>{props.labels.stage}</button>

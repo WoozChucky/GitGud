@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useApp, useAppState } from '../../app/context';
 import type { Branch, RemoteBranch } from '../../app/types';
+import { uiState } from '../../app/ui-state';
 import type { RepoState } from '../../app/workspace';
 import { EmptyState } from '../../shared/EmptyState';
 import { Icon, type IconName } from '../../shared/Icon';
@@ -18,10 +19,8 @@ import './sidebar.css';
 /** Followed by the repository's path; without one, how a new repository starts. */
 const OPEN_KEY = 'gg.sections', FOLDERS_KEY = 'gg.folders.';
 function readSet(key: string, fallback: Iterable<string>): Set<string> {
-  try {
-    const saved = JSON.parse(localStorage.getItem(key) ?? 'null');
-    return new Set(Array.isArray(saved) ? saved : fallback);
-  } catch { return new Set(fallback); }
+  const saved = uiState.get(key);
+  return new Set(Array.isArray(saved) ? saved : fallback);
 }
 /** A remembered set of names, toggled one at a time. */
 function useNames(key: string, fallback: Iterable<string> = []): [Set<string>, (name: string, on?: boolean) => void] {
@@ -30,7 +29,7 @@ function useNames(key: string, fallback: Iterable<string> = []): [Set<string>, (
     const next = new Set(current);
     if (on ?? !next.has(name)) next.add(name);
     else next.delete(name);
-    localStorage.setItem(key, JSON.stringify([...next]));
+    uiState.set(key, [...next]);
     return next;
   })];
 }
@@ -51,9 +50,10 @@ export function Sidebar({ path, repo }: { path: string; repo: RepoState }) {
   const revision = useAppState(state => state.revision);
   const poll = useAppState(state => state.poll);
   const jump = useAppState(state => state.pullJump);
-  const shell = useMemo(() => app.shell(), [app, t]);
+  const profile = useAppState(state => state.profile);
+  const shell = useMemo(() => app.shell(), [app, t, profile]);
   // Reads settings and the origin address; asks no server.
-  const host = useAsync(() => shell.invoke<HostStatus>('integrations_status', { path }), [path, revision, repo.remotes?.map(remote => remote.url).join('\0')]).data?.provider;
+  const host = useAsync(() => shell.invoke<HostStatus>('integrations_status', { profile, path }), [profile, path, revision, repo.remotes?.map(remote => remote.url).join('\0')]).data?.provider;
 
   useEffect(() => {
     // Once per jump: coming back to this repository must not unfold it again.
@@ -147,7 +147,7 @@ export function Sidebar({ path, repo }: { path: string; repo: RepoState }) {
       {local('branches', 'branch', t('tabLabels.local'), branches.length, repo.branches?.length,
         folders(buildFolders(branches, branch => branch.name), '', 0, branchRow), t('empty.branches'),
         [{ icon: 'plus', label: t('modal.createBranch'), onClick: () => void commands.createBranch(path) }])}
-      {local('remote', 'cloud', t('tabLabels.remote'), remotes.length, repo.remotes?.length === 0 ? 0 : repo.remoteBranches?.length,
+      {local('remote', 'cloud', t('tabLabels.remote'), remotes.length, repo.remotes?.length === 0 ? 0 : repo.remoteBranches?.length || undefined,
         remoteNames.map(name => {
           const own = remotes.filter(branch => branch.remote === name);
           const key = 'remote:' + name, expanded = !!text || !closedFolders.has(key);
