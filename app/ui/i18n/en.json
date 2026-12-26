@@ -44,7 +44,6 @@
   "merge": {
     "title": "Solve conflicts in {path}",
     "open": "Solve",
-    "openTitle": "Choose line by line what to keep, here in GitGud",
     "count": "Conflict {n} of {all}, {open} open",
     "countDone": "Conflict {n} of {all}, all decided",
     "previous": "Previous conflict",

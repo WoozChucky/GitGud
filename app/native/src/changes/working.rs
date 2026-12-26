@@ -420,7 +420,7 @@ impl ChangesView {
         }
         let file = OpenFile { path: path.clone(), side: side(at.list) };
         let is_shown = self.solving.is_none() && self.open.as_ref() == Some(&file);
-        let file = Some(file).filter(|_| !toggles || !is_shown);
+        let file = (!toggles || !is_shown).then_some(file);
         self.repo.update(cx, |repo, cx| {
             // It can be the one that is below the conflict.
             repo.solve(None, cx);

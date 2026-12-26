@@ -476,7 +476,7 @@ impl Composer {
             .on_click(move |_, window, cx| actions::end(&of, kind, How::Abort, window, cx));
         buttons.push(div().flex_none().child(abort));
         let is_told = main == Main::Skip || (main == Main::Continue && what.oid.is_none());
-        (buttons, Some(hint).filter(|_| is_told && what.kind != StoppedKind::Rebase))
+        (buttons, (is_told && what.kind != StoppedKind::Rebase).then_some(hint))
     }
 }
 

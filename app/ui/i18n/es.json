@@ -235,7 +235,6 @@
   "merge": {
     "title": "Resolver conflictos en {path}",
     "open": "Resolver",
-    "openTitle": "Elige línea por línea qué conservar, aquí en GitGud",
     "count": "Conflicto {n} de {all}, {open} sin resolver",
     "countDone": "Conflicto {n} de {all}, todos decididos",
     "previous": "Conflicto anterior",

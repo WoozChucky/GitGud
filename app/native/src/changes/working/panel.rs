@@ -148,8 +148,11 @@ impl ChangesView {
                 .into_any_element();
         };
         let is_folded = self.folded.contains(&list);
-        let id =
-            if head == Head::Others { "fold-others" } else { ["fold-conflicted", "fold-resolved"][list] };
+        let id = match head {
+            Head::Others => "fold-others",
+            Head::List(CONFLICTED) => "fold-conflicted",
+            _ => "fold-resolved",
+        };
         let mut press = Press::new(id, text.clone());
         press.on_click = Some(Box::new(cx.listener(move |this, _, _, cx| this.fold_list(head, cx))));
         let fold = press
