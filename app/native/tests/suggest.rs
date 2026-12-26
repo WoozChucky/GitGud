@@ -544,8 +544,18 @@ fn another_repository_gets_nothing_of_the_answer(cx: &mut TestAppContext) {
     solve(&mut ui, &model);
     gate.open();
     wait(ui.cx, 300);
+    // That it is done is said in every tab.
+    shows(&mut ui, "it is done", |ui| told(ui).contains("Suggested by AI: 2"));
     assert_eq!(field(&mut ui), OPEN);
-    assert!(!told(&mut ui).contains("Suggested by AI"));
+    assert!(!told(&mut ui).contains("One of each."));
+
+    // It is where it was asked for, and in no file.
+    ui.click(if other == "b" { "a" } else { "b" });
+    is_read(&mut ui, &model);
+    assert!(front(&mut ui, &model) == first);
+    shows(&mut ui, "it is suggested", |ui| told(ui).contains("Suggested by AI: One of each."));
+    assert!(field(&mut ui).contains("ours 1\ntheirs 2"));
+    assert!(paths.iter().all(|path| read(path).contains("<<<<<<<")));
 }
 
 #[gpui_kit::test]
