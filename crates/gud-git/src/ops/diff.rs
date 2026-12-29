@@ -269,6 +269,115 @@ fn worktree_text(repo: &Path, path: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&std::fs::read(&file).ok()?).into_owned())
 }
 
+/// Extensions of the pictures that are shown as pictures instead of as text.
+const IMAGE_EXTENSIONS: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "ico"];
+
+/// Bigger pictures are not shown.
+pub const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+
+/// Whether a file is shown as a picture, by its extension.
+pub fn is_image_path(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| IMAGE_EXTENSIONS.iter().any(|known| ext.eq_ignore_ascii_case(known)))
+}
+
+/// Where the two sides of a picture come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageFrom<'a> {
+    /// The commit's first parent and the commit.
+    Commit(&'a str),
+    /// HEAD and the index.
+    Staged,
+    /// The index and the worktree.
+    Unstaged,
+}
+
+/// The raw bytes of both sides of a picture. A side is `None` when the file
+/// is not there, or is too big to show.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ImageSides {
+    pub old: Option<Vec<u8>>,
+    pub new: Option<Vec<u8>>,
+}
+
+async fn blob_at(exec: &GitExecutor, repo: &Path, rev: &str, path: &str) -> Option<Vec<u8>> {
+    match exec.run_bytes(repo, &["cat-file", "blob", &format!("{rev}:{path}")]).await {
+        Ok((Some(0), bytes, _)) if bytes.starts_with(LFS_POINTER) => lfs_object(exec, repo, &bytes).await,
+        Ok((Some(0), bytes, _)) if bytes.len() <= MAX_IMAGE_BYTES => Some(bytes),
+        _ => None,
+    }
+}
+
+const LFS_POINTER: &[u8] = b"version https://git-lfs.github.com/spec/v1";
+
+/// What a Git LFS pointer stands for, when it was downloaded already. Nothing
+/// is downloaded only to be looked at.
+async fn lfs_object(exec: &GitExecutor, repo: &Path, pointer: &[u8]) -> Option<Vec<u8>> {
+    let text = std::str::from_utf8(pointer).ok()?;
+    let oid = text.lines().find_map(|line| line.strip_prefix("oid sha256:"))?.trim();
+    if oid.len() != 64 || !oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let run =
+        exec.run(repo, &["rev-parse", "--git-common-dir"]).await.ok().filter(|run| run.code == Some(0))?;
+    let common = repo.join(run.stdout.trim());
+    let file = common.join("lfs").join("objects").join(&oid[0..2]).join(&oid[2..4]).join(oid);
+    let meta = std::fs::metadata(&file).ok()?;
+    if !meta.is_file() || meta.len() > MAX_IMAGE_BYTES as u64 {
+        return None;
+    }
+    std::fs::read(file).ok()
+}
+
+fn worktree_bytes(repo: &Path, path: &str) -> Option<Vec<u8>> {
+    let file = repo.join(path);
+    let meta = std::fs::symlink_metadata(&file).ok()?;
+    let inside = file.canonicalize().ok()?.starts_with(repo.canonicalize().ok()?);
+    if !meta.is_file() || meta.len() > MAX_IMAGE_BYTES as u64 || !inside {
+        return None;
+    }
+    std::fs::read(&file).ok()
+}
+
+/// Both sides of a change to a picture, as bytes.
+pub async fn image_sides(
+    exec: &GitExecutor,
+    repo: &Path,
+    from: ImageFrom<'_>,
+    path: &str,
+) -> Result<ImageSides, GitError> {
+    use std::path::Component;
+    if path.is_empty() || !Path::new(path).components().all(|c| matches!(c, Component::Normal(_))) {
+        return Err(GitError::InvalidArg("invalid path".into()));
+    }
+    Ok(match from {
+        ImageFrom::Commit(oid) => {
+            let new = blob_at(exec, repo, oid, path).await;
+            let parent = exec
+                .run(repo, &["rev-parse", "--verify", "--quiet", &format!("{oid}^")])
+                .await
+                .ok()
+                .filter(|run| run.code == Some(0))
+                .map(|run| run.stdout.trim().to_string())
+                .filter(|parent| !parent.is_empty());
+            let old = match parent {
+                Some(parent) => blob_at(exec, repo, &parent, path).await,
+                None => None,
+            };
+            ImageSides { old, new }
+        }
+        ImageFrom::Staged => ImageSides {
+            old: blob_at(exec, repo, "HEAD", path).await,
+            new: blob_at(exec, repo, "", path).await,
+        },
+        ImageFrom::Unstaged => {
+            ImageSides { old: blob_at(exec, repo, "", path).await, new: worktree_bytes(repo, path) }
+        }
+    })
+}
+
 /// The full raw commit message (subject + body + trailers) — the
 /// right-panel commit detail (Phase 7 part 7e) shows it; the
 /// graph feed ([`GraphRow`](crate::ops::graph::GraphRow)) carries only the

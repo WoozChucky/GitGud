@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use gud_app::diffs::HunkDiffView;
+use gud_app::diffs::{HunkDiffView, ImageSidesView};
 use gud_app::lifecycle;
 use gud_app::lifecycle::handover;
 use gud_app::lifecycle::instance::Instance;
@@ -539,6 +539,16 @@ async fn repo_diff_hunks(
     file: String,
 ) -> Result<HunkDiffView, String> {
     state.repo_diff_hunks(path, target, file).await
+}
+
+#[tauri::command]
+async fn repo_image_sides(
+    state: State<'_, Core>,
+    path: String,
+    target: String,
+    file: String,
+) -> Result<ImageSidesView, String> {
+    state.repo_image_sides(path, target, file).await
 }
 
 #[tauri::command]
@@ -1817,6 +1827,7 @@ fn main() {
             gravatar_url,
             repo_diff,
             repo_diff_hunks,
+            repo_image_sides,
             working_file_sides,
             commit_file_sides,
             commit_details,

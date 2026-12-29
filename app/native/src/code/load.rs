@@ -14,6 +14,7 @@ use gud_app::Core;
 use gud_diff::{Side, Text};
 
 use super::colours::{self, Colours, Painter};
+use super::picture::{self, Picture};
 use super::sheet::Sheet;
 
 /// What to read.
@@ -33,9 +34,27 @@ pub enum Wanted {
         oid: String,
         file: String,
     },
+    /// Both sides of a picture. `target` is what the core calls it.
+    Image {
+        file: String,
+        target: String,
+        whole: bool,
+    },
+}
+
+/// Which side of a picture is shown, and so what it is called.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Which {
+    Before,
+    After,
+    Added,
+    Deleted,
+    Now,
 }
 
 pub enum Part {
+    /// The pictures to show; none when they cannot be shown.
+    Images(Vec<(Which, Picture)>),
     Sheet(Arc<Sheet>),
     /// It is not text.
     Binary,
@@ -169,6 +188,30 @@ async fn run(
                 if let Some(colours) = colours::whole(&file, &sheet.new, bytes, &cancel) {
                     let _ = to.unbounded_send(Part::Colours(Side::New, colours));
                 }
+            })
+            .await
+        }
+        Wanted::Image { file, target, whole } => {
+            let sides = core.image_sides(path, target, file).await?;
+            compute(move || {
+                let shown = match (sides.old, sides.new) {
+                    (_, Some(new)) if whole => vec![(Which::Now, new)],
+                    (_, None) if whole => vec![],
+                    (Some(old), Some(new)) => vec![(Which::Before, old), (Which::After, new)],
+                    (None, Some(new)) => vec![(Which::Added, new)],
+                    (Some(old), None) => vec![(Which::Deleted, old)],
+                    (None, None) => vec![],
+                };
+                let mut pictures = Vec::new();
+                for (which, bytes) in shown {
+                    if cancel.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    if let Ok(picture) = picture::decode(&bytes) {
+                        pictures.push((which, picture));
+                    }
+                }
+                let _ = to.unbounded_send(Part::Images(pictures));
             })
             .await
         }

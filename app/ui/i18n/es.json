@@ -353,6 +353,11 @@
     "backTitle": "Volver al grafo",
     "diffView": "Diff",
     "fileView": "Archivo",
+    "imageAdded": "Imagen añadida",
+    "imageAfter": "Después",
+    "imageBefore": "Antes",
+    "imageDeleted": "Imagen eliminada",
+    "imageMissing": "Esta imagen no se puede mostrar.",
     "inline": "En línea",
     "sideBySide": "Lado a lado",
     "sideBySideTitle": "Alterna entre diff lado a lado y en línea"

@@ -162,6 +162,11 @@
     "backTitle": "Back to the graph",
     "diffView": "Diff",
     "fileView": "File",
+    "imageAdded": "Added image",
+    "imageAfter": "After",
+    "imageBefore": "Before",
+    "imageDeleted": "Deleted image",
+    "imageMissing": "This image cannot be shown.",
     "inline": "Inline",
     "sideBySide": "Side by side",
     "sideBySideTitle": "Toggle between side-by-side and inline diff"

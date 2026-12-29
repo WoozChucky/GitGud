@@ -5,6 +5,7 @@ import { useAsync } from '../../shared/useAsync';
 import { ChangesDiff, type DiffHunk } from '../changes/ChangesDiff';
 import type { ChangeEntry, ChangeSide } from '../changes/ChangesList';
 import { useHighlight } from './highlight';
+import { ImageView, isImage } from './ImageView';
 import './diff.css';
 
 type HunkView = { binary: boolean; hunks: DiffHunk[] };
@@ -37,7 +38,15 @@ export function WorkingDiff(props: WorkingDiffProps) {
   </section>;
 }
 
-function Body({ invoke, path, entry, side, revision, t, onHunk }: WorkingDiffProps) {
+function Body(props: WorkingDiffProps) {
+  const { invoke, path, entry, side, revision, t } = props;
+  if (entry.kind !== 'conflicted' && !entry.path.endsWith('/') && isImage(entry.path)) {
+    return <ImageView {...{ invoke, path, t, revision }} file={entry.path} mode="diff" target={entry.kind === 'untracked' ? 'untracked' : side}/>;
+  }
+  return <TextBody {...props}/>;
+}
+
+function TextBody({ invoke, path, entry, side, revision, t, onHunk }: WorkingDiffProps) {
   const folder = entry.kind === 'untracked' && entry.path.endsWith('/');
   const { data, error } = useAsync<HunkView | string>(() => {
     if (folder) return Promise.resolve(t('tabs.changes.untrackedNoDiff'));

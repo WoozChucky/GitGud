@@ -316,6 +316,36 @@ fn files_without_hunks_say_why(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn pictures_are_shown_as_pictures(cx: &mut TestAppContext) {
+    let png = |width: u32| {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        let picture = image::RgbaImage::from_pixel(width, 2, image::Rgba([9, 99, 199, 255]));
+        picture.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        bytes.into_inner()
+    };
+    let place = Place::new(cx);
+    let path = place.repo("one");
+    std::fs::write(format!("{path}/logo.png"), png(3)).unwrap();
+    git(&path, &["add", "."]);
+    git(&path, &["commit", "-qm", "Logo"]);
+    let added = git(&path, &["rev-parse", "HEAD"]).trim().to_owned();
+    let (before, after) = (png(3).len(), png(5).len());
+    std::fs::write(format!("{path}/logo.png"), png(5)).unwrap();
+    std::fs::write(format!("{path}/new.PNG"), png(4)).unwrap();
+    let mut all = open(&place, &path, cx);
+    all.changed("logo.png", Side::Unstaged);
+    all.has(&format!("Before 3 × 2 · {before} B"));
+    all.has(&format!("After 5 × 2 · {after} B"));
+    all.changed("new.PNG", Side::Unstaged);
+    all.has(&format!("Added image 4 × 2 · {} B", png(4).len()));
+    all.commit(&added, "logo.png");
+    all.has(&format!("Added image 3 × 2 · {before} B"));
+    assert!(!all.ui.has("Inline") && !all.ui.has("Side by side"));
+    all.ui.click("File");
+    all.has(&format!("File 3 × 2 · {before} B"));
+}
+
+#[gpui_kit::test]
 fn changes_on_the_disk_are_followed(cx: &mut TestAppContext) {
     let place = Place::new(cx);
     let path = place.repo("one");

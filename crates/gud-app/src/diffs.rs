@@ -21,6 +21,13 @@ pub struct HunkDiffView {
     pub hunks: Vec<HunkView>,
 }
 
+/// Both sides of a picture in Base64; `None` where it is not there.
+#[derive(Serialize)]
+pub struct ImageSidesView {
+    pub old: Option<String>,
+    pub new: Option<String>,
+}
+
 // Reject a stale hunk selection instead of applying a different hunk that
 // inherited its index after a worktree/index change.
 fn displayed_hunk_patch(
@@ -90,6 +97,38 @@ impl Core {
     ) -> Result<gud_git::CommitFileSides, String> {
         let (exec, repo) = (self.executor().for_reading(), std::path::Path::new(&path));
         gud_git::working_file_sides(&exec, repo, staged, &file).await.map_err(|e| e.to_string())
+    }
+
+    /// Both sides of a change to a picture, as bytes. `target` is
+    /// `commit:<oid>` | `staged` | `unstaged` | `untracked`.
+    pub async fn image_sides(
+        &self,
+        path: String,
+        target: String,
+        file: String,
+    ) -> Result<gud_git::ImageSides, String> {
+        let (exec, repo) = (self.executor().for_reading(), std::path::Path::new(&path));
+        let from = match target.strip_prefix("commit:") {
+            Some(oid) => gud_git::ImageFrom::Commit(oid),
+            None if target == "staged" => gud_git::ImageFrom::Staged,
+            None if target == "unstaged" || target == "untracked" => gud_git::ImageFrom::Unstaged,
+            _ => return Err(format!("bad image target: {target}")),
+        };
+        gud_git::image_sides(&exec, repo, from, &file).await.map_err(|e| e.to_string())
+    }
+
+    /// [`Self::image_sides`] in Base64, for the web interface.
+    pub async fn repo_image_sides(
+        &self,
+        path: String,
+        target: String,
+        file: String,
+    ) -> Result<ImageSidesView, String> {
+        use base64::Engine as _;
+        let sides = self.image_sides(path, target, file).await?;
+        let code =
+            |side: Option<Vec<u8>>| side.map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes));
+        Ok(ImageSidesView { old: code(sides.old), new: code(sides.new) })
     }
 
     pub async fn stage_hunk(

@@ -925,6 +925,15 @@
       "kind": "async",
       "returns": "Result<GraphFeed, String>"
     },
+    "repo_image_sides": {
+      "args": {
+        "file": "String",
+        "path": "String",
+        "target": "String"
+      },
+      "kind": "async",
+      "returns": "Result<ImageSidesView, String>"
+    },
     "repo_issue_comment": {
       "args": {
         "body": "String",
@@ -1930,6 +1939,12 @@
       "fields": {
         "header": "String",
         "lines": "Vec<String>"
+      }
+    },
+    "ImageSidesView": {
+      "fields": {
+        "new": "Option<String>",
+        "old": "Option<String>"
       }
     },
     "IntegrationsStatus": {

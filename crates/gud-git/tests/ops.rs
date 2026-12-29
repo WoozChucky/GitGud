@@ -747,6 +747,41 @@ async fn diff_targets_and_path_filter() {
     assert!(d.contains("c1.txt"));
 }
 
+/// Pictures come as bytes, through Git LFS pointers whose objects are there.
+#[tokio::test]
+async fn image_sides_are_bytes_also_behind_lfs_pointers() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().to_path_buf();
+    git(&repo, &["init", "-q", "-b", "main"]).await;
+    git(&repo, &["config", "user.name", "Test Author"]).await;
+    git(&repo, &["config", "user.email", "author@test.invalid"]).await;
+    git(&repo, &["config", "commit.gpgsign", "false"]).await;
+    let picture = [0x89, b'P', b'N', b'G', 0, 1, 2, 0xff];
+    std::fs::write(repo.join("a.png"), picture).unwrap();
+    let oid = "ab".repeat(32);
+    let pointer = format!("version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize 8\n");
+    std::fs::write(repo.join("lfs.png"), &pointer).unwrap();
+    std::fs::write(repo.join("gone.png"), pointer.replace(&oid, &"cd".repeat(32))).unwrap();
+    git(&repo, &["add", "-A"]).await;
+    git(&repo, &["commit", "-q", "-m", "pictures"]).await;
+    let objects = repo.join(".git/lfs/objects/ab/ab");
+    std::fs::create_dir_all(&objects).unwrap();
+    std::fs::write(objects.join(&oid), b"real picture").unwrap();
+    let side = |file: &'static str| {
+        let repo = repo.clone();
+        async move {
+            gud_git::image_sides(&exec(), &repo, gud_git::ImageFrom::Commit("HEAD"), file).await.unwrap()
+        }
+    };
+    assert_eq!(side("a.png").await, gud_git::ImageSides { old: None, new: Some(picture.to_vec()) });
+    assert_eq!(side("lfs.png").await.new.as_deref(), Some(&b"real picture"[..]));
+    assert_eq!(side("gone.png").await.new, None, "nothing is downloaded");
+    std::fs::write(repo.join("a.png"), b"changed").unwrap();
+    let sides = gud_git::image_sides(&exec(), &repo, gud_git::ImageFrom::Unstaged, "a.png").await.unwrap();
+    assert_eq!((sides.old.as_deref(), sides.new.as_deref()), (Some(&picture[..]), Some(&b"changed"[..])));
+    assert!(gud_git::image_sides(&exec(), &repo, gud_git::ImageFrom::Staged, "../x.png").await.is_err());
+}
+
 /// `commit_file_sides` (Phase 7 part 7e): both sides of one
 /// commit's change to one file, across the four shapes — modified (both
 /// sides), added (empty old), deleted (empty new), root commit (empty old).

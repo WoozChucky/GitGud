@@ -45,8 +45,8 @@ pub use conflicts::{
 };
 pub use diff::{
     commit_details, commit_file_list, commit_file_sides, commit_file_statuses, commit_message, diff_text,
-    parse_file_diff, patch_for_hunk, working_file_sides, CommitDetails, CommitFileSides, CommitFileStatus,
-    DiffTarget, FileDiff, Hunk,
+    image_sides, is_image_path, parse_file_diff, patch_for_hunk, working_file_sides, CommitDetails,
+    CommitFileSides, CommitFileStatus, DiffTarget, FileDiff, Hunk, ImageFrom, ImageSides, MAX_IMAGE_BYTES,
 };
 pub use discard::discard;
 pub use ending::{Ended, How, Losses, LostFile, NotKept, Why, Work};

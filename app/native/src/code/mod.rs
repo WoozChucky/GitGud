@@ -18,6 +18,7 @@ mod motion;
 mod names;
 mod pane;
 mod patch;
+mod picture;
 mod ruler;
 mod sheet;
 mod surface;
@@ -29,8 +30,8 @@ use std::time::Duration;
 
 use futures::StreamExt as _;
 use gpui::{
-    div, prelude::*, px, App, ClickEvent, Context, Entity, FocusHandle, MouseButton, Role, SharedString,
-    Subscription, Task, Window,
+    div, img, prelude::*, px, App, ClickEvent, Context, Entity, FocusHandle, MouseButton, ObjectFit, Role,
+    SharedString, Subscription, Task, Window,
 };
 use gpui_base::TestSupportExt as _;
 use gud_app::diffs::HunkView;
@@ -40,9 +41,10 @@ use gud_ui_core::menus::Action;
 use gud_ui_core::repo::Operation;
 use gud_ui_core::Save;
 
-use self::load::{Job, Part, Wanted};
+use self::load::{Job, Part, Wanted, Which};
 use self::pane::{Pane, PaneEvent};
 pub use self::patch::Patch;
+use self::picture::Picture;
 use self::sheet::{Kind as Lines, Sheet};
 use self::words::{say, Word};
 use crate::app::{actions, flow, AppModel, RepoEvent, RepoState};
@@ -130,6 +132,8 @@ enum Body {
     /// The text of a hint, in the place of hunks.
     Hint(SharedString),
     Code,
+    /// Pictures instead of text.
+    Images(Vec<(Which, Picture)>),
 }
 
 pub struct CodeView {
@@ -253,7 +257,7 @@ impl CodeView {
 
     /// Reads something else than what is shown.
     fn read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.body = Body::Waiting;
+        self.set_body(Body::Waiting, window, cx);
         self.wants_find = None;
         self.pane.update(cx, |pane, cx| pane.clear(window, cx));
         self.start(window, cx);
@@ -288,10 +292,18 @@ impl CodeView {
             None => return,
             Some(Open::Changed { file, kind, .. }) => match kind {
                 Kind::Untracked if file.path.ends_with('/') => {
-                    self.say(cx.t("tabs.changes.untrackedNoDiff"), cx);
+                    self.say(cx.t("tabs.changes.untrackedNoDiff"), window, cx);
                     return;
                 }
+                Kind::Untracked if gud_git::is_image_path(&file.path) => {
+                    Wanted::Image { file: file.path.clone(), target: "untracked".into(), whole: false }
+                }
                 Kind::Untracked => Wanted::Hunks { file: file.path.clone(), target: "untracked" },
+                Kind::Modified | Kind::Renamed if gud_git::is_image_path(&file.path) => Wanted::Image {
+                    file: file.path.clone(),
+                    target: if file.side == Side::Staged { "staged" } else { "unstaged" }.into(),
+                    whole: false,
+                },
                 Kind::Modified | Kind::Renamed | Kind::Conflicted => Wanted::Hunks {
                     file: file.path.clone(),
                     target: if file.side == Side::Staged { "staged" } else { "unstaged" },
@@ -299,7 +311,13 @@ impl CodeView {
             },
             Some(Open::Commit { oid, file }) => {
                 let (oid, file) = (oid.clone(), file.clone());
+                let is_image = gud_git::is_image_path(&file);
                 match self.mode {
+                    Mode::Diff | Mode::File if is_image => Wanted::Image {
+                        file,
+                        target: format!("commit:{oid}"),
+                        whole: self.mode == Mode::File,
+                    },
                     Mode::Diff => Wanted::Commit { oid, file, whole: false },
                     Mode::File => Wanted::Commit { oid, file, whole: true },
                     Mode::Blame => Wanted::Blame { oid, file },
@@ -349,14 +367,16 @@ impl CodeView {
                 self.take_sheet(sheet, cx);
                 Body::Code
             }
-            Part::Failed(text) => return self.say(text.into(), cx),
+            Part::Failed(text) => return self.say(text.into(), window, cx),
             Part::Binary => Body::Hint(cx.t("tabs.changes.binaryNoHunks")),
             Part::Nothing => Body::Hint(cx.t("tabs.changes.noTextChanges")),
+            Part::Images(pictures) if pictures.is_empty() => Body::Hint(cx.t("diffSurface.imageMissing")),
+            Part::Images(pictures) => Body::Images(pictures),
         };
         if !matches!(body, Body::Code) {
             self.pane.update(cx, |pane, cx| pane.clear(window, cx));
         }
-        self.body = body;
+        self.set_body(body, window, cx);
         // Unless the user has gone somewhere else meanwhile.
         if self.wants_find.take().is_some_and(|focused| focused == window.focused(cx)) {
             self.find(window, cx);
@@ -365,15 +385,24 @@ impl CodeView {
     }
 
     /// Shows a text in place of code. It can be selected, as it is mostly an error.
-    fn say(&mut self, text: SharedString, cx: &mut Context<Self>) {
+    fn say(&mut self, text: SharedString, window: &mut Window, cx: &mut Context<Self>) {
         // What is said again stays selected.
         if !matches!(&self.body, Body::Message(old) if *old == text) {
             let label = self.label();
             let sheet = Arc::new(Sheet::message(&text));
             self.pane.update(cx, |pane, cx| pane.show(label, sheet, cx));
-            self.body = Body::Message(text);
+            self.set_body(Body::Message(text), window, cx);
         }
         cx.notify();
+    }
+
+    /// Pictures that are not shown any more leave the memory of the graphics card.
+    fn set_body(&mut self, body: Body, window: &mut Window, cx: &mut Context<Self>) {
+        if let Body::Images(pictures) = std::mem::replace(&mut self.body, body) {
+            for (_, picture) in pictures {
+                cx.drop_image(picture.image, Some(window));
+            }
+        }
     }
 
     /// The name of the pane.
@@ -568,8 +597,9 @@ impl CodeView {
                 };
                 head.child(badge(side, cx)).child(div().flex_1()).child(button)
             }
-            Open::Commit { .. } => {
-                let split = (self.mode == Mode::Diff).then(|| self.split_button(cx));
+            Open::Commit { file, .. } => {
+                let is_text = !gud_git::is_image_path(file);
+                let split = (self.mode == Mode::Diff && is_text).then(|| self.split_button(cx));
                 let names =
                     [cx.t("diffSurface.diffView"), cx.t("diffSurface.fileView"), cx.t("tabs.commits.blame")];
                 let chosen = Mode::ALL.iter().position(|mode| *mode == self.mode).unwrap_or(0);
@@ -629,6 +659,53 @@ impl CodeView {
         }
         notes
     }
+    /// The sides of a picture next to each other, each with its size.
+    fn images(&self, pictures: &[(Which, Picture)], cx: &App) -> impl IntoElement {
+        let tokens = tokens(cx);
+        let sides = pictures.iter().enumerate().map(|(n, (which, picture))| {
+            let label = match which {
+                Which::Before => cx.t("diffSurface.imageBefore"),
+                Which::After => cx.t("diffSurface.imageAfter"),
+                Which::Added => cx.t("diffSurface.imageAdded"),
+                Which::Deleted => cx.t("diffSurface.imageDeleted"),
+                Which::Now => cx.t("diffSurface.fileView"),
+            };
+            let facts = format!("{} × {} · {}", picture.width, picture.height, file_size(picture.bytes));
+            let caption = div()
+                .id(("caption", n))
+                .role(Role::Label)
+                .aria_label(SharedString::from(format!("{label} {facts}")))
+                .test_support()
+                .flex()
+                .gap(px(10.))
+                .text_size(tokens.text_md)
+                .text_color(tokens.fg_dim)
+                .child(label)
+                .child(mono(div(), cx).text_color(tokens.fg_faint).child(facts));
+            let frame = div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(8.))
+                .border_1()
+                .border_color(tokens.border)
+                .bg(tokens.bg_alt)
+                .child(img(picture.image.clone()).size_full().object_fit(ObjectFit::ScaleDown));
+            div().flex_1().min_w_0().flex().flex_col().gap(px(6.)).child(caption).child(frame)
+        });
+        div().size_full().flex().gap(px(12.)).p(px(12.)).children(sides)
+    }
+}
+
+/// How big a file is, as people say it.
+fn file_size(bytes: usize) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else {
+        format!("{:.1} KB", bytes as f64 / 1024.)
+    }
 }
 
 /// Whether nothing changed, so that what is shown and selected can stay.
@@ -672,6 +749,7 @@ impl Render for CodeView {
             Body::Message(text) => Some(status(text.clone()).child(self.pane.clone()).into_any_element()),
             Body::Hint(text) => Some(hint(9, text.clone()).into_any_element()),
             Body::Code => Some(self.pane.clone().into_any_element()),
+            Body::Images(pictures) => Some(self.images(pictures, cx).into_any_element()),
         };
         let notes = if matches!(self.body, Body::Code | Body::Hint(_)) { self.notes(cx) } else { Vec::new() };
         let notes: Vec<_> = notes.into_iter().enumerate().map(|(n, text)| hint(n, text)).collect();

@@ -162,6 +162,11 @@
     "backTitle": "Voltar ao gráfico",
     "diffView": "Diff",
     "fileView": "Ficheiro",
+    "imageAdded": "Imagem adicionada",
+    "imageAfter": "Depois",
+    "imageBefore": "Antes",
+    "imageDeleted": "Imagem eliminada",
+    "imageMissing": "Não é possível mostrar esta imagem.",
     "inline": "Em linha",
     "sideBySide": "Lado a lado",
     "sideBySideTitle": "Alternar entre diff lado a lado e em linha"
