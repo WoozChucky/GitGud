@@ -6,6 +6,7 @@ import type { Translate } from '../../shared/shell';
 import { useAsync } from '../../shared/useAsync';
 import { Code } from './Code';
 import { useHighlight } from './highlight';
+import { ImageView, isImage } from './ImageView';
 import { languageFor, loadMonaco } from './monaco';
 import './diff.css';
 
@@ -36,7 +37,7 @@ export function CommitDiff(props: CommitDiffProps) {
       <button className="icon-btn" title={t('diffSurface.backTitle')} aria-label={t('diffSurface.backTitle')} onClick={props.onClose}><Icon name="back"/></button>
       <span className="surface-path" title={file}>{file}</span>
       <span className="spacer"/>
-      {mode === 'diff' && <button className="seg-btn" title={t('diffSurface.sideBySideTitle')} aria-pressed={sideBySide} onClick={() => {
+      {mode === 'diff' && !isImage(file) && <button className="seg-btn" title={t('diffSurface.sideBySideTitle')} aria-pressed={sideBySide} onClick={() => {
         uiState.set(SIDE_KEY, sideBySide ? 0 : 1);
         setSideBySide(!sideBySide);
       }}>{t(sideBySide ? 'diffSurface.sideBySide' : 'diffSurface.inline')}</button>}
@@ -44,7 +45,9 @@ export function CommitDiff(props: CommitDiffProps) {
         {tab('diff', 'diffSurface.diffView')}{tab('file', 'diffSurface.fileView')}{tab('blame', 'tabs.commits.blame', t('tabs.commits.blameTitle'))}
       </div>
     </header>
-    {mode === 'blame' ? <Blame key={oid + file} {...props}/> : <FileView {...{ invoke, path, oid, file, t, mode, sideBySide }}/>}
+    {mode === 'blame' ? <Blame key={oid + file} {...props}/>
+      : isImage(file) ? <ImageView key={oid + file} {...{ invoke, path, file, t, mode }} target={`commit:${oid}`}/>
+      : <FileView {...{ invoke, path, oid, file, t, mode, sideBySide }}/>}
   </section>;
 }
 

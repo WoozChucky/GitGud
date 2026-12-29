@@ -128,7 +128,7 @@ test('the interface tells every command that asks for it which profile shows', (
 const FOR_ANY_PROFILE = [
   // Only read.
   'commit_details', 'commit_file_sides', 'commit_message', 'commits_only_on',
-  'pull_commits', 'repo_blame', 'repo_conflicts', 'repo_diff', 'repo_diff_hunks', 'repo_files', 'repo_graph', 'repo_lists', 'repo_overview', 'repo_reflog',
+  'pull_commits', 'repo_blame', 'repo_conflicts', 'repo_diff', 'repo_diff_hunks', 'repo_files', 'repo_graph', 'repo_image_sides', 'repo_lists', 'repo_overview', 'repo_reflog',
   'repo_stash_list', 'repo_status', 'repo_submodules', 'working_file_sides',
   'repo_to_merge', 'repo_stopped', 'repo_stopped_loses', 'repo_kept',
   // Change what Git knows, and no files.
