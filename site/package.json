@@ -8,7 +8,7 @@
     "docs:preview": "vitepress preview"
   },
   "devDependencies": {
-    "@fontsource-variable/mona-sans": "^5.3.1",
+    "@fontsource-variable/mona-sans": "^6.0.0",
     "vitepress": "2.0.0-alpha.21"
   }
 }
